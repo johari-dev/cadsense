@@ -36,17 +36,21 @@ vi.mock("three", async (original) => {
 });
 
 describe("CAD outline overlay", () => {
-  it("does not draw opaque-shell outlines over translucent, cutout or back-sided surfaces", () => {
+  it("does not draw opaque-shell outlines over cutout or back-sided surfaces", () => {
     const geometry = new THREE.BoxGeometry();
     expect(supportsCadOutline(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial()))).toBe(
       true,
     );
-    for (const props of [
-      { transparent: true, opacity: 0.4 },
-      { alphaTest: 0.5 },
-      { side: THREE.BackSide },
-      { depthWrite: false },
-    ])
+    // Translucent parts sit out of the edge pass instead of turning it off.
+    expect(
+      supportsCadOutline(
+        new THREE.Mesh(
+          geometry,
+          new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.4, depthWrite: false }),
+        ),
+      ),
+    ).toBe(true);
+    for (const props of [{ alphaTest: 0.5 }, { side: THREE.BackSide }, { depthWrite: false }])
       expect(
         supportsCadOutline(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial(props))),
       ).toBe(false);
@@ -73,14 +77,21 @@ describe("CAD outline overlay", () => {
     const renderer = new THREE.WebGLRenderer();
     const outline = createCadOutline(renderer);
     const scene = new THREE.Scene();
+    const clear = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.4 }),
+    );
+    scene.add(clear);
     scene.background = new THREE.Color(0xffffff);
     const background = scene.background;
     const originalColor = renderer.getClearColor(new THREE.Color());
     const camera = new THREE.PerspectiveCamera();
-    if (fail)
-      vi.mocked(renderer.render).mockImplementationOnce(() => {
-        throw new Error("context lost");
-      });
+    // The first render is the normal pass, which must not see the translucent part.
+    let shownInNormalPass: boolean | undefined;
+    vi.mocked(renderer.render).mockImplementationOnce(() => {
+      shownInNormalPass = clear.visible;
+      if (fail) throw new Error("context lost");
+    });
     if (fail) expect(() => outline.render(scene, camera, 1)).toThrow("context lost");
     else outline.render(scene, camera, 1);
     expect(scene.background).toBe(background);
@@ -89,6 +100,8 @@ describe("CAD outline overlay", () => {
     expect(renderer.autoClear).toBe(true);
     expect(renderer.getClearColor(new THREE.Color())).toEqual(originalColor);
     expect(renderer.getClearAlpha()).toBe(0.7);
+    expect(shownInNormalPass).toBe(false);
+    expect(clear.visible).toBe(true);
     outline.dispose();
   });
 });
