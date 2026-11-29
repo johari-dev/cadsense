@@ -3,9 +3,15 @@ import * as THREE from "three";
 // RGBA8 normals + 32-bit depth: at most 16 MiB per renderer. Color stays in the
 // original antialiased framebuffer; only the transparent edge overlay is composited.
 const MAX_OUTLINE_PIXELS = 2 * 1024 * 1024;
+/** Translucent parts (clear polycarb, Onshape opacity below 100%) sit out of the edge pass. */
+const isSeeThrough = (material: THREE.Material) => material.transparent || material.opacity < 1;
+const materialsOf = (mesh: THREE.Mesh) =>
+  Array.isArray(mesh.material) ? mesh.material : [mesh.material];
 /**
  * The normal override is only faithful for opaque surface geometry. Double-sided surfaces are
  * fine: the override is double-sided too and flips back-face normals the way shading does.
+ * See-through parts don't block the outline: the edge pass skips them, so the rest of the
+ * model keeps its edges and the parts behind them show theirs, the way Onshape draws them.
  */
 export const supportsCadOutline = (root: THREE.Object3D) => {
   let supported = true;
@@ -13,14 +19,13 @@ export const supportsCadOutline = (root: THREE.Object3D) => {
     if (object instanceof THREE.Line || object instanceof THREE.Points) supported = false;
     if (!(object instanceof THREE.Mesh)) return;
     if (!object.geometry.getAttribute("normal")) supported = false;
-    for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+    for (const material of materialsOf(object)) {
+      if (isSeeThrough(material)) continue;
       if (
         !(
           material instanceof THREE.MeshStandardMaterial ||
           material instanceof THREE.MeshBasicMaterial
         ) ||
-        material.transparent ||
-        material.opacity !== 1 ||
         material.alphaTest > 0 ||
         material.alphaHash ||
         (material instanceof THREE.MeshPhysicalMaterial && material.transmission > 0) ||
@@ -62,7 +67,6 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
       far: { value: 1 },
       orthographic: { value: false },
       tolerance: { value: 0.0002 },
-      silhouette: { value: 0.01 },
     },
     vertexShader: `
       varying vec2 sampleUv;
@@ -75,9 +79,8 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
       varying vec2 sampleUv;
       uniform sampler2D normalTexture, depthTexture;
       uniform vec2 pixel;
-      uniform float near, far, tolerance, silhouette;
+      uniform float near, far, tolerance;
       uniform bool orthographic;
-      const float CREASE = 0.35;
       float viewDepth(vec2 uv) {
         float d = texture2D(depthTexture, uv).r;
         return orthographic ? d * (near - far) - near
@@ -87,31 +90,30 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
         float z = viewDepth(sampleUv);
         bool solid = texture2D(depthTexture, sampleUv).r < 1.0;
         vec3 n = normalize(texture2D(normalTexture, sampleUv).rgb * 2.0 - 1.0);
-        // Silhouettes (the model against the backdrop, or a part well in front of what is
-        // behind it) draw at full strength. Creases, and the small depth steps at hole rims and
-        // fine features, draw at CREASE strength so they stop competing with pins and outlines.
+        // Like Onshape, every edge draws at full strength: part boundaries, hole rims, steps
+        // and creases. Only the model's outer silhouette against the backdrop differs.
         float edge = 0.0;
+        float rim = 0.0;
         for (int i = 0; i < 4; i++) {
           vec2 offset = i == 0 ? vec2(pixel.x, 0.0) : i == 1 ? vec2(-pixel.x, 0.0)
             : i == 2 ? vec2(0.0, pixel.y) : vec2(0.0, -pixel.y);
           vec2 uv = sampleUv + offset * 0.65;
           bool neighborSolid = texture2D(depthTexture, uv).r < 1.0;
           if (solid != neighborSolid) {
-            edge = 1.0;
+            rim = 1.0;
             continue;
           }
           if (!solid) continue;
           vec3 neighbor = normalize(texture2D(normalTexture, uv).rgb * 2.0 - 1.0);
-          float gap = abs(z - viewDepth(uv));
           float threshold = max(tolerance, abs(z) * 0.002);
-          float depthEdge = smoothstep(threshold, threshold * 2.0, gap);
-          float strength = mix(CREASE, 1.0, smoothstep(silhouette, silhouette * 2.0, gap));
-          edge = max(edge, depthEdge * strength);
-          edge = max(edge, (1.0 - smoothstep(0.55, 0.8, dot(n, neighbor))) * CREASE);
+          edge = max(edge, smoothstep(threshold, threshold * 2.0, abs(z - viewDepth(uv))));
+          edge = max(edge, 1.0 - smoothstep(0.55, 0.8, dot(n, neighbor)));
         }
-        // A charcoal line rather than black: strong on light parts, quiet on dark ones, and
-        // barely visible where a silhouette meets the dark backdrop.
-        gl_FragColor = vec4(vec3(0.14), edge * 0.65);
+        // Edges inside the model are near-black, as dark as Onshape's. The silhouette is light
+        // grey instead: a dark line would vanish into the dark backdrop, where Onshape's lighter
+        // #333 background keeps its dark silhouette visible.
+        gl_FragColor = rim * 0.55 > edge * 0.9 ? vec4(vec3(0.62), rim * 0.55)
+          : vec4(vec3(0.1), edge * 0.9);
       }
     `,
   });
@@ -199,16 +201,20 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
       material.uniforms.far!.value = camera.far;
       material.uniforms.orthographic!.value = camera instanceof THREE.OrthographicCamera;
       material.uniforms.tolerance!.value = Math.max(sceneSize * 0.001, 1e-9);
-      // Depth steps past 4% of the model's size separate distinct parts (a full-strength edge);
-      // smaller ones are hole rims and fine features.
-      material.uniforms.silhouette!.value = Math.max(sceneSize * 0.04, 1e-9);
       const previousTarget = renderer.getRenderTarget();
       const previousOverride = scene.overrideMaterial;
       const previousBackground = scene.background;
       const autoClear = renderer.autoClear;
       const clearAlpha = renderer.getClearAlpha();
       renderer.getClearColor(clearColor);
+      const seeThrough: THREE.Mesh[] = [];
       try {
+        // See-through parts sit out of the normal pass (see supportsCadOutline).
+        scene.traverseVisible((object) => {
+          if (object instanceof THREE.Mesh && materialsOf(object).some(isSeeThrough))
+            seeThrough.push(object);
+        });
+        for (const mesh of seeThrough) mesh.visible = false;
         scene.background = null;
         scene.overrideMaterial = normals;
         renderer.autoClear = true;
@@ -216,6 +222,7 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
         renderer.setClearColor(backgroundNormal, 1);
         renderer.setRenderTarget(target);
         renderer.render(scene, camera);
+        for (const mesh of seeThrough) mesh.visible = true;
         scene.overrideMaterial = previousOverride;
         scene.background = previousBackground;
         renderer.setRenderTarget(previousTarget);
@@ -240,6 +247,7 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
           renderer.render(rimScene, overlayCamera);
         }
       } finally {
+        for (const mesh of seeThrough) mesh.visible = true;
         scene.overrideMaterial = previousOverride;
         scene.background = previousBackground;
         renderer.setRenderTarget(previousTarget);
