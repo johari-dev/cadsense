@@ -302,9 +302,10 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
   const drawScene = (eye: THREE.PerspectiveCamera | THREE.OrthographicCamera) => {
     renderer.clippingPlanes = model?.clippingPlanes() ?? [];
     renderer.render(scene, eye);
-    // The outline's opaque normal pass would draw cut-open or ghosted parts as solid shells.
-    // Faded context is on its own layer, so only the parts in focus get edges.
-    if (model && outlineSupported && !model.clippingPlanes().length && !model.hasGhosts())
+    // The edge pass sees what this pass drew: the renderer's section planes clip it too, CAD
+    // materials are double-sided like its normal override, and it skips see-through (ghosted)
+    // parts. Faded context is on its own layer, so only the parts in focus get edges.
+    if (model && outlineSupported)
       outline.render(
         scene,
         eye,
@@ -735,6 +736,39 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
     fitted = false;
   };
   /**
+   * The review view that shows `ids` whole: hidden or isolated-out targets come back, and
+   * section planes lift, since a cut could leave the comment pointing at nothing. Ending the
+   * review restores the view's own visibility and section.
+   */
+  const revealTargets =
+    (loaded: CadSceneModel, ids: readonly string[]) =>
+    (state: CadViewState): CadViewState => ({
+      ...state,
+      visibility: revealCadOccurrences(loaded.index, state, ids),
+      isolatedOccurrenceIds: state.isolatedOccurrenceIds.length
+        ? [...new Set([...state.isolatedOccurrenceIds, ...ids])]
+        : [],
+      sectionPlanes: [],
+    });
+  /** Whether the applied view hides any of `ids`, or its section cuts into one's box. */
+  const hidesTargets = (loaded: CadSceneModel, ids: readonly string[]) =>
+    ids.some((id) => {
+      const entry = loaded.objects.get(id);
+      if (!entry) return false;
+      if (!entry.object.visible) return true;
+      if (!loaded.clippingPlanes().length) return false;
+      const box = new THREE.Box3().setFromObject(entry.object);
+      return [0, 1, 2, 3, 4, 5, 6, 7].some((corner) =>
+        loaded.isClipped(
+          new THREE.Vector3(
+            corner & 1 ? box.max.x : box.min.x,
+            corner & 2 ? box.max.y : box.min.y,
+            corner & 4 ? box.max.z : box.min.z,
+          ),
+        ),
+      );
+    });
+  /**
    * The fit the current view's camera makes for the free area, seen from `from`'s direction
    * when the view holds a pose.
    */
@@ -1046,7 +1080,7 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
       if (!entry) return fail(COMMENT_FOCUS_UNAVAILABLE);
       review = null;
       loaded.apply(base);
-      const wasHidden = !entry.object.visible;
+      const wasHidden = hidesTargets(loaded, [t.occurrenceId]);
       const agent =
         t.kind === "point" && capture?.camera.kind === "pose" ? capture.camera.pose : null;
       let replayed = false;
@@ -1070,13 +1104,7 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
         }
       }
       if (!review) {
-        const revealed = (state: CadViewState): CadViewState => ({
-          ...state,
-          visibility: revealCadOccurrences(loaded.index, state, [t.occurrenceId]),
-          isolatedOccurrenceIds: state.isolatedOccurrenceIds.length
-            ? [...new Set([...state.isolatedOccurrenceIds, t.occurrenceId])]
-            : [],
-        });
+        const revealed = revealTargets(loaded, [t.occurrenceId]);
         review = revealed;
         loaded.apply(revealed(base), REVIEW_APPLY);
       }
@@ -1291,14 +1319,8 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
       }
       review = null;
       loaded.apply(base);
-      const wasHidden = ids.some((id) => !loaded.objects.get(id)?.object.visible);
-      const revealed = (state: CadViewState): CadViewState => ({
-        ...state,
-        visibility: revealCadOccurrences(loaded.index, state, ids),
-        isolatedOccurrenceIds: state.isolatedOccurrenceIds.length
-          ? [...new Set([...state.isolatedOccurrenceIds, ...ids])]
-          : [],
-      });
+      const wasHidden = hidesTargets(loaded, ids);
+      const revealed = revealTargets(loaded, ids);
       review = revealed;
       loaded.apply(revealed(base), REVIEW_APPLY);
       // Points get some room around them, scaled to their part, so close points still show

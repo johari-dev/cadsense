@@ -961,7 +961,7 @@ it("cannot verify clipped or translucent targets by choosing an alternate inspec
   }
 });
 
-it("does not reveal a hidden clipped target or arm review visibility when focus fails", async () => {
+it("reveals a hidden target cut by a section whole, then restores both when the review ends", async () => {
   const scene = await new GLTFLoader().parseAsync(geometry(), "");
   scene.scene.add(new Mesh(new BoxGeometry(0.02, 0.02, 0.02), new MeshBasicMaterial()));
   const parser = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValueOnce(scene);
@@ -998,10 +998,13 @@ it("does not reveal a hidden clipped target or arm review visibility when focus 
         { width: 800, height: 600, centerX: 400, centerY: 300 },
         true,
       ),
-    ).toContain("Location clipped");
+    ).toBe("Target temporarily revealed");
+    // The review shows the part, and the section that cut it lifts.
+    expect(visibleMeshes()).toBeGreaterThan(0);
+    expect(calls.render.mock.calls.at(-1)![2]).toEqual([]);
+    renderer.endCommentReview();
     expect(visibleMeshes()).toBe(0);
-    renderer.apply({ ...hidden, sectionPlanes: [] });
-    expect(visibleMeshes()).toBe(0);
+    expect(calls.render.mock.calls.at(-1)![2]).toHaveLength(1);
   } finally {
     renderer.dispose();
     parser.mockRestore();
@@ -1059,86 +1062,71 @@ it("chooses the angle that reveals visible targets even when hidden targets favo
   }
 });
 
-it.each(["missing", "clipped"])(
-  "ends the previous review when the next target is %s",
-  async (failure) => {
-    const scene = await new GLTFLoader().parseAsync(geometry(), "");
-    scene.scene.add(new Mesh(new BoxGeometry(0.02, 0.02, 0.02), new MeshBasicMaterial()));
-    const parser = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValueOnce(scene);
-    const renderer = createCadSceneRenderer({ canvas: canvasHarness().canvas });
-    const blockerId = "3".repeat(64),
-      clippedId = "4".repeat(64);
-    const current: CadViewState = {
-      ...state,
-      visibility: { [id]: false },
-      sectionPlanes: [{ normal: [0, 0, -1], constant: 0.025 }],
+it("ends the previous review when the next target is missing", async () => {
+  const scene = await new GLTFLoader().parseAsync(geometry(), "");
+  scene.scene.add(new Mesh(new BoxGeometry(0.02, 0.02, 0.02), new MeshBasicMaterial()));
+  const parser = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValueOnce(scene);
+  const renderer = createCadSceneRenderer({ canvas: canvasHarness().canvas });
+  const blockerId = "3".repeat(64);
+  const current: CadViewState = {
+    ...state,
+    visibility: { [id]: false },
+    sectionPlanes: [{ normal: [0, 0, -1], constant: 0.025 }],
+  };
+  const target = (occurrenceId: string) => ({
+    kind: "part" as const,
+    label: "Part",
+    occurrenceId,
+    preciseLocationLimitation: "Whole part",
+  });
+  const safe = { width: 800, height: 600, centerX: 400, centerY: 300 };
+  try {
+    await renderer.load(
+      {
+        ...manifest,
+        nodes: [
+          { ...manifest.nodes[0]!, kind: "part", sourcePartKey: geometryKey },
+          {
+            ...manifest.nodes[0]!,
+            id: blockerId,
+            kind: "part",
+            sourcePartKey: geometryKey,
+            transform: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1],
+          },
+        ],
+      },
+      async () => geometry(),
+    );
+    renderer.resize(800, 600);
+    renderer.apply(current);
+    renderer.focusComment(target(id), safe, true);
+    const displayed = calls.render.mock.calls.at(-1)![0];
+    const ghosted = (name: string) => {
+      let transparent = false;
+      displayed.getObjectByName(name).traverse((object: unknown) => {
+        if (object instanceof Mesh && !Array.isArray(object.material))
+          transparent ||= object.material.transparent;
+      });
+      return transparent;
     };
-    const target = (occurrenceId: string) => ({
-      kind: "part" as const,
-      label: "Part",
-      occurrenceId,
-      preciseLocationLimitation: "Whole part",
-    });
-    const safe = { width: 800, height: 600, centerX: 400, centerY: 300 };
-    try {
-      await renderer.load(
-        {
-          ...manifest,
-          nodes: [
-            { ...manifest.nodes[0]!, kind: "part", sourcePartKey: geometryKey },
-            {
-              ...manifest.nodes[0]!,
-              id: blockerId,
-              kind: "part",
-              sourcePartKey: geometryKey,
-              transform: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1],
-            },
-            {
-              ...manifest.nodes[0]!,
-              id: clippedId,
-              kind: "part",
-              sourcePartKey: geometryKey,
-              transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.05, 0, 0, 0, 1],
-            },
-          ],
-        },
-        async () => geometry(),
-      );
-      renderer.resize(800, 600);
-      renderer.apply(current);
-      renderer.focusComment(target(id), safe, true);
-      const displayed = calls.render.mock.calls.at(-1)![0];
-      const ghosted = (name: string) => {
-        let transparent = false;
-        displayed.getObjectByName(name).traverse((object: unknown) => {
-          if (object instanceof Mesh && !Array.isArray(object.material))
-            transparent ||= object.material.transparent;
-        });
-        return transparent;
-      };
-      expect(displayed.getObjectByName(id).visible).toBe(true);
-      // The enclosing blocker stays visible for context but is ghosted, not hidden.
-      expect(displayed.getObjectByName(blockerId).visible).toBe(true);
-      expect(ghosted(blockerId)).toBe(true);
-      expect(ghosted(id)).toBe(false);
-      const before = calls.render.mock.calls.length;
-      expect(
-        renderer.focusComment(
-          target(failure === "missing" ? "5".repeat(64) : clippedId),
-          safe,
-          true,
-        ),
-      ).toContain(failure === "missing" ? "Location unavailable" : "Location clipped");
-      expect(calls.render.mock.calls.length).toBeGreaterThan(before);
-      expect(displayed.getObjectByName(id).visible).toBe(false);
-      expect(displayed.getObjectByName(blockerId).visible).toBe(true);
-      expect(ghosted(blockerId)).toBe(false);
-      renderer.apply(current);
-      expect(displayed.getObjectByName(id).visible).toBe(false);
-      expect(displayed.getObjectByName(blockerId).visible).toBe(true);
-    } finally {
-      renderer.dispose();
-      parser.mockRestore();
-    }
-  },
-);
+    expect(displayed.getObjectByName(id).visible).toBe(true);
+    // The enclosing blocker stays visible for context but is ghosted, not hidden.
+    expect(displayed.getObjectByName(blockerId).visible).toBe(true);
+    expect(ghosted(blockerId)).toBe(true);
+    expect(ghosted(id)).toBe(false);
+    const before = calls.render.mock.calls.length;
+    expect(renderer.focusComment(target("5".repeat(64)), safe, true)).toContain(
+      "Location unavailable",
+    );
+    expect(calls.render.mock.calls.length).toBeGreaterThan(before);
+    expect(displayed.getObjectByName(id).visible).toBe(false);
+    expect(displayed.getObjectByName(blockerId).visible).toBe(true);
+    expect(ghosted(blockerId)).toBe(false);
+    renderer.apply(current);
+    expect(displayed.getObjectByName(id).visible).toBe(false);
+    expect(displayed.getObjectByName(blockerId).visible).toBe(true);
+  } finally {
+    renderer.dispose();
+    parser.mockRestore();
+  }
+});
