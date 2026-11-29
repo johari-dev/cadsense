@@ -171,6 +171,96 @@ describe("checkBriefProposal with sentences", () => {
 // removed line is already gone; with no brief it writes the lines without the template; a sentence
 // beside an inline comment cannot be changed; saving the same card twice adds its lines twice; the
 // count of applied changes includes a replacement that found nothing to replace.
+// Ways a proposal's own text can make a save lie or repeat (found in review of the first version):
+// a "line" holds two lines, so the already-there checks, which compare single lines, never match
+// it; new text carries a comment marker, so the reader hides it, or the sentences after it, while
+// the save counts it; one change's new text holds the words another change replaces or removes, so
+// the second edits the first's result (two swapped sizes leave the brief as it was, counted as 2
+// applied); a replacement the brief already reads is proposed again.
+describe("checkBriefProposal with text that would not apply cleanly", () => {
+  const context = {
+    userMessages: ["We swapped them: the intake rollers are 3 inch and the shooter wheels 4 inch."],
+    briefLines: ["Intake rollers are 4 inch. Shooter wheels are 3 inch.", "The arm pivots."],
+    dismissed: new Set<string>(),
+  };
+  const quote = "the intake rollers are 3 inch";
+
+  it("refuses text that spans lines", () => {
+    expect(
+      checkBriefProposal(
+        { add: [{ text: "The hood is fixed.\nThe belt is a stand-in.", quote }] },
+        context,
+      ),
+    ).toMatch(/one line/i);
+    expect(
+      checkBriefProposal(
+        { replace: [{ from: "The arm pivots.", to: "The arm\r\nslides.", quote }] },
+        context,
+      ),
+    ).toMatch(/one line/i);
+  });
+
+  it("refuses new text with an HTML comment marker", () => {
+    expect(checkBriefProposal({ add: [{ text: "<!-- hidden -->", quote }] }, context)).toMatch(
+      /comment/i,
+    );
+    expect(
+      checkBriefProposal(
+        { replace: [{ from: "The arm pivots.", to: "The arm <!--", quote }] },
+        context,
+      ),
+    ).toMatch(/comment/i);
+  });
+
+  it("refuses a change whose new text holds the words another change replaces or removes", () => {
+    expect(
+      checkBriefProposal(
+        {
+          replace: [
+            { from: "4 inch", to: "3 inch", quote },
+            { from: "3 inch", to: "4 inch", quote },
+          ],
+        },
+        context,
+      ),
+    ).toMatch(/another change/i);
+    expect(
+      checkBriefProposal(
+        {
+          add: [{ text: "The arm pivots. It is driven by a NEO.", quote }],
+          remove: [{ text: "The arm pivots.", reason: "r" }],
+        },
+        context,
+      ),
+    ).toMatch(/another change/i);
+    // Whole sentences keep the two changes apart.
+    expect(
+      checkBriefProposal(
+        {
+          replace: [
+            { from: "Intake rollers are 4 inch.", to: "Intake rollers are 3 inch.", quote },
+            { from: "Shooter wheels are 3 inch.", to: "Shooter wheels are 4 inch.", quote },
+          ],
+        },
+        context,
+      ),
+    ).toBeNull();
+  });
+
+  it("refuses a replacement the brief already reads, and accepts one that extends a sentence", () => {
+    const extend = {
+      replace: [{ from: "The arm pivots", to: "The arm pivots on two bearings", quote }],
+    };
+    expect(checkBriefProposal(extend, context)).toBeNull();
+    expect(
+      checkBriefProposal(extend, {
+        ...context,
+        briefLines: ["The arm pivots on two bearings."],
+      }),
+    ).toMatch(/already/i);
+  });
+});
+
 describe("applyBriefProposal", () => {
   const card = (
     add: ReadonlyArray<string>,
@@ -274,6 +364,39 @@ describe("applyBriefProposal", () => {
       applied: 3,
     });
     expect(applyBriefProposal(once.contents, proposal)).toEqual(once);
+  });
+
+  // The new text holds the old, so after one save the old text is still found, inside the new.
+  it("changes nothing on a second save when a replacement extends its sentence", () => {
+    const proposal = card(
+      [],
+      [],
+      [
+        [
+          "Most fasteners are not in the CAD yet",
+          "Most fasteners are not in the CAD yet, but the pivot bolts are",
+        ],
+      ],
+    );
+    const once = applyBriefProposal("Most fasteners are not in the CAD yet.\n", proposal);
+    expect(once).toEqual({
+      contents: "Most fasteners are not in the CAD yet, but the pivot bolts are.\n",
+      applied: 1,
+    });
+    expect(applyBriefProposal(once.contents, proposal)).toEqual(once);
+  });
+
+  it("extends the sentence that does not read the new text yet, when another already does", () => {
+    const proposal = card([], [], [["The arm pivots", "The arm pivots freely"]]);
+    expect(
+      applyBriefProposal(
+        "<!-- The arm pivots freely -->\nThe arm pivots. It is light.\n",
+        proposal,
+      ),
+    ).toEqual({
+      contents: "<!-- The arm pivots freely -->\nThe arm pivots freely. It is light.\n",
+      applied: 1,
+    });
   });
 });
 

@@ -73,12 +73,54 @@ const occurrences = (lines: ReadonlyArray<string>, text: string) =>
   lines.reduce((count, line) => count + line.split(text).length - 1, 0);
 
 /**
+ * Whether `text` already reads `to` around the `from` found at `at`. True after a save of a
+ * replacement whose new text holds the old ("pivots" to "pivots freely"), where the old text is
+ * still found inside the new.
+ */
+const readsAs = (text: string, at: number, from: string, to: string) => {
+  for (let offset = to.indexOf(from); offset >= 0; offset = to.indexOf(from, offset + 1))
+    if (at >= offset && text.startsWith(to, at - offset)) return true;
+  return false;
+};
+
+/** Whether some line still has `from` in a place that does not read `to` yet. */
+const stillReads = (lines: ReadonlyArray<string>, from: string, to: string) =>
+  lines.some((line) => {
+    for (let at = line.indexOf(from); at >= 0; at = line.indexOf(from, at + 1))
+      if (!readsAs(line, at, from, to)) return true;
+    return false;
+  });
+
+/**
+ * Why a set of changes cannot share one card, written for the agent, or null when they can. No
+ * change's new text may hold the words another change replaces or removes: saving applies changes
+ * one after another, so the second would edit the first's result (two swapped sizes would leave
+ * the brief as it was) and a second save would edit the lines the first one added. checkBriefProposal
+ * runs it on a new proposal, and CadViewing on the proposal folded into the undecided card.
+ */
+export const briefChangeConflict = (changes: CadBriefProposeInput): string | null => {
+  const replace = changes.replace ?? [];
+  const added = [
+    ...(changes.add ?? []).map((line) => ({ text: line.text, own: null as string | null })),
+    ...replace.map((change) => ({ text: change.to, own: change.from as string | null })),
+  ];
+  const old = [...(changes.remove ?? []).map((line) => line.text), ...replace.map((c) => c.from)];
+  for (const { text, own } of added)
+    for (const gone of old)
+      if (gone !== own && text.includes(gone))
+        return `"${text}" holds "${gone}", which another change on the card replaces or removes. Give each change more of its own sentence so no two share words.`;
+  return null;
+};
+
+/**
  * Why a proposal cannot be shown, written for the agent, or null when it can. Every addition and
  * replacement must quote one of the user's messages in this chat (quotesMessage), so the agent
  * cannot present its own reading of the model as the student's intent. The check proves the words
  * are the student's, not that the sentence means what they said; the card shows both for that. Removed and replaced text must occur exactly
  * once in the brief, a whole line or a sentence within one, so a stale sentence changes without
- * the agent restating the true ones beside it.
+ * the agent restating the true ones beside it. Every text is one line, and new text has no HTML
+ * comment marker, which would hide it or the sentences after it from the brief's reader while the
+ * save counted it as applied.
  */
 export const checkBriefProposal = (
   input: CadBriefProposeInput,
@@ -91,6 +133,17 @@ export const checkBriefProposal = (
   if (total === 0) return "The proposal has nothing to add, remove, or replace.";
   if (total > CAD_BRIEF_PROPOSAL_MAX_LINES)
     return `Propose at most ${CAD_BRIEF_PROPOSAL_MAX_LINES} changes at a time.`;
+  const newTexts = [...add.map((line) => line.text), ...replace.map((change) => change.to)];
+  for (const text of [
+    ...newTexts,
+    ...remove.map((line) => line.text),
+    ...replace.map((change) => change.from),
+  ])
+    if (/[\r\n]/.test(text))
+      return `"${text}" spans lines. Each change is one line of the brief, or one sentence within one line.`;
+  for (const text of newTexts)
+    if (text.includes("<!--") || text.includes("-->"))
+      return `"${text}" has an HTML comment marker, which hides brief text from reviews. Leave the marker out.`;
   const messages = context.userMessages.map(foldBriefText);
   const quoted = (quote: string) => quotesMessage(foldBriefText(quote), messages);
   const briefLines = new Set(context.briefLines.map(foldBriefText));
@@ -114,6 +167,9 @@ export const checkBriefProposal = (
   for (const change of replace) {
     const problem = existing(change.from);
     if (problem) return problem;
+    // `from` occurs once, so when the new text holds it and is there too, that one place is it.
+    if (change.to.includes(change.from) && occurrences(context.briefLines, change.to) > 0)
+      return `The brief already reads "${change.to}".`;
     if (!quoted(change.quote))
       return `The quote for changing "${change.from}" is not in any of the user's messages in this chat. Quote at least ${CAD_BRIEF_QUOTE_MIN_WORDS} of the user's own words in a row, or do not propose the change.`;
   }
@@ -124,7 +180,7 @@ export const checkBriefProposal = (
   ])
     if (context.dismissed.has(foldBriefText(text)))
       return `The student dismissed "${text}" in this chat. Do not propose it again.`;
-  return null;
+  return briefChangeConflict(input);
 };
 
 /**
@@ -163,13 +219,20 @@ const editLine = (line: string, at: number, from: string, to: string): string | 
   return kept.trim().length === 0 ? null : kept;
 };
 
-/** Where `text` first occurs outside every `<!-- ... -->` comment, or -1. */
-const indexOutsideComments = (brief: string, text: string) => {
+/**
+ * Where `text` first occurs outside every `<!-- ... -->` comment in a place that does not read
+ * `to` yet (readsAs), or -1.
+ */
+const indexOutsideComments = (brief: string, text: string, to: string) => {
   const comments = [...brief.matchAll(/<!--[\s\S]*?-->/g)].map(
     (match) => [match.index, match.index + match[0].length] as const,
   );
   for (let at = brief.indexOf(text); at >= 0; at = brief.indexOf(text, at + 1))
-    if (!comments.some(([start, end]) => at < end && at + text.length > start)) return at;
+    if (
+      !comments.some(([start, end]) => at < end && at + text.length > start) &&
+      !readsAs(brief, at, text, to)
+    )
+      return at;
   return -1;
 };
 
@@ -183,9 +246,10 @@ export const briefLinesOf = (brief: string) =>
 /**
  * The brief after saving a proposal, applied to the file as it is now so the student's own later
  * edits stay, and how many of the card's changes hold in it. Removals and replacements change
- * their text where it first occurs outside a comment; one whose text is gone is skipped. Added
- * lines go at the end, except a line the brief already has, so saving the same card twice changes
- * nothing the second time. With no file, it starts from the template, as the app's entry points do.
+ * their text where it first occurs outside a comment; one whose text is gone, or already reads
+ * its new text, is skipped. Added lines go at the end, except a line the brief already has. So
+ * saving the same card twice changes nothing the second time, given changes that
+ * checkBriefProposal and briefChangeConflict accept. With no file, it starts from the template, as the app's entry points do.
  *
  * `applied` counts by result, as agents will read the brief: an added line is there, removed text
  * is gone (also when the student deleted it first), and a replacement's new text stands where the
@@ -198,7 +262,7 @@ export const applyBriefProposal = (current: string | null, card: CadBriefProposa
     ...card.remove.map((line) => ({ from: line.text, to: "", change: null })),
     ...card.replace.map((change) => ({ from: change.from, to: change.to, change })),
   ]) {
-    const at = indexOutsideComments(contents, edit.from);
+    const at = indexOutsideComments(contents, edit.from, edit.to);
     if (at < 0) continue;
     const lineStart = contents.lastIndexOf("\n", at - 1) + 1;
     const lineEnd = contents.indexOf("\n", at);
@@ -223,7 +287,7 @@ export const applyBriefProposal = (current: string | null, card: CadBriefProposa
     card.replace.filter(
       (change) =>
         replaced.has(change) ||
-        (occurrences(lines, change.from) === 0 && occurrences(lines, change.to) > 0),
+        (!stillReads(lines, change.from, change.to) && occurrences(lines, change.to) > 0),
     ).length;
   return { contents, applied };
 };

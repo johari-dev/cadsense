@@ -85,6 +85,7 @@ import {
 import { readCadDesignBrief, resolveCadDesignBriefPath } from "./CadDesignBrief.ts";
 import {
   applyBriefProposal,
+  briefChangeConflict,
   briefLinesOf,
   briefProposalsOf,
   checkBriefProposal,
@@ -885,6 +886,9 @@ export const make = Effect.gen(function* () {
               });
               if (problem) return yield* invalid(problem);
               const merged = mergeBriefProposals(proposals.open, proposal);
+              // The undecided card's changes are saved with the new ones, so they must not clash.
+              const conflict = briefChangeConflict(merged);
+              if (conflict) return yield* invalid(conflict);
               const total = merged.add.length + merged.remove.length + merged.replace.length;
               if (total > CAD_BRIEF_PROPOSAL_MAX_LINES)
                 return yield* invalid(
