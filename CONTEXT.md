@@ -32,6 +32,13 @@ A finding the user considers to need no action across all of its targets. Dismis
 The reason a user gave when dismissing a CAD comment, kept by the project and delivered to agents with the review guidance so later reviews do not repeat the dismissed finding. Users can remove a learning; a dismissal without a reason creates none.
 _Avoid_: Memory, note
 
+**Design brief**:
+The designer's notes on one project's intent: what the mechanism is, what moves, and what is missing or a stand-in in the CAD. `DESIGN.md` at the workspace root unless `designBrief` in `cadsense.json` names another path.
+_Avoid_: Spec, config
+
+**CAD guidance**:
+What an agent receives about a project before it reviews: the shared review guidance, the design brief, and the review learnings.
+
 **Linked correction**:
 A new CAD comment that corrects an earlier finding while preserving the original for review. The link does not change either comment's review state.
 

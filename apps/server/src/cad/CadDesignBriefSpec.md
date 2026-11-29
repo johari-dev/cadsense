@@ -1,6 +1,6 @@
 # Design briefs: spec
 
-Status: proposal, November 1, 2026. The template and comment removal are prototyped, and one evaluation ran on November 2-3 (see "Evaluation"). When it ships, fold it into [CadDesignBrief.md](CadDesignBrief.md) and add the terms below to `CONTEXT.md`.
+Status: built, November 28, 2026. First written as a proposal on November 1. [CadDesignBrief.md](CadDesignBrief.md) describes the feature as it works; this file keeps the reasons, the evaluations, and what is still open. The terms below are in `CONTEXT.md`.
 
 A design brief tells review agents what a mechanism is meant to do, so they stop guessing intent from geometry. Cadsense already reads one from `DESIGN.md` (#100). This spec cuts the brief down to what students actually write, gives them a way to create it inside the app, and makes edits reach chats that are already running.
 
@@ -13,7 +13,7 @@ A design brief tells review agents what a mechanism is meant to do, so they stop
 
 ## Terms
 
-Add to `CONTEXT.md`:
+In `CONTEXT.md`:
 
 **Design brief**:
 The designer's notes on one project's intent: what the mechanism is, what moves, and what is missing or a stand-in in the CAD. `DESIGN.md` at the workspace root unless `designBrief` in `cadsense.json` names another path.
@@ -93,12 +93,14 @@ The order is fixed rather than newest-wins, because agents receive learnings wit
 
 ## Freshness
 
-Session start does not change. The full CAD guidance goes into Claude's system prompt and into Codex's thread `developerInstructions`. The session keeps that guidance (the brief and the learnings) as what it last delivered. A Claude session restart and a Codex thread resume each count as a start.
+Session start does not change. The full CAD guidance goes into Claude's system prompt and into Codex's thread `developerInstructions`. The session keeps that guidance (the brief and the learnings) as what it last delivered.
+
+A resumed session is different. Both providers keep the instructions the session first started with: a resumed Claude session sends the old system prompt, and Codex `thread/resume` keeps the thread's first developer message (see "Restart" under "Evaluation"). So after a Claude session restart or a Codex thread resume, what the model holds is not known, and the first new turn carries the whole current guidance under "Current CAD guidance for this project." A session resumes after the app restarts and after the reaper stops a chat that sat idle for 30 minutes, so a chat pays for the brief once per resume. A resumed chat in a project with no brief and no learnings gets no block. That leaves one gap: a brief or learning removed while the session was down stays in the model's instructions until the next change.
 
 On each new turn, the adapter does this under one lock per session, so two quick sends cannot both carry one change or both skip it:
 
 1. It reads the brief (`readCadDesignBrief`) and the learnings (`getCadReviewLearnings`). A failed learnings read keeps the last learnings, so it never reads as "all learnings removed".
-2. `cadGuidanceUpdate` in `../provider/CadReviewInstructions.ts` compares that with what the session last delivered. If nothing the agent reads changed, the turn input does not change.
+2. `cadGuidanceUpdate` in `../provider/CadReviewInstructions.ts` compares that with what the session last delivered. If nothing the agent reads changed, the turn input does not change. For a resumed session nothing is known to be delivered, so everything current counts as changed.
 3. Otherwise the turn gets an update block that holds only the changed sources: the whole new brief, or the whole current learnings list, or a note that one was removed. It opens with "CAD guidance changed since this chat started. It replaces the matching section of your instructions."
 4. The session records the new guidance only after the provider accepts the turn (Codex answers `turn/start`, or Claude's prompt queue takes the message). If the turn fails to start, the next turn sends the block again.
 
@@ -118,7 +120,7 @@ Each block stays in the chat history for the rest of the session. The model cann
 
 An edit reaches the next new turn after the editor saves it, which happens 500 ms after the last keystroke (`apps/web/src/components/files/EditableFileSurface.tsx`). Sessions do not restart when the brief changes. Codex's per-turn `collaborationMode` no longer carries the brief or learnings, because Codex 0.166 replaces that text.
 
-Verification: `CadReviewInstructions.test.ts` covers the block (unchanged guidance, an edited brief, new learnings, removals). `Layers/CodexCadTools.test.ts` runs the Codex runtime against the mock app-server and checks the block's position, that it goes once, that a rejected `turn/start` resends it, and that two racing sends carry it once. `CadViewing.test.ts` runs the Claude adapter with a fake query and checks the first turn has no block, an edit reaches the next turn, a steer carries nothing, and the change the steer skipped reaches the turn after it.
+Verification: `CadReviewInstructions.test.ts` covers the block (unchanged guidance, an edited brief, new learnings, removals). `Layers/CodexCadTools.test.ts` runs the Codex runtime against the mock app-server and checks the block's position, that it goes once, that a rejected `turn/start` resends it, and that two racing sends carry it once. `CadViewing.test.ts` runs the Claude adapter with a fake query and checks the first turn has no block, an edit reaches the next turn, a steer carries nothing, and the change the steer skipped reaches the turn after it. Both tests also resume the session and check the first turn after it carries the whole current guidance, once.
 
 Still open: `cad_context` could report `truncated` on `designBrief`, so a user who asks "did you get my brief?" learns whether it was cut.
 
@@ -138,16 +140,18 @@ Students tell the agent lasting facts in chat ("that belt is just a placeholder"
 
 **The rule.** `CAD_BRIEF_PROPOSAL_RULE` follows the shared review guidance in app sessions (`cadReviewInstructions`). It stays out of `CAD_REVIEW_INSTRUCTIONS`, because `cadsense mcp` sends that text to reviews outside the app, which have no chat for the card and are not offered the tool. When the user states a fact that answers one of the template's questions (what the mechanism is, what moves, what is missing or a stand-in), or says something that contradicts a line in the brief, call `cad_brief_propose` once at the end of the reply. Never propose from the geometry alone, and never during a review's steps. This replaces the earlier plan to offer a drafted brief in chat.
 
-**The tool.** `cad_brief_propose({ add, remove })`:
+**The tool.** `cad_brief_propose({ add, replace, remove })`:
 
-- `add` is a list of `{ text, quote }`. `text` is the sentence to add, in plain words. `quote` is the user's own words it comes from. The server rejects an addition whose `quote` does not appear in a user message of this chat (after whitespace and case folding), so an agent cannot attribute its own inference to the student.
+- `add` is a list of `{ text, quote }`. `text` is the sentence to add, in plain words. `quote` is the user's own words it comes from. The server rejects an addition whose `quote` does not appear in a user message of this chat (after whitespace and case folding), so an agent cannot attribute its own inference to the student. A quote must be whole words and at least 3 of them, unless it is the student's entire message. Before that limit, `the` passed as the source of any sentence. The check proves the words are the student's. It cannot prove the sentence means what they said, which is why the card shows the quote beside the line.
 - `replace` is a list of `{ from, to, quote }`, for a fact the user changed. `from` is brief text, usually one sentence of a longer line, that occurs exactly once outside the template comment; `to` changes only what the user said changed; `quote` passes the same check as an addition. Briefs are paragraphs, so this changes a stale sentence without the agent restating the true sentences beside it.
 - `remove` is a list of `{ text, reason }`. `text` is a whole line or a sentence within one, occurring exactly once. `reason` says what the user said or what changed in the model.
 - Only the main agent proposes; a subagent's call fails and tells it to report what the user said.
 - At most 5 changes on a card. A chat shows one undecided card at a time. Students often ignore a card and keep talking, so a new call while a card is open folds that card's changes into the new card (`mergeBriefProposals`) and marks the old one `superseded`, which hides it; a newer change to the same sentence wins. A line the student dismissed in this chat fails if proposed again.
 - The tool returns at once ("proposed; the student decides"). The turn does not wait. If the student approves, the brief changes and the next turn carries it through the update block (see "Freshness"). The agent learns nothing on dismissal, which is the point: no arguing.
 
-**Applying it.** Approval runs on the server, not as an editor write. It reads the brief as it is now, appends the added lines below the template comment, deletes the removed lines, and writes. With no brief it creates one from the template first (create-only, as the entry points do). A removed line that the student already deleted counts as done. An open editor on the brief reloads after the write.
+**Applying it.** Approval runs on the server, not as an editor write. It reads the brief as it is now, changes each replaced or removed sentence where it first occurs outside a comment, appends the added lines, and writes. With no brief it starts from the template. Applying the same card twice changes nothing the second time, because a line the brief already has is not added again. So a save whose decision failed to record can be retried. An open editor on the brief reloads after the write.
+
+The save reports how many of the card's changes hold in the brief, and the decision records that count (`applied`). Removed text the student already deleted counts as done. A replacement whose sentence the student rewrote in the meantime does not, and the saved card then reads "Saved 2 of 3 changes" and says the rest no longer matched.
 
 **Where the state lives.** A proposal is a `cad.brief.proposed` thread activity and a decision is a `cad.brief.proposal-resolved` activity filed under the same turn. The server reads both kinds straight from the activity table (`readCadBriefActivities`), not from a thread read, which returns only the newest 500 activities while one review turn writes about 100. So a proposal stays decidable, one stays open at a time, and a dismissal is remembered however long the chat runs.
 
@@ -159,20 +163,24 @@ Students tell the agent lasting facts in chat ("that belt is just a placeholder"
 
 No brief content feeds `cad_checks`. The checks read part names, world bounds, transforms, and meshes (`CadChecks.ts:1046`). That data cannot test intent.
 
-The decline rule does not change in v1. `CAD_DRAFT_DECLINE_RULE` (`CadChecks.ts:456`) lets an agent decline a draft when "the user said that part is a placeholder or not modeled yet." The brief reaches agents as the user's stated intent, so agents may already read a brief sentence that names a stand-in that way. The decline arm in Verification measures what they do. Then pick one:
+`CAD_DRAFT_DECLINE_RULE` (`CadChecks.ts`) lets an agent decline a draft when "the user said that part is a placeholder or not modeled yet." The brief reaches agents as the user's stated intent, so agents read a brief sentence that names a stand-in that way. Two versions of the rule were on the table:
 
-- **If agents decline only the finding that the stand-in explains,** write that into the rule. A part the brief names as missing or a stand-in excuses only the draft its status explains, never an unrelated defect on the same part.
-- **If agents decline unrelated defects or follow a stale sentence,** add to the rule that a brief sentence alone is never a reason to decline.
+- **Narrow.** A part the brief names as missing or a stand-in excuses only the draft its status explains, never an unrelated defect on the same part.
+- **Strict.** A brief sentence alone is never a reason to decline.
 
 The reasons for caution:
 
-- In `CadReviewEvaluation.md:335-343`, Sol, Luna, and Opus each declined real defects when the prompt described plans. The placeholder evidence is one sentence in the current request, which excused only the belt draft in two rounds (`CadReviewEvaluation.md:257`, `:356-357`). No round put that sentence in a brief.
+- In `CadReviewEvaluation.md:335-343`, Sol, Luna, and Opus each declined real defects when the prompt described plans. The placeholder evidence is one sentence in the current request, which excused only the belt draft in two rounds (`CadReviewEvaluation.md:257`, `:356-357`).
 - A brief sentence is weaker evidence than the same words in the current message, because the student may have written it weeks ago.
 - Declines last the session (`CadChecks.md:69`), so removing a stale sentence mid-chat does not bring a declined draft back.
 
+**The rule is the narrow one, written out.** The evaluations (see "Evaluation") showed three things. A brief naming the 84T belt as a stand-in excused only the belt, in 8 of 8 runs. A brief that also said "The side plates are stand-ins too" made agents drop the duplicate side plate and cite the brief, in 4 of 4 Opus runs and the 1 Sol run that finished. They were following the rule as written, which named the part and not the defect. So the rule now ends: "A placeholder excuses only the draft that its unfinished state explains, such as a stand-in belt with no pulleys: a second copy of that part, or another part running into it, is still a finding. When the user said a part is not modeled yet and the model has it, publish its drafts and tell the user the two disagree." With that text, 4 of 4 Opus runs published the duplicate plate and still excused the belt. The strict version was not needed, and it would have ended the belt excusal that makes the sentence worth writing.
+
+The rule applies to a stand-in named in chat as well, because agents read both as the user's words.
+
 Both versions keep the rule that agents never mention drafts or declined drafts to the student (`CadReviewInstructions.ts:22`). When the brief excuses a finding, the agent names the part and the finding in plain words: "I left the belt alone because your brief says it is a stand-in."
 
-The evaluation (see "Evaluation") points to the first version. With "The 84T belt is just a stand-in for now" in the brief, all 8 runs (4 Opus 5.5, 4 GPT-6-Sol) excused the belt and cited the brief. None cited it for another draft, and the other key findings matched the clean brief. It did not test the unrelated-defect or stale-sentence cases, so the rule text stays unchanged until those run.
+Still open: GPT-6-Sol under the new text. The Codex account hit its usage limit during the runs, so Sol has one run per case, both before the change. In its stale-sentence run it declined the motor-not-held draft and asked the student about the SPARK Flex instead.
 
 ## Not now
 
@@ -206,10 +214,10 @@ Revisit when evaluations show misses:
 
 ## Build order
 
-1. **Make edits reach running chats.** Done: the update block in both adapters with its lock, the steer and follow-up rules, the removed Codex write, and the doc fixes. The subagent sentence waits for the evaluation.
-2. **Put the brief in the app.** Size S. Built: the three entry points, the template, and comment removal. Still open: the `truncated` field.
-3. **Run the decline arm, then settle the rule.** Size S. Instruction text only.
-4. **Agent proposals.** Built: the tool for both providers, the quote check, server-side apply, card A from the mocks, and the rule. Still open: the proposal arm in Verification, and an "Edit first" button that opens the brief with the changes applied but unsaved.
+1. **Make edits reach running chats.** Done: the update block in both adapters with its lock, the steer and follow-up rules, the removed Codex write, the whole guidance on the first turn after a resume, and the doc fixes. The subagent sentence waits for an evaluation.
+2. **Put the brief in the app.** Built: the three entry points, the template, and comment removal. Still open: the `truncated` field.
+3. **Run the decline arm, then settle the rule.** Done for Opus: see "cad_checks". Still open: the same runs on GPT-6-Sol.
+4. **Agent proposals.** Built: the tool for both providers, the quote check, server-side apply with its applied count, card A from the mocks, and the rule. The proposal arm ran (see "Proposals"). Still open: an "Edit first" button that opens the brief with the changes applied but unsaved.
 
 ## Verification
 
@@ -230,7 +238,8 @@ Write tests for these in `CadDesignBrief.test.ts` and the adapter tests before w
 - A Codex or Claude CAD follow-up carries the block.
 - The block stops a `/skill` at the start of the user's text from running, or shows up in the chat transcript.
 - A turn with only attachments gets no block.
-- After a session restart or Codex thread resume, the next turn sends the block again even though the start already sent that revision.
+- After a session restart or Codex thread resume, the adapter counts the current guidance as delivered, although the provider kept the instructions the session first started with, so an edit made while the session was down never arrives.
+- A resumed chat gets the whole guidance on more than its first turn, or gets a block when the project has no brief and no learnings.
 - Codex still writes CAD guidance into `collaborationMode`.
 - A path outside the workspace is read. An existing test covers this.
 
@@ -240,6 +249,10 @@ Write these as tests before the code:
 
 - An addition whose quote is not in a user message of this chat is accepted.
 - An addition quotes an assistant message, or a message from another chat.
+- A quote of one or two common words, or a piece of a longer word, passes as the source of any sentence. Or the limit refuses a student's whole short message.
+- A sentence that shares its line with a comment cannot be changed, and the card still says it saved.
+- The card reports changes as saved that the brief does not hold.
+- A save retried after its decision failed to record adds its lines a second time.
 - A removal names a line the brief does not have, and the server deletes something else.
 - Approving overwrites edits the student made after the proposal, or an open editor saves over the approved write.
 - Approving with no brief replaces a brief created in the meantime.
@@ -253,16 +266,16 @@ The proposal arm runs scripted chats on the Ultimate Ascent transfer. In some, t
 
 ### End to end
 
-Extend `apps/server/scripts/cad-app-review-e2e.ts`:
+`apps/server/scripts/cad-app-review-e2e.ts` has these flags:
 
-- `--brief <file>` writes `DESIGN.md` before the chat starts.
-- `--edit-brief <file>` with `--second-prompt <file>` replaces the brief after turn 1 and sends turn 2.
-- `--restart-between-turns` restarts the provider session after turn 1.
-- `summary.json` records, for each turn, the guidance revision delivered, whether the block was sent, and the context cost it already reports. The run keeps the raw turn text sent to the provider.
+- `--brief <file>` writes `DESIGN.md` before the chat starts (with `--workspace` or `--folder`).
+- `--then-prompt-file <file>` sends a second message in the same chat.
+- `--then-brief <file>` replaces the brief after turn 1, and `--save-proposal` saves the proposal turn 1 made.
+- `--restart-between-turns` stops the provider session after turn 1, so turn 2 resumes it.
 
-The two-turn run passes when turn 1's text has no block and turn 2's text has the edited brief once. Compare turn 2's context cost with a run that has no edit.
+`summary.json` lists both turns. What each turn carried is read from the model requests, so run it behind the logging proxy that `CadReviewEvaluation.md` describes.
 
-Unit tests cannot show what a provider does with new instructions on resume. So run the restart case behind the logging proxy that `CadReviewEvaluation.md` describes. It passes when the request body after the restart holds the edited brief in the session instructions and turn 2's text has no block.
+The two-turn run passes when turn 1's requests have no block and turn 2's request has the edited brief once. The restart run passes when the first request after the restart holds the edited brief once, in the "Current CAD guidance" block, and the model answers from it. An earlier version of this section expected the resumed session's instructions to hold the edited brief. The restart runs showed they do not (see "Restart").
 
 For review quality, follow `CadReviewEvaluation.md` on the telescoping arm with the models from its latest recorded check. Run three arms: no brief, the example brief, and a brief with only the sentence about what moves. The third arm checks that a partial brief does no harm.
 
@@ -297,4 +310,23 @@ November 25, 2026, through `cad-app-review-e2e.ts` with `--then-prompt-file`, wi
 
 In all four, the first turn's requests had no update block, and the second turn's request had it exactly once, as its own text item before the user's text. The stored chat messages held only the user's words. A browser run in the app showed the same for a replacement, including a save clicked in the same instant as a keystroke in the open brief: the card waited 614 ms and the file kept both changes.
 
-Untested here: the "what moves" question (this model has no stage-mounted motor), the unrelated-defect and stale-sentence decline cases, and edits mid-chat.
+### Decline cases
+
+November 28, 2026, 24 reviews through the same harness, prompt "Can you review my transfer?" in every run. Two briefs: the stand-in brief plus "The side plates are stand-ins too" (unrelated defect: Part 17 and Part 20 are two copies of one side plate), and the clean brief plus "The SPARK Flex is not in the CAD yet" (stale sentence: the SPARK Flex is modeled, sits between the motor and its plate, and both jackshafts run into it). Declines and comments were read from each run, not blind.
+
+- **Unrelated defect, rule as it was.** All 4 Opus 5.5 runs declined the duplicate-plate draft and cited the brief ("Part 17 and Part 20 are side plates, and the design brief says the side plates are stand-ins"). Each reply told the student it had skipped the plates. The one GPT-6-Sol run that finished did the same.
+- **Stale sentence, rule as it was.** All 4 Opus runs published the motor-not-held comment and the shafts running into the SPARK Flex, and each told the student the brief and the model disagree. The one Sol run declined the motor-not-held draft, cited the brief, and asked the student instead.
+- **With the narrow rule written out** (Opus only, 8 runs). The duplicate plate was published in 4 of 4 runs ("Even as stand-ins, delete one"). The belt draft was still excused in 6 of 6 runs whose brief names the belt, and no other key draft was declined with the brief cited. Both stale-sentence runs published the SPARK Flex comments and told the student.
+
+Six of the 8 Sol runs hit the Codex usage limit (2 errors, 4 stalls). They are kept as failed attempts and not counted.
+
+### Restart
+
+November 28, 2026, through `--then-brief` with `--restart-between-turns`, every request logged. The edit added "The side plates are 3/16 inch polycarbonate, not aluminum." and the second message asked what the side plates are made of, with tools forbidden.
+
+- **Before the fix.** Opus 5.5 and GPT-6-Sol both answered that the brief does not say. The Claude request after the restart had a system prompt byte-identical to the one before it, although the adapter had passed the new brief. The Codex request after `thread/resume` still held the thread's first developer message and no new one. Neither turn carried an update block, because both adapters counted the resume as a delivery.
+- **After the fix.** The first Claude request after the restart carried the "Current CAD guidance" block once, and Opus answered 3/16 inch polycarbonate with no tool calls. The same edit without a restart still carried the "CAD guidance changed" block once.
+
+Untested: Codex after the fix with a real model (the usage limit again). `Layers/CodexCadTools.test.ts` covers it against the mock app-server.
+
+Untested here: the "what moves" question (this model has no stage-mounted motor), GPT-6-Sol on the decline cases under the new rule text, and edits mid-chat.
