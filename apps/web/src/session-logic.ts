@@ -68,8 +68,15 @@ export interface WorkLogEntry {
   cadDrawing?: CadPartDrawingCard;
   /** One `cad_featurescript_preview` call's result, shown as a card. */
   featureScriptPreview?: CadFeatureScriptPreviewCard;
-  /** A `cad_brief_propose` proposal and the student's decision, null while it is open. */
-  briefProposal?: { card: CadBriefProposalCard; outcome: CadBriefProposalOutcome | null };
+  /**
+   * A `cad_brief_propose` proposal and the student's decision, null while it is open. `applied` is
+   * how many of a saved card's changes the save applied, null when the decision does not say.
+   */
+  briefProposal?: {
+    card: CadBriefProposalCard;
+    outcome: CadBriefProposalOutcome | null;
+    applied: number | null;
+  };
   id: string;
   createdAt: string;
   turnId?: TurnId | null;
@@ -883,12 +890,12 @@ export function deriveWorkLogEntries(
 ): WorkLogEntry[] {
   const ordered = [...activities].toSorted(compareActivitiesByOrder);
   // A brief decision shows on its proposal's card, not as a row of its own.
-  const briefOutcomes = new Map<string, CadBriefProposalOutcome>();
+  const briefOutcomes = new Map<string, CadBriefProposalResolved>();
   for (const activity of ordered) {
     if (activity.kind !== CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY) continue;
     const resolved = decodeBriefProposalResolved(activity.payload);
     if (Option.isSome(resolved) && !briefOutcomes.has(resolved.value.proposalId))
-      briefOutcomes.set(resolved.value.proposalId, resolved.value.outcome);
+      briefOutcomes.set(resolved.value.proposalId, resolved.value);
   }
   const entries: DerivedWorkLogEntry[] = [];
   for (const activity of ordered) {
@@ -911,11 +918,14 @@ export function deriveWorkLogEntries(
     const entry = toDerivedWorkLogEntry(activity);
     if (activity.kind === CAD_BRIEF_PROPOSED_ACTIVITY) {
       const card = decodeBriefProposal(activity.payload);
-      if (Option.isSome(card))
+      if (Option.isSome(card)) {
+        const resolved = briefOutcomes.get(card.value.proposalId);
         entry.briefProposal = {
           card: card.value,
-          outcome: briefOutcomes.get(card.value.proposalId) ?? null,
+          outcome: resolved?.outcome ?? null,
+          applied: resolved?.applied ?? null,
         };
+      }
     }
     entries.push(entry);
   }

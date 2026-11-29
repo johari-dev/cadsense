@@ -1135,7 +1135,14 @@ function BriefProposalTimelineRow({
 }) {
   const { threadRef } = use(TimelineRowCtx);
   if (!threadRef) return null;
-  return <DesignBriefProposalCard card={row.card} outcome={row.outcome} threadRef={threadRef} />;
+  return (
+    <DesignBriefProposalCard
+      card={row.card}
+      outcome={row.outcome}
+      applied={row.applied}
+      threadRef={threadRef}
+    />
+  );
 }
 
 function CadDrawingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "cad-drawing" }> }) {

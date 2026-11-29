@@ -4,7 +4,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { applyBriefProposal, checkBriefProposal, mergeBriefProposals } from "./CadBriefProposal.ts";
 
 // Ways the rules can fail (CadDesignBriefSpec.md, "Ways proposals can fail"): an addition the
-// student never said is accepted; quoting is so strict that a real quote with different case,
+// student never said is accepted; a quote of one or two common words, or a piece of a longer word,
+// passes as the source of any sentence; a student's whole short message cannot be quoted; quoting is so strict that a real quote with different case,
 // spacing, apostrophes, or end punctuation is refused; a removal names a line the brief lacks; a
 // proposal grows past the cap, is empty, or repeats a dismissed line.
 describe("checkBriefProposal", () => {
@@ -35,6 +36,19 @@ describe("checkBriefProposal", () => {
     ).toMatch(/quote/i);
   });
 
+  it("refuses a quote too short to be the student's claim, or cut out of a longer word", () => {
+    const claim = "The shooter hood is a stand-in and its mount can be ignored.";
+    for (const quote of ["the", "a", "the 84T", "just a place", "view the shooter"])
+      expect(checkBriefProposal(add(claim, quote), context), quote).toMatch(/quote/i);
+    expect(checkBriefProposal(add(claim, "ignore the 84T belt"), context)).toBeNull();
+  });
+
+  it("accepts a short quote when it is the student's whole message", () => {
+    const short = { ...context, userMessages: ["Hood's fixed."] };
+    expect(checkBriefProposal(add("The hood is fixed.", "hood's fixed"), short)).toBeNull();
+    expect(checkBriefProposal(add("The hood is fixed.", "fixed"), short)).toMatch(/quote/i);
+  });
+
   it("refuses a removal of a line the brief does not have", () => {
     expect(
       checkBriefProposal(
@@ -63,7 +77,10 @@ describe("checkBriefProposal", () => {
 
   it("refuses a line already in the brief and a dismissed line", () => {
     expect(
-      checkBriefProposal(add("The shooter hood is fixed at 45 degrees.", "placeholder"), context),
+      checkBriefProposal(
+        add("The shooter hood is fixed at 45 degrees.", "just a placeholder"),
+        context,
+      ),
     ).toMatch(/already/i);
     expect(
       checkBriefProposal(add("The 84T belt is a placeholder.", "just a placeholder"), {
@@ -151,7 +168,9 @@ describe("checkBriefProposal with sentences", () => {
 
 // Ways applying can fail: it drops text the student wrote after the proposal; it removes a line
 // inside the template's comment or a line that only contains the removed text; it fails when the
-// removed line is already gone; with no brief it writes the lines without the template.
+// removed line is already gone; with no brief it writes the lines without the template; a sentence
+// beside an inline comment cannot be changed; saving the same card twice adds its lines twice; the
+// count of applied changes includes a replacement that found nothing to replace.
 describe("applyBriefProposal", () => {
   const card = (
     add: ReadonlyArray<string>,
@@ -176,14 +195,14 @@ describe("applyBriefProposal", () => {
           [],
           [["It uses 2 inch rollers and a Vortex.", "It uses 3 inch rollers and a Vortex."]],
         ),
-      ),
+      ).contents,
     ).toBe(
       "# Transfer\n\nTransfer for our 2013 robot. It uses 3 inch rollers and a Vortex. The disc comes in at an angle.\n",
     );
-    expect(applyBriefProposal(current, card([], ["It uses 2 inch rollers and a Vortex."]))).toBe(
-      "# Transfer\n\nTransfer for our 2013 robot. The disc comes in at an angle.\n",
-    );
-    expect(applyBriefProposal(current, card([], ["The disc comes in at an angle."]))).toBe(
+    expect(
+      applyBriefProposal(current, card([], ["It uses 2 inch rollers and a Vortex."])).contents,
+    ).toBe("# Transfer\n\nTransfer for our 2013 robot. The disc comes in at an angle.\n");
+    expect(applyBriefProposal(current, card([], ["The disc comes in at an angle."])).contents).toBe(
       "# Transfer\n\nTransfer for our 2013 robot. It uses 2 inch rollers and a Vortex.\n",
     );
   });
@@ -193,9 +212,13 @@ describe("applyBriefProposal", () => {
     expect(
       applyBriefProposal(
         current,
-        card([], [], [["It uses 2 inch rollers.", "It uses 3 inch rollers."]]),
+        card(
+          ["The belt is a stand-in."],
+          [],
+          [["It uses 2 inch rollers.", "It uses 3 inch rollers."]],
+        ),
       ),
-    ).toBe(current);
+    ).toEqual({ contents: `${current}The belt is a stand-in.\n`, applied: 1 });
   });
 
   it("appends to the brief as it is now and removes only the exact line", () => {
@@ -205,7 +228,7 @@ describe("applyBriefProposal", () => {
       applyBriefProposal(
         current,
         card(["The 84T belt is a placeholder."], ["The shooter hood is fixed at 45 degrees."]),
-      ),
+      ).contents,
     ).toBe(
       "# Shooter\n\nThe shooter hood is fixed at 45 degrees, for now.\nA line the student added after the proposal.\nThe 84T belt is a placeholder.\n",
     );
@@ -220,13 +243,37 @@ describe("applyBriefProposal", () => {
         ["What moves, what does it ride on, and what is supposed to move with it?", "Gone."],
       ),
     );
-    expect(next).toBe(current);
+    // The question stays, and the reader never showed it; "Gone." is gone. Both count as done.
+    expect(next).toEqual({ contents: current, applied: 2 });
   });
 
   it("starts from the template when there is no brief, and the lines reach the reader", () => {
-    const next = applyBriefProposal(null, card(["The 84T belt is a placeholder."], []));
+    const next = applyBriefProposal(null, card(["The 84T belt is a placeholder."], [])).contents;
     expect(next.startsWith(CADSENSE_DESIGN_BRIEF_TEMPLATE)).toBe(true);
     expect(stripDesignBriefComments(next)).toBe("The 84T belt is a placeholder.");
+  });
+
+  it("changes a sentence that shares its line with a comment", () => {
+    expect(
+      applyBriefProposal(
+        "It uses 2 inch rollers. <!-- check this --> The hood is fixed.\n",
+        card([], ["The hood is fixed."], [["It uses 2 inch rollers.", "It uses 3 inch rollers."]]),
+      ),
+    ).toEqual({ contents: "It uses 3 inch rollers. <!-- check this -->\n", applied: 2 });
+  });
+
+  it("changes nothing when the same card is saved twice", () => {
+    const proposal = card(
+      ["The belt is a stand-in."],
+      ["The hood is fixed."],
+      [["It uses 2 inch rollers.", "It uses 3 inch rollers."]],
+    );
+    const once = applyBriefProposal("It uses 2 inch rollers. The hood is fixed.\n", proposal);
+    expect(once).toEqual({
+      contents: "It uses 3 inch rollers.\nThe belt is a stand-in.\n",
+      applied: 3,
+    });
+    expect(applyBriefProposal(once.contents, proposal)).toEqual(once);
   });
 });
 

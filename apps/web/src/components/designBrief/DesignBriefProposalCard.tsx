@@ -31,11 +31,14 @@ const UNSAVED_EDIT_WAIT_MS = 3000;
 export function DesignBriefProposalCard({
   card,
   outcome,
+  applied,
   threadRef,
 }: {
   readonly card: CadBriefProposalCard;
   /** The student's decision, or null while the proposal is open. */
   readonly outcome: CadBriefProposalOutcome | null;
+  /** How many of a saved card's changes the save applied; null when the decision does not say. */
+  readonly applied: number | null;
   readonly threadRef: ScopedThreadRef;
 }) {
   const thread = useThreadShell(threadRef);
@@ -49,9 +52,14 @@ export function DesignBriefProposalCard({
   const [error, setError] = useState<string | null>(null);
   // The server's answer to this card's own click. The activity that records a decision may not be
   // loaded for an old card, and the first decision stands whatever this click asked for.
-  const [decided, setDecided] = useState<CadBriefProposalOutcome | null>(null);
-  const shown = outcome ?? decided;
+  const [decided, setDecided] = useState<{
+    readonly outcome: CadBriefProposalOutcome;
+    readonly applied: number | null;
+  } | null>(null);
+  const shown = outcome ?? decided?.outcome ?? null;
   const changes = card.add.length + card.remove.length + card.replace.length;
+  // A replacement misses when the student rewrote its sentence after the card was made.
+  const saved = Math.min(applied ?? decided?.applied ?? changes, changes);
 
   const decide = async (decision: "save" | "dismiss") => {
     if (pending) return;
@@ -77,7 +85,7 @@ export function DesignBriefProposalCard({
         setError(decision === "save" ? "Could not save the brief." : "Could not dismiss this.");
         return;
       }
-      setDecided(result.value.outcome);
+      setDecided({ outcome: result.value.outcome, applied: result.value.applied });
       // Same handoff the editor uses after a save, so an open editor shows the saved brief.
       const { contents, path } = result.value;
       if (contents !== null && project) {
@@ -100,10 +108,7 @@ export function DesignBriefProposalCard({
         data-testid="design-brief-proposal-saved"
       >
         <CheckIcon className="size-3.5 shrink-0 text-success" aria-hidden />
-        <span className="min-w-0 flex-1">
-          Saved {changes === 1 ? "1 change" : `${changes} changes`} to {card.path}. Reviews use{" "}
-          {changes === 1 ? "it" : "them"} from your next message.
-        </span>
+        <span className="min-w-0 flex-1">{savedSummary(saved, changes, card.path)}</span>
         <Button variant="ghost" size="xs" onClick={openBrief}>
           Open
         </Button>
@@ -156,6 +161,20 @@ export function DesignBriefProposalCard({
       </div>
     </div>
   );
+}
+
+/** What a saved card says: how much of it reached the brief, and when reviews pick it up. */
+function savedSummary(saved: number, changes: number, path: string) {
+  if (saved === 0)
+    return `Saved nothing. ${path} no longer has the text ${changes === 1 ? "this change was" : "these changes were"} for.`;
+  const count =
+    saved < changes
+      ? `${saved} of ${changes} changes`
+      : saved === 1
+        ? "1 change"
+        : `${saved} changes`;
+  const missed = saved < changes ? " The rest no longer matched the brief." : "";
+  return `Saved ${count} to ${path}.${missed} Reviews use ${saved === 1 ? "it" : "them"} from your next message.`;
 }
 
 function ProposalLine({

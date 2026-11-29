@@ -85,6 +85,7 @@ import {
 import { readCadDesignBrief, resolveCadDesignBriefPath } from "./CadDesignBrief.ts";
 import {
   applyBriefProposal,
+  briefLinesOf,
   briefProposalsOf,
   checkBriefProposal,
   mergeBriefProposals,
@@ -259,8 +260,15 @@ export const make = Effect.gen(function* () {
         const card = proposals.cards.get(input.proposalId);
         if (!card) return yield* invalid("This chat has no such brief proposal.");
         const prior = proposals.outcomes.get(input.proposalId);
-        if (prior) return { outcome: prior, path: card.path, contents: null };
+        if (prior)
+          return {
+            outcome: prior,
+            path: card.path,
+            contents: null,
+            applied: proposals.applied.get(input.proposalId) ?? null,
+          };
         let contents: string | null = null;
+        let applied: number | null = null;
         let briefPath = card.path;
         if (input.decision === "save") {
           const target = yield* withBriefFs(resolveCadDesignBriefPath(project.workspaceRoot));
@@ -275,7 +283,8 @@ export const make = Effect.gen(function* () {
             ),
             Effect.mapError(unavailable),
           );
-          contents = applyBriefProposal(current, card);
+          // Applying is idempotent, so a save whose decision fails to record below can be retried.
+          ({ contents, applied } = applyBriefProposal(current, card));
           yield* fileSystem
             .makeDirectory(path.dirname(target.absolutePath), { recursive: true })
             .pipe(Effect.andThen(fileSystem.writeFileString(target.absolutePath, contents)))
@@ -294,7 +303,11 @@ export const make = Effect.gen(function* () {
             kind: CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY,
             summary:
               outcome === "saved" ? "Saved design brief changes" : "Dismissed design brief changes",
-            payload: { proposalId: input.proposalId, outcome },
+            payload: {
+              proposalId: input.proposalId,
+              outcome,
+              ...(applied === null ? {} : { applied }),
+            },
             // Filed under the proposal's turn, so a client that loads that turn's page gets the
             // card and its decision together.
             turnId: proposals.turnIds.get(input.proposalId) ?? null,
@@ -302,7 +315,7 @@ export const make = Effect.gen(function* () {
           },
           createdAt,
         });
-        return { outcome, path: briefPath, contents };
+        return { outcome, path: briefPath, contents, applied };
       }),
     );
   const getUserView = (threadId: ThreadId) =>
@@ -867,11 +880,7 @@ export const make = Effect.gen(function* () {
                 userMessages: thread.messages
                   .filter((message) => message.role === "user")
                   .map((message) => message.text),
-                briefLines:
-                  brief?.content
-                    .split("\n")
-                    .map((line) => line.trim())
-                    .filter((line) => line.length > 0) ?? [],
+                briefLines: brief ? briefLinesOf(brief.content) : [],
                 dismissed: proposals.dismissed,
               });
               if (problem) return yield* invalid(problem);

@@ -464,7 +464,8 @@ it.effect("reads the project design brief for Claude instructions and cad_contex
 );
 // A running Claude chat must see DESIGN.md edits. Ways it can fail: the edit never reaches the
 // model (system prompt only), it repeats on every turn, a steer into a running turn carries it
-// (and loses it for the next turn), or it displaces the user's text.
+// (and loses it for the next turn), it displaces the user's text, or an edit made while the
+// session was stopped counts as delivered by the resume, which keeps the old system prompt.
 it.live("prepends design brief edits to the next new Claude turn, once", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -492,6 +493,7 @@ it.live("prepends design brief edits to the next new Claude turn, once", () =>
     const adapter = yield* makeClaudeAdapter(claudeSettings, {
       modelCatalog: Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
       createQuery: ({ prompt }) => {
+        stopped = false;
         void (async () => {
           for await (const message of prompt) {
             const content = message.message.content;
@@ -580,6 +582,25 @@ it.live("prepends design brief edits to the next new Claude turn, once", () =>
 
     yield* send("turn 4");
     assert.deepEqual(texts("turn 4"), ["turn 4"]);
+    yield* completeTurn;
+
+    // A resumed session keeps the system prompt it first started with, so the first turn after
+    // the resume carries the whole current guidance, once.
+    yield* adapter.stopSession(threadId);
+    yield* writeBrief("Brief D: the hood is fixed.");
+    yield* adapter.startSession({
+      threadId,
+      runtimeMode: "full-access",
+      cwd: workspaceRoot,
+      resumeCursor: { resume: "5a1e3e0c-7d0e-4f6e-9a55-0d6a3c1f2b10" },
+    });
+    yield* send("turn 5");
+    assert.include(texts("turn 5")[0], "Current CAD guidance");
+    assert.include(texts("turn 5")[0], "Brief D: the hood is fixed.");
+    assert.strictEqual(texts("turn 5")[1], "turn 5");
+    yield* completeTurn;
+    yield* send("turn 6");
+    assert.deepEqual(texts("turn 6"), ["turn 6"]);
     yield* adapter.stopSession(threadId);
   }).pipe(
     Effect.scoped,
@@ -660,7 +681,9 @@ it.effect(
         /quote/i,
       );
       assert.match(
-        yield* refused({ add: [{ text: "Rollers are off limits.", quote: "off limits" }] }),
+        yield* refused({
+          add: [{ text: "Rollers are off limits.", quote: "rollers are off limits" }],
+        }),
         /quote/i,
       );
       assert.match(
@@ -705,7 +728,12 @@ it.effect(
         proposalId: opened.proposalId,
         decision: "save",
       });
-      assert.deepEqual(superseded, { outcome: "superseded", path: "DESIGN.md", contents: null });
+      assert.deepEqual(superseded, {
+        outcome: "superseded",
+        path: "DESIGN.md",
+        contents: null,
+        applied: null,
+      });
 
       // The student keeps writing before saving; the save keeps their line.
       yield* fs.writeFileString(
@@ -719,7 +747,12 @@ it.effect(
       });
       const expected =
         "The shooter is for the 2027 game.\nThe 84T belt is a placeholder until the team picks the ratio.\nThe 84T belt is a stand-in.\n";
-      assert.deepEqual(saved, { outcome: "saved", path: "DESIGN.md", contents: expected });
+      assert.deepEqual(saved, {
+        outcome: "saved",
+        path: "DESIGN.md",
+        contents: expected,
+        applied: 3,
+      });
       assert.strictEqual(yield* fs.readFileString(briefPath), expected);
       // A second click, or a dismissal racing the save, keeps the first outcome and writes nothing.
       const again = yield* h.service.resolveBriefProposal({
@@ -727,7 +760,8 @@ it.effect(
         proposalId: card.proposalId,
         decision: "dismiss",
       });
-      assert.strictEqual(again.outcome, "saved");
+      // The repeat reads the applied count back from the recorded decision.
+      assert.deepEqual(again, { outcome: "saved", path: "DESIGN.md", contents: null, applied: 3 });
       assert.strictEqual(yield* fs.readFileString(briefPath), expected);
       assert.strictEqual(
         (yield* activities).filter((a) => a.kind === CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY).length,
@@ -748,7 +782,12 @@ it.effect(
         proposalId: secondCard.proposalId,
         decision: "dismiss",
       });
-      assert.deepEqual(dismissed, { outcome: "dismissed", path: "DESIGN.md", contents: null });
+      assert.deepEqual(dismissed, {
+        outcome: "dismissed",
+        path: "DESIGN.md",
+        contents: null,
+        applied: null,
+      });
       assert.strictEqual(yield* fs.readFileString(briefPath), expected);
       assert.match(yield* refused(second), /dismissed/i);
       // A stale sentence inside a line changes without the agent restating the rest of the line.

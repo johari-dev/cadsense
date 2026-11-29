@@ -218,6 +218,8 @@ export type MessagesTimelineRow =
       createdAt: string;
       card: CadBriefProposalCard;
       outcome: CadBriefProposalOutcome | null;
+      /** How many of a saved card's changes the save applied; null when not recorded. */
+      applied: number | null;
     }
   | {
       /** One agent FeatureScript preview. A turn's last one stays visible when the turn folds. */
@@ -1023,6 +1025,7 @@ export function deriveMessagesTimelineRows(input: {
         createdAt: timelineEntry.createdAt,
         card: timelineEntry.entry.briefProposal.card,
         outcome: timelineEntry.entry.briefProposal.outcome,
+        applied: timelineEntry.entry.briefProposal.applied,
       });
       continue;
     }
@@ -1197,7 +1200,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return a.id === (b as typeof a).id;
 
     case "brief-proposal":
-      return a.id === (b as typeof a).id && a.outcome === (b as typeof a).outcome;
+      return (
+        a.id === (b as typeof a).id &&
+        a.outcome === (b as typeof a).outcome &&
+        a.applied === (b as typeof a).applied
+      );
 
     case "working":
       return (

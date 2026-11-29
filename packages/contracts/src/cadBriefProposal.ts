@@ -69,6 +69,12 @@ export type CadBriefProposalOutcome = typeof CadBriefProposalOutcome.Type;
 export const CadBriefProposalResolved = Schema.Struct({
   proposalId: CadBriefProposalId,
   outcome: CadBriefProposalOutcome,
+  /**
+   * For a save: how many of the card's changes hold in the brief it wrote. Fewer than the card has
+   * when the student rewrote a sentence the card meant to replace. Decisions recorded before this
+   * existed have none.
+   */
+  applied: Schema.optionalKey(Schema.Number),
 });
 export type CadBriefProposalResolved = typeof CadBriefProposalResolved.Type;
 
@@ -88,5 +94,7 @@ export const CadBriefProposalResolveResult = Schema.Struct({
   path: Schema.String,
   /** The brief this call wrote, so the editor can show it; null when it wrote nothing. */
   contents: Schema.NullOr(Schema.String),
+  /** For a saved proposal: how many of its changes hold in the brief. Null when not recorded. */
+  applied: Schema.NullOr(Schema.Number),
 });
 export type CadBriefProposalResolveResult = typeof CadBriefProposalResolveResult.Type;
