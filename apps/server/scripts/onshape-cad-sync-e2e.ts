@@ -252,7 +252,7 @@ const startThread = async (page: Page) => {
 let threadUrl = url;
 try {
   await run("add-connection", async (page) => {
-    await page.goto(`${url}settings/integrations`, { waitUntil: "networkidle" });
+    await page.goto(`${url}?settings=integrations`, { waitUntil: "networkidle" });
     await page
       .getByRole("button", { name: "Dismiss notification" })
       .click({ timeout: 2000 })
@@ -271,11 +271,8 @@ try {
     await page.getByRole("button", { name: "Add project" }).first().click();
     await page.getByRole("button", { name: "Onshape document" }).click();
     const form = page.getByRole("form", { name: "Create Onshape project" });
-    const connection = form.getByLabel("Connection");
-    await waitFor("the connection list", async () =>
-      (await connection.locator("option").count()) > 1 ? true : undefined,
-    );
-    await connection.selectOption({ index: 1 });
+    // The form asks for a connection only when there is more than one; this run saved one.
+    await form.getByLabel("Project name").waitFor();
     await form.getByLabel("Project name").fill("Telescope");
     await form.getByLabel("Onshape URL").fill(values.url!);
     await page.waitForTimeout(1000);
@@ -405,7 +402,7 @@ try {
       return { toast: result, before, after };
     });
     await run("connection-usage", async (page) => {
-      await page.goto(`${url}settings/integrations`, { waitUntil: "networkidle" });
+      await page.goto(`${url}?settings=integrations`, { waitUntil: "networkidle" });
       const usage = page.getByText(/API calls used by cadsense in \d{4}/).first();
       await usage.waitFor({ timeout: 30_000 });
       await usage.scrollIntoViewIfNeeded();

@@ -1051,12 +1051,14 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
         t.kind === "point" && capture?.camera.kind === "pose" ? capture.camera.pose : null;
       let replayed = false;
       if (capture && agent) {
+        // The capture decides what shows; the camera and the explosion stay the user's.
         const replay = (state: CadViewState): CadViewState => ({
           ...capture,
           rootId: state.rootId,
           snapshotId: state.snapshotId,
           revision: state.revision,
           camera: state.camera,
+          explosion: state.explosion,
         });
         try {
           loaded.apply(replay(base), REVIEW_APPLY);
