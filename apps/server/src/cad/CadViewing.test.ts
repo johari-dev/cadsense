@@ -465,7 +465,9 @@ it.effect("reads the project design brief for Claude instructions and cad_contex
 // A running Claude chat must see DESIGN.md edits. Ways it can fail: the edit never reaches the
 // model (system prompt only), it repeats on every turn, a steer into a running turn carries it
 // (and loses it for the next turn), it displaces the user's text, or an edit made while the
-// session was stopped counts as delivered by the resume, which keeps the old system prompt.
+// session was stopped counts as delivered by the resume, which keeps the old system prompt. A
+// brief that cannot be read is reported as removed. Compaction drops the block and nothing sends
+// it again.
 it.live("prepends design brief edits to the next new Claude turn, once", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -582,6 +584,31 @@ it.live("prepends design brief edits to the next new Claude turn, once", () =>
 
     yield* send("turn 4");
     assert.deepEqual(texts("turn 4"), ["turn 4"]);
+    yield* completeTurn;
+
+    // A brief that cannot be read is not a brief the student removed: the turn carries nothing.
+    yield* fs.remove(`${workspaceRoot}/DESIGN.md`);
+    yield* fs.makeDirectory(`${workspaceRoot}/DESIGN.md`);
+    yield* send("turn with an unreadable brief");
+    assert.deepEqual(texts("turn with an unreadable brief"), ["turn with an unreadable brief"]);
+    yield* fs.remove(`${workspaceRoot}/DESIGN.md`, { recursive: true });
+    yield* writeBrief("Brief C: the intake is not modeled yet.");
+    // Compaction may drop an earlier block while the system prompt keeps the first brief, so the
+    // turn after it carries the whole current guidance, once.
+    pending.push({
+      type: "system",
+      subtype: "compact_boundary",
+      session_id: "sdk-fresh",
+      uuid: "compact-1",
+      compact_metadata: { trigger: "auto", pre_tokens: 1000 },
+    } as unknown as SDKMessage);
+    yield* completeTurn;
+    yield* send("turn after compaction");
+    assert.include(texts("turn after compaction")[0], "Current CAD guidance");
+    assert.include(texts("turn after compaction")[0], "Brief C: the intake is not modeled yet.");
+    yield* completeTurn;
+    yield* send("turn after that");
+    assert.deepEqual(texts("turn after that"), ["turn after that"]);
     yield* completeTurn;
 
     // A resumed session keeps the system prompt it first started with, so the first turn after

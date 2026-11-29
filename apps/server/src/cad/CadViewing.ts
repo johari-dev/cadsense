@@ -272,7 +272,9 @@ export const make = Effect.gen(function* () {
         let applied: number | null = null;
         let briefPath = card.path;
         if (input.decision === "save") {
-          const target = yield* withBriefFs(resolveCadDesignBriefPath(project.workspaceRoot));
+          const target = yield* withBriefFs(resolveCadDesignBriefPath(project.workspaceRoot)).pipe(
+            Effect.mapError(unavailable),
+          );
           if (!target)
             return yield* invalid("The brief path in cadsense.json leaves the workspace.");
           briefPath = target.relativePath;
@@ -870,7 +872,9 @@ export const make = Effect.gen(function* () {
               const proposal = yield* decodeCadToolInput(CadBriefProposeInput, input);
               const project = yield* projectFor(session.threadId);
               const thread = yield* threadDetail(session.threadId);
-              const target = yield* withBriefFs(resolveCadDesignBriefPath(project.workspaceRoot));
+              const target = yield* withBriefFs(
+                resolveCadDesignBriefPath(project.workspaceRoot),
+              ).pipe(Effect.mapError(unavailable));
               if (!target)
                 return yield* invalid("The brief path in cadsense.json leaves the workspace.");
               const brief = yield* withBriefFs(readCadDesignBrief(project.workspaceRoot));

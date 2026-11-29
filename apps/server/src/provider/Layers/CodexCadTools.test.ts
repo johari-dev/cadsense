@@ -13,7 +13,7 @@ import wire from "../testFixtures/codexMultiAgentWire.json" with { type: "json" 
 import { makeCodexSessionRuntime } from "./CodexSessionRuntime.ts";
 import { cadToolDefinitions, type CadProviderTools } from "../CadProviderTools.ts";
 import { CAD_REVIEW_INSTRUCTIONS } from "../CadReviewInstructions.ts";
-import { readCadDesignBrief } from "../../cad/CadDesignBrief.ts";
+import { cadDesignBriefReader, readCadDesignBrief } from "../../cad/CadDesignBrief.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeResponses = Schema.decodeUnknownSync(
@@ -172,7 +172,8 @@ it.effect.each([
 // A running thread must see DESIGN.md and learning edits. Ways it can fail: the update never
 // reaches the model (instructions only), it repeats on every turn, it replaces or reorders the
 // user's prompt, a turn Codex rejected still counts as delivered, or two racing sends both carry
-// it or both skip it.
+// it or both skip it. A brief that cannot be read is reported as removed. Compaction drops the
+// block and nothing sends it again.
 it.effect("sends changed CAD guidance once, as its own item before the next turn's prompt", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -188,6 +189,15 @@ it.effect("sends changed CAD guidance once, as its own item before the next turn
         recordStartRequests: true,
         recordTurnRequests: true,
         failTurnStartAt: 3,
+        // The eighth turn/start ("turn 6") compacts the thread.
+        turnNotifications: {
+          7: [
+            {
+              method: "thread/compacted",
+              params: { threadId: wire.rootThreadId, turnId: wire.responses.turnStart.turn.id },
+            },
+          ],
+        },
       }),
     );
     let learnings: ReadonlyArray<{ readonly text: string }> = [];
@@ -197,7 +207,7 @@ it.effect("sends changed CAD guidance once, as its own item before the next turn
       binaryPath: process.execPath,
       cwd,
       runtimeMode: "full-access",
-      designBrief: readCadDesignBrief(cwd).pipe(Effect.provide(NodeServices.layer)),
+      designBrief: cadDesignBriefReader(cwd).pipe(Effect.provide(NodeServices.layer)),
       cadReviewLearnings: Effect.sync(() => learnings),
       cad: {
         close: Effect.void,
@@ -243,6 +253,21 @@ it.effect("sends changed CAD guidance once, as its own item before the next turn
     yield* send("turn 4");
     yield* writeBrief("Brief D: the climber hooks are off limits.");
     yield* Effect.all([send("turn 5a"), send("turn 5b")], { concurrency: "unbounded" });
+    // A brief that cannot be read is not a brief the student removed.
+    yield* fs.remove(NodePath.join(cwd, "DESIGN.md"));
+    yield* fs.makeDirectory(NodePath.join(cwd, "DESIGN.md"));
+    const compacted = yield* runtime.events.pipe(
+      Stream.filter((event) => event.method === "thread/compacted"),
+      Stream.take(1),
+      Stream.runCollect,
+      Effect.forkScoped,
+    );
+    yield* send("turn 6");
+    yield* Fiber.join(compacted);
+    yield* fs.remove(NodePath.join(cwd, "DESIGN.md"), { recursive: true });
+    yield* writeBrief("Brief D: the climber hooks are off limits.");
+    yield* send("turn 7");
+    yield* send("turn 8");
 
     const inputs = yield* turnInputs;
     assert.deepEqual(inputs[0], ["turn 0"]);
@@ -257,13 +282,21 @@ it.effect("sends changed CAD guidance once, as its own item before the next turn
     assert.include(inputs[4]![0], "Brief C");
     assert.notInclude(inputs[4]![0], "Vent holes");
     assert.strictEqual(inputs[4]![1], "turn 4");
-    const racing = inputs.slice(5);
+    const racing = inputs.slice(5, 7);
     assert.strictEqual(racing.length, 2);
     assert.strictEqual(racing.filter((items) => items[0]!.includes("Brief D")).length, 1);
     assert.sameMembers(
       racing.map((items) => items.at(-1)),
       ["turn 5a", "turn 5b"],
     );
+    assert.deepEqual(inputs[7], ["turn 6"]);
+    // Compaction may drop an earlier block while the thread keeps its first instructions, so the
+    // turn after it carries the whole current guidance, once.
+    assert.strictEqual(inputs[8]!.length, 2);
+    assert.include(inputs[8]![0], "Current CAD guidance");
+    assert.include(inputs[8]![0], "Brief D: the climber hooks are off limits.");
+    assert.include(inputs[8]![0], "- Vent holes are intentional.");
+    assert.deepEqual(inputs[9], ["turn 8"]);
     yield* runtime.close;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

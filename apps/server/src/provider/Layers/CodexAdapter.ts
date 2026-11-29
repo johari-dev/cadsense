@@ -38,7 +38,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
-import { readCadDesignBrief } from "../../cad/CadDesignBrief.ts";
+import { cadDesignBriefReader } from "../../cad/CadDesignBrief.ts";
 import { CadViewing } from "../../cad/CadViewing.ts";
 import { makeCadProviderTools } from "../CadProviderTools.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -1759,7 +1759,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ? {
                 cad: cad.tools,
                 cadReviewLearnings: cad.reviewLearnings,
-                designBrief: readCadDesignBrief(runtimeInput.cwd).pipe(
+                // A failed read keeps the last brief read, as for the learnings above.
+                designBrief: cadDesignBriefReader(runtimeInput.cwd).pipe(
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
                 ),

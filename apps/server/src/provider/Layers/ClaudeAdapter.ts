@@ -11,7 +11,7 @@ import {
   cadReviewInstructions,
   type CadGuidance,
 } from "../CadReviewInstructions.ts";
-import { readCadDesignBrief } from "../../cad/CadDesignBrief.ts";
+import { cadDesignBriefReader } from "../../cad/CadDesignBrief.ts";
 import {
   type CanUseTool,
   type HookCallback,
@@ -323,12 +323,13 @@ interface ClaudeSessionContext {
     readonly providerSessionId: string;
     readonly turnIds: Map<string, TurnId>;
     readonly ended: Set<string>;
-    /** Reads the brief and learnings now; a failed learnings read keeps the given ones. */
+    /** Reads the brief and learnings now. A failed read keeps the last brief, or the given learnings. */
     readonly readGuidance: (learnings: CadGuidance["learnings"]) => Effect.Effect<CadGuidance>;
     /**
      * What Claude last received: the system prompt's guidance, then each update sent since. Null
-     * when that is not known, which is the case for a resumed session: Claude Code keeps the
-     * system prompt the session first started with, so the first turn sends the whole guidance.
+     * when that is not known, so the next new turn sends the whole guidance. That is the case for
+     * a resumed session, since Claude Code keeps the system prompt the session first started with,
+     * and after a compaction, which may drop an update sent as turn input.
      */
     deliveredGuidance: CadGuidance | null;
     /** Learnings as last read, kept when a later read fails. */
@@ -3278,6 +3279,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
         return;
       case "compact_boundary":
+        if (context.cad) context.cad.deliveredGuidance = null;
         if (context.turnState) {
           context.turnState.latestAssistantUsage = undefined;
           context.turnState.compactedSinceLatestAssistantUsage = true;
@@ -4510,18 +4512,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         // reach Claude through sendTurn, which prepends what changed to the next new turn.
         const cwd = input.cwd;
         const projectId = project.value.id;
+        // A failed brief read keeps the last brief read, as the learnings below do.
+        const readBrief = cwd
+          ? cadDesignBriefReader(cwd).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            )
+          : Effect.succeed(null);
         const readGuidance = (learnings: CadGuidance["learnings"]) =>
           Effect.all({
             // A failed learnings read keeps the last ones rather than reporting them removed.
             learnings: cadQuery.value
               .getCadReviewLearnings(projectId)
               .pipe(Effect.orElseSucceed(() => learnings)),
-            designBrief: cwd
-              ? readCadDesignBrief(cwd).pipe(
-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
-                  Effect.provideService(Path.Path, path),
-                )
-              : Effect.succeed(null),
+            designBrief: readBrief,
           });
         const guidance = yield* readGuidance([]);
         return {

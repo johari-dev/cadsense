@@ -1383,9 +1383,10 @@ export const makeCodexSessionRuntime = (
     });
     /**
      * The CAD guidance this thread last received: in its instructions at thread/start, then in
-     * each turn that carried an update. Null when that is not known, which is the case after
-     * thread/resume: Codex keeps the instructions the thread first started with, so the first turn
-     * after a resume carries the whole current guidance.
+     * each turn that carried an update. Null when that is not known, so the next turn carries the
+     * whole current guidance. That is the case after thread/resume, since Codex keeps the
+     * instructions the thread first started with, and after a compaction, which may drop an update
+     * sent as turn input.
      */
     const deliveredCadGuidanceRef = yield* Ref.make<CadGuidance | null>(null);
     const offerEvent = (event: ProviderEvent) => Queue.offer(events, event).pipe(Effect.asVoid);
@@ -2028,6 +2029,13 @@ export const makeCodexSessionRuntime = (
                   },
                 }
               : notification.params;
+        if (
+          (notification.method === "thread/compacted" ||
+            (notification.method === "item/completed" &&
+              notification.params.item.type === "contextCompaction")) &&
+          notification.params.threadId === currentProviderThreadId(yield* Ref.get(sessionRef))
+        )
+          yield* Ref.set(deliveredCadGuidanceRef, null);
         const route = readRouteFields(notification);
         const collabReceiverTurns = yield* Ref.get(collabReceiverTurnsRef);
         const childParentTurnId = (() => {
