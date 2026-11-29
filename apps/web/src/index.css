@@ -46,26 +46,10 @@
   }
 }
 
-/* While the sidebar is folded to its icon rail, the width it gave up. The right panel adds
-   it to its own width so the model, not the chat, gets the room back. The rail content left
-   is where titlebar content may start, measured from the rail's right edge. It is negative
-   unless the sidebar toggle reaches past the rail (macOS, beside the traffic lights). */
-[data-sidebar-state="rail"] {
-  --sidebar-rail-reclaimed-width: calc(var(--sidebar-width) - var(--sidebar-width-icon));
-  --workspace-titlebar-rail-content-left: calc(
-    var(--workspace-titlebar-content-left) - var(--sidebar-width-icon)
-  );
-}
-
-/* On macOS (AppSidebarLayout sets data-rail-titlebar-fade), a titlebar row beside the folded
-   rail (workspaceTitlebar.ts) starts as the rail's tint and grain and fades to the page
-   background over 5rem. The rail's titlebar cap then has no hard edge under the window
-   controls, even in themes where only the grain sets the sidebar apart. */
-[data-sidebar-state="rail"][data-rail-titlebar-fade] .rail-titlebar-fade {
-  background-image:
-    linear-gradient(to right, transparent, var(--background) 5rem), var(--surface-grain),
-    linear-gradient(var(--sidebar), var(--sidebar));
-  background-size: auto, var(--surface-grain-size), auto;
+/* While the sidebar is hidden, the width it gave up. The right panel adds it to its own
+   width so the model, not the chat, gets the room back. Mobile never shows the inline panel. */
+[data-sidebar-state="collapsed"] {
+  --sidebar-reclaimed-width: var(--sidebar-width);
 }
 
 .wco {
@@ -106,6 +90,8 @@
   /* Duty-cycled indicator animations: long holds with stepped ramps, so the
      compositor updates discrete frames instead of every vsync. */
   --animate-status-pulse: status-pulse 2s infinite;
+  /* A 0.4s shake, then a 2s hold. Transform only, so it never repaints the dot. */
+  --animate-status-shake: status-shake 2.4s infinite;
   --animate-ghost-pulse: ghost-pulse 2.4s infinite;
   --animate-status-ping: status-ping 2s infinite;
   --color-warning-foreground: var(--warning-foreground);
@@ -199,6 +185,30 @@
       opacity: 1;
     }
   }
+  @keyframes status-shake {
+    0% {
+      transform: translateX(0);
+    }
+    3% {
+      transform: translateX(-1.5px);
+    }
+    6% {
+      transform: translateX(1.5px);
+    }
+    9% {
+      transform: translateX(-1.5px);
+    }
+    12% {
+      transform: translateX(1.5px);
+    }
+    15% {
+      transform: translateX(-0.75px);
+    }
+    18%,
+    100% {
+      transform: translateX(0);
+    }
+  }
   @keyframes status-pulse {
     0%,
     40% {
@@ -229,6 +239,31 @@
       scale: 2;
     }
   }
+}
+
+/* The edge under a title bar: content that reaches the top of a section (the chat timeline,
+   the CAD viewport) blurs and fades into the bar's canvas instead of meeting a divider. A
+   2.125rem strip over the top of the section, matching the timeline's TIMELINE_LIST_HEADER
+   spacer so rows at rest are clear. `--titlebar-fade-color` is the bar's fill (the canvas unless
+   set) and `--titlebar-fade-right-inset` keeps a scrollbar lane out of it. Static, so it adds
+   no work while idle. */
+.titlebar-fade {
+  pointer-events: none;
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  left: 0;
+  right: var(--titlebar-fade-right-inset, 0px);
+  height: 2.125rem;
+  background: linear-gradient(
+    to bottom,
+    var(--titlebar-fade-color, var(--background)) 0.375rem,
+    transparent
+  );
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  -webkit-mask-image: linear-gradient(to bottom, black 40%, transparent);
+  mask-image: linear-gradient(to bottom, black 40%, transparent);
 }
 
 @utility surface-glass {
@@ -1298,15 +1333,6 @@
   padding-right: max(env(safe-area-inset-right), 0px);
 }
 
-/* Grain texture for chrome surfaces that float above the body (see the
-   --surface-grain note). Layered over the element's background-color, so it
-   composes with bg-* utilities. */
-@utility surface-grain {
-  background-image: var(--surface-grain);
-  background-repeat: repeat;
-  background-size: var(--surface-grain-size);
-}
-
 :root {
   /* Default dark theme: T3 Themes' Graphite (https://t3themes.com/themes/graphite/), dark
      variant. Neutral grays with a faint cool hue on the canvas, white as the action color, and
@@ -1373,7 +1399,9 @@
   --app-theme-message-action-hover: oklch(0.885305 0 0);
   --app-theme-code-background: oklch(0.2182 0.001928 286.239);
   --app-theme-code-foreground: oklch(0.91887 0 0);
-  --app-theme-sidebar: oklch(0.19168 0.001992 286.21);
+  /* A step lighter than the canvas, so the sidebar reads as its own section without a seam
+     under the title bar. */
+  --app-theme-sidebar: #181819;
   --app-theme-sidebar-foreground: oklch(0.95514 0 0);
   --app-theme-sidebar-muted-foreground: oklch(0.633429 0 0);
   --app-theme-sidebar-control-surface: oklch(0.226859 0.001909 286.247);
@@ -1506,14 +1534,14 @@
 
 /* The panel layout toggles stay ghost: they render both inside the header and
    in the titlebar strip, so filling them would make them change appearance as
-   the panel opens. They only take the themed foreground; hover and pressed
-   keep the base ghost accent. The tooltip trigger's data-slot wins over the
-   toggle's when the trigger renders the toggle, so match both. */
+   the panel opens. They only take the themed foreground for text; icons keep the
+   ghost button's muted color like every other titlebar icon, and hover and
+   pressed keep the base ghost accent. The tooltip trigger's data-slot wins over
+   the toggle's when the trigger renders the toggle, so match both. */
 :root [data-panel-layout-controls] [data-slot="toggle"],
 :root [data-panel-layout-controls] [data-slot="tooltip-trigger"],
 :root [data-workspace-titlebar-controls] [data-slot="toggle"],
 :root [data-workspace-titlebar-controls] [data-slot="tooltip-trigger"] {
-  --control-icon-color: var(--contrast-toolbar-foreground);
   color: var(--contrast-toolbar-foreground);
 }
 
@@ -1579,11 +1607,6 @@
   --sidebar-row-selected: var(--app-theme-sidebar-row-selected);
   --sidebar-border: var(--app-theme-sidebar-border);
   --sidebar-stage-fade: var(--app-theme-sidebar);
-  border-color: color-mix(in srgb, var(--contrast-sidebar-foreground) 10%, transparent);
-
-  @variant dark {
-    border-color: color-mix(in srgb, var(--contrast-sidebar-foreground) 8%, transparent);
-  }
 }
 
 :root,
@@ -1644,24 +1667,6 @@ body {
   --desktop-window-right-resize-inset: 6px;
 }
 
-/* App-chrome grain. Baked into each surface's own background (behind
-   content) rather than a fixed overlay on top: a full-viewport overlay
-   forces the compositor to re-blend every frame any animation produces,
-   which multiplied idle GPU cost. The overlay's 0.035 opacity lives in the
-   SVG rect instead. Surfaces that float over the body (e.g. the inset main
-   card) must opt in via the surface-grain utility, or they lose the
-   grain's subtle brightening and stand out against the body. */
-:root {
-  --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
-  --surface-grain-size: 256px 256px;
-}
-
-body {
-  background-image: var(--surface-grain);
-  background-repeat: repeat;
-  background-size: var(--surface-grain-size);
-}
-
 pre,
 code {
   font-family: var(--font-mono);
@@ -1705,6 +1710,21 @@ code {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--app-scrollbar-thumb-hover);
+}
+
+/* The chat timeline's thumb runs along the right panel's divider in the divider's color, so
+   touching it the two read as one thick, lighter seam. A 2px transparent border outside the
+   clipped background keeps the thumb off the divider. The hover rule sets only the color, so
+   the global shorthand cannot reset the clip and widen it back against the divider. */
+.chat-timeline-scroller::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-left-width: 0;
+  background-color: var(--app-scrollbar-thumb);
+  background-clip: padding-box;
+}
+
+.chat-timeline-scroller::-webkit-scrollbar-thumb:hover {
+  background-color: var(--app-scrollbar-thumb-hover);
 }
 
 /* Chat markdown rendering */

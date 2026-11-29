@@ -12,6 +12,7 @@ import {
 import { AsyncResult } from "effect/unstable/reactivity";
 import * as Schema from "effect/Schema";
 import {
+  type ReactNode,
   useCallback,
   useContext,
   useEffect,
@@ -32,11 +33,8 @@ import type { CadSceneRenderer } from "./CadSceneRenderer";
 import { loadCadAssetDelivery } from "./CadAssetDelivery";
 import { cadVisibleViewer } from "./CadVisibleViewer";
 import { CadViewChanges } from "./CadViewChanges";
-import {
-  cadPanelLockStatus,
-  findCadThreadRunBlocker,
-  type CadPanelLockStatus,
-} from "./CadProjectState";
+import { cadPanelLockStatus, findCadThreadRunBlocker } from "./CadProjectState";
+import { CadLockStatusBar } from "./CadLockStatusBar";
 import { observeCadAppearance } from "./CadAppearance";
 import { CadCameraToolbar } from "./CadCameraToolbar";
 import { saveModelThumbnail, useModelThumbnail } from "./modelThumbnails";
@@ -118,22 +116,6 @@ const DOCK_WIDTH = 320;
 const DOCK_MIN_WIDTH = DOCK_WIDTH + 420;
 const prefersReducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** One-line reason the CAD panel ignores input, shown along the bottom of the viewer. */
-function CadLockStrip({ status }: { status: CadPanelLockStatus }) {
-  return (
-    <div
-      role="status"
-      className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-1.5 text-xs text-secondary-label"
-    >
-      <span
-        aria-hidden="true"
-        className={`size-1.5 shrink-0 rounded-full ${status.agent ? "bg-emerald-400" : "bg-muted-foreground"}`}
-      />
-      <span className="truncate">{status.message}</span>
-    </div>
-  );
-}
-
 function PendingCadScene({ environmentId }: { environmentId: string }) {
   const container = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -162,7 +144,7 @@ export function CadScene({
   projectId,
   view,
   disabled,
-  cadDimmed,
+  fadeModel,
   onChange,
   captureId,
   fullscreen,
@@ -170,19 +152,24 @@ export function CadScene({
   commentsCard,
   framing,
   lockStatus = null,
+  localView = false,
 }: {
   threadRef: ScopedThreadRef;
   projectId: ProjectId;
   view: CadViewState;
   disabled: boolean;
-  cadDimmed: boolean;
+  /** Fades the model while a CAD operation is about to replace it. */
+  fadeModel: boolean;
   onChange: (view: CadViewState) => void;
   captureId: string | null;
   fullscreen: boolean;
   compact: boolean;
   framing: { x: number; y: number } | null;
   commentsCard: Omit<CadCommentsCardProps, "manifest" | "displayedSnapshotId">;
-  lockStatus?: CadPanelLockStatus | null;
+  /** The lock status bar, shown in the camera toolbar's place while the viewer is locked. */
+  lockStatus?: ReactNode;
+  /** The viewer moves locally while the saved view is locked; see CadCameraToolbar. */
+  localView?: boolean;
 }) {
   const sceneAtom = cadPanelEnvironment.scene({
     environmentId: threadRef.environmentId,
@@ -274,9 +261,9 @@ export function CadScene({
     return () => observer.disconnect();
   }, [compact]);
   const docked = commentsCard.open && dock !== null;
-  // Docked comments are an inspection: the app sidebar folds to its icon rail. The hold
-  // re-renders the app layout synchronously, so the fold (and the width this panel takes back
-  // from it) starts animating in the same frame as the dock column. The canvas follows every
+  // Docked comments are an inspection: the app sidebar hides. The hold re-renders the app
+  // layout synchronously, so the slide (and the width this panel takes back from it) starts
+  // animating in the same frame as the dock column. The canvas follows every
   // frame of that animation through its ResizeObserver below.
   useLayoutEffect(() => (docked ? holdInspection("cad-comments-docked") : undefined), [docked]);
   // A layout effect, so the card's focus (a passive effect) already frames clear of the card it
@@ -502,11 +489,11 @@ export function CadScene({
             inside the viewport, so they follow its narrower width. */}
         <div ref={sceneRow} className="flex min-h-0 min-w-0 flex-1">
           <div
-            className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-background ${disabled ? "cursor-not-allowed [&_button:disabled]:cursor-not-allowed [&_[role=toolbar]]:grayscale [&_[role=toolbar]_svg]:opacity-50" : ""}`}
+            className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-background ${disabled ? "cursor-not-allowed" : ""}`}
           >
             <div
               ref={canvas}
-              className={`h-full w-full ${cadDimmed ? "grayscale opacity-55" : ""} ${picking ? "cursor-crosshair" : ""}`}
+              className={`h-full w-full ${fadeModel ? "opacity-70" : ""} ${picking ? "cursor-crosshair" : ""}`}
               style={{ pointerEvents: disabled ? "none" : "auto" }}
               onPointerMove={(event) => {
                 if (!picking) return;
@@ -573,6 +560,12 @@ export function CadScene({
                   commentsCard.clearSelection();
               }}
             />
+            {/* The panel's title bar fades into the scene. After the canvas, so it draws over it;
+                before the overlays, so the toolbar and pills stay crisp on top. */}
+            <div
+              aria-hidden
+              className="titlebar-fade [--titlebar-fade-color:var(--cad-viewport-background)]"
+            />
             {(!manifest || unavailable) && (
               <div
                 className="absolute inset-0 flex items-center justify-center bg-background/90 p-8 text-center text-sm text-muted-foreground"
@@ -598,6 +591,8 @@ export function CadScene({
                   setPicking(!picking);
                   setPickMiss(false);
                 }}
+                status={lockStatus}
+                localView={localView}
               />
             )}
             {manifest && !unavailable && !compact && (
@@ -651,7 +646,6 @@ export function CadScene({
               </aside>
             )}
         </div>
-        {lockStatus && <CadLockStrip status={lockStatus} />}
       </div>
     </div>
   );
@@ -758,15 +752,14 @@ export function CadPanel({
     blocker: runBlocker,
     panel: data,
     operation: project.cad?.operation?.kind ?? null,
-    localCadFile: project.localCadSource?.filePath ?? null,
   });
-  // Comments and history keep the viewer usable locally, so only a real lock gets the strip.
+  // Comments and history keep the viewer usable locally, so only a real lock gets the status bar.
   const viewerLocked = locked && !commentsOpen && !historicalView;
-  // Keep the outline for a live tool call or a locked viewer the agent owns, not a usable one.
-  const agentControl = showActivity || (viewerLocked && !!lockStatus?.agent);
-  // The strip only explains locks the user could not otherwise read: while the agent owns the
-  // viewer, its outline already says so, so agent statuses keep the lock without the strip.
-  const lockStrip = viewerLocked && lockStatus && !lockStatus.agent ? lockStatus : null;
+  // Keep the outline for a live tool call or a locked viewer the agent is using. The agent's
+  // captured view is a still picture, so it gets the status bar without the outline.
+  const agentControl = showActivity || (viewerLocked && lockStatus?.kind === "agent");
+  const lockBar =
+    viewerLocked && lockStatus ? <CadLockStatusBar status={lockStatus} project={project} /> : null;
   const [edits] = useState(() =>
     createCadViewEdits(
       async (view, expectedRevision) => {
@@ -992,8 +985,9 @@ export function CadPanel({
             projectId={project.id}
             view={view}
             disabled={viewerLocked}
-            cadDimmed={viewerLocked && !agentControl}
-            lockStatus={lockStrip}
+            fadeModel={viewerLocked && lockStatus?.kind === "operation"}
+            lockStatus={lockBar}
+            localView={locked && !!data && commentsOpen && !historicalView}
             commentsCard={{
               threadRef,
               comments,
@@ -1039,7 +1033,11 @@ export function CadPanel({
           )}
         </div>
       )}
-      {!view && lockStrip && <CadLockStrip status={lockStrip} />}
+      {!view && lockBar && !compact && (
+        <div className="pointer-events-none absolute inset-x-2 bottom-4 z-30 flex justify-center">
+          {lockBar}
+        </div>
+      )}
       {!view && comments.length > 0 && (
         <CadCommentsCard
           threadRef={threadRef}

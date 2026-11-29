@@ -301,8 +301,9 @@ export const ThumbsUpIcon = materialIcon(thumbUpSvg, { fill: thumbUpFillSvg });
 /**
  * The composer's send and stop glyphs keep the earlier Tabler outline style (24-unit grid, a
  * 2-unit round stroke) instead of the Material set: Tabler's corner-down-left arrow, scaled
- * 4/3 about the grid center so it spans 17 units like the Material paperclip beside it, and a
- * 15-unit rounded square (17 with its stroke) that fills the same slot when it replaces it.
+ * 4/3 about the grid center, and a rounded square over exactly the arrow's box (3.33 to 20.67,
+ * so 2.33 to 21.67 with its stroke). Stop replaces send in the same slot, so their right and
+ * bottom edges land on the same pixel.
  */
 function strokeIcon(paths: readonly string[]): Icon {
   return function AppIcon({ weight: _weight, size = "1em", ...props }: IconProps) {
@@ -330,5 +331,5 @@ export const ArrowElbowDownLeftIcon = strokeIcon([
   "M20.67 3.33v8a4 4 0 0 1 -4 4h-13.34l5.34 -5.34m0 10.67l-5.34 -5.33",
 ]);
 export const StopIcon = strokeIcon([
-  "M4.5 6.5a2 2 0 0 1 2 -2h11a2 2 0 0 1 2 2v11a2 2 0 0 1 -2 2h-11a2 2 0 0 1 -2 -2z",
+  "M3.33 5.33a2 2 0 0 1 2 -2h13.34a2 2 0 0 1 2 2v13.34a2 2 0 0 1 -2 2h-13.34a2 2 0 0 1 -2 -2z",
 ]);

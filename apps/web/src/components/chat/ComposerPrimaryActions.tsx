@@ -31,9 +31,6 @@ interface ComposerPrimaryActionsProps {
   isEnvironmentUnavailable: boolean;
   hasSendableContent: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
-  /** Enter-to-send is disabled on compact viewports, where stop would otherwise
-   * be the only primary action and a running turn could not be steered. */
-  showSendWhileRunning?: boolean;
   onPreviousPendingQuestion: () => void;
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
@@ -58,12 +55,16 @@ export const formatPendingPrimaryActionLabel = (input: {
 };
 
 /**
- * Send and stop are quiet icon buttons like the composer's attach button: no fill until
- * hovered, then the footer's shared 8% foreground tint (the model trigger uses it too; the
- * accent surface barely shows on the raised composer), so the footer reads as one row.
+ * Send and stop are quiet icon buttons: no fill until hovered, then the footer's shared 8%
+ * foreground tint (the model trigger uses it too; the accent surface barely shows on the
+ * raised composer), so the footer reads as one row. The glyph draws 12px tall, so it reads at
+ * the picker label's size rather than larger. The provider icon opposite draws 14px on the same
+ * center line, so the buttons shift 0.1rem (1.5px at the default size) toward the bottom-right
+ * corner: the glyph's bottom gap then matches the provider icon's, and its right gap matches
+ * the provider icon's left gap.
  */
 export const COMPOSER_ICON_ACTION_CLASS_NAME =
-  "relative flex size-7.5 shrink-0 items-center justify-center rounded-[var(--control-radius)] text-muted-foreground transition-colors duration-150 enabled:cursor-pointer hover:bg-foreground/8 hover:text-foreground disabled:pointer-events-none disabled:opacity-40 pointer-coarse:after:absolute pointer-coarse:after:size-11 [&_svg]:size-4";
+  "relative flex size-7.5 shrink-0 items-center justify-center rounded-[var(--control-radius)] text-muted-foreground transition-colors duration-150 enabled:cursor-pointer hover:bg-foreground/8 hover:text-foreground disabled:pointer-events-none disabled:opacity-40 pointer-coarse:after:absolute pointer-coarse:after:size-11 translate-x-[0.1rem] translate-y-[0.1rem] [&_svg]:size-4";
 
 const preventPointerFocus: PointerEventHandler<HTMLElement> = (event) => {
   event.preventDefault();
@@ -81,7 +82,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isEnvironmentUnavailable,
   hasSendableContent,
   preserveComposerFocusOnPointerDown = false,
-  showSendWhileRunning = false,
   onPreviousPendingQuestion,
   onInterrupt,
   onImplementPlanInNewThread,
@@ -215,6 +215,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
+  // While a turn runs, the same button steers it: the message joins the running turn.
   const sendButton = (
     <button
       type="submit"
@@ -236,7 +237,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               ? "Connecting"
               : isSendBusy
                 ? "Sending"
-                : "Send message"
+                : isRunning
+                  ? "Steer"
+                  : "Send message"
       }
     >
       {isConnecting || isSendBusy ? (
@@ -260,10 +263,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
-  return (
-    <>
-      {renderStopGenerationButton()}
-      {showSendWhileRunning && hasSendableContent ? sendButton : null}
-    </>
-  );
+  // A running turn offers one action in the same place: Steer once there is something that can be
+  // sent, Stop otherwise. Clearing the composer brings Stop back, and a blocked send never hides it.
+  return hasSendableContent && !isSendDisabled ? sendButton : renderStopGenerationButton();
 });

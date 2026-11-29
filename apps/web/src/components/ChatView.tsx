@@ -3949,7 +3949,7 @@ function ChatViewContent(props: ChatViewProps) {
           data-chat-header
           electron={isElectron}
           reserveNativeControls={reserveTitleBarControlInset && !inlineRightPanelOwnsTitleBar}
-          className="relative border-b border-border bg-background"
+          className="relative bg-background"
         >
           <ChatHeader
             activeThreadEnvironmentId={activeThread.environmentId}

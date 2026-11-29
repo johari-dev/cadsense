@@ -12,21 +12,14 @@ import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanel
 import { holdInspection } from "./sidebarInspection";
 import { THREAD_SIDEBAR_DEFAULT_WIDTH } from "./threadSidebarWidth";
 
-/** Chat column width the CAD panel's default leaves beside the default sidebar. */
-const CAD_PANEL_DEFAULT_CHAT_WIDTH = 440;
-
 /**
- * Initial CAD panel width before the user resizes it, for `defaultWidth`. It leaves a
- * readable chat column (440px beside the default sidebar, so 760px of CAD at 1440 wide)
- * and never takes less than half the window, so the model stays the dominant column.
+ * Initial CAD panel width before the user resizes it, for `defaultWidth`: half the space
+ * beside the default sidebar, so chat and model open as equal columns (600px each at 1440
+ * wide). It applies however the panel opens, including when an agent's CAD work opens it; a
+ * width the user dragged to is remembered instead.
  */
 export function resolveDefaultCadPanelWidth(viewportWidth: number): number {
-  return Math.round(
-    Math.max(
-      viewportWidth * 0.5,
-      viewportWidth - THREAD_SIDEBAR_DEFAULT_WIDTH - CAD_PANEL_DEFAULT_CHAT_WIDTH,
-    ),
-  );
+  return Math.round((viewportWidth - THREAD_SIDEBAR_DEFAULT_WIDTH) / 2);
 }
 
 interface RightPanelProps {
@@ -81,7 +74,7 @@ const SECTION_LABEL = {
 export function RightPanel(props: RightPanelProps) {
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const atHome = props.section !== null && props.section === props.home;
-  // A maximized inline panel is an inspection: the app sidebar folds to its icon rail.
+  // A maximized inline panel is an inspection: the app sidebar hides.
   const holdsInspection = props.mode === "inline" && props.maximized === true;
   useEffect(
     () => (holdsInspection ? holdInspection("panel-maximized") : undefined),
@@ -105,6 +98,8 @@ export function RightPanel(props: RightPanelProps) {
           // the titlebar's height: a compact row re-centers the layout
           // controls a few pixels higher and the cluster jumps on open.
           props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
+          // Over the CAD scene, the row takes the scene's backdrop so bar and model read as one.
+          props.section === "cad" && "bg-(--cad-viewport-background)",
           ownsDesktopTitleBar && "wco:pr-[calc(var(--workspace-native-controls-inset)+6rem)]",
           props.mode === "inline" && props.maximized && RIGHT_PANEL_TITLEBAR_INSET_CLASS,
         )}

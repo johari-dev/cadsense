@@ -137,7 +137,7 @@ export function PreviewPanelShell(props: {
     edge: "left",
   });
   // While the user drags the edge the panel follows the pointer directly; otherwise width
-  // changes (the app sidebar folding or expanding) animate.
+  // changes (the app sidebar hiding or showing) animate.
   const [resizing, setResizing] = useState(false);
   const resizeHandlers = {
     ...handlers,
@@ -160,22 +160,20 @@ export function PreviewPanelShell(props: {
       ref={hostRef}
       className={cn(
         "relative flex h-full min-h-0 min-w-0 max-w-full flex-col self-stretch bg-background",
-        isInline
-          ? props.maximized
-            ? "flex-1 border-l border-border"
-            : "shrink-0 border-l border-border"
-          : "w-full",
-        // The same duration and easing as the app sidebar's fold (ui/sidebar.tsx): the panel
-        // takes back exactly the width the rail frees, so the chat column slides as one piece.
+        // A full-height left edge beside the chat. Maximized, the sidebar hides (inspection),
+        // so the panel meets the window edge, or the sidebar's own edge if the user shows it.
+        isInline ? (props.maximized ? "flex-1" : "shrink-0 border-l border-border") : "w-full",
+        // The same duration and easing as the app sidebar's slide (ui/sidebar.tsx): the panel
+        // takes back exactly the width the sidebar frees, so the chat column slides as one piece.
         isInline &&
           !props.maximized &&
           !resizing &&
           "transition-[width] duration-200 ease-[cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none",
       )}
-      // The width the app sidebar frees by folding to its rail goes to this panel, never stored.
+      // The width the app sidebar frees by hiding goes to this panel, never stored.
       style={
         isInline && !props.maximized
-          ? { width: `calc(${width}px + var(--sidebar-rail-reclaimed-width, 0px))` }
+          ? { width: `calc(${width}px + var(--sidebar-reclaimed-width, 0px))` }
           : undefined
       }
       data-preview-panel-mode={props.mode}

@@ -6,7 +6,6 @@ import {
 } from "~/lib/icons";
 import { memo } from "react";
 
-import { Toggle } from "../ui/toggle";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -81,24 +80,22 @@ export const RightPanelMaximizeControl = memo(function RightPanelMaximizeControl
   onToggle: () => void;
 }) {
   const label = maximized ? "Restore panel size" : "Maximize panel";
+  // The same ghost button as the right panel toggle beside it, so both icons share its muted
+  // color; aria-pressed carries the maximized state.
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <Toggle
-            className="shrink-0 [-webkit-app-region:no-drag]"
-            pressed={maximized}
-            onPressedChange={onToggle}
+          <Button
+            className="size-[var(--workspace-titlebar-control-size)]! shrink-0 [-webkit-app-region:no-drag]"
+            aria-pressed={maximized}
+            onClick={onToggle}
             aria-label={label}
             variant="ghost"
-            size="sm"
+            size="icon"
           >
-            {maximized ? (
-              <Minimize2Icon className="size-4" />
-            ) : (
-              <Maximize2Icon className="size-4" />
-            )}
-          </Toggle>
+            {maximized ? <Minimize2Icon /> : <Maximize2Icon />}
+          </Button>
         }
       />
       <TooltipPopup side="bottom">{label}</TooltipPopup>

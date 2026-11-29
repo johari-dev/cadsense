@@ -28,22 +28,16 @@ export function ElapsedClock({ startedAt }: { readonly startedAt: string }) {
   return <>{elapsedLabel(now - Date.parse(startedAt))}</>;
 }
 
-/**
- * What the composer shows while a CAD operation holds the project: a banner naming it, with an
- * elapsed clock and Cancel, and the reason Send waits. The server refuses agent runs until the
- * operation ends (`requireProjectCadIdle`), so the composer says so instead of failing the send.
- * Both are null when nothing holds the project.
- */
-export function useCadOperationComposerState(project: Project | undefined | null): {
-  readonly bannerItem: ComposerBannerStackItem | null;
-  readonly sendDisabledReason: string | null;
-} {
-  const operation = project && hasCadSource(project) ? (project.cad?.operation ?? null) : null;
-  // A failed cancel reports itself, so the user learns why the import goes on.
-  const cancel = useAtomCommand(onshapeProjectEnvironment.cancelCadOperation);
-  const [cancelling, setCancelling] = useState<string | null>(null);
+type CadOperation = NonNullable<NonNullable<Project["cad"]>["operation"]>;
 
-  if (!project || !operation) return { bannerItem: null, sendDisabledReason: null };
+/** Names the CAD operation that holds the project, e.g. "Importing <b>robot.step</b>". */
+export function CadOperationTitle({
+  project,
+  operation,
+}: {
+  readonly project: Project;
+  readonly operation: CadOperation;
+}) {
   const local = project.localCadSource;
   const name =
     (operation.root &&
@@ -51,23 +45,68 @@ export function useCadOperationComposerState(project: Project | undefined | null
         ?.name) ??
     local?.filePath ??
     "CAD";
-  const title =
-    operation.kind === "sync" ? (
-      <>
-        {local ? (isSolidWorksFile(name) ? "Converting " : "Importing ") : "Downloading "}
-        <span className="font-semibold">{name}</span>
-        {local ? (isSolidWorksFile(name) ? " with SolidWorks" : "") : " from Onshape"}
-      </>
-    ) : operation.kind === "discover" ? (
-      local ? (
-        "Refreshing the CAD file list"
-      ) : (
-        "Refreshing the Onshape document"
-      )
-    ) : (
-      "Cleaning up CAD storage"
-    );
-  const cancellable = operation.kind !== "cleanup";
+  if (operation.kind === "discover")
+    return <>{local ? "Refreshing the CAD file list" : "Refreshing the Onshape document"}</>;
+  if (operation.kind !== "sync") return <>Cleaning up CAD storage</>;
+  return (
+    <>
+      {local ? (isSolidWorksFile(name) ? "Converting " : "Importing ") : "Downloading "}
+      <span className="font-semibold">{name}</span>
+      {local ? (isSolidWorksFile(name) ? " with SolidWorks" : "") : " from Onshape"}
+    </>
+  );
+}
+
+/**
+ * Cancels the project's CAD operation. `cancellable` is false for cleanup, which cannot stop
+ * midway; `cancelling` holds while a cancel for this operation is in flight. A failed cancel
+ * reports itself, so the user learns why the import goes on.
+ */
+export function useCancelCadOperation(project: Project, operation: CadOperation) {
+  const cancel = useAtomCommand(onshapeProjectEnvironment.cancelCadOperation);
+  const [cancelling, setCancelling] = useState<string | null>(null);
+  return {
+    cancellable: operation.kind !== "cleanup",
+    cancelling: cancelling === operation.operationId,
+    cancel: () => {
+      setCancelling(operation.operationId);
+      void cancel({
+        environmentId: project.environmentId,
+        input: { projectId: project.id, operationId: operation.operationId },
+      }).finally(() => setCancelling(null));
+    },
+  };
+}
+
+/** The composer's Cancel for the operation's banner. */
+function CancelCadOperationButton({
+  project,
+  operation,
+}: {
+  readonly project: Project;
+  readonly operation: CadOperation;
+}) {
+  const { cancelling, cancel } = useCancelCadOperation(project, operation);
+  return (
+    <Button size="xs" variant="ghost" disabled={cancelling} onClick={cancel}>
+      {cancelling ? "Cancelling..." : "Cancel"}
+    </Button>
+  );
+}
+
+/**
+ * What the composer shows while a CAD operation holds the project: a banner naming it, with an
+ * elapsed clock and Cancel, and the reason Send waits. The server refuses agent runs until the
+ * operation ends (`requireProjectCadIdle`), so the composer says so instead of failing the send.
+ * Both are null when nothing holds the project. The CAD panel's lock status bar shows the same
+ * title, clock, and Cancel.
+ */
+export function useCadOperationComposerState(project: Project | undefined | null): {
+  readonly bannerItem: ComposerBannerStackItem | null;
+  readonly sendDisabledReason: string | null;
+} {
+  const operation = project && hasCadSource(project) ? (project.cad?.operation ?? null) : null;
+  if (!project || !operation) return { bannerItem: null, sendDisabledReason: null };
   return {
     sendDisabledReason:
       operation.kind === "sync"
@@ -81,29 +120,20 @@ export function useCadOperationComposerState(project: Project | undefined | null
       icon: <span className="size-1.5 rounded-full bg-foreground" aria-hidden="true" />,
       title: (
         <span role="status">
-          {title}
+          <CadOperationTitle project={project} operation={operation} />
           <span className="ms-1.5 font-normal text-tertiary-foreground tabular-nums">
             <ElapsedClock startedAt={operation.startedAt} />
           </span>
         </span>
       ),
-      ...(cancellable
+      ...(operation.kind !== "cleanup"
         ? {
             actions: (
-              <Button
-                size="xs"
-                variant="ghost"
-                disabled={cancelling === operation.operationId}
-                onClick={() => {
-                  setCancelling(operation.operationId);
-                  void cancel({
-                    environmentId: project.environmentId,
-                    input: { projectId: project.id, operationId: operation.operationId },
-                  }).finally(() => setCancelling(null));
-                }}
-              >
-                {cancelling === operation.operationId ? "Cancelling..." : "Cancel"}
-              </Button>
+              <CancelCadOperationButton
+                key={operation.operationId}
+                project={project}
+                operation={operation}
+              />
             ),
           }
         : {}),

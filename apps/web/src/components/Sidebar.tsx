@@ -1,4 +1,3 @@
-import { settingsLocation } from "./settings/settingsLocation";
 import { singleCadModelName } from "../cad/cadModelName";
 import { useRemoveCadProject } from "../cad/useRemoveCadProject";
 import {
@@ -10,10 +9,9 @@ import {
   SpinnerIcon as LoaderIcon,
   GearSixIcon as SettingsIcon,
   NotePencilIcon as SquarePenIcon,
-  WarningCircleIcon,
   WarningIcon as TriangleAlertIcon,
 } from "~/lib/icons";
-import { ThreadStatusLabel } from "./ThreadStatusIndicators";
+import { ThreadStatusDot, ThreadStatusLabel } from "./ThreadStatusIndicators";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { onshapeProjectUrl } from "../lib/onshapeProjects";
 import { projectRemovalConfirmation, threadDeleteConfirmation } from "./confirmations";
@@ -105,7 +103,7 @@ import {
   resolveThreadRouteTarget,
 } from "../threadRoutes";
 import { stackedThreadToast, toastManager } from "./ui/toast";
-import { formatRelativeTime, formatRelativeTimeLabel } from "../timestampFormat";
+import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   getArm64IntelBuildWarningDescription,
   getDesktopUpdateActionError,
@@ -161,10 +159,8 @@ import {
   resolveProjectStatusIndicator,
   describeProjectSource,
   type ProjectSourceDescription,
-  resolveSidebarThreadRowDetail,
   resolveSidebarThreadTitle,
   resolveThreadRowClassName,
-  type SidebarThreadRowDetail,
   resolveThreadStatusPill,
   orderItemsByPreferredIds,
   shouldClearThreadSelectionOnMouseDown,
@@ -173,7 +169,6 @@ import {
 } from "./Sidebar.logic";
 import { sortThreads } from "../lib/threadSort";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
-import { SidebarFoldMotion } from "./sidebar/SidebarFoldMotion";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useIsMobile } from "~/hooks/useMediaQuery";
 import { useClientSettings, useUpdateClientSettings } from "~/hooks/useSettings";
@@ -213,8 +208,8 @@ const SIDEBAR_PROJECT_ICON_CLASS =
   "size-7 rounded-md border border-sidebar-border bg-sidebar-control-surface p-1 [&[src='/onshape.svg']]:opacity-70 [&[src='/onshape.svg']]:grayscale";
 
 /**
- * A project's thumbnail, shared by the expanded row and the icon rail. The wrapper keeps the
- * expanded row's chevron color off the folder fallback.
+ * A project's thumbnail in its sidebar row. The wrapper keeps the row's chevron color off the
+ * folder fallback.
  */
 function SidebarProjectTile({ project }: { readonly project: SidebarProjectSnapshot }) {
   return (
@@ -235,13 +230,6 @@ const PROJECT_SOURCE_LOGOS = {
   onshape: { src: "/onshape.svg", alt: "Onshape" },
   solidworks: { src: "/solidworks.svg", alt: "SolidWorks" },
 } satisfies Record<NonNullable<ProjectSourceDescription["logo"]>, { src: string; alt: string }>;
-
-/** The thread row's timestamp: the relative value without its "ago" suffix. */
-function formatCompactRelativeTime(isoDate: string): string {
-  const relative = formatRelativeTime(isoDate);
-  if (!relative) return "";
-  return relative.suffix === null ? "now" : relative.value;
-}
 
 function SidebarThreadDetailPrewarmer({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   useEnvironmentThread(threadRef.environmentId, threadRef.threadId);
@@ -312,69 +300,39 @@ interface SidebarThreadRowProps {
   attemptArchiveThread: (threadRef: ScopedThreadRef) => Promise<void>;
 }
 
-/**
- * A thread row's second line: the running plan step in the row's status color, or the chat's
- * open CAD comments with blocking and outdated counts called out.
- */
-function SidebarThreadRowDetailLine({
-  detail,
-  statusColorClass,
-}: {
-  detail: SidebarThreadRowDetail;
-  statusColorClass: string | undefined;
-}) {
-  if (detail.kind === "progress") {
-    return (
-      <span
-        className={`flex min-w-0 items-center gap-1 text-xs ${statusColorClass ?? "text-tertiary-foreground"}`}
-      >
-        <span className="truncate">{detail.step}</span>
-        {detail.totalSteps > 0 ? (
-          <span className="shrink-0 tabular-nums">
-            · {detail.completedSteps}/{detail.totalSteps}
-          </span>
-        ) : null}
-      </span>
-    );
-  }
-  // The line fits about 20 characters at the narrowest sidebar, so outdated findings show as the
-  // comments card's amber warning icon and a count; the tooltip spells everything out.
-  const summary = [
-    `${detail.open} open ${detail.open === 1 ? "finding" : "findings"}`,
-    detail.blockers > 0 ? `${detail.blockers} blocking` : null,
-    detail.outdated > 0 ? `${detail.outdated} outdated by a newer model revision` : null,
+type SidebarThreadCadComments = NonNullable<SidebarThreadSummary["cadComments"]>;
+
+/** Spells out a chat's open CAD comments, for the row's title tooltip and the chip's label. */
+function describeCadComments(comments: SidebarThreadCadComments): string {
+  return [
+    `${comments.open} open ${comments.open === 1 ? "finding" : "findings"}`,
+    comments.blockers > 0 ? `${comments.blockers} blocking` : null,
+    comments.outdated > 0 ? `${comments.outdated} outdated by a newer model revision` : null,
   ]
     .filter(Boolean)
     .join(", ");
+}
+
+/**
+ * A chat's open CAD comments as a count at the row's trailing edge: red when any block, with an
+ * amber pip when a newer model revision outdated some. The title tooltip spells them out.
+ */
+function SidebarThreadCommentsChip({ comments }: { comments: SidebarThreadCadComments }) {
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            aria-label={summary}
-            className="flex min-w-0 items-center gap-1 text-xs text-tertiary-foreground tabular-nums"
-          />
-        }
-      >
-        <ChatCircleIcon className="size-3 shrink-0" />
-        <span className="truncate">
-          {detail.open} open
-          {detail.blockers > 0 ? (
-            <>
-              {" · "}
-              <span className="text-destructive-foreground">{detail.blockers} blocking</span>
-            </>
-          ) : null}
-        </span>
-        {detail.outdated > 0 ? (
-          <span className="flex shrink-0 items-center gap-0.5 text-warning">
-            <WarningCircleIcon className="size-3" />
-            {detail.outdated}
-          </span>
+    <span
+      aria-label={describeCadComments(comments)}
+      className={`inline-flex items-center gap-0.5 text-[11px] tabular-nums ${
+        comments.blockers > 0 ? "text-destructive-foreground" : "text-tertiary-foreground"
+      }`}
+    >
+      <span className="relative inline-flex">
+        <ChatCircleIcon className="size-3" />
+        {comments.outdated > 0 ? (
+          <span className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-warning" />
         ) : null}
-      </TooltipTrigger>
-      <TooltipPopup side="right">{summary}</TooltipPopup>
-    </Tooltip>
+      </span>
+      {comments.open}
+    </span>
   );
 }
 
@@ -414,10 +372,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       lastVisitedAt,
     },
   });
-  const rowDetail = resolveSidebarThreadRowDetail(thread);
-  const threadMetaClassName = !isThreadRunning
-    ? "pointer-events-none transition-opacity duration-150 max-sm:pr-6 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0"
-    : "pointer-events-none";
+  const openComments =
+    thread.cadComments && thread.cadComments.open > 0 ? thread.cadComments : null;
+  // The trailing slot holds a jump hint or the comment count, and gives way to the archive
+  // button on hover. A running chat can't be archived, so its trailing slot stays put.
+  const hasTrailing = jumpLabel !== null || openComments !== null;
+  const showsArchive = !isThreadRunning;
+  // A flex box, so the chip centers on the row instead of sitting on the text baseline.
+  const threadMetaClassName = showsArchive
+    ? "pointer-events-none flex shrink-0 items-center transition-opacity duration-150 group-hover/menu-sub-item:opacity-0 group-focus-within/menu-sub-item:opacity-0"
+    : "pointer-events-none flex shrink-0 items-center";
   const handleRowClick = useCallback(
     (event: React.MouseEvent) => {
       handleThreadClick(event, threadRef, orderedProjectThreadKeys);
@@ -565,109 +529,118 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         size="sm"
         isActive={isActive}
         data-testid={`thread-row-${thread.id}`}
-        className={`${resolveThreadRowClassName({
-          isActive,
-          isSelected,
-          hasDetail: rowDetail !== null,
-        })} relative isolate`}
+        className={`${resolveThreadRowClassName({ isActive, isSelected })} relative isolate ${
+          // Phones always show the archive button, so the title and trailing slot stop short of it.
+          showsArchive ? "max-sm:pe-8" : ""
+        }`}
         onClick={handleRowClick}
         onDoubleClick={handleRowDoubleClick}
         onKeyDown={handleRowKeyDown}
         onContextMenu={handleRowContextMenu}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
-          {threadStatus && <ThreadStatusLabel status={threadStatus} />}
-          {renamingThreadKey === threadKey ? (
-            <input
-              ref={handleRenameInputRef}
-              className="min-w-0 flex-1 truncate rounded border border-ring bg-transparent px-0.5 text-sm outline-none"
-              value={renamingTitle}
-              onChange={handleRenameInputChange}
-              onKeyDown={handleRenameInputKeyDown}
-              onBlur={handleRenameInputBlur}
-              onClick={handleRenameInputClick}
-              onDoubleClick={handleRenameInputClick}
-            />
-          ) : (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <span
-                    className="min-w-0 flex-1 truncate text-[13px]"
-                    data-testid={`thread-title-${thread.id}`}
-                  >
-                    {resolveSidebarThreadTitle(thread.title, projectName)}
-                  </span>
-                }
-              />
-              <TooltipPopup side="top" className="max-w-80 whitespace-normal leading-tight">
-                {thread.title}
-                <span className="mt-0.5 block text-muted-foreground">
-                  Active {formatRelativeTimeLabel(lastActivityAt)}
+        {/* The status dot sits in the gutter under the project thumbnail, so titles never shift. */}
+        {threadStatus ? (
+          <span
+            aria-label={threadStatus.label}
+            className="pointer-events-none absolute inset-y-0 start-0 flex w-11 items-center justify-center"
+          >
+            <ThreadStatusDot status={threadStatus} className="size-2" />
+          </span>
+        ) : null}
+        {renamingThreadKey === threadKey ? (
+          <input
+            ref={handleRenameInputRef}
+            className="min-w-0 flex-1 truncate rounded border border-ring bg-transparent px-0.5 text-sm outline-none"
+            value={renamingTitle}
+            onChange={handleRenameInputChange}
+            onKeyDown={handleRenameInputKeyDown}
+            onBlur={handleRenameInputBlur}
+            onClick={handleRenameInputClick}
+            onDoubleClick={handleRenameInputClick}
+          />
+        ) : (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  className={`min-w-0 flex-1 truncate text-left text-[13px] ${
+                    // With nothing trailing, the hover archive button sits over the title's end,
+                    // so the title fades out beneath it instead of reflowing. Phones keep the
+                    // button clear of the title (max-sm:pe-8), so nothing fades there.
+                    showsArchive && !hasTrailing
+                      ? "sm:group-hover/menu-sub-item:[mask-image:linear-gradient(to_left,transparent_1.25rem,black_2.75rem)] sm:group-focus-within/menu-sub-item:[mask-image:linear-gradient(to_left,transparent_1.25rem,black_2.75rem)]"
+                      : ""
+                  }`}
+                  data-testid={`thread-title-${thread.id}`}
+                >
+                  {resolveSidebarThreadTitle(thread.title, projectName)}
                 </span>
-              </TooltipPopup>
-            </Tooltip>
-          )}
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {/* A fixed column for the row's age, so every title has the same width whether
-              or not the row is selected. Hover controls take the column's place. */}
-          <div className="flex w-6 justify-end max-sm:w-20">
-            {!isThreadRunning ? (
+              }
+            />
+            <TooltipPopup side="top" className="max-w-80 whitespace-normal leading-tight">
+              {thread.title}
+              {threadStatus ? (
+                <span className={`mt-0.5 block ${threadStatus.colorClass}`}>
+                  {threadStatus.label}
+                  {/* planProgress only rides along with a running turn; it clears when it settles. */}
+                  {threadStatus.label === "Working" && thread.planProgress
+                    ? ` · ${thread.planProgress.completedSteps}/${thread.planProgress.totalSteps} ${thread.planProgress.step}`
+                    : null}
+                </span>
+              ) : null}
+              {openComments ? (
+                <span className="mt-0.5 block text-muted-foreground">
+                  {describeCadComments(openComments)}
+                </span>
+              ) : null}
+              <span className="mt-0.5 block text-muted-foreground">
+                Active {formatRelativeTimeLabel(lastActivityAt)}
+              </span>
+            </TooltipPopup>
+          </Tooltip>
+        )}
+        {hasTrailing ? (
+          <span className={threadMetaClassName}>
+            {jumpLabel ? (
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <div className="pointer-events-none absolute top-1/2 right-0.5 -translate-y-1/2 opacity-0 transition-opacity duration-150 max-sm:pointer-events-auto max-sm:opacity-100 group-hover/menu-sub-item:pointer-events-auto group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:pointer-events-auto group-focus-within/menu-sub-item:opacity-100">
-                      <button
-                        type="button"
-                        data-thread-selection-safe
-                        data-testid={`thread-archive-${thread.id}`}
-                        aria-label={`Archive ${thread.title}`}
-                        className={SIDEBAR_ICON_ACTION_BUTTON_CLASS}
-                        onPointerDown={stopPropagationOnPointerDown}
-                        onClick={handleArchiveImmediateClick}
-                      >
-                        <ArchiveIcon className="size-3.5" />
-                      </button>
-                    </div>
+                    <span
+                      aria-label={jumpLabel}
+                      className="inline-flex h-5 items-center rounded-full border border-border/80 bg-background/90 px-1.5 font-mono text-[10px] font-medium tracking-tight text-foreground shadow-sm"
+                    />
                   }
-                />
-                <TooltipPopup side="top">Archive</TooltipPopup>
+                >
+                  {jumpLabel}
+                </TooltipTrigger>
+                <TooltipPopup side="top">{jumpLabel}</TooltipPopup>
               </Tooltip>
+            ) : openComments ? (
+              <SidebarThreadCommentsChip comments={openComments} />
             ) : null}
-            <span className={threadMetaClassName}>
-              <span className="inline-flex items-center gap-1">
-                {jumpLabel ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <span
-                          aria-label={jumpLabel}
-                          className="inline-flex h-5 items-center rounded-full border border-border/80 bg-background/90 px-1.5 font-mono text-[10px] font-medium tracking-tight text-foreground shadow-sm"
-                        />
-                      }
-                    >
-                      {jumpLabel}
-                    </TooltipTrigger>
-                    <TooltipPopup side="top">{jumpLabel}</TooltipPopup>
-                  </Tooltip>
-                ) : (
-                  <span className="text-xs text-tertiary-foreground tabular-nums">
-                    {formatCompactRelativeTime(lastActivityAt)}
-                  </span>
-                )}
-              </span>
-            </span>
-          </div>
-        </div>
-        {/* Spans both grid columns, so it runs under the age column too. */}
-        {rowDetail ? (
-          <div className="col-span-2 min-w-0">
-            <SidebarThreadRowDetailLine
-              detail={rowDetail}
-              statusColorClass={threadStatus?.colorClass}
+          </span>
+        ) : null}
+        {showsArchive ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <div className="pointer-events-none absolute top-1/2 right-0.5 -translate-y-1/2 opacity-0 transition-opacity duration-150 max-sm:pointer-events-auto max-sm:opacity-100 group-hover/menu-sub-item:pointer-events-auto group-hover/menu-sub-item:opacity-100 group-focus-within/menu-sub-item:pointer-events-auto group-focus-within/menu-sub-item:opacity-100">
+                  <button
+                    type="button"
+                    data-thread-selection-safe
+                    data-testid={`thread-archive-${thread.id}`}
+                    aria-label={`Archive ${thread.title}`}
+                    className={SIDEBAR_ICON_ACTION_BUTTON_CLASS}
+                    onPointerDown={stopPropagationOnPointerDown}
+                    onClick={handleArchiveImmediateClick}
+                  >
+                    <ArchiveIcon className="size-3.5" />
+                  </button>
+                </div>
+              }
             />
-          </div>
+            <TooltipPopup side="top">Archive</TooltipPopup>
+          </Tooltip>
         ) : null}
       </SidebarMenuSubButton>
     </SidebarMenuSubItem>
@@ -816,7 +789,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
             }}
           >
             <span className="flex min-w-0 flex-1 items-center gap-2">
-              {hiddenThreadStatus && <ThreadStatusLabel status={hiddenThreadStatus} compact />}
+              {hiddenThreadStatus && <ThreadStatusLabel status={hiddenThreadStatus} />}
               <span>Show more</span>
             </span>
           </SidebarMenuSubButton>
@@ -1924,8 +1897,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     <>
       <div className="group/project-header relative">
         <SidebarMenuButton
-          // The whole row slides on a fold (SidebarFoldMotion); the button clips a lone tile.
-          data-sidebar-fold={project.projectKey}
           ref={isManualProjectSorting ? dragHandleProps?.setActivatorNodeRef : undefined}
           className={`h-auto min-h-12 pr-2 group-hover/project-header:bg-sidebar-row-hover group-hover/project-header:text-sidebar-foreground ${
             isManualProjectSorting ? "cursor-grab active:cursor-grabbing" : ""
@@ -1980,11 +1951,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
                   />
                 }
               >
-                <span
-                  className={`size-[7px] rounded-full ${projectStatus.dotClass} ${
-                    projectStatus.pulse ? "animate-status-pulse" : ""
-                  }`}
-                />
+                <ThreadStatusDot status={projectStatus} className="size-[7px]" />
               </TooltipTrigger>
               <TooltipPopup side="top">{projectStatus.label}</TooltipPopup>
             </Tooltip>
@@ -2507,7 +2474,6 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                       size="icon-xs"
                       variant="ghost-muted"
                       aria-label={newThreadTarget.label}
-                      data-sidebar-fold="new-thread"
                       className="size-7 [--control-icon-color:currentColor] text-icon-muted sm:size-7"
                       onClick={newThreadTarget.start}
                     />
@@ -2633,121 +2599,6 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
   );
 });
 
-/** One square control in the icon rail, with its label as a tooltip. */
-function SidebarRailButton({
-  label,
-  onClick,
-  children,
-  fold,
-}: {
-  readonly label: string;
-  readonly onClick: () => void;
-  readonly children: React.ReactNode;
-  /** Key that slides this button when the sidebar folds (SidebarFoldMotion). */
-  readonly fold?: string;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={label}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-            data-sidebar-fold={fold}
-            onClick={onClick}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipPopup side="right">{label}</TooltipPopup>
-    </Tooltip>
-  );
-}
-
-/**
- * The collapsed sidebar: an icon rail (see sidebarInspection.ts) with a new thread in the
- * current project, one tile per project, and settings. A project tile, or the sidebar toggle
- * that sits above the rail in the titlebar row, opens the full sidebar.
- */
-function SidebarIconRail({
-  projects,
-  activeProjectKey,
-  onCreateThread,
-}: {
-  readonly projects: readonly SidebarProjectSnapshot[];
-  readonly activeProjectKey: string | null;
-  readonly onCreateThread: (project: SidebarProjectSnapshot) => void;
-}) {
-  const navigate = useNavigate();
-  const { setOpen } = useSidebar();
-  const expand = useCallback(() => void setOpen(true), [setOpen]);
-  const threadProject =
-    projects.find((project) => project.projectKey === activeProjectKey) ?? projects[0];
-
-  return (
-    // Fixed at the collapsed width (the icon width minus the sidebar's 1px right border), not
-    // the sidebar's: the rail appears as soon as the sidebar collapses, while the sidebar is
-    // still animating down from full width, and centering in that width threw every icon to
-    // the middle of the old sidebar before it slid back.
-    <div
-      className="hidden min-h-0 w-[calc(var(--sidebar-width-icon)-1px)] flex-1 flex-col items-center pt-[var(--workspace-topbar-height)] pb-2 group-data-[collapsible=icon]:flex"
-      data-sidebar-icon-rail=""
-    >
-      {/* As tall as the expanded Models toolbar, so the new-thread button and the first model
-          keep their heights across the fold. Later models close up under it. */}
-      <div className="relative flex h-11 w-full shrink-0 items-center justify-center">
-        {threadProject ? (
-          <SidebarRailButton
-            label={`New thread in ${threadProject.displayName}`}
-            onClick={() => onCreateThread(threadProject)}
-            fold="new-thread"
-          >
-            <SquarePenIcon className="size-4" />
-          </SidebarRailButton>
-        ) : null}
-        <div aria-hidden className="absolute bottom-0 h-px w-5 bg-sidebar-border" />
-      </div>
-      <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto pt-1">
-        {projects.map((project) => {
-          const isActiveProject = project.projectKey === activeProjectKey;
-          return (
-            <Tooltip key={project.projectKey}>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={`Show ${project.displayName} threads`}
-                    aria-current={isActiveProject ? "true" : undefined}
-                    // Slides as a whole button, not just its tile, so the active fill moves with it.
-                    data-sidebar-fold={project.projectKey}
-                    // The same 32px square as every other rail button; the active project
-                    // differs only by its fill.
-                    className={`inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-sidebar-row-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring ${
-                      isActiveProject ? "bg-sidebar-row-active" : ""
-                    }`}
-                    onClick={expand}
-                  />
-                }
-              >
-                <SidebarProjectTile project={project} />
-              </TooltipTrigger>
-              <TooltipPopup side="right">{project.displayName}</TooltipPopup>
-            </Tooltip>
-          );
-        })}
-      </div>
-      <SidebarRailButton
-        label="Settings"
-        onClick={() => void navigate({ ...settingsLocation("general") })}
-      >
-        <SettingsIcon className="size-4" />
-      </SidebarRailButton>
-    </div>
-  );
-}
-
 export default function ThreadSidebar() {
   const projects = useProjects();
   const sidebarThreads = useThreadShells();
@@ -2761,7 +2612,7 @@ export default function ThreadSidebar() {
   const updateSettings = useUpdateClientSettings();
   const handleNewThread = useNewThreadHandler();
   const { archiveThread, deleteThread, offerArchiveUndo } = useThreadActions();
-  const { isMobile, setOpenMobile, state: sidebarState } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const routeTarget = useParams({
     strict: false,
     select: (params) => resolveThreadRouteTarget(params),
@@ -3343,62 +3194,53 @@ export default function ThreadSidebar() {
   );
 
   return (
-    <SidebarFoldMotion collapsed={!isMobile && sidebarState === "collapsed"}>
+    <>
       {prewarmedSidebarThreadRefs.map((threadRef) => (
         <SidebarThreadDetailPrewarmer key={scopedThreadKey(threadRef)} threadRef={threadRef} />
       ))}
-      {/* The full sidebar hides while it is folded to the icon rail; both stay mounted, so
-          expanded thread lists survive the fold. */}
-      <div className="contents group-data-[collapsible=icon]:hidden">
-        <SidebarChromeHeader isElectron={isElectron} />
+      <SidebarChromeHeader isElectron={isElectron} />
 
-        <SidebarProjectsContent
-          showArm64IntelBuildWarning={showArm64IntelBuildWarning}
-          arm64IntelBuildWarningDescription={arm64IntelBuildWarningDescription}
-          desktopUpdateButtonAction={desktopUpdateButtonAction}
-          desktopUpdateButtonDisabled={desktopUpdateButtonDisabled}
-          desktopUpdateActionPending={desktopUpdateActionPending}
-          handleDesktopUpdateButtonClick={handleDesktopUpdateButtonClick}
-          projectSortOrder={sidebarProjectSortOrder}
-          threadSortOrder={sidebarThreadSortOrder}
-          threadPreviewCount={sidebarThreadPreviewCount}
-          updateSettings={updateSettings}
-          openAddProject={openAddProjectCommandPalette}
-          newThreadTarget={newThreadTarget}
-          isManualProjectSorting={isManualProjectSorting}
-          projectDnDSensors={projectDnDSensors}
-          projectCollisionDetection={projectCollisionDetection}
-          handleProjectDragStart={handleProjectDragStart}
-          handleProjectDragEnd={handleProjectDragEnd}
-          handleProjectDragCancel={handleProjectDragCancel}
-          handleNewThread={handleNewThread}
-          archiveThread={archiveThread}
-          offerArchiveUndo={offerArchiveUndo}
-          deleteThread={deleteThread}
-          sortedProjects={sortedProjects}
-          expandedThreadListsByProject={expandedThreadListsByProject}
-          activeRouteProjectKey={activeRouteProjectKey}
-          routeThreadKey={routeThreadKey}
-          newThreadShortcutLabel={newThreadShortcutLabel}
-          // Thread jump shortcuts (Ctrl+1…) still work; the rows just don't badge them while
-          // the modifier is held.
-          threadJumpLabelByKey={EMPTY_THREAD_JUMP_LABELS}
-          attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
-          expandThreadListForProject={expandThreadListForProject}
-          collapseThreadListForProject={collapseThreadListForProject}
-          dragInProgressRef={dragInProgressRef}
-          suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
-          suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
-          attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
-          projectsLength={projects.length}
-        />
-        <SidebarChromeFooter />
-      </div>
-      <SidebarIconRail
-        projects={sortedProjects}
-        activeProjectKey={activeRouteProjectKey}
-        onCreateThread={createThreadInProject}
+      <SidebarProjectsContent
+        showArm64IntelBuildWarning={showArm64IntelBuildWarning}
+        arm64IntelBuildWarningDescription={arm64IntelBuildWarningDescription}
+        desktopUpdateButtonAction={desktopUpdateButtonAction}
+        desktopUpdateButtonDisabled={desktopUpdateButtonDisabled}
+        desktopUpdateActionPending={desktopUpdateActionPending}
+        handleDesktopUpdateButtonClick={handleDesktopUpdateButtonClick}
+        projectSortOrder={sidebarProjectSortOrder}
+        threadSortOrder={sidebarThreadSortOrder}
+        threadPreviewCount={sidebarThreadPreviewCount}
+        updateSettings={updateSettings}
+        openAddProject={openAddProjectCommandPalette}
+        newThreadTarget={newThreadTarget}
+        isManualProjectSorting={isManualProjectSorting}
+        projectDnDSensors={projectDnDSensors}
+        projectCollisionDetection={projectCollisionDetection}
+        handleProjectDragStart={handleProjectDragStart}
+        handleProjectDragEnd={handleProjectDragEnd}
+        handleProjectDragCancel={handleProjectDragCancel}
+        handleNewThread={handleNewThread}
+        archiveThread={archiveThread}
+        offerArchiveUndo={offerArchiveUndo}
+        deleteThread={deleteThread}
+        sortedProjects={sortedProjects}
+        expandedThreadListsByProject={expandedThreadListsByProject}
+        activeRouteProjectKey={activeRouteProjectKey}
+        routeThreadKey={routeThreadKey}
+        newThreadShortcutLabel={newThreadShortcutLabel}
+        // Thread jump shortcuts (Ctrl+1…) still work; the rows just don't badge them while
+        // the modifier is held.
+        threadJumpLabelByKey={EMPTY_THREAD_JUMP_LABELS}
+        attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
+        expandThreadListForProject={expandThreadListForProject}
+        collapseThreadListForProject={collapseThreadListForProject}
+        dragInProgressRef={dragInProgressRef}
+        suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
+        suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
+        attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
+        projectsLength={projects.length}
       />
-    </SidebarFoldMotion>
+      <SidebarChromeFooter />
+    </>
   );
 }

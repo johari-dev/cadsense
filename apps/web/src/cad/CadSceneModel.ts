@@ -88,8 +88,6 @@ export const buildCadSceneModel = (
   let materialStyle = "";
   // Parts the last applied view faded instead of hiding (see CadApplyOptions).
   let faded: ReadonlySet<string> = new Set();
-  // Whether the last applied view ghosts any part to a translucent copy.
-  let ghosting = false;
   // Whether the last applied view highlights any shown, unfaded part.
   let highlighting = false;
   const clearOverrides = () => {
@@ -210,7 +208,6 @@ export const buildCadSceneModel = (
     }
     group.updateMatrixWorld(true);
     faded = fadedIds;
-    ghosting = ghosted.size > 0;
     highlighting = [...highlighted].some(
       (id) => !fadedIds.has(id) && objects.get(id)?.object.visible,
     );
@@ -237,8 +234,6 @@ export const buildCadSceneModel = (
     hasFaded: () => faded.size > 0,
     /** Whether the last applied view highlights any shown part (see CAD_HIGHLIGHT_LAYER). */
     hasHighlight: () => highlighting,
-    /** Whether the last applied view, including any review on top of it, ghosts parts. */
-    hasGhosts: () => ghosting,
     dispose: clearOverrides,
   };
 };

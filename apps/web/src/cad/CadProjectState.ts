@@ -1,7 +1,6 @@
 import type { Project, ThreadShell } from "../types";
 import {
   isCadThreadRunActive,
-  isSolidWorksFile,
   type CadPanelState,
   type CadProjectState,
   type ThreadId,
@@ -73,12 +72,17 @@ export function cadSyncBlocker(
   return `${busy.size} chats in this project are running${names}. Sync after they finish.`;
 }
 
-/** Visible explanation for a locked CAD panel. */
-export interface CadPanelLockStatus {
-  readonly message: string;
-  /** This chat's agent owns the lock through its CAD work, so the viewer stays undimmed. */
-  readonly agent: boolean;
-}
+/**
+ * Why a CAD panel is locked. The panel's status bar words each kind.
+ * - `agent`: this chat's agent has used CAD in the current run.
+ * - `agent-view`: the panel shows the agent's captured view until its presentation settles.
+ *   `running` is whether this chat's run still goes on, so the bar only then promises an unlock.
+ * - `run`: this chat runs, but its agent has not touched CAD this run.
+ * - `operation`: a project CAD operation (import, refresh, cleanup) holds the project.
+ */
+export type CadPanelLockStatus =
+  | { readonly kind: "agent" | "run" | "operation" }
+  | { readonly kind: "agent-view"; readonly running: boolean };
 
 /**
  * Explains why this chat's CAD panel is locked, or returns null when no run, agent, or operation
@@ -89,25 +93,16 @@ export function cadPanelLockStatus({
   blocker,
   panel,
   operation,
-  localCadFile = null,
 }: {
   blocker: CadThreadRunBlocker | null;
   panel: Pick<CadPanelState, "agentControlling" | "agentActivityTurnId" | "captureId"> | null;
   operation: NonNullable<CadProjectState["operation"]>["kind"] | null;
-  /** The local CAD file the project imports, or null when it syncs from Onshape. */
-  localCadFile?: string | null;
 }): CadPanelLockStatus | null {
   if (blocker || panel?.agentControlling) {
     const thread = blocker?.thread;
     const running = thread !== undefined && isCadThreadRunActive(thread);
     // After the run, a pending presentation holds the lock until it settles; no run is left to end.
-    if (panel?.captureId)
-      return {
-        message: running
-          ? "Showing the agent's last view. Controls unlock when the run ends."
-          : "Showing the agent's last view.",
-        agent: true,
-      };
+    if (panel?.captureId) return { kind: "agent-view", running };
     // A starting run still reports the previous turn as latestTurn, so only the active turn, or a
     // latest turn that is actually running, counts as this run.
     const currentTurnId =
@@ -115,26 +110,7 @@ export function cadPanelLockStatus({
       (thread?.latestTurn?.state === "running" ? thread.latestTurn.turnId : null);
     const turnId = panel?.agentActivityTurnId;
     const usedCadThisRun = panel?.agentControlling || (turnId != null && turnId === currentTurnId);
-    if (usedCadThisRun)
-      return {
-        message: "Agent is looking at CAD. Controls unlock when the run ends.",
-        agent: true,
-      };
-    return { message: "Locked while this chat runs.", agent: false };
+    return { kind: usedCadThisRun ? "agent" : "run" };
   }
-  if (operation)
-    return {
-      message:
-        operation === "cleanup"
-          ? "Cleaning up CAD files."
-          : localCadFile === null
-            ? "Updating CAD from Onshape."
-            : operation === "discover"
-              ? "Scanning the project folder."
-              : isSolidWorksFile(localCadFile)
-                ? "Converting the SolidWorks file with SolidWorks."
-                : "Importing the CAD file.",
-      agent: false,
-    };
-  return null;
+  return operation ? { kind: "operation" } : null;
 }
