@@ -106,10 +106,7 @@ it("keeps agent status steady across the gap between CAD tool calls in one run",
     panel: { ...idle, agentActivityTurnId: turn },
     operation: null,
   });
-  expect(during).toEqual({
-    message: "Agent is looking at CAD. Controls unlock when the run ends.",
-    agent: true,
-  });
+  expect(during).toEqual({ kind: "agent" });
   expect(between).toEqual(during);
 });
 
@@ -121,7 +118,7 @@ it("does not credit CAD use from an earlier run to a new run", () => {
       panel: { ...idle, agentActivityTurnId: TurnId.make("turn-1") },
       operation: null,
     }),
-  ).toEqual({ message: "Locked while this chat runs.", agent: false });
+  ).toEqual({ kind: "run" });
 });
 
 it("does not credit the previous turn's CAD use while a new run is starting", () => {
@@ -146,7 +143,7 @@ it("does not credit the previous turn's CAD use while a new run is starting", ()
       panel: { ...idle, agentActivityTurnId: TurnId.make("turn-1") },
       operation: null,
     }),
-  ).toEqual({ message: "Locked while this chat runs.", agent: false });
+  ).toEqual({ kind: "run" });
 });
 
 it("explains the agent's captured view while its presentation is pending", () => {
@@ -167,10 +164,10 @@ it("explains the agent's captured view while its presentation is pending", () =>
   };
   const blocker = findCadThreadRunBlocker(pending, [shell("self", "This chat", null)], self);
   expect(blocker?.thread?.id).toBe(self);
-  // The run has ended, so the strip must not promise an unlock "when the run ends".
+  // The run has ended, so the status bar must not promise an unlock "when the run ends".
   expect(cadPanelLockStatus({ blocker, panel: { ...idle, captureId }, operation: null })).toEqual({
-    message: "Showing the agent's last view.",
-    agent: true,
+    kind: "agent-view",
+    running: false,
   });
   const running = findCadThreadRunBlocker(pending, [shell("self", "This chat", "turn-1")], self);
   expect(
@@ -179,18 +176,14 @@ it("explains the agent's captured view while its presentation is pending", () =>
       panel: { ...idle, captureId },
       operation: null,
     }),
-  ).toEqual({
-    message: "Showing the agent's last view. Controls unlock when the run ends.",
-    agent: true,
-  });
+  ).toEqual({ kind: "agent-view", running: true });
 });
 
 it("explains operations and returns null once nothing locks the panel", () => {
   const blocker = findCadThreadRunBlocker(project, [shell("self", "This chat", null)], self);
   expect(blocker).toBeNull();
   expect(cadPanelLockStatus({ blocker, panel: idle, operation: "discover" })).toEqual({
-    message: "Updating CAD from Onshape.",
-    agent: false,
+    kind: "operation",
   });
   expect(cadPanelLockStatus({ blocker, panel: idle, operation: null })).toBeNull();
 });
