@@ -63,9 +63,7 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
       normalTexture: { value: target.texture },
       depthTexture: { value: target.depthTexture },
       pixel: { value: new THREE.Vector2(1, 1) },
-      near: { value: 0.001 },
-      far: { value: 1 },
-      orthographic: { value: false },
+      inverseProjection: { value: new THREE.Matrix4() },
       tolerance: { value: 0.0002 },
     },
     vertexShader: `
@@ -79,19 +77,24 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
       varying vec2 sampleUv;
       uniform sampler2D normalTexture, depthTexture;
       uniform vec2 pixel;
-      uniform float near, far, tolerance;
-      uniform bool orthographic;
-      float viewDepth(vec2 uv) {
-        float d = texture2D(depthTexture, uv).r;
-        return orthographic ? d * (near - far) - near
-          : near * far / ((far - near) * d - far);
+      uniform mat4 inverseProjection;
+      uniform float tolerance;
+      // The view-space point the normal pass drew at uv, for perspective and orthographic alike.
+      vec3 viewPosition(vec2 uv) {
+        vec4 p = inverseProjection
+          * vec4(vec3(uv, texture2D(depthTexture, uv).r) * 2.0 - 1.0, 1.0);
+        return p.xyz / p.w;
       }
       void main() {
-        float z = viewDepth(sampleUv);
+        vec3 p = viewPosition(sampleUv);
         bool solid = texture2D(depthTexture, sampleUv).r < 1.0;
         vec3 n = normalize(texture2D(normalTexture, sampleUv).rgb * 2.0 - 1.0);
+        float threshold = max(tolerance, abs(p.z) * 0.002);
         // Like Onshape, every edge draws at full strength: part boundaries, hole rims, steps
         // and creases. Only the model's outer silhouette against the backdrop differs.
+        // A step is a neighbor that leaves this pixel's tangent plane, not a raw depth gap: a flat
+        // face seen nearly edge-on has large depth gaps between neighbors but no edge. Where the
+        // near side of a step is that edge-on face, the far side still sees the step and draws it.
         float edge = 0.0;
         float rim = 0.0;
         for (int i = 0; i < 4; i++) {
@@ -105,8 +108,8 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
           }
           if (!solid) continue;
           vec3 neighbor = normalize(texture2D(normalTexture, uv).rgb * 2.0 - 1.0);
-          float threshold = max(tolerance, abs(z) * 0.002);
-          edge = max(edge, smoothstep(threshold, threshold * 2.0, abs(z - viewDepth(uv))));
+          float offPlane = abs(dot(n, viewPosition(uv) - p));
+          edge = max(edge, smoothstep(threshold, threshold * 2.0, offPlane));
           edge = max(edge, 1.0 - smoothstep(0.55, 0.8, dot(n, neighbor)));
         }
         // Edges inside the model are near-black, as dark as Onshape's. The silhouette is light
@@ -141,9 +144,9 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
       sceneDepth: { value: target.depthTexture },
       maskDepth: { value: mask.depthTexture },
       pixel: material.uniforms.pixel!,
-      near: material.uniforms.near!,
-      far: material.uniforms.far!,
-      orthographic: material.uniforms.orthographic!,
+      near: { value: 0.001 },
+      far: { value: 1 },
+      orthographic: { value: false },
       tolerance: material.uniforms.tolerance!,
     },
     vertexShader: material.vertexShader,
@@ -197,9 +200,10 @@ export const createCadOutline = (renderer: THREE.WebGLRenderer) => {
       )
         mask.setSize(size.width, size.height);
       material.uniforms.pixel!.value.set(1 / size.width, 1 / size.height);
-      material.uniforms.near!.value = camera.near;
-      material.uniforms.far!.value = camera.far;
-      material.uniforms.orthographic!.value = camera instanceof THREE.OrthographicCamera;
+      material.uniforms.inverseProjection!.value.copy(camera.projectionMatrixInverse);
+      rim.uniforms.near!.value = camera.near;
+      rim.uniforms.far!.value = camera.far;
+      rim.uniforms.orthographic!.value = camera instanceof THREE.OrthographicCamera;
       material.uniforms.tolerance!.value = Math.max(sceneSize * 0.001, 1e-9);
       const previousTarget = renderer.getRenderTarget();
       const previousOverride = scene.overrideMaterial;
