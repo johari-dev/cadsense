@@ -3,6 +3,7 @@ import {
   CADSENSE_PROJECT_FILE_NAME,
 } from "@cadsense/contracts";
 import { parseCadsenseProjectFile } from "@cadsense/shared/cadsenseProjectFile";
+import { stripDesignBriefComments } from "@cadsense/shared/designBrief";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -21,9 +22,12 @@ export interface CadDesignBrief {
   readonly content: string;
 }
 
-/** Trim the brief and cap it at the byte limit, telling the agent when content was cut. */
+/**
+ * Strip HTML comments, trim, and cap the brief at the byte limit, telling the agent when content
+ * was cut. The template's questions live in a comment, so only the student's sentences survive.
+ */
 function capDesignBrief(raw: Uint8Array): string {
-  const text = new TextDecoder().decode(raw).trim();
+  const text = stripDesignBriefComments(new TextDecoder().decode(raw));
   const encoded = new TextEncoder().encode(text);
   if (encoded.byteLength <= CAD_DESIGN_BRIEF_MAX_BYTES) return text;
   // Streaming decode drops a UTF-8 sequence split by the cut instead of emitting U+FFFD.
@@ -34,12 +38,13 @@ function capDesignBrief(raw: Uint8Array): string {
 }
 
 /**
- * Read the project's design brief: `designBrief` from cadsense.json, else DESIGN.md at the
- * workspace root. A missing or empty file means no brief. Every other problem (a path outside the
- * workspace, an unreadable file) is logged and also yields null, so a turn never fails because of
- * the brief. Called on each Codex turn, at Claude session start, and by cad_context.
+ * Where the project's design brief lives: `designBrief` from cadsense.json, else DESIGN.md at the
+ * workspace root. Null, with a warning, when the configured path leaves the workspace. Fails when
+ * cadsense.json exists but cannot be read: the path is then not known, and guessing DESIGN.md
+ * would read or write the wrong file. Also used to save an agent proposal the student approved,
+ * so both read and write the same file.
  */
-export const readCadDesignBrief = Effect.fn("readCadDesignBrief")(function* (
+export const resolveCadDesignBriefPath = Effect.fn("resolveCadDesignBriefPath")(function* (
   workspaceRoot: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -49,7 +54,10 @@ export const readCadDesignBrief = Effect.fn("readCadDesignBrief")(function* (
     .readFileString(path.join(workspaceRoot, CADSENSE_PROJECT_FILE_NAME))
     .pipe(
       Effect.map(parseCadsenseProjectFile),
-      Effect.orElseSucceed(() => null),
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => Effect.succeed(null),
+      ),
     );
   const configuredPath = projectFile?.designBrief;
   const resolved = yield* workspacePaths
@@ -66,21 +74,64 @@ export const readCadDesignBrief = Effect.fn("readCadDesignBrief")(function* (
       ),
       Effect.orElseSucceed(() => null),
     );
-  if (!resolved) return null;
-  const raw = yield* fileSystem.readFile(resolved.absolutePath).pipe(
-    Effect.tapError((cause) =>
-      cause.reason._tag === "NotFound" && configuredPath === undefined
-        ? Effect.void
-        : Effect.logWarning("Could not read the project design brief.", {
-            path: resolved.relativePath,
-            cause,
-          }),
-    ),
-    Effect.orElseSucceed(() => null),
-  );
-  if (!raw) return null;
-  const content = capDesignBrief(raw);
-  return content.length === 0
-    ? null
-    : ({ path: resolved.relativePath, bytes: raw.byteLength, content } satisfies CadDesignBrief);
+  return resolved && { ...resolved, configured: configuredPath !== undefined };
 });
+
+/**
+ * The brief from resolveCadDesignBriefPath. A missing or empty file, or a path outside the
+ * workspace, means no brief (null). Fails, with a warning logged, when cadsense.json or the brief
+ * file exists but cannot be read, so callers can tell that apart from a brief that is gone.
+ */
+const readBrief = Effect.fn("readBrief")(
+  function* (workspaceRoot: string) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const resolved = yield* resolveCadDesignBriefPath(workspaceRoot);
+    if (!resolved) return null;
+    const raw = yield* fileSystem.readFile(resolved.absolutePath).pipe(
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () =>
+          (resolved.configured
+            ? Effect.logWarning("The design brief configured in cadsense.json does not exist.", {
+                path: resolved.relativePath,
+              })
+            : Effect.void
+          ).pipe(Effect.as(null)),
+      ),
+    );
+    if (!raw) return null;
+    const content = capDesignBrief(raw);
+    return content.length === 0
+      ? null
+      : ({ path: resolved.relativePath, bytes: raw.byteLength, content } satisfies CadDesignBrief);
+  },
+  Effect.tapError((cause) =>
+    Effect.logWarning("Could not read the project design brief.", { cause }),
+  ),
+);
+
+/**
+ * Read the project's design brief once. A missing or empty file means no brief, and so does every
+ * other problem (a path outside the workspace, an unreadable file), so the caller never fails
+ * because of the brief. Called by cad_context and to check an agent's proposal.
+ */
+export const readCadDesignBrief = (workspaceRoot: string) =>
+  readBrief(workspaceRoot).pipe(Effect.orElseSucceed(() => null));
+
+/**
+ * A reader for one provider session, run at session start and before each new turn. Like
+ * readCadDesignBrief, except that a read that fails returns the brief as last read. A running chat
+ * compares each read with what it last delivered (cadGuidanceUpdate), so "no brief" from a failed
+ * read would tell the agent to disregard a brief the student still has.
+ */
+export const cadDesignBriefReader = (workspaceRoot: string) => {
+  let lastRead: CadDesignBrief | null = null;
+  return readBrief(workspaceRoot).pipe(
+    Effect.tap((brief) =>
+      Effect.sync(() => {
+        lastRead = brief;
+      }),
+    ),
+    Effect.orElseSucceed(() => lastRead),
+  );
+};

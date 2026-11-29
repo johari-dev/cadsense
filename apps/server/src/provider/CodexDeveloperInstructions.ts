@@ -191,17 +191,18 @@ export function buildCodexDeveloperInstructions(
    * setting, so the prompt cannot claim tools the turn doesn't have.
    */
   browserToolsAvailable = true,
+  /**
+   * Adds the CAD tool block without a brief or learnings. Codex replaces this text with its own
+   * mode text, so those go in the thread instructions (buildCodexThreadInstructions) and, when
+   * they change, in turn input (cadGuidanceUpdate).
+   */
   cadToolsAvailable = false,
-  /** The project's review learnings, read at turn start. Ignored without CAD tools. */
-  cadReviewLearnings: ReadonlyArray<{ readonly text: string }> = [],
-  /** The project's design brief as read for this turn. Ignored without CAD tools. */
-  designBrief: CadDesignBrief | null = null,
 ): string {
   const base =
     interactionMode === "plan"
       ? codexPlanModeDeveloperInstructions(browserToolsAvailable)
       : codexDefaultModeDeveloperInstructions(browserToolsAvailable);
-  const cad = cadToolsAvailable ? cadToolInstructions(cadReviewLearnings, designBrief) : "";
+  const cad = cadToolsAvailable ? cadToolInstructions([], null) : "";
   return `${base}${cad}
 
 <runtime_info>In case you're asked: you are running in Cadsense through the Codex harness, as ${toSingleLine(runtime.model)} with ${toSingleLine(runtime.reasoningEffort)} reasoning effort. No need to mention this otherwise.</runtime_info>`;
@@ -233,7 +234,9 @@ Never print the image data URL as text. Native subagents must emit their own cap
  * when the `cadsense` MCP server is attached, and the CAD block when the thread has CAD tools. Codex
  * (checked on 0.166) replaces the developer_instructions in turn/start's collaborationMode with its own
  * mode text, so guidance the model must see goes here. Learnings and the design brief are read when
- * the thread opens, as for Claude. Returns undefined when there is nothing to add.
+ * the thread opens, as for Claude. A resumed thread keeps the developer message it first started
+ * with, so after thread/resume the runtime also sends the current guidance with the next turn.
+ * Returns undefined when there is nothing to add.
  */
 export function buildCodexThreadInstructions(
   browserToolsAvailable: boolean,

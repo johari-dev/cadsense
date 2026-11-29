@@ -450,11 +450,12 @@ const byPair = (a: CadCheckFinding, b: CadCheckFinding) =>
 const pair = (a: PartOccurrence, b: PartOccurrence) => [a, b].sort(byId).map(ref);
 /**
  * When an agent may decline a cad_checks draft, in the words every agent-facing text uses. A plan
- * to change a part later does not excuse a defect drawn now; see "Drafts, reminders, and the
- * backstop" in CadChecks.md.
+ * to change a part later does not excuse a defect drawn now, and a part named as a placeholder,
+ * in chat or in the design brief, excuses only the draft its unfinished state explains; see
+ * "Drafts, reminders, and the backstop" in CadChecks.md.
  */
 export const CAD_DRAFT_DECLINE_RULE =
-  'Decline a draft (declinedDrafts:[{publicationKey,explanation}]) only when the user said that part is a placeholder or not modeled yet, the user asked for no CAD comments, the user asked only a question rather than for a review, the user explicitly asked you to skip that part in this request ("skip the drivetrain"), one of your published comments already covers it, you asked the user about that part in this reply, or you inspected the parts and the draft is wrong for this model; say which in the explanation. A plan to rework, move, or merge parts later, calling the design a work in progress, or saying a part is unfinished or hard to place is never a reason, alone or together; only an explicit request to skip the part is.';
+  'Decline a draft (declinedDrafts:[{publicationKey,explanation}]) only when the user said that part is a placeholder or not modeled yet, the user asked for no CAD comments, the user asked only a question rather than for a review, the user explicitly asked you to skip that part in this request ("skip the drivetrain"), one of your published comments already covers it, you asked the user about that part in this reply, or you inspected the parts and the draft is wrong for this model; say which in the explanation. A plan to rework, move, or merge parts later, calling the design a work in progress, or saying a part is unfinished or hard to place is never a reason, alone or together; only an explicit request to skip the part is. A placeholder excuses only the draft that its unfinished state explains, such as a stand-in belt with no pulleys: a second copy of that part, or another part running into it, is still a finding. When the user said a part is not modeled yet and the model has it, publish its drafts and tell the user the two disagree.';
 /** What each check does and does not prove. Pages state these once instead of on every finding. */
 export const CAD_CHECK_EXPLANATIONS = {
   drivetrain:

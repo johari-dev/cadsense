@@ -1,11 +1,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { CADSENSE_DESIGN_BRIEF_TEMPLATE } from "@cadsense/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 
-import { CAD_DESIGN_BRIEF_MAX_BYTES, readCadDesignBrief } from "./CadDesignBrief.ts";
+import {
+  CAD_DESIGN_BRIEF_MAX_BYTES,
+  cadDesignBriefReader,
+  readCadDesignBrief,
+  resolveCadDesignBriefPath,
+} from "./CadDesignBrief.ts";
 
 const workspace = Effect.fn("workspace")(function* (files: Record<string, string | Uint8Array>) {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -111,6 +117,29 @@ it.effect("treats an empty brief as no brief", () =>
   ),
 );
 
+it.effect("treats the untouched template as no brief", () =>
+  run(
+    Effect.gen(function* () {
+      const root = yield* workspace({ "DESIGN.md": CADSENSE_DESIGN_BRIEF_TEMPLATE });
+      assert.isNull(yield* readCadDesignBrief(root));
+    }),
+  ),
+);
+
+it.effect("sends only the student's sentences from a partly filled template", () =>
+  run(
+    Effect.gen(function* () {
+      const text = `${CADSENSE_DESIGN_BRIEF_TEMPLATE}The elevator motor rides on the first stage.\n`;
+      const root = yield* workspace({ "DESIGN.md": text });
+      assert.deepEqual(yield* readCadDesignBrief(root), {
+        path: "DESIGN.md",
+        bytes: text.length,
+        content: "The elevator motor rides on the first stage.",
+      });
+    }),
+  ),
+);
+
 it.effect("falls back to the default path when cadsense.json is malformed", () =>
   run(
     Effect.gen(function* () {
@@ -128,6 +157,52 @@ it.effect("never fails the caller when the brief cannot be read", () =>
       const root = yield* workspace({});
       yield* fileSystem.makeDirectory(path.join(root, "DESIGN.md"));
       assert.isNull(yield* readCadDesignBrief(root));
+    }),
+  ),
+);
+
+// A running chat reads the brief before every turn. Ways a failed read can mislead it: a brief
+// that exists but cannot be read counts as removed, so the agent is told to disregard it; an
+// unreadable cadsense.json counts as "no configured path", so the turn reads, and a save writes,
+// DESIGN.md instead of the configured brief; or a brief the student really deleted keeps coming
+// back from the reader's memory.
+it.effect(
+  "a session's reader keeps the last brief through a failed read, not through a removal",
+  () =>
+    run(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* workspace({ "DESIGN.md": "Brief A" });
+        const briefPath = path.join(root, "DESIGN.md");
+        const read = cadDesignBriefReader(root);
+        assert.equal((yield* read)?.content, "Brief A");
+
+        yield* fileSystem.remove(briefPath);
+        yield* fileSystem.makeDirectory(briefPath);
+        assert.equal((yield* read)?.content, "Brief A");
+
+        yield* fileSystem.remove(briefPath, { recursive: true });
+        assert.isNull(yield* read);
+
+        yield* fileSystem.writeFileString(briefPath, "Brief B");
+        assert.equal((yield* read)?.content, "Brief B");
+        yield* fileSystem.makeDirectory(path.join(root, "cadsense.json"));
+        assert.equal((yield* read)?.content, "Brief B");
+        assert.isNull(yield* readCadDesignBrief(root));
+      }),
+    ),
+);
+
+it.effect("does not guess the brief path when cadsense.json cannot be read", () =>
+  run(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* workspace({ "DESIGN.md": "Not the configured brief" });
+      assert.equal((yield* resolveCadDesignBriefPath(root))?.relativePath, "DESIGN.md");
+      yield* fileSystem.makeDirectory(path.join(root, "cadsense.json"));
+      assert.isDefined(yield* Effect.flip(resolveCadDesignBriefPath(root)));
     }),
   ),
 );

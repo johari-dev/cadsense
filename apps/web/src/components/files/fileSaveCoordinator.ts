@@ -7,10 +7,17 @@ export interface FileSaveCoordinatorOptions<A, E> {
   readonly onConfirmed: (contents: string) => void;
 }
 
+/**
+ * Saves a file's edits after a pause in typing. `change` takes each edit, and `dispose` saves an
+ * edit that is still unsaved when the editor goes away. It never writes contents it already
+ * saved, so leaving the editor cannot undo a later write to the file by something else.
+ */
 export class FileSaveCoordinator<A = unknown, E = unknown> {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private latestContents = "";
   private latestRevision = 0;
+  /** The newest revision a write has saved; edits after it are the unsaved ones. */
+  private savedRevision = 0;
   private lastChangeAt = 0;
   private saving = false;
   private disposed = false;
@@ -28,7 +35,7 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
   dispose(): void {
     this.disposed = true;
     this.clearTimer();
-    if (this.latestRevision > 0) void this.persistLatest();
+    if (this.latestRevision > this.savedRevision) void this.persistLatest();
   }
 
   private schedule(delay: number): void {
@@ -46,7 +53,7 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
   }
 
   private async persistLatest(): Promise<void> {
-    if (this.saving || this.latestRevision === 0) return;
+    if (this.saving || this.latestRevision === this.savedRevision) return;
 
     this.saving = true;
     const contents = this.latestContents;
@@ -54,6 +61,7 @@ export class FileSaveCoordinator<A = unknown, E = unknown> {
     const result = await this.options.persist(contents);
     const succeeded = result._tag === "Success";
     if (succeeded) {
+      this.savedRevision = revision;
       this.options.onConfirmed(contents);
     }
 

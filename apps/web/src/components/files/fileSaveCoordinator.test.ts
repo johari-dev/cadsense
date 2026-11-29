@@ -91,4 +91,62 @@ describe("FileSaveCoordinator", () => {
     expect(onPendingChange).toHaveBeenCalledWith(true);
     expect(onPendingChange).not.toHaveBeenCalledWith(false);
   });
+
+  // Something else may write the file after the editor's last save (a design brief proposal the
+  // student saved from the chat). Ways leaving the editor can fail: it writes text it already
+  // saved over that newer file; it drops an edit still waiting on the debounce; it gives up on an
+  // edit whose save failed.
+  it("writes nothing on dispose when the latest edit is already saved", async () => {
+    vi.useFakeTimers();
+    const persist = vi
+      .fn<(contents: string) => Promise<AtomCommandResult<void, never>>>()
+      .mockResolvedValue(AsyncResult.success(undefined));
+    const coordinator = new FileSaveCoordinator({
+      debounceMs: 500,
+      persist,
+      onPendingChange: vi.fn(),
+      onConfirmed: vi.fn(),
+    });
+
+    coordinator.change("student text");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(persist).toHaveBeenCalledOnce();
+
+    coordinator.dispose();
+    await vi.runAllTimersAsync();
+    expect(persist).toHaveBeenCalledOnce();
+  });
+
+  it("saves on dispose an edit still waiting, and one whose save failed", async () => {
+    vi.useFakeTimers();
+    const persist = vi
+      .fn<(contents: string) => Promise<AtomCommandResult<void, never>>>()
+      .mockResolvedValue(AsyncResult.success(undefined));
+    const waiting = new FileSaveCoordinator({
+      debounceMs: 500,
+      persist,
+      onPendingChange: vi.fn(),
+      onConfirmed: vi.fn(),
+    });
+    waiting.change("typed just before leaving");
+    waiting.dispose();
+    await vi.runAllTimersAsync();
+    expect(persist.mock.calls).toEqual([["typed just before leaving"]]);
+
+    const retried = vi
+      .fn<(contents: string) => Promise<AtomCommandResult<void, Error>>>()
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("write failed"))))
+      .mockResolvedValue(AsyncResult.success(undefined));
+    const failed = new FileSaveCoordinator({
+      debounceMs: 500,
+      persist: retried,
+      onPendingChange: vi.fn(),
+      onConfirmed: vi.fn(),
+    });
+    failed.change("unsaved");
+    await vi.advanceTimersByTimeAsync(500);
+    failed.dispose();
+    await vi.runAllTimersAsync();
+    expect(retried.mock.calls).toEqual([["unsaved"], ["unsaved"]]);
+  });
 });

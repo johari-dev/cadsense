@@ -13,7 +13,7 @@ import wire from "../testFixtures/codexMultiAgentWire.json" with { type: "json" 
 import { makeCodexSessionRuntime } from "./CodexSessionRuntime.ts";
 import { cadToolDefinitions, type CadProviderTools } from "../CadProviderTools.ts";
 import { CAD_REVIEW_INSTRUCTIONS } from "../CadReviewInstructions.ts";
-import { readCadDesignBrief } from "../../cad/CadDesignBrief.ts";
+import { cadDesignBriefReader, readCadDesignBrief } from "../../cad/CadDesignBrief.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeResponses = Schema.decodeUnknownSync(
@@ -43,6 +43,20 @@ const decodeStart = Schema.decodeUnknownSync(
             description: Schema.String,
             inputSchema: Schema.Unknown,
           }),
+        ),
+      }),
+    }),
+  ),
+);
+const decodeTurnStart = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      method: Schema.String,
+      params: Schema.Struct({
+        input: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }),
+          ),
         ),
       }),
     }),
@@ -140,6 +154,149 @@ it.effect.each([
       attached && registered,
     );
     assert.strictEqual(requests.includes("- Vent holes are intentional."), attached && registered);
+    // Codex keeps the instructions a thread first started with, so the first turn after a resume
+    // carries the whole current guidance, ahead of the prompt.
+    const turnStart = decodeTurnStart(
+      requests.split("\n").find((line) => line.includes('"method":"turn/start"'))!,
+    );
+    const input = (turnStart.params.input ?? []).map((item) => item.text ?? "");
+    if (attached && registered) {
+      assert.strictEqual(input.length, 2);
+      assert.include(input[0], "Current CAD guidance");
+      assert.include(input[0], designBrief);
+      assert.include(input[0], "- Vent holes are intentional.");
+    } else assert.deepEqual(input, ["Continue the conversation"]);
+    yield* runtime.close;
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+// A running thread must see DESIGN.md and learning edits. Ways it can fail: the update never
+// reaches the model (instructions only), it repeats on every turn, it replaces or reorders the
+// user's prompt, a turn Codex rejected still counts as delivered, or two racing sends both carry
+// it or both skip it. A brief that cannot be read is reported as removed. Compaction drops the
+// block and nothing sends it again.
+it.effect("sends changed CAD guidance once, as its own item before the next turn's prompt", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "cadsense-cad-guidance-" });
+    const scriptPath = NodePath.join(cwd, "script.json");
+    const writeBrief = (text: string) => fs.writeFileString(NodePath.join(cwd, "DESIGN.md"), text);
+    yield* writeBrief("Brief A: the shooter hood is fixed.");
+    yield* fs.writeFileString(
+      scriptPath,
+      encodeJson({
+        rootThreadId: wire.rootThreadId,
+        notifications: [],
+        recordStartRequests: true,
+        recordTurnRequests: true,
+        failTurnStartAt: 3,
+        // The eighth turn/start ("turn 6") compacts the thread.
+        turnNotifications: {
+          7: [
+            {
+              method: "thread/compacted",
+              params: { threadId: wire.rootThreadId, turnId: wire.responses.turnStart.turn.id },
+            },
+          ],
+        },
+      }),
+    );
+    let learnings: ReadonlyArray<{ readonly text: string }> = [];
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const runtime = yield* makeCodexSessionRuntime({
+      threadId: ThreadId.make("cad-guidance"),
+      binaryPath: process.execPath,
+      cwd,
+      runtimeMode: "full-access",
+      designBrief: cadDesignBriefReader(cwd).pipe(Effect.provide(NodeServices.layer)),
+      cadReviewLearnings: Effect.sync(() => learnings),
+      cad: {
+        close: Effect.void,
+        invoke: () => Effect.succeed({ result: {} }),
+        followUp: () => Effect.succeed(null),
+        end: () => Effect.void,
+      },
+    }).pipe(
+      Effect.provideService(
+        ChildProcessSpawner.ChildProcessSpawner,
+        ChildProcessSpawner.make(() =>
+          spawner.spawn(
+            ChildProcess.make(
+              process.execPath,
+              [NodePath.join(import.meta.dirname, "../testFixtures/codexCollabMockPeer.mjs")],
+              {
+                cwd,
+                env: { ...process.env, CADSENSE_CODEX_COLLAB_SCRIPT: scriptPath },
+                forceKillAfter: "1 second",
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    yield* runtime.start();
+    const send = (input: string) => runtime.sendTurn({ input, interactionMode: "default" });
+    const turnInputs = Effect.map(fs.readFileString(`${scriptPath}.requests`), (text) =>
+      text
+        .split("\n")
+        .filter((line) => line.includes('"method":"turn/start"'))
+        .map((line) => (decodeTurnStart(line).params.input ?? []).map((item) => item.text ?? "")),
+    );
+
+    yield* send("turn 0");
+    yield* writeBrief("Brief B: the 84T belt is a stand-in.");
+    learnings = [{ text: "Vent holes are intentional." }];
+    yield* send("turn 1");
+    yield* send("turn 2");
+    yield* writeBrief("Brief C: the intake is not modeled yet.");
+    const failed = yield* Effect.flip(send("turn 3"));
+    assert.isDefined(failed);
+    yield* send("turn 4");
+    yield* writeBrief("Brief D: the climber hooks are off limits.");
+    yield* Effect.all([send("turn 5a"), send("turn 5b")], { concurrency: "unbounded" });
+    // A brief that cannot be read is not a brief the student removed.
+    yield* fs.remove(NodePath.join(cwd, "DESIGN.md"));
+    yield* fs.makeDirectory(NodePath.join(cwd, "DESIGN.md"));
+    const compacted = yield* runtime.events.pipe(
+      Stream.filter((event) => event.method === "thread/compacted"),
+      Stream.take(1),
+      Stream.runCollect,
+      Effect.forkScoped,
+    );
+    yield* send("turn 6");
+    yield* Fiber.join(compacted);
+    yield* fs.remove(NodePath.join(cwd, "DESIGN.md"), { recursive: true });
+    yield* writeBrief("Brief D: the climber hooks are off limits.");
+    yield* send("turn 7");
+    yield* send("turn 8");
+
+    const inputs = yield* turnInputs;
+    assert.deepEqual(inputs[0], ["turn 0"]);
+    assert.strictEqual(inputs[1]!.length, 2);
+    assert.include(inputs[1]![0], "CAD guidance changed");
+    assert.include(inputs[1]![0], "Brief B: the 84T belt is a stand-in.");
+    assert.include(inputs[1]![0], "- Vent holes are intentional.");
+    assert.strictEqual(inputs[1]![1], "turn 1");
+    assert.deepEqual(inputs[2], ["turn 2"]);
+    // Codex rejected turn 3, so turn 4 carries the same change again, without the unchanged learnings.
+    assert.include(inputs[3]![0], "Brief C");
+    assert.include(inputs[4]![0], "Brief C");
+    assert.notInclude(inputs[4]![0], "Vent holes");
+    assert.strictEqual(inputs[4]![1], "turn 4");
+    const racing = inputs.slice(5, 7);
+    assert.strictEqual(racing.length, 2);
+    assert.strictEqual(racing.filter((items) => items[0]!.includes("Brief D")).length, 1);
+    assert.sameMembers(
+      racing.map((items) => items.at(-1)),
+      ["turn 5a", "turn 5b"],
+    );
+    assert.deepEqual(inputs[7], ["turn 6"]);
+    // Compaction may drop an earlier block while the thread keeps its first instructions, so the
+    // turn after it carries the whole current guidance, once.
+    assert.strictEqual(inputs[8]!.length, 2);
+    assert.include(inputs[8]![0], "Current CAD guidance");
+    assert.include(inputs[8]![0], "Brief D: the climber hooks are off limits.");
+    assert.include(inputs[8]![0], "- Vent holes are intentional.");
+    assert.deepEqual(inputs[9], ["turn 8"]);
     yield* runtime.close;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
@@ -272,6 +429,7 @@ it.effect(
           "cad_capture",
           "cad_part_drawing",
           "cad_featurescript_preview",
+          "cad_brief_propose",
         ],
       );
       yield* runtime.close;
