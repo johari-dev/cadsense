@@ -31,9 +31,6 @@ interface ComposerPrimaryActionsProps {
   isEnvironmentUnavailable: boolean;
   hasSendableContent: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
-  /** Enter-to-send is disabled on compact viewports, where stop would otherwise
-   * be the only primary action and a running turn could not be steered. */
-  showSendWhileRunning?: boolean;
   onPreviousPendingQuestion: () => void;
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
@@ -85,7 +82,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   isEnvironmentUnavailable,
   hasSendableContent,
   preserveComposerFocusOnPointerDown = false,
-  showSendWhileRunning = false,
   onPreviousPendingQuestion,
   onInterrupt,
   onImplementPlanInNewThread,
@@ -219,6 +215,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
+  // While a turn runs, the same button steers it: the message joins the running turn.
   const sendButton = (
     <button
       type="submit"
@@ -240,7 +237,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               ? "Connecting"
               : isSendBusy
                 ? "Sending"
-                : "Send message"
+                : isRunning
+                  ? "Steer"
+                  : "Send message"
       }
     >
       {isConnecting || isSendBusy ? (
@@ -264,10 +263,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     );
   }
 
-  return (
-    <>
-      {renderStopGenerationButton()}
-      {showSendWhileRunning && hasSendableContent ? sendButton : null}
-    </>
-  );
+  // A running turn offers one action in the same place: Steer once there is something that can be
+  // sent, Stop otherwise. Clearing the composer brings Stop back, and a blocked send never hides it.
+  return hasSendableContent && !isSendDisabled ? sendButton : renderStopGenerationButton();
 });
