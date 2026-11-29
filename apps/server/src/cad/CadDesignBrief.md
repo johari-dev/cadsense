@@ -21,6 +21,8 @@ New briefs start from `CADSENSE_DESIGN_BRIEF_TEMPLATE` in `packages/contracts/sr
 
 The web app opens the brief from project settings, from a card on the new-thread screen while the brief is unanswered, and from a "Brief" button in the CAD panel's title row once it has an answer (`apps/web/src/components/designBrief/`). `designBriefState` in `@cadsense/shared/designBrief` decides missing, template, or filled with the same comment stripping as the reader. Creating the brief is a create-only write, so the server never replaces an existing brief with the template.
 
+When an answer to "What moves" gives a range in numbers from the pose the model is in ("the arm pivots on the 1/2 in hex shaft from 0° at stow to 110° up"; "the carriage rides 30 in up"), or a brief states how far each roller should press into the game piece ("0.25 to 0.5 in into the note"), the agent passes it to `cad_checks` as `travel` or `compression`, which check the model against it. The template does not ask for these numbers; see "Assembly checks" in [CadChecks.md](CadChecks.md).
+
 ## How it reaches the agent
 
 `CadDesignBrief.ts` reads the file. `cadReviewInstructions` appends it after the shared review guidance and before any review learnings, under "Project design brief (path), written by the designer", and the guidance tells the agent to prefer the brief over inference and to ask when the brief and the model disagree.
