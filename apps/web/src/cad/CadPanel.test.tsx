@@ -237,7 +237,7 @@ const harness = (
     projectId: ProjectId.make("project"),
     view,
     disabled: false,
-    cadDimmed: false,
+    fadeModel: false,
     onChange() {},
     captureId: null,
     fullscreen: false,
@@ -510,7 +510,7 @@ const runningShell = (id: string, title: string, turnId: string) => ({
   session: null,
 });
 
-it("keeps this chat's viewer locked and undimmed, with no strip, between CAD tool calls in one run", () => {
+it("keeps this chat's viewer locked and unfaded, with the agent status bar, between CAD tool calls in one run", () => {
   const { render, current } = reviewHarness();
   boundary.threads = [runningShell("thread", "This chat", "turn-1")];
   boundary.panelState = AsyncResult.success({
@@ -522,9 +522,8 @@ it("keeps this chat's viewer locked and undimmed, with no strip, between CAD too
   });
   const scene = render();
   expect(scene.disabled).toBe(true);
-  expect(scene.cadDimmed).toBe(false);
-  // The agent outline marks the lock, so agent statuses draw no strip.
-  expect(scene.lockStatus).toBeNull();
+  expect(scene.fadeModel).toBe(false);
+  expect(scene.lockStatus).toMatchObject({ props: { status: { kind: "agent" } } });
 });
 
 it("keeps this chat's viewer usable while another chat in the project runs", () => {
@@ -532,7 +531,7 @@ it("keeps this chat's viewer usable while another chat in the project runs", () 
   boundary.threads = [runningShell("other", "Gearbox review", "turn-9")];
   const scene = render();
   expect(scene.disabled).toBe(false);
-  expect(scene.cadDimmed).toBe(false);
+  expect(scene.fadeModel).toBe(false);
   expect(scene.lockStatus).toBeNull();
 });
 
