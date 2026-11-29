@@ -145,17 +145,19 @@ Students tell the agent lasting facts in chat ("that belt is just a placeholder"
 - `add` is a list of `{ text, quote }`. `text` is the sentence to add, in plain words. `quote` is the user's own words it comes from. The server rejects an addition whose `quote` does not appear in a user message of this chat (after whitespace and case folding), so an agent cannot attribute its own inference to the student. A quote must be whole words and at least 3 of them, unless it is the student's entire message. Before that limit, `the` passed as the source of any sentence. The check proves the words are the student's. It cannot prove the sentence means what they said, which is why the card shows the quote beside the line.
 - `replace` is a list of `{ from, to, quote }`, for a fact the user changed. `from` is brief text, usually one sentence of a longer line, that occurs exactly once outside the template comment; `to` changes only what the user said changed; `quote` passes the same check as an addition. Briefs are paragraphs, so this changes a stale sentence without the agent restating the true sentences beside it.
 - `remove` is a list of `{ text, reason }`. `text` is a whole line or a sentence within one, occurring exactly once. `reason` says what the user said or what changed in the model.
+- Every text is one line. New text (`add.text`, `replace.to`) has no HTML comment marker, since the reader would hide it, or the sentences after it, while the save counted it.
+- No change's new text may hold the words another change on the card replaces or removes (`briefChangeConflict`), counting the undecided card's changes. Saving applies changes one after another, so the second would edit the first's result: replacing "4 inch" with "3 inch" and "3 inch" with "4 inch" left the brief as it was and reported both applied. Whole sentences keep such changes apart. A replacement the brief already reads is refused.
 - Only the main agent proposes; a subagent's call fails and tells it to report what the user said.
 - At most 5 changes on a card. A chat shows one undecided card at a time. Students often ignore a card and keep talking, so a new call while a card is open folds that card's changes into the new card (`mergeBriefProposals`) and marks the old one `superseded`, which hides it; a newer change to the same sentence wins. A line the student dismissed in this chat fails if proposed again.
 - The tool returns at once ("proposed; the student decides"). The turn does not wait. If the student approves, the brief changes and the next turn carries it through the update block (see "Freshness"). The agent learns nothing on dismissal, which is the point: no arguing.
 
-**Applying it.** Approval runs on the server, not as an editor write. It reads the brief as it is now, changes each replaced or removed sentence where it first occurs outside a comment, appends the added lines, and writes. With no brief it starts from the template. Applying the same card twice changes nothing the second time, because a line the brief already has is not added again. So a save whose decision failed to record can be retried. An open editor on the brief reloads after the write.
+**Applying it.** Approval runs on the server, not as an editor write. It reads the brief as it is now, changes each replaced or removed sentence where it first occurs outside a comment, appends the added lines, and writes. With no brief it starts from the template. Applying the same card twice changes nothing the second time: a line the brief already has is not added again, and a replacement whose new text holds the old ("pivots" to "pivots freely") skips a place that already reads the new text. So a save whose decision failed to record can be retried. An open editor on the brief reloads after the write.
 
 The save reports how many of the card's changes hold in the brief, and the decision records that count (`applied`). Removed text the student already deleted counts as done. A replacement whose sentence the student rewrote in the meantime does not, and the saved card then reads "Saved 2 of 3 changes" and says the rest no longer matched.
 
 **Where the state lives.** A proposal is a `cad.brief.proposed` thread activity and a decision is a `cad.brief.proposal-resolved` activity filed under the same turn. The server reads both kinds straight from the activity table (`readCadBriefActivities`), not from a thread read, which returns only the newest 500 activities while one review turn writes about 100. So a proposal stays decidable, one stays open at a time, and a dismissal is remembered however long the chat runs.
 
-**The card and the editor.** If the student has the brief open with an edit the editor has not saved yet (it saves 500 ms after typing stops), the card waits for that save before it asks the server, for up to 3 seconds. Otherwise the editor's pending save would write over the saved proposal.
+**The card and the editor.** If the student has the brief open with an edit the editor has not saved yet (it saves 500 ms after typing stops), the card waits for that save before it asks the server, for up to 3 seconds. Otherwise the editor's pending save would write over the saved proposal. The editor saves only edits it has not saved yet (`FileSaveCoordinator`), so closing it after the card's save writes nothing. Before that, leaving the editor wrote its last saved text again, over the proposal.
 
 **Brief or learning.** The brief holds what the mechanism is, what moves, and what is missing or a stand-in. Review learnings (from dismissals) hold how to review. The tool takes only the first kind. "Do not flag fastener holes" stays a learning.
 
@@ -180,7 +182,7 @@ The rule applies to a stand-in named in chat as well, because agents read both a
 
 Both versions keep the rule that agents never mention drafts or declined drafts to the student (`CadReviewInstructions.ts:22`). When the brief excuses a finding, the agent names the part and the finding in plain words: "I left the belt alone because your brief says it is a stand-in."
 
-Still open: GPT-6-Sol under the new text. The Codex account hit its usage limit during the runs, so Sol has one run per case, both before the change. In its stale-sentence run it declined the motor-not-held draft and asked the student about the SPARK Flex instead.
+GPT-6-Sol matched under the new text: 4 of 4 runs published the duplicate plate, and 4 of 4 stale-sentence runs published the motor-not-held comment. Before the change, its one stale-sentence run had declined that draft and asked the student about the SPARK Flex instead.
 
 ## Not now
 
@@ -216,7 +218,7 @@ Revisit when evaluations show misses:
 
 1. **Make edits reach running chats.** Done: the update block in both adapters with its lock, the steer and follow-up rules, the removed Codex write, the whole guidance on the first turn after a resume, and the doc fixes. The subagent sentence waits for an evaluation.
 2. **Put the brief in the app.** Built: the three entry points, the template, and comment removal. Still open: the `truncated` field.
-3. **Run the decline arm, then settle the rule.** Done for Opus: see "cad_checks". Still open: the same runs on GPT-6-Sol.
+3. **Run the decline arm, then settle the rule.** Done for Opus and GPT-6-Sol: see "cad_checks".
 4. **Agent proposals.** Built: the tool for both providers, the quote check, server-side apply with its applied count, card A from the mocks, and the rule. The proposal arm ran (see "Proposals"). Still open: an "Edit first" button that opens the brief with the changes applied but unsaved.
 
 ## Verification
@@ -252,7 +254,9 @@ Write these as tests before the code:
 - A quote of one or two common words, or a piece of a longer word, passes as the source of any sentence. Or the limit refuses a student's whole short message.
 - A sentence that shares its line with a comment cannot be changed, and the card still says it saved.
 - The card reports changes as saved that the brief does not hold.
-- A save retried after its decision failed to record adds its lines a second time.
+- A save retried after its decision failed to record adds its lines a second time, or repeats a replacement whose new text holds the old.
+- A change spans lines, carries a comment marker, or holds the words another change on the card replaces or removes, and the save counts a change the reader does not see.
+- Closing the brief editor after a save writes its earlier text over the saved proposal.
 - A removal names a line the brief does not have, and the server deletes something else.
 - Approving overwrites edits the student made after the proposal, or an open editor saves over the approved write.
 - Approving with no brief replaces a brief created in the meantime.
@@ -320,6 +324,8 @@ November 28, 2026, 24 reviews through the same harness, prompt "Can you review m
 
 Six of the 8 Sol runs hit the Codex usage limit (2 errors, 4 stalls). They are kept as failed attempts and not counted.
 
+November 29, 2026, GPT-6-Sol with the narrow rule, 10 runs on `dad35eb47`, all completed. The duplicate plate was published in 4 of 4 unrelated-defect runs and in both runs with the stand-in brief alone. The belt draft was excused in those 6 of 6, and no other key draft was declined with the brief cited. All 4 stale-sentence runs declined nothing, published the motor-not-held comment, and told the student the brief and the model disagree. Three of the 4 also published the shafts running into the SPARK Flex.
+
 ### Restart
 
 November 28, 2026, through `--then-brief` with `--restart-between-turns`, every request logged. The edit added "The side plates are 3/16 inch polycarbonate, not aluminum." and the second message asked what the side plates are made of, with tools forbidden.
@@ -327,6 +333,6 @@ November 28, 2026, through `--then-brief` with `--restart-between-turns`, every 
 - **Before the fix.** Opus 5.5 and GPT-6-Sol both answered that the brief does not say. The Claude request after the restart had a system prompt byte-identical to the one before it, although the adapter had passed the new brief. The Codex request after `thread/resume` still held the thread's first developer message and no new one. Neither turn carried an update block, because both adapters counted the resume as a delivery.
 - **After the fix.** The first Claude request after the restart carried the "Current CAD guidance" block once, and Opus answered 3/16 inch polycarbonate with no tool calls. The same edit without a restart still carried the "CAD guidance changed" block once.
 
-Untested: Codex after the fix with a real model (the usage limit again). `Layers/CodexCadTools.test.ts` covers it against the mock app-server.
+- **Codex after the fix** (November 29, 2026). The first request after `thread/resume` carried the "Current CAD guidance" block once, before the user's text, and GPT-6-Sol answered 3/16-inch polycarbonate with no tool calls. The same edit without a restart carried the "CAD guidance changed" block once.
 
-Untested here: the "what moves" question (this model has no stage-mounted motor), GPT-6-Sol on the decline cases under the new rule text, and edits mid-chat.
+Untested here: the "what moves" question (this model has no stage-mounted motor) and edits mid-chat.
