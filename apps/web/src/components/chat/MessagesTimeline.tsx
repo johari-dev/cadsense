@@ -37,6 +37,8 @@ import {
   type ReactNode,
 } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
+import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
+import { useTimelineRowMeasurement } from "./useTimelineRowMeasurement";
 import {
   deriveTimelineEntries,
   workEntryDisplayIndicatesToolFailure,
@@ -306,10 +308,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 
   const followingEnd = liveFollowEnabled && anchorMessageId === null;
   const followingEndRef = useRef(followingEnd);
+  // Reading history: the user scrolled away from the end and no new turn is being anchored.
+  const readingHistory = !liveFollowEnabled && anchorMessageId === null;
+  const readingHistoryRef = useRef(readingHistory);
   // Holds the timeline's place while the chat column changes width (see observeTimelineReflow).
   const reflowRef = useRef<TimelineReflow | null>(null);
   useLayoutEffect(() => {
     followingEndRef.current = followingEnd;
+    readingHistoryRef.current = readingHistory;
     keepTimelineEndVisibleAfterOverlayGrowth({
       timeline: listRef.current,
       previousOverlayHeight: previousContentInsetEndAdjustmentRef.current,
@@ -317,7 +323,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       followingEnd,
     });
     previousContentInsetEndAdjustmentRef.current = contentInsetEndAdjustment;
-  }, [contentInsetEndAdjustment, followingEnd, listRef]);
+  }, [contentInsetEndAdjustment, followingEnd, listRef, readingHistory]);
 
   useEffect(() => {
     return () => {
@@ -470,31 +476,47 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     return () => cadActivityIndicator.observe(routeThreadKey, false, "chat");
   }, [routeThreadKey, cadActivityVisible]);
   const minimapItems = useMemo(() => deriveTimelineMinimapItems(rows), [rows]);
+  // Keeps the scroll length exact: every row measured at the current width, not guessed.
+  const { pinnedKeys: measuringRowKeys, measureAll: measureAllRows } =
+    useTimelineRowMeasurement(rows);
+  // A new first row means a chat opened or older rows loaded above: rows the list has never drawn.
+  const firstRowId = rows[0]?.id;
+  useEffect(() => {
+    if (firstRowId !== undefined) measureAllRows();
+  }, [firstRowId, measureAllRows]);
   const [timelineViewportElement, setTimelineViewportElement] = useState<HTMLDivElement | null>(
     null,
   );
   useLayoutEffect(() => {
     if (!timelineViewportElement) return;
+    const scroller = listRef.current?.getScrollableNode() ?? null;
     const reflow = observeTimelineReflow(timelineViewportElement, {
+      content: scroller?.firstElementChild ?? null,
       followingEnd: () => followingEndRef.current,
       // Scroll the element directly: the list's scrollToEnd waits for rows to stop resizing,
       // which never happens mid-resize, so it would land frames late. Line up the painted last
       // row rather than trusting scrollHeight, which can be stale or padded for a frame.
       pinToEnd: () => {
-        const scroller = listRef.current?.getScrollableNode();
         if (!scroller) return;
         const lastRowId = lastRowIdRef.current;
         const offset = lastRowId ? measureTimelineEndOffset(scroller, lastRowId) : null;
         if (offset === null) scroller.scrollTop = scroller.scrollHeight;
         else if (Math.abs(offset) >= 1) scroller.scrollTop += offset;
       },
+      // Rows off screen still have their heights from the old width.
+      onSettled: measureAllRows,
     });
     reflowRef.current = reflow;
+    // Following the end is the reflow's job; reading history keeps the line being read in view.
+    const stopPreservingReadingPosition = scroller
+      ? preserveReadingPosition(scroller, () => readingHistoryRef.current)
+      : undefined;
     return () => {
+      stopPreservingReadingPosition?.();
       reflow.dispose();
       reflowRef.current = null;
     };
-  }, [listRef, timelineViewportElement]);
+  }, [listRef, measureAllRows, timelineViewportElement]);
   const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
   const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
   const handleAnchorReady = useCallback(
@@ -672,6 +694,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             renderItem={renderItem}
             estimatedItemSize={90}
             initialScrollAtEnd
+            {...(measuringRowKeys.length > 0 ? { alwaysRender: { keys: measuringRowKeys } } : {})}
             {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
             contentInsetEndAdjustment={contentInsetEndAdjustment}
             maintainScrollAtEnd={
