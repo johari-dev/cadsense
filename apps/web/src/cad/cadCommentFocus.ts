@@ -5,7 +5,10 @@
 export const COMMENT_FOCUS_AGENT_VIEW = "Showing the agent's view";
 /** The target part or point is missing from the loaded model. */
 export const COMMENT_FOCUS_UNAVAILABLE = "Location unavailable";
-/** Section planes hide the target. */
+/**
+ * The section planes of the agent capture a point replays hide it. Other reviews lift the
+ * view's section, so they never report this.
+ */
 export const COMMENT_FOCUS_CLIPPED =
   "Location clipped by section planes; reset inspection to review";
 

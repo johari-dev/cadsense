@@ -13,7 +13,7 @@ The component tree exposes Highlight and Ghost actions. The camera toolbar expos
 
 A plane retains points satisfying `dot(normal, point) + constant >= 0`. The normal has unit length, with tolerance below `1e-6`. The constant is in meters, between `-1e9` and `1e9`. Every plane must retain a point for it to appear. Plane coordinates refer to displayed world space after explosion. For example, normal `[1,0,0]` and constant `-0.02` retain `x >= 0.02` meters.
 
-Sections clip rendered mesh surfaces without caps. They do not create CAD faces, modify authoritative geometry, or provide section measurements. Camera fitting continues to use complete visible-occurrence bounds. The outline overlay is disabled during ghosting and sections because its normal override cannot represent those effects faithfully.
+Sections clip rendered mesh surfaces without caps. They do not create CAD faces, modify authoritative geometry, or provide section measurements. Camera fitting continues to use complete visible-occurrence bounds. The outline overlay stays on during both: the same planes clip its normal pass, and it skips translucent (ghosted) parts, so edges trace exactly what the frame shows.
 
 Picking and alternate comment inspection apply the same clipping planes as captures. Clipped surfaces cannot become candidate locations or pass alternate-view visibility verification. A transparent front hit returns `transparent-hit` instead of guessing which layer was intended. This includes source materials with transparency, alpha testing, or transmission. Hide the front component or clear ghosting before locating a precise comment. Transparent geometry conservatively blocks verification of targets behind it.
 
