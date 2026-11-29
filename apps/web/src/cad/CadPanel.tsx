@@ -758,9 +758,7 @@ export function CadPanel({
   // captured view is a still picture, so it gets the status bar without the outline.
   const agentControl = showActivity || (viewerLocked && lockStatus?.kind === "agent");
   const lockBar =
-    viewerLocked && lockStatus ? (
-      <CadLockStatusBar status={lockStatus} project={project} thread={runBlocker?.thread} />
-    ) : null;
+    viewerLocked && lockStatus ? <CadLockStatusBar status={lockStatus} project={project} /> : null;
   const [edits] = useState(() =>
     createCadViewEdits(
       async (view, expectedRevision) => {
