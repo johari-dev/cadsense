@@ -265,7 +265,6 @@ import { toastManager } from "../ui/toast";
 import {
   WarningCircleIcon as CircleAlertIcon,
   FileIcon,
-  PaperclipIcon,
   ArrowElbowDownLeftIcon,
   PlayIcon,
   type Icon as LucideIcon,
@@ -429,8 +428,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   onCompactContext?: (() => void) | undefined;
   compactDisabled: boolean;
   compactDisabledReason: string | null;
-  /** The composer model picker, placed between the context meter and send. */
-  modelPicker: ReactNode;
 }) {
   const showContextWindowIndicator = useClientSettings(
     (settings) => settings.showContextWindowIndicator,
@@ -446,13 +443,8 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
           compactDisabledReason={props.compactDisabledReason}
         />
       ) : null}
-      {/* Send / stop tuck 4px under the model trigger's right padding: both buttons carry their
-          own inner padding, so even touching boxes left the glyph ~20px from the reasoning
-          level. Overlapping keeps the trigger's hover fill symmetric and puts the glyph ~14px
-          away. */}
       <div className="flex min-w-0 items-center">
-        {props.modelPicker}
-        <div className="-ms-1 flex shrink-0 items-center gap-0.5">
+        <div className="flex shrink-0 items-center gap-0.5">
           <ComposerPrimaryActions
             compact={props.compact}
             pendingAction={props.pendingAction}
@@ -1122,7 +1114,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Refs
   // ------------------------------------------------------------------
   const composerEditorRef = useRef<ComposerPromptEditorHandle>(null);
-  const attachmentInputRef = useRef<HTMLInputElement>(null);
   const composerFormRef = useRef<HTMLFormElement>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
   const providerInputRejectedRef = useRef(false);
@@ -3147,44 +3138,46 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   showMobilePendingAnswerActions && "hidden sm:flex",
                 )}
               >
-                {/* Left side keeps its width; the model picker pill truncates instead. */}
-                <div className="flex shrink-0 items-center gap-1">
-                  {fileStagingLimit !== null && pendingUserInputs.length === 0 ? (
-                    <>
-                      <input
-                        ref={attachmentInputRef}
-                        type="file"
-                        multiple
-                        className="hidden"
-                        onChange={(event) => {
-                          const files = Array.from(event.currentTarget.files ?? []);
-                          event.currentTarget.value = "";
-                          void addComposerAttachments(files);
-                          focusComposer();
-                        }}
-                      />
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              // The footer's shared hover tint, in the ghost variant's own
-                              // hover selector so it replaces the faint accent fill.
-                              className="size-7.5 data-pressed:bg-foreground/8 sm:size-7.5 [:hover,[data-pressed]]:bg-foreground/8 [&_svg]:size-4"
-                              onPointerDown={(event) => event.preventDefault()}
-                              onClick={() => attachmentInputRef.current?.click()}
-                              aria-label="Attach files"
-                            />
+                {/* Left side: the model picker. Pulled 1px out so the provider icon's drawn left
+                    edge sits as far from the composer edge as send's or stop's right edge
+                    (COMPOSER_ICON_ACTION_CLASS_NAME). It truncates before send gives up width. */}
+                <div className="-ms-px flex min-w-0 flex-1 items-center gap-1">
+                  {noProviderAvailable ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled
+                      data-chat-provider-unavailable="true"
+                      className="shrink-0 gap-2 px-2 text-secondary-label sm:px-3"
+                    >
+                      <CircleAlertIcon className="size-4" />
+                      No provider available
+                    </Button>
+                  ) : (
+                    <ComposerModelPicker
+                      compact={isComposerFooterCompact}
+                      activeInstanceId={selectedInstanceId}
+                      model={selectedModelForPickerWithCustomFallback}
+                      lockedProvider={lockedProvider}
+                      lockedContinuationGroupKey={lockedContinuationGroupKey}
+                      instanceEntries={providerInstanceEntries}
+                      keybindings={keybindings}
+                      modelOptionsByInstance={modelOptionsByInstance}
+                      traits={providerTraitsDisplay}
+                      traitRows={providerTraitRows}
+                      open={isComposerModelPickerOpen}
+                      {...(composerProviderState.modelPickerIconClassName
+                        ? {
+                            activeProviderIconClassName:
+                              composerProviderState.modelPickerIconClassName,
                           }
-                        >
-                          <PaperclipIcon />
-                        </TooltipTrigger>
-                        <TooltipPopup>Attach files</TooltipPopup>
-                      </Tooltip>
-                    </>
-                  ) : null}
+                        : {})}
+                      onOpenChange={setIsComposerModelPickerOpen}
+                      getModelDisabledReason={getModelDisabledReason}
+                      onInstanceModelChange={onProviderModelSelect}
+                    />
+                  )}
                   {isComposerFooterCompact ? (
                     <CompactComposerControlsMenu
                       runtimeMode={runtimeMode}
@@ -3198,13 +3191,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </div>
 
-                {/* Right side: model picker, then send / stop */}
+                {/* Right side: context meter, then send / stop */}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-primary-actions-compact={
                     isComposerPrimaryActionsCompact ? "true" : "false"
                   }
-                  className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2"
+                  className="flex shrink-0 flex-nowrap items-center justify-end gap-2"
                 >
                   {showMobilePendingAnswerActions ? null : inlineTasksBadge}
                   <ComposerFooterPrimaryActions
@@ -3238,44 +3231,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {...(selectedProvider === "claudeAgent"
                       ? { onCompactContext: compactThreadContext }
                       : {})}
-                    modelPicker={
-                      noProviderAvailable ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled
-                          data-chat-provider-unavailable="true"
-                          className="shrink-0 gap-2 px-2 text-secondary-label sm:px-3"
-                        >
-                          <CircleAlertIcon className="size-4" />
-                          No provider available
-                        </Button>
-                      ) : (
-                        <ComposerModelPicker
-                          compact={isComposerFooterCompact}
-                          activeInstanceId={selectedInstanceId}
-                          model={selectedModelForPickerWithCustomFallback}
-                          lockedProvider={lockedProvider}
-                          lockedContinuationGroupKey={lockedContinuationGroupKey}
-                          instanceEntries={providerInstanceEntries}
-                          keybindings={keybindings}
-                          modelOptionsByInstance={modelOptionsByInstance}
-                          traits={providerTraitsDisplay}
-                          traitRows={providerTraitRows}
-                          open={isComposerModelPickerOpen}
-                          {...(composerProviderState.modelPickerIconClassName
-                            ? {
-                                activeProviderIconClassName:
-                                  composerProviderState.modelPickerIconClassName,
-                              }
-                            : {})}
-                          onOpenChange={setIsComposerModelPickerOpen}
-                          getModelDisabledReason={getModelDisabledReason}
-                          onInstanceModelChange={onProviderModelSelect}
-                        />
-                      )
-                    }
                   />
                 </div>
               </div>

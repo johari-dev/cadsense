@@ -134,40 +134,12 @@ function SidebarControl() {
   );
 }
 
-/**
- * Caps the collapsed icon rail with a piece of the title bar, so the rail and its right border
- * start below the bar. The rail is full height and its sidebar header hides while folded, so
- * without this its border cut through the macOS traffic lights and its empty top (the rail's
- * `pt-[var(--workspace-topbar-height)]`) could not drag the window. No bottom border: pages
- * without a bordered header (empty state, settings) would show it as a stray stub. It carries
- * `surface-grain` like every surface that covers the body, or it reads as a flat dark patch.
- * On macOS (`fade`) it keeps the sidebar tint, and the titlebar row beside it fades that tint
- * out (`rail-titlebar-fade` in index.css). Elsewhere it takes the page background.
- */
-function SidebarRailTitlebarCap({ fade }: { readonly fade: boolean }) {
-  const { isMobile, state } = useSidebar();
-  if (isMobile || state !== "collapsed") return null;
-
-  return (
-    <div
-      aria-hidden
-      className={cn(
-        "fixed top-0 left-0 z-20 h-[var(--workspace-topbar-height)] w-(--sidebar-width-icon) surface-grain",
-        fade ? "bg-sidebar" : "bg-background",
-        isElectron && "drag-region",
-      )}
-      data-sidebar-rail-titlebar=""
-    />
-  );
-}
-
 export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const isSettingsOpen = useLocation({
     select: (location) => parseSettingsSearch(location.search).settings !== undefined,
   });
-  const isMac = isMacPlatform(navigator.platform);
-  const isMacosDesktop = isElectron && isMac;
+  const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // Subscribed rather than read once: the clamp must track live window size,
   // and a clamped drag ends with an unchanged width, which skips the re-render
@@ -182,9 +154,9 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
     }
     setSidebarWidth(resolveInitialThreadSidebarWidth(null, viewportWidth));
   };
-  // Collapsing folds the sidebar to its icon rail (see sidebarInspection.ts). Inspection mode,
-  // a maximized CAD panel or docked comments, folds an expanded sidebar too, and the user's
-  // own state returns afterwards.
+  // Collapsing hides the sidebar (see sidebarInspection.ts). Inspection mode, a maximized CAD
+  // panel or docked comments, hides an expanded sidebar too, and the user's own state returns
+  // afterwards.
   const inspecting = useInspectionTriggersStore(isInspecting);
   const [sidebarInspection, dispatchSidebarInspection] = useReducer(
     reduceSidebarInspection,
@@ -208,12 +180,6 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   });
   const sidebarProviderStyle = {
     "--sidebar-width": `${sidebarWidth}px`,
-    // The icon rail is as wide as the floating sidebar toggle plus its 0.75rem (and
-    // 1px) inset on both sides, plus the rail's 1px right border, so the rail's center line
-    // is the toggle's and every rail item lines up under it. macOS moves the toggle past the
-    // traffic lights, beyond the rail, so it has no toggle to line up with.
-    "--sidebar-width-icon":
-      "calc(2 * (0.75rem + 1px) + var(--workspace-titlebar-control-size) + 1px)",
     ...(isMacosDesktop && !isWindowFullscreen
       ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
       : {}),
@@ -258,17 +224,15 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
       className="h-dvh! min-h-0!"
       open={sidebarOpen}
       onOpenChange={handleSidebarOpenChange}
-      collapsedLayout="icon"
-      // macOS only: the folded rail's tint fades across the title bar (index.css).
-      data-rail-titlebar-fade={isMac ? "" : undefined}
       style={sidebarProviderStyle}
     >
       <Sidebar
         side="left"
-        // Collapsing on desktop always folds to the icon rail; it never hides the sidebar.
-        collapsible="icon"
+        // Collapsing hides the sidebar entirely, so its full-height edge never meets the
+        // window controls: they sit on the page's title bar instead.
+        collapsible="offcanvas"
         data-app-sidebar=""
-        className="border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
+        className="border-r border-border bg-sidebar text-sidebar-foreground"
         resizable={{
           maxWidth: sidebarMaximumWidth,
           minWidth: THREAD_SIDEBAR_MIN_WIDTH,
@@ -280,16 +244,9 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
         }}
       >
         <ThreadSidebar />
-        {/* The handle hangs past the sidebar's edge. Chromium composites the rows that slide on
-            a fold (SidebarFoldMotion), and with them in flight it sometimes skips repainting
-            under that overhang as the sidebar shrinks, which leaves a strip of sidebar grain
-            beside the rail. On its own layer the handle is out of that repaint. */}
-        <SidebarRail className="will-change-transform" onDoubleClick={resetSidebarWidth} />
+        <SidebarRail onDoubleClick={resetSidebarWidth} />
       </Sidebar>
       {children}
-      {/* Before the toggle: Electron on Windows builds the drag area in DOM order and ignores
-          z-index, so the toggle's no-drag must come after this drag strip to stay clickable. */}
-      <SidebarRailTitlebarCap fade={isMac} />
       <SidebarControl />
     </SidebarProvider>
   );

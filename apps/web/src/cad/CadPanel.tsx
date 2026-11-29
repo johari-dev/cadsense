@@ -273,9 +273,9 @@ export function CadScene({
     return () => observer.disconnect();
   }, [compact]);
   const docked = commentsCard.open && dock !== null;
-  // Docked comments are an inspection: the app sidebar folds to its icon rail. The hold
-  // re-renders the app layout synchronously, so the fold (and the width this panel takes back
-  // from it) starts animating in the same frame as the dock column. The canvas follows every
+  // Docked comments are an inspection: the app sidebar hides. The hold re-renders the app
+  // layout synchronously, so the slide (and the width this panel takes back from it) starts
+  // animating in the same frame as the dock column. The canvas follows every
   // frame of that animation through its ResizeObserver below.
   useLayoutEffect(() => (docked ? holdInspection("cad-comments-docked") : undefined), [docked]);
   // A layout effect, so the card's focus (a passive effect) already frames clear of the card it
@@ -571,6 +571,12 @@ export function CadScene({
                 if (renderer.current?.isEmptyAt(event.clientX - box.left, event.clientY - box.top))
                   commentsCard.clearSelection();
               }}
+            />
+            {/* The panel's title bar fades into the scene. After the canvas, so it draws over it;
+                before the overlays, so the toolbar and pills stay crisp on top. */}
+            <div
+              aria-hidden
+              className="titlebar-fade [--titlebar-fade-color:var(--cad-viewport-background)]"
             />
             {(!manifest || unavailable) && (
               <div

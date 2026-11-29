@@ -1,9 +1,9 @@
 import { create } from "zustand";
 
 /**
- * On desktop the app sidebar is either expanded or folded to its icon rail; collapsing never
- * hides it. Inspection mode (the right panel is maximized, or CAD comments are docked beside
- * the model) folds an expanded sidebar to the rail so the model gets the width. The user can
+ * On desktop the app sidebar is either expanded or hidden. Inspection mode (the right panel is
+ * maximized, or CAD comments are docked beside the model) hides an expanded sidebar so the
+ * model gets the width. The user can
  * still expand it; that choice holds until inspection ends, and then their own state comes
  * back. Mobile uses a sheet with its own open state and ignores all of this.
  */
@@ -70,7 +70,7 @@ export function reduceSidebarInspection(
   return state.inspecting ? { ...state, override: event.open } : { ...state, userOpen: event.open };
 }
 
-/** Whether the desktop sidebar is expanded (true) or folded to its icon rail (false). */
+/** Whether the desktop sidebar is expanded (true) or hidden (false). */
 export function resolveSidebarOpen(state: SidebarInspectionState): boolean {
   if (!state.inspecting) return state.userOpen;
   return state.override ?? false;

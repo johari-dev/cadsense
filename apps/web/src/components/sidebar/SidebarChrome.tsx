@@ -60,7 +60,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       />
       {pillLabel ? (
         <Badge
-          className="relative z-10 ml-1 rounded-full px-1.5 text-muted-foreground group-data-[collapsible=icon]:hidden"
+          className="relative z-10 ml-1 rounded-full px-1.5 text-muted-foreground"
           data-environment-identification="pill"
           size="sm"
           variant="secondary"
@@ -124,10 +124,9 @@ export const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   }, [canGoBack, closeMobileSidebar, navigate]);
 
   return (
-    // On the icon rail only the Back or Settings icon shows, centered under the toggle.
-    <SidebarMenu className="flex-row items-center group-data-[collapsible=icon]:justify-center">
+    <SidebarMenu className="flex-row items-center">
       {isOnProjectSettings ? (
-        <SidebarMenuItem className="min-w-0 flex-1 group-data-[collapsible=icon]:flex-none">
+        <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
             <ArrowLeftIcon />
             <span>Back</span>
