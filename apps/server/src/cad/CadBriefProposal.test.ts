@@ -49,6 +49,35 @@ describe("checkBriefProposal", () => {
     expect(checkBriefProposal(add("The hood is fixed.", "fixed"), short)).toMatch(/quote/i);
   });
 
+  // More ways the quote check can fail: a quote cut out of a number or a hyphenated word passes
+  // ("5 inch" out of "2.5 inch"), or a real quote is refused because the agent typed a hyphen for
+  // the student's dash, the text is in another Unicode form, or the student used emphasis marks.
+  it("refuses a quote cut out of a number or a hyphenated word", () => {
+    const sizes = {
+      ...context,
+      userMessages: ["We use 2.5 inch rollers now, and the fore-arm pivots up-ward."],
+    };
+    const claim = "The rollers are 5 inch.";
+    for (const quote of ["5 inch rollers now", "arm pivots up", "the fore-arm pivots up"])
+      expect(checkBriefProposal(add(claim, quote), sizes), quote).toMatch(/quote/i);
+    for (const quote of ["2.5 inch rollers now", "we use 2.5 inch", "the fore-arm pivots up-ward"])
+      expect(checkBriefProposal(add(claim, quote), sizes), quote).toBeNull();
+  });
+
+  it("accepts a real quote despite dashes, Unicode forms, hidden characters, and emphasis", () => {
+    const typed = {
+      ...context,
+      userMessages: [
+        "The belt \u2014 it\u2019s **just** a place\u200Bholder. The caf\u00E9 side plate is `final` though.",
+      ],
+    };
+    for (const quote of [
+      "The belt - it's just a placeholder",
+      "the cafe\u0301 side plate is final",
+    ])
+      expect(checkBriefProposal(add("The belt is a placeholder.", quote), typed), quote).toBeNull();
+  });
+
   it("refuses a removal of a line the brief does not have", () => {
     expect(
       checkBriefProposal(
@@ -247,6 +276,48 @@ describe("checkBriefProposal with text that would not apply cleanly", () => {
     ).toBeNull();
   });
 
+  // Two changes to overlapping text: the second edits what the first left ("The arm ." for a
+  // removed phrase inside a removed sentence), and the save counts both.
+  it("refuses two changes whose old text overlaps", () => {
+    const overlap = { ...context, briefLines: ["The arm pivots on a hex shaft.", "Other line."] };
+    expect(
+      checkBriefProposal(
+        {
+          remove: [
+            { text: "pivots on a hex shaft", reason: "r" },
+            { text: "The arm pivots on a hex shaft.", reason: "r" },
+          ],
+        },
+        overlap,
+      ),
+    ).toMatch(/another change/i);
+    expect(
+      checkBriefProposal(
+        {
+          remove: [{ text: "The arm pivots on", reason: "r" }],
+          replace: [{ from: "on a hex shaft.", to: "on a round shaft.", quote }],
+        },
+        overlap,
+      ),
+    ).toMatch(/overlap/i);
+  });
+
+  // The edit leaves text that reads as its own old text again, so a retried save would edit twice.
+  it("refuses a change that a second save would apply again", () => {
+    expect(
+      checkBriefProposal(
+        { replace: [{ from: "very fast", to: "fast", quote }] },
+        { ...context, briefLines: ["The intake is very very fast."] },
+      ),
+    ).toMatch(/more of the sentence/i);
+    expect(
+      checkBriefProposal(
+        { remove: [{ text: "a b", reason: "r" }] },
+        { ...context, briefLines: ["It has a a b b layout."] },
+      ),
+    ).toMatch(/more of the sentence/i);
+  });
+
   it("refuses a replacement the brief already reads, and accepts one that extends a sentence", () => {
     const extend = {
       replace: [{ from: "The arm pivots", to: "The arm pivots on two bearings", quote }],
@@ -398,6 +469,30 @@ describe("applyBriefProposal", () => {
       applied: 1,
     });
   });
+  // Removing the only sentence of a list item must not leave its marker behind as a line.
+  it("drops a list item left with only its marker", () => {
+    for (const marker of ["-", "*", "1.", "- [ ]"])
+      expect(
+        applyBriefProposal(
+          `${marker} The arm pivots.\n${marker} The hood is fixed.\n`,
+          card([], ["The arm pivots."]),
+        ),
+        marker,
+      ).toEqual({ contents: `${marker} The hood is fixed.\n`, applied: 1 });
+  });
+
+  // A brief saved on Windows: an edit must keep each line's ending, and added lines must match.
+  it("keeps CRLF line endings", () => {
+    expect(
+      applyBriefProposal(
+        "A is true. B is false.\r\nThe hood is fixed.\r\nNext.\r\n",
+        card(["The belt is a stand-in."], ["B is false.", "The hood is fixed."]),
+      ),
+    ).toEqual({
+      contents: "A is true.\r\nNext.\r\nThe belt is a stand-in.\r\n",
+      applied: 3,
+    });
+  });
 });
 
 // A student often ignores a card and keeps talking. Ways folding a new proposal into the open one
@@ -435,6 +530,61 @@ describe("mergeBriefProposals", () => {
     expect(merged.replace).toEqual([
       { from: "It uses 2 inch rollers.", to: "It uses 4 inch rollers.", quote: "4 inch" },
     ]);
+  });
+
+  // The student ignored a card and then said more about the same sentence. The older change must
+  // not win: saved first, it would take the text the newer change needs.
+  it("lets a newer change win over an older change to text it overlaps", () => {
+    const brief = "Hood fixed. The rollers are 2 in. The arm pivots on a 1/2 hex shaft.\n";
+    const card = (changes: ReturnType<typeof mergeBriefProposals>) => ({
+      proposalId: CadBriefProposalId.make("merged"),
+      path: "DESIGN.md",
+      ...changes,
+    });
+    const removed = {
+      ...open,
+      add: [],
+      replace: [],
+      remove: [{ text: "The rollers are 2 in.", reason: "r" }],
+    };
+    const replaced = mergeBriefProposals(removed, {
+      replace: [{ from: "The rollers are 2 in.", to: "The rollers are 3 in.", quote: "3 in" }],
+    });
+    expect(replaced.remove).toEqual([]);
+    expect(applyBriefProposal(brief, card(replaced))).toEqual({
+      contents: "Hood fixed. The rollers are 3 in. The arm pivots on a 1/2 hex shaft.\n",
+      applied: 1,
+    });
+
+    const narrow = {
+      ...open,
+      add: [],
+      replace: [{ from: "1/2 hex", to: "3/8 hex", quote: "3/8" }],
+    };
+    const wider = mergeBriefProposals(narrow, {
+      replace: [
+        {
+          from: "The arm pivots on a 1/2 hex shaft.",
+          to: "The arm slides on rails.",
+          quote: "rails",
+        },
+      ],
+    });
+    expect(wider.replace).toHaveLength(1);
+    expect(applyBriefProposal(brief, card(wider))).toEqual({
+      contents: "Hood fixed. The rollers are 2 in. The arm slides on rails.\n",
+      applied: 1,
+    });
+
+    // The other way round: the newer proposal removes a sentence the open card meant to replace.
+    const gone = mergeBriefProposals(open, {
+      remove: [{ text: "It uses 2 inch rollers.", reason: "r" }],
+    });
+    expect(gone).toEqual({
+      add: open.add,
+      remove: [{ text: "It uses 2 inch rollers.", reason: "r" }],
+      replace: [],
+    });
   });
 
   it("is the new proposal alone when no card is open", () => {

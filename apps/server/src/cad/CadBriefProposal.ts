@@ -20,14 +20,20 @@ import * as Schema from "effect/Schema";
  */
 
 /**
- * Text folded for comparing a quote with what the user wrote: case, runs of whitespace, curly
- * quotes, and end punctuation do not matter.
+ * Text folded for comparing a quote with what the user wrote. These do not matter: case, runs of
+ * whitespace, end punctuation, the Unicode form of a letter, curly quotes, which dash was typed,
+ * zero-width characters, and the emphasis marks of Markdown. An agent retyping a quote changes
+ * these without changing a word.
  */
 export const foldBriefText = (text: string) =>
   text
+    .normalize("NFKC")
     .toLowerCase()
+    .replaceAll(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .replaceAll(/[*`~]/g, "")
     .replaceAll(/[‘’]/g, "'")
     .replaceAll(/[“”]/g, '"')
+    .replaceAll(/[\u2010-\u2015\u2212]/g, "-")
     .replaceAll(/\s+/g, " ")
     .trim()
     .replace(/^["'.,;:!?\s]+|["'.,;:!?\s]+$/g, "");
@@ -36,11 +42,26 @@ export const foldBriefText = (text: string) =>
 export const CAD_BRIEF_QUOTE_MIN_WORDS = 3;
 
 const WORD_CHARACTER = /[\p{L}\p{N}]/u;
+/** Punctuation that joins the two halves of one word or number: "2.5", "fore-arm", "it's", "1/2". */
+const WORD_JOINER = /[.,'\-/]/;
+
+const isWordAt = (text: string, index: number) => {
+  const character = text[index];
+  return character !== undefined && WORD_CHARACTER.test(character);
+};
+
+/**
+ * Whether the word or number at `edge` runs on past it in direction `step`: a word character
+ * there, or a joiner with a word character beyond it.
+ */
+const runsOn = (text: string, edge: number, step: 1 | -1) =>
+  isWordAt(text, edge) || (WORD_JOINER.test(text[edge] ?? "") && isWordAt(text, edge + step));
 
 /**
  * Whether a folded quote is the user's own words in one of their folded messages: whole words, and
  * at least CAD_BRIEF_QUOTE_MIN_WORDS of them unless it is the entire message. Without both limits
- * "the", or the "rate" inside "separate", would pass as the source of any sentence.
+ * "the", or the "rate" inside "separate", would pass as the source of any sentence. A number or a
+ * hyphenated word counts as one word, so "5 inch" does not quote "2.5 inch".
  */
 const quotesMessage = (quote: string, messages: ReadonlyArray<string>) => {
   if (quote.length === 0) return false;
@@ -49,10 +70,7 @@ const quotesMessage = (quote: string, messages: ReadonlyArray<string>) => {
     if (message === quote) return true;
     if (!longEnough) return false;
     for (let at = message.indexOf(quote); at >= 0; at = message.indexOf(quote, at + 1)) {
-      const before = message[at - 1];
-      const after = message[at + quote.length];
-      if (!(before && WORD_CHARACTER.test(before)) && !(after && WORD_CHARACTER.test(after)))
-        return true;
+      if (!runsOn(message, at - 1, -1) && !runsOn(message, at + quote.length, 1)) return true;
     }
     return false;
   });
@@ -91,12 +109,17 @@ const stillReads = (lines: ReadonlyArray<string>, from: string, to: string) =>
     return false;
   });
 
+/** Whether one of two texts holds the other, so a change to one changes the other's words. */
+const overlaps = (a: string, b: string) => a.includes(b) || b.includes(a);
+
 /**
  * Why a set of changes cannot share one card, written for the agent, or null when they can. No
  * change's new text may hold the words another change replaces or removes: saving applies changes
  * one after another, so the second would edit the first's result (two swapped sizes would leave
- * the brief as it was) and a second save would edit the lines the first one added. checkBriefProposal
- * runs it on a new proposal, and CadViewing on the proposal folded into the undecided card.
+ * the brief as it was) and a second save would edit the lines the first one added. For the same
+ * reason no two changes may replace or remove text where one holds the other: the second would
+ * edit what the first left of the sentence. checkBriefProposal runs it on a new proposal, and
+ * CadViewing on the proposal folded into the undecided card.
  */
 export const briefChangeConflict = (changes: CadBriefProposeInput): string | null => {
   const replace = changes.replace ?? [];
@@ -109,6 +132,10 @@ export const briefChangeConflict = (changes: CadBriefProposeInput): string | nul
     for (const gone of old)
       if (gone !== own && text.includes(gone))
         return `"${text}" holds "${gone}", which another change on the card replaces or removes. Give each change more of its own sentence so no two share words.`;
+  for (const [index, gone] of old.entries())
+    for (const other of old.slice(index + 1))
+      if (overlaps(gone, other))
+        return `"${gone}" and "${other}" share words, and another change on the card already replaces or removes them. Make them one change.`;
   return null;
 };
 
@@ -120,7 +147,9 @@ export const briefChangeConflict = (changes: CadBriefProposeInput): string | nul
  * once in the brief, a whole line or a sentence within one, so a stale sentence changes without
  * the agent restating the true ones beside it. Every text is one line, and new text has no HTML
  * comment marker, which would hide it or the sentences after it from the brief's reader while the
- * save counted it as applied.
+ * save counted it as applied. Last, the changes are saved to a copy of the brief, twice: every one
+ * must hold, and the second save must change nothing, which catches changes that overlap and text
+ * that reads as its own old text again after the edit ("very very fast" to "very fast").
  */
 export const checkBriefProposal = (
   input: CadBriefProposeInput,
@@ -150,7 +179,7 @@ export const checkBriefProposal = (
   const existing = (text: string) => {
     const count = occurrences(context.briefLines, text);
     return count === 0
-      ? `"${text}" is not in the current brief. Copy a whole line or one sentence of it exactly as cad_context's brief shows it.`
+      ? `"${text}" is not in the current brief. Copy a whole line or one sentence exactly as the project design brief in your instructions reads.`
       : count > 1
         ? `"${text}" appears more than once in the brief. Include more of the sentence so it matches one place.`
         : null;
@@ -180,14 +209,23 @@ export const checkBriefProposal = (
   ])
     if (context.dismissed.has(foldBriefText(text)))
       return `The student dismissed "${text}" in this chat. Do not propose it again.`;
-  return briefChangeConflict(input);
+  const conflict = briefChangeConflict(input);
+  if (conflict) return conflict;
+  const changes = { add, remove, replace };
+  const once = applyBriefProposal(`${context.briefLines.join("\n")}\n`, changes);
+  if (applyBriefProposal(once.contents, changes).contents !== once.contents)
+    return "Saving these changes a second time would change the brief again, because the text they change repeats in its line. Include more of the sentence in each change.";
+  if (once.applied < total)
+    return "These changes overlap in the brief, so saving one leaves another with no text to change. Make them one change.";
+  return null;
 };
 
 /**
  * The changes a new proposal shows when the chat already has an undecided one: the open card's
- * changes first, then the new ones. A line both carry appears once, and a newer change to the same
- * sentence replaces the older one. Students often ignore a card and keep talking, so a later fact
- * must not be lost to an earlier card nobody decided.
+ * changes first, then the new ones. A line both carry appears once. A newer change replaces every
+ * older change to text it overlaps: the same sentence, a part of it, or a sentence around it.
+ * Saved first, the older change would take the words the newer one needs. Students often ignore a
+ * card and keep talking, so a later fact must not be lost to an earlier card nobody decided.
  */
 export const mergeBriefProposals = (
   open: CadBriefProposalCard | null,
@@ -196,27 +234,35 @@ export const mergeBriefProposals = (
   const add = [...(open?.add ?? [])];
   for (const line of input.add ?? [])
     if (!add.some((kept) => foldBriefText(kept.text) === foldBriefText(line.text))) add.push(line);
-  const remove = [...(open?.remove ?? [])];
-  for (const line of input.remove ?? [])
-    if (!remove.some((kept) => kept.text === line.text)) remove.push(line);
-  const newer = input.replace ?? [];
-  const replace = [
-    ...(open?.replace ?? []).filter((change) => !newer.some((next) => next.from === change.from)),
-    ...newer,
+  const newerRemove = input.remove ?? [];
+  const newerReplace = input.replace ?? [];
+  const newerOld = [
+    ...newerRemove.map((line) => line.text),
+    ...newerReplace.map((change) => change.from),
   ];
-  return { add, remove, replace };
+  const stands = (old: string) => !newerOld.some((newer) => overlaps(newer, old));
+  return {
+    add,
+    remove: [...(open?.remove ?? []).filter((line) => stands(line.text)), ...newerRemove],
+    replace: [...(open?.replace ?? []).filter((change) => stands(change.from)), ...newerReplace],
+  };
 };
+
+/** A line that is only a Markdown list or quote marker, as a list item is after its text is removed. */
+const MARKER_ONLY = /^(?:[-*+>]|\d+[.)])(?:\s+\[[ xX]\])?$/;
 
 /**
  * Replaces `from` at `at` in a line with `to`. An empty `to` removes it along with the space that
- * separated it from its neighbors, and a line left empty is dropped (null).
+ * separated it from its neighbors, and a line left empty, or with only its list marker, is
+ * dropped (null).
  */
 const editLine = (line: string, at: number, from: string, to: string): string | null => {
   const before = line.slice(0, at);
   const after = line.slice(at + from.length);
   if (to.length > 0) return `${before}${to}${after}`;
   const kept = `${before.trimEnd()}${before.trim() && after.trim() ? " " : ""}${after.trimStart()}`;
-  return kept.trim().length === 0 ? null : kept;
+  const rest = kept.trim();
+  return rest.length === 0 || MARKER_ONLY.test(rest) ? null : kept;
 };
 
 /**
@@ -249,13 +295,17 @@ export const briefLinesOf = (brief: string) =>
  * their text where it first occurs outside a comment; one whose text is gone, or already reads
  * its new text, is skipped. Added lines go at the end, except a line the brief already has. So
  * saving the same card twice changes nothing the second time, given changes that
- * checkBriefProposal and briefChangeConflict accept. With no file, it starts from the template, as the app's entry points do.
+ * checkBriefProposal and briefChangeConflict accept. With no file, it starts from the template, as
+ * the app's entry points do. A line keeps its ending, and added lines use the file's (CRLF or LF).
  *
  * `applied` counts by result, as agents will read the brief: an added line is there, removed text
  * is gone (also when the student deleted it first), and a replacement's new text stands where the
  * old was. A replacement whose sentence the student rewrote in the meantime is the usual miss.
  */
-export const applyBriefProposal = (current: string | null, card: CadBriefProposalCard) => {
+export const applyBriefProposal = (
+  current: string | null,
+  card: Pick<CadBriefProposalCard, "add" | "remove" | "replace">,
+) => {
   let contents = current ?? CADSENSE_DESIGN_BRIEF_TEMPLATE;
   const replaced = new Set<CadBriefProposalCard["replace"][number]>();
   for (const edit of [
@@ -267,19 +317,28 @@ export const applyBriefProposal = (current: string | null, card: CadBriefProposa
     const lineStart = contents.lastIndexOf("\n", at - 1) + 1;
     const lineEnd = contents.indexOf("\n", at);
     const end = lineEnd < 0 ? contents.length : lineEnd;
-    const line = editLine(contents.slice(lineStart, end), at - lineStart, edit.from, edit.to);
+    const whole = contents.slice(lineStart, end);
+    const carriageReturn = whole.endsWith("\r") ? "\r" : "";
+    const line = editLine(
+      carriageReturn ? whole.slice(0, -1) : whole,
+      at - lineStart,
+      edit.from,
+      edit.to,
+    );
     contents =
       line === null
         ? `${contents.slice(0, lineStart)}${contents.slice(lineEnd < 0 ? end : end + 1)}`
-        : `${contents.slice(0, lineStart)}${line}${contents.slice(end)}`;
+        : `${contents.slice(0, lineStart)}${line}${carriageReturn}${contents.slice(end)}`;
     if (edit.change) replaced.add(edit.change);
   }
   const has = new Set(briefLinesOf(contents).map(foldBriefText));
   const added = card.add.filter((line) => !has.has(foldBriefText(line.text)));
-  if (added.length > 0)
-    contents = `${contents.endsWith("\n") || contents.length === 0 ? contents : `${contents}\n`}${added
-      .map((line) => line.text)
-      .join("\n")}\n`;
+  if (added.length > 0) {
+    const lineEnding = contents.includes("\r\n") ? "\r\n" : "\n";
+    contents = `${contents.endsWith("\n") || contents.length === 0 ? contents : `${contents}${lineEnding}`}${added
+      .map((line) => `${line.text}${lineEnding}`)
+      .join("")}`;
+  }
   const lines = briefLinesOf(contents);
   const applied =
     card.add.length +
