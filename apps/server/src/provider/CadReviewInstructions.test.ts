@@ -8,7 +8,10 @@ import {
   cadGuidanceUpdate,
   cadReviewInstructions,
 } from "./CadReviewInstructions.ts";
-import { buildCodexDeveloperInstructions } from "./CodexDeveloperInstructions.ts";
+import {
+  buildCodexDeveloperInstructions,
+  buildCodexThreadInstructions,
+} from "./CodexDeveloperInstructions.ts";
 
 const brief = {
   path: "DESIGN.md",
@@ -66,29 +69,42 @@ describe("cadReviewInstructions", () => {
   });
 });
 
-describe("design brief in Codex developer instructions", () => {
-  it("gives Codex the brief only with CAD tools", () => {
-    const withBrief = buildCodexDeveloperInstructions("default", runtime, true, true, [], brief);
+describe("design brief in Codex instructions", () => {
+  it("gives Codex the brief in thread instructions, only with CAD tools", () => {
+    const withBrief = buildCodexThreadInstructions(true, { learnings: [], designBrief: brief });
     expect(withBrief).toContain("## Local CAD tools");
     expect(withBrief).toContain("Project design brief (DESIGN.md)");
     expect(withBrief).toContain(brief.content);
 
-    const withoutBrief = buildCodexDeveloperInstructions("default", runtime, true, true, [], null);
+    const withoutBrief = buildCodexThreadInstructions(true, { learnings: [], designBrief: null });
     expect(withoutBrief).toContain(CAD_REVIEW_INSTRUCTIONS);
     expect(withoutBrief).not.toContain("Project design brief");
 
-    const withoutCad = buildCodexDeveloperInstructions("default", runtime, true, false, [], brief);
-    expect(withoutCad).not.toContain("Project design brief");
-    expect(withoutCad).not.toContain(brief.content);
+    expect(buildCodexThreadInstructions(true, null) ?? "").not.toContain("Project design brief");
+  });
+
+  it("keeps the brief out of collaboration-mode instructions, which Codex replaces", () => {
+    const mode = buildCodexDeveloperInstructions("default", runtime, true, true);
+    expect(mode).toContain("## Local CAD tools");
+    expect(mode).not.toContain("Project design brief");
   });
 });
 
 // The update block a running chat gets when the brief or learnings change after its session
 // started. Ways it can fail: it fires with nothing changed, it resends a source that did not
-// change, it drops the new content, or a removal reads as "nothing changed".
+// change, it drops the new content, a removal reads as "nothing changed", or a resumed session,
+// which keeps the instructions it first started with, gets nothing.
 describe("cadGuidanceUpdate", () => {
   const learning = { text: "Vent holes are intentional." };
   const delivered = { learnings: [learning], designBrief: brief };
+
+  it("sends everything current to a resumed session, and nothing when the project has none", () => {
+    const update = cadGuidanceUpdate(null, delivered);
+    expect(update).toContain("Current CAD guidance");
+    expect(update).toContain(brief.content);
+    expect(update).toContain("- Vent holes are intentional.");
+    expect(cadGuidanceUpdate(null, { learnings: [], designBrief: null })).toBeNull();
+  });
 
   it("is null when nothing changed, including whitespace inside a learning", () => {
     expect(cadGuidanceUpdate(delivered, delivered)).toBeNull();

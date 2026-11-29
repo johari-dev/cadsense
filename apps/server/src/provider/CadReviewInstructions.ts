@@ -74,11 +74,29 @@ export const cadReviewInstructions = ({ learnings, designBrief }: CadGuidance): 
  * in full (the whole brief, the whole current learnings list), or a note that it was removed.
  * Null when nothing the agent reads changed. Providers prepend it to the next new turn's input,
  * since the session's instructions are fixed when it starts (CadDesignBriefSpec.md, "Freshness").
+ *
+ * `delivered` is null for a session that was resumed: both providers keep the instructions the
+ * session first started with, so what the model holds is not known. The block then carries the
+ * whole current guidance, and nothing when the project has none.
  */
-export const cadGuidanceUpdate = (delivered: CadGuidance, current: CadGuidance): string | null => {
+export const cadGuidanceUpdate = (
+  delivered: CadGuidance | null,
+  current: CadGuidance,
+): string | null => {
+  const currentBrief = current.designBrief ?? null;
+  if (delivered === null) {
+    const sections = [
+      currentBrief ? briefSection(currentBrief) : null,
+      learningsSection(current.learnings),
+    ].filter((section) => section !== null);
+    if (sections.length === 0) return null;
+    return [
+      "Current CAD guidance for this project. It replaces the matching section of your instructions:",
+      ...sections,
+    ].join("\n\n");
+  }
   const sections: Array<string> = [];
   const deliveredBrief = delivered.designBrief ?? null;
-  const currentBrief = current.designBrief ?? null;
   if (
     deliveredBrief?.path !== currentBrief?.path ||
     deliveredBrief?.content !== currentBrief?.content

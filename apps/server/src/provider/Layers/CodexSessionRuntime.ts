@@ -1382,8 +1382,10 @@ export const makeCodexSessionRuntime = (
       } satisfies CadGuidance;
     });
     /**
-     * The CAD guidance this thread last received: in its instructions at start or resume, then in
-     * each turn that carried an update. Null for a thread without CAD tools.
+     * The CAD guidance this thread last received: in its instructions at thread/start, then in
+     * each turn that carried an update. Null when that is not known, which is the case after
+     * thread/resume: Codex keeps the instructions the thread first started with, so the first turn
+     * after a resume carries the whole current guidance.
      */
     const deliveredCadGuidanceRef = yield* Ref.make<CadGuidance | null>(null);
     const offerEvent = (event: ProviderEvent) => Queue.offer(events, event).pipe(Effect.asVoid);
@@ -2676,7 +2678,9 @@ export const makeCodexSessionRuntime = (
       });
 
       const providerThreadId = opened.thread.id;
-      yield* Ref.set(deliveredCadGuidanceRef, cadToolsEnabled ? cadGuidance : null);
+      // openCodexThread starts a fresh thread when the resume fails; a fresh thread has a new id.
+      const resumed = providerThreadId === readResumeCursorThreadId(options.resumeCursor);
+      yield* Ref.set(deliveredCadGuidanceRef, cadToolsEnabled && !resumed ? cadGuidance : null);
       const session = {
         ...(yield* Ref.get(sessionRef)),
         status: "ready",
@@ -2817,9 +2821,9 @@ export const makeCodexSessionRuntime = (
               const turnId = yield* turnStartLock.withPermits(1)(
                 Effect.gen(function* () {
                   const delivered = yield* Ref.get(deliveredCadGuidanceRef);
-                  const guidance = cadToolsAvailable && delivered ? yield* readCadGuidance : null;
+                  const guidance = cadToolsAvailable ? yield* readCadGuidance : null;
                   const params = yield* turnParams(
-                    delivered && guidance ? cadGuidanceUpdate(delivered, guidance) : null,
+                    guidance ? cadGuidanceUpdate(delivered, guidance) : null,
                   );
                   const turnId = yield* requestTurnStart(params);
                   yield* Ref.update(turnRequestsRef, (requests) => ({

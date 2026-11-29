@@ -325,8 +325,14 @@ interface ClaudeSessionContext {
     readonly ended: Set<string>;
     /** Reads the brief and learnings now; a failed learnings read keeps the given ones. */
     readonly readGuidance: (learnings: CadGuidance["learnings"]) => Effect.Effect<CadGuidance>;
-    /** What Claude last received: the system prompt's guidance, then each update sent since. */
-    deliveredGuidance: CadGuidance;
+    /**
+     * What Claude last received: the system prompt's guidance, then each update sent since. Null
+     * when that is not known, which is the case for a resumed session: Claude Code keeps the
+     * system prompt the session first started with, so the first turn sends the whole guidance.
+     */
+    deliveredGuidance: CadGuidance | null;
+    /** Learnings as last read, kept when a later read fails. */
+    lastLearnings: CadGuidance["learnings"];
     /** Serializes reading, sending, and recording guidance, so one change goes out once. */
     readonly guidanceLock: Semaphore.Semaphore;
   };
@@ -4517,16 +4523,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 )
               : Effect.succeed(null),
           });
-        const deliveredGuidance = yield* readGuidance([]);
+        const guidance = yield* readGuidance([]);
         return {
           scope,
           tools,
-          reviewInstructions: cadReviewInstructions(deliveredGuidance),
+          reviewInstructions: cadReviewInstructions(guidance),
           providerSessionId: mcpSession.providerSessionId,
           turnIds,
           ended: new Set<string>(),
           readGuidance,
-          deliveredGuidance,
+          deliveredGuidance: existingResumeSessionId === undefined ? guidance : null,
+          lastLearnings: guidance.learnings,
           guidanceLock: yield* Semaphore.make(1),
         };
       }).pipe(Effect.orElseSucceed(() => undefined));
@@ -4933,7 +4940,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     // message is queued, so a send that fails carries the change again next time.
     const cad = steeringTurnState === null ? context.cad : undefined;
     const send = Effect.gen(function* () {
-      const guidance = cad ? yield* cad.readGuidance(cad.deliveredGuidance.learnings) : null;
+      const guidance = cad ? yield* cad.readGuidance(cad.lastLearnings) : null;
       const message = yield* buildUserMessageEffect(input, {
         fileSystem,
         attachmentsDir: serverConfig.attachmentsDir,
@@ -4950,7 +4957,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         type: "message",
         message,
       }).pipe(Effect.mapError((cause) => toRequestError(input.threadId, "turn/start", cause)));
-      if (cad && guidance) cad.deliveredGuidance = guidance;
+      if (cad && guidance) {
+        cad.deliveredGuidance = guidance;
+        cad.lastLearnings = guidance.learnings;
+      }
     });
     yield* cad ? cad.guidanceLock.withPermits(1)(send) : send;
 

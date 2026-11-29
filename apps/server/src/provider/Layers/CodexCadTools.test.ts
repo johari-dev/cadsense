@@ -48,6 +48,20 @@ const decodeStart = Schema.decodeUnknownSync(
     }),
   ),
 );
+const decodeTurnStart = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      method: Schema.String,
+      params: Schema.Struct({
+        input: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }),
+          ),
+        ),
+      }),
+    }),
+  ),
+);
 it.effect.each([
   { attached: true, registered: false },
   { attached: false, registered: true },
@@ -140,22 +154,20 @@ it.effect.each([
       attached && registered,
     );
     assert.strictEqual(requests.includes("- Vent holes are intentional."), attached && registered);
+    // Codex keeps the instructions a thread first started with, so the first turn after a resume
+    // carries the whole current guidance, ahead of the prompt.
+    const turnStart = decodeTurnStart(
+      requests.split("\n").find((line) => line.includes('"method":"turn/start"'))!,
+    );
+    const input = (turnStart.params.input ?? []).map((item) => item.text ?? "");
+    if (attached && registered) {
+      assert.strictEqual(input.length, 2);
+      assert.include(input[0], "Current CAD guidance");
+      assert.include(input[0], designBrief);
+      assert.include(input[0], "- Vent holes are intentional.");
+    } else assert.deepEqual(input, ["Continue the conversation"]);
     yield* runtime.close;
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-const decodeTurnStart = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      method: Schema.String,
-      params: Schema.Struct({
-        input: Schema.optionalKey(
-          Schema.Array(
-            Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }),
-          ),
-        ),
-      }),
-    }),
-  ),
 );
 // A running thread must see DESIGN.md and learning edits. Ways it can fail: the update never
 // reaches the model (instructions only), it repeats on every turn, it replaces or reorders the
