@@ -34,7 +34,10 @@
  * it, --save-proposal saves the design brief proposal the first turn made (it fails when there is
  * none; <out>/brief-after-save.md holds the result), or --then-brief <file> replaces DESIGN.md the
  * way an edit in the app would. Either checks that a brief change reaches a running chat:
- * summary.json lists both turns and final-message.md is the second reply.
+ * summary.json lists both turns and final-message.md is the second reply. --restart-between-turns
+ * also stops the provider session before the second message, so that message resumes it (a Claude
+ * session restart, a Codex thread/resume). The resumed session's instructions should then hold the
+ * changed brief and the second turn should carry no update block; read the logged requests.
  *
  * --codex-home sets the Codex instance's CODEX_HOME, for a model provider configured there. The web
  * app must be built first (`pnpm --filter @cadsense/web build`) because Chromium loads its render
@@ -98,6 +101,7 @@ const { values } = NodeUtil.parseArgs({
     "then-prompt-file": { type: "string" },
     "save-proposal": { type: "boolean" },
     "then-brief": { type: "string" },
+    "restart-between-turns": { type: "boolean" },
   },
 });
 const provider = values.provider;
@@ -109,13 +113,18 @@ if (
   !values.out
 )
   throw new Error(
-    "Usage: --home <data dir> [--workspace <new dir>] | --folder <dir> --file <path in it>, --provider codex|claudeAgent --model <id> --prompt-file <file> --out <dir> [--brief <file>] [--then-prompt-file <file> [--save-proposal | --then-brief <file>]] [--effort <level>] [--codex-home <dir>] [--timeout-minutes <n>]",
+    "Usage: --home <data dir> [--workspace <new dir>] | --folder <dir> --file <path in it>, --provider codex|claudeAgent --model <id> --prompt-file <file> --out <dir> [--brief <file>] [--then-prompt-file <file> [--save-proposal | --then-brief <file>] [--restart-between-turns]] [--effort <level>] [--codex-home <dir>] [--timeout-minutes <n>]",
   );
 if (values.workspace && !values.home) throw new Error("--workspace needs --home.");
 if (values.brief && !values.workspace && !values.folder)
   throw new Error("--brief needs --workspace or --folder.");
-if ((values["save-proposal"] || values["then-brief"]) && !values["then-prompt-file"])
-  throw new Error("--save-proposal and --then-brief need --then-prompt-file.");
+if (
+  (values["save-proposal"] || values["then-brief"] || values["restart-between-turns"]) &&
+  !values["then-prompt-file"]
+)
+  throw new Error(
+    "--save-proposal, --then-brief, and --restart-between-turns need --then-prompt-file.",
+  );
 if (values["then-brief"] && !values.brief) throw new Error("--then-brief needs --brief.");
 
 const out = NodePath.resolve(values.out);
@@ -289,6 +298,23 @@ const run = Effect.gen(function* () {
         NodePath.resolve(values["then-brief"]),
         NodePath.join(workspace!, "DESIGN.md"),
       );
+    if (values["restart-between-turns"]) {
+      yield* engine.dispatch({
+        type: "thread.session.stop",
+        commandId: CommandId.make(yield* uuid),
+        threadId,
+        createdAt: yield* now,
+      });
+      // The next message starts a new provider session once this one reports stopped.
+      for (let waited = 0; ; waited += 1) {
+        const status = Option.getOrUndefined(yield* query.getThreadShellById(threadId))?.session
+          ?.status;
+        if (status === "stopped") break;
+        if (waited >= 60)
+          return yield* Effect.die(`--restart-between-turns: the session is still ${status}.`);
+        yield* Effect.sleep("1 second");
+      }
+    }
     turns.push(
       yield* runTurn(
         NodeFS.readFileSync(NodePath.resolve(values["then-prompt-file"]), "utf8").trim(),
@@ -341,6 +367,7 @@ const run = Effect.gen(function* () {
     turnState: state,
     durationSeconds,
     turns,
+    restartedBetweenTurns: values["restart-between-turns"] ?? false,
     savedProposal,
     assistantMessages: assistant.length,
     toolCalls: tools,
