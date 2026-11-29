@@ -170,7 +170,7 @@ interface TimelineRowActivityState {
 
 const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
 const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
-// As tall as the list's 2.125rem top fade, so the first row is never faded at rest.
+// As tall as the 2.125rem top fade (`titlebar-fade`), so the first row is never faded at rest.
 const TIMELINE_LIST_HEADER = <div className="h-8.5" />;
 // Header row shown when older turns exist beyond the loaded window. Plain
 // button, no spinner animation; the label change is the loading indicator.
@@ -335,24 +335,33 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     };
   }, []);
 
-  const suspendEndScrollMaintenanceForDisclosure = useCallback((anchorKey: string) => {
-    disclosureAnchorKeyRef.current = anchorKey;
-    setDisclosureToggleSettling(true);
-    if (disclosureSettleFrameRef.current !== null) {
-      cancelAnimationFrame(disclosureSettleFrameRef.current);
-    }
-    if (disclosureSettleSecondFrameRef.current !== null) {
-      cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
-    }
-    disclosureSettleFrameRef.current = requestAnimationFrame(() => {
-      disclosureSettleSecondFrameRef.current = requestAnimationFrame(() => {
-        disclosureAnchorKeyRef.current = null;
-        setDisclosureToggleSettling(false);
-        disclosureSettleFrameRef.current = null;
-        disclosureSettleSecondFrameRef.current = null;
+  // Every disclosure toggle (turn folds, work groups, tool cards) goes through here. The toggled
+  // row holds its place and its content opens below it. Opening one is the user navigating, so
+  // live follow ends like it does for a minimap jump: the list still reads as "at the end" after
+  // the toggle (nothing scrolled), so re-enabling end-follow two frames later would snap to the
+  // end and the row would appear to open upward. Scrolling back to the end resumes follow.
+  const suspendEndScrollMaintenanceForDisclosure = useCallback(
+    (anchorKey: string) => {
+      onManualNavigation();
+      disclosureAnchorKeyRef.current = anchorKey;
+      setDisclosureToggleSettling(true);
+      if (disclosureSettleFrameRef.current !== null) {
+        cancelAnimationFrame(disclosureSettleFrameRef.current);
+      }
+      if (disclosureSettleSecondFrameRef.current !== null) {
+        cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
+      }
+      disclosureSettleFrameRef.current = requestAnimationFrame(() => {
+        disclosureSettleSecondFrameRef.current = requestAnimationFrame(() => {
+          disclosureAnchorKeyRef.current = null;
+          setDisclosureToggleSettling(false);
+          disclosureSettleFrameRef.current = null;
+          disclosureSettleSecondFrameRef.current = null;
+        });
       });
-    });
-  }, []);
+    },
+    [onManualNavigation],
+  );
 
   const shouldRestoreVisibleContentPosition = useCallback((row: MessagesTimelineRow) => {
     // Holding the top row in place would pull a timeline that is pinned to the end off it.
@@ -703,7 +712,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             }
             maintainVisibleContentPosition={maintainVisibleContentPosition}
             onScroll={handleScroll}
-            className="scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain px-3 [overflow-anchor:none] sm:px-5"
+            className="chat-timeline-scroller scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain px-3 [overflow-anchor:none] sm:px-5"
             ListHeaderComponent={
               loadEarlier !== null ? (
                 <TimelineLoadEarlierHeader
@@ -719,6 +728,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 ? TIMELINE_TIGHT_END_FOOTER
                 : null
             }
+          />
+          <div
+            aria-hidden
+            className="titlebar-fade [--titlebar-fade-right-inset:var(--app-scrollbar-width)]"
           />
           <TimelineMinimap
             items={minimapItems}

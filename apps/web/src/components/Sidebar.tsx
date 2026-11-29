@@ -1,4 +1,3 @@
-import { settingsLocation } from "./settings/settingsLocation";
 import { singleCadModelName } from "../cad/cadModelName";
 import { useRemoveCadProject } from "../cad/useRemoveCadProject";
 import {
@@ -170,7 +169,6 @@ import {
 } from "./Sidebar.logic";
 import { sortThreads } from "../lib/threadSort";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
-import { SidebarFoldMotion } from "./sidebar/SidebarFoldMotion";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useIsMobile } from "~/hooks/useMediaQuery";
 import { useClientSettings, useUpdateClientSettings } from "~/hooks/useSettings";
@@ -210,8 +208,8 @@ const SIDEBAR_PROJECT_ICON_CLASS =
   "size-7 rounded-md border border-sidebar-border bg-sidebar-control-surface p-1 [&[src='/onshape.svg']]:opacity-70 [&[src='/onshape.svg']]:grayscale";
 
 /**
- * A project's thumbnail, shared by the expanded row and the icon rail. The wrapper keeps the
- * expanded row's chevron color off the folder fallback.
+ * A project's thumbnail in its sidebar row. The wrapper keeps the row's chevron color off the
+ * folder fallback.
  */
 function SidebarProjectTile({ project }: { readonly project: SidebarProjectSnapshot }) {
   return (
@@ -1899,8 +1897,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     <>
       <div className="group/project-header relative">
         <SidebarMenuButton
-          // The whole row slides on a fold (SidebarFoldMotion); the button clips a lone tile.
-          data-sidebar-fold={project.projectKey}
           ref={isManualProjectSorting ? dragHandleProps?.setActivatorNodeRef : undefined}
           className={`h-auto min-h-12 pr-2 group-hover/project-header:bg-sidebar-row-hover group-hover/project-header:text-sidebar-foreground ${
             isManualProjectSorting ? "cursor-grab active:cursor-grabbing" : ""
@@ -2478,7 +2474,6 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                       size="icon-xs"
                       variant="ghost-muted"
                       aria-label={newThreadTarget.label}
-                      data-sidebar-fold="new-thread"
                       className="size-7 [--control-icon-color:currentColor] text-icon-muted sm:size-7"
                       onClick={newThreadTarget.start}
                     />
@@ -2604,121 +2599,6 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
   );
 });
 
-/** One square control in the icon rail, with its label as a tooltip. */
-function SidebarRailButton({
-  label,
-  onClick,
-  children,
-  fold,
-}: {
-  readonly label: string;
-  readonly onClick: () => void;
-  readonly children: React.ReactNode;
-  /** Key that slides this button when the sidebar folds (SidebarFoldMotion). */
-  readonly fold?: string;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            aria-label={label}
-            className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-            data-sidebar-fold={fold}
-            onClick={onClick}
-          />
-        }
-      >
-        {children}
-      </TooltipTrigger>
-      <TooltipPopup side="right">{label}</TooltipPopup>
-    </Tooltip>
-  );
-}
-
-/**
- * The collapsed sidebar: an icon rail (see sidebarInspection.ts) with a new thread in the
- * current project, one tile per project, and settings. A project tile, or the sidebar toggle
- * that sits above the rail in the titlebar row, opens the full sidebar.
- */
-function SidebarIconRail({
-  projects,
-  activeProjectKey,
-  onCreateThread,
-}: {
-  readonly projects: readonly SidebarProjectSnapshot[];
-  readonly activeProjectKey: string | null;
-  readonly onCreateThread: (project: SidebarProjectSnapshot) => void;
-}) {
-  const navigate = useNavigate();
-  const { setOpen } = useSidebar();
-  const expand = useCallback(() => void setOpen(true), [setOpen]);
-  const threadProject =
-    projects.find((project) => project.projectKey === activeProjectKey) ?? projects[0];
-
-  return (
-    // Fixed at the collapsed width (the icon width minus the sidebar's 1px right border), not
-    // the sidebar's: the rail appears as soon as the sidebar collapses, while the sidebar is
-    // still animating down from full width, and centering in that width threw every icon to
-    // the middle of the old sidebar before it slid back.
-    <div
-      className="hidden min-h-0 w-[calc(var(--sidebar-width-icon)-1px)] flex-1 flex-col items-center pt-[var(--workspace-topbar-height)] pb-2 group-data-[collapsible=icon]:flex"
-      data-sidebar-icon-rail=""
-    >
-      {/* As tall as the expanded Models toolbar, so the new-thread button and the first model
-          keep their heights across the fold. Later models close up under it. */}
-      <div className="relative flex h-11 w-full shrink-0 items-center justify-center">
-        {threadProject ? (
-          <SidebarRailButton
-            label={`New thread in ${threadProject.displayName}`}
-            onClick={() => onCreateThread(threadProject)}
-            fold="new-thread"
-          >
-            <SquarePenIcon className="size-4" />
-          </SidebarRailButton>
-        ) : null}
-        <div aria-hidden className="absolute bottom-0 h-px w-5 bg-sidebar-border" />
-      </div>
-      <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1 overflow-y-auto pt-1">
-        {projects.map((project) => {
-          const isActiveProject = project.projectKey === activeProjectKey;
-          return (
-            <Tooltip key={project.projectKey}>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={`Show ${project.displayName} threads`}
-                    aria-current={isActiveProject ? "true" : undefined}
-                    // Slides as a whole button, not just its tile, so the active fill moves with it.
-                    data-sidebar-fold={project.projectKey}
-                    // The same 32px square as every other rail button; the active project
-                    // differs only by its fill.
-                    className={`inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-sidebar-row-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring ${
-                      isActiveProject ? "bg-sidebar-row-active" : ""
-                    }`}
-                    onClick={expand}
-                  />
-                }
-              >
-                <SidebarProjectTile project={project} />
-              </TooltipTrigger>
-              <TooltipPopup side="right">{project.displayName}</TooltipPopup>
-            </Tooltip>
-          );
-        })}
-      </div>
-      <SidebarRailButton
-        label="Settings"
-        onClick={() => void navigate({ ...settingsLocation("general") })}
-      >
-        <SettingsIcon className="size-4" />
-      </SidebarRailButton>
-    </div>
-  );
-}
-
 export default function ThreadSidebar() {
   const projects = useProjects();
   const sidebarThreads = useThreadShells();
@@ -2732,7 +2612,7 @@ export default function ThreadSidebar() {
   const updateSettings = useUpdateClientSettings();
   const handleNewThread = useNewThreadHandler();
   const { archiveThread, deleteThread, offerArchiveUndo } = useThreadActions();
-  const { isMobile, setOpenMobile, state: sidebarState } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   const routeTarget = useParams({
     strict: false,
     select: (params) => resolveThreadRouteTarget(params),
@@ -3314,62 +3194,53 @@ export default function ThreadSidebar() {
   );
 
   return (
-    <SidebarFoldMotion collapsed={!isMobile && sidebarState === "collapsed"}>
+    <>
       {prewarmedSidebarThreadRefs.map((threadRef) => (
         <SidebarThreadDetailPrewarmer key={scopedThreadKey(threadRef)} threadRef={threadRef} />
       ))}
-      {/* The full sidebar hides while it is folded to the icon rail; both stay mounted, so
-          expanded thread lists survive the fold. */}
-      <div className="contents group-data-[collapsible=icon]:hidden">
-        <SidebarChromeHeader isElectron={isElectron} />
+      <SidebarChromeHeader isElectron={isElectron} />
 
-        <SidebarProjectsContent
-          showArm64IntelBuildWarning={showArm64IntelBuildWarning}
-          arm64IntelBuildWarningDescription={arm64IntelBuildWarningDescription}
-          desktopUpdateButtonAction={desktopUpdateButtonAction}
-          desktopUpdateButtonDisabled={desktopUpdateButtonDisabled}
-          desktopUpdateActionPending={desktopUpdateActionPending}
-          handleDesktopUpdateButtonClick={handleDesktopUpdateButtonClick}
-          projectSortOrder={sidebarProjectSortOrder}
-          threadSortOrder={sidebarThreadSortOrder}
-          threadPreviewCount={sidebarThreadPreviewCount}
-          updateSettings={updateSettings}
-          openAddProject={openAddProjectCommandPalette}
-          newThreadTarget={newThreadTarget}
-          isManualProjectSorting={isManualProjectSorting}
-          projectDnDSensors={projectDnDSensors}
-          projectCollisionDetection={projectCollisionDetection}
-          handleProjectDragStart={handleProjectDragStart}
-          handleProjectDragEnd={handleProjectDragEnd}
-          handleProjectDragCancel={handleProjectDragCancel}
-          handleNewThread={handleNewThread}
-          archiveThread={archiveThread}
-          offerArchiveUndo={offerArchiveUndo}
-          deleteThread={deleteThread}
-          sortedProjects={sortedProjects}
-          expandedThreadListsByProject={expandedThreadListsByProject}
-          activeRouteProjectKey={activeRouteProjectKey}
-          routeThreadKey={routeThreadKey}
-          newThreadShortcutLabel={newThreadShortcutLabel}
-          // Thread jump shortcuts (Ctrl+1…) still work; the rows just don't badge them while
-          // the modifier is held.
-          threadJumpLabelByKey={EMPTY_THREAD_JUMP_LABELS}
-          attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
-          expandThreadListForProject={expandThreadListForProject}
-          collapseThreadListForProject={collapseThreadListForProject}
-          dragInProgressRef={dragInProgressRef}
-          suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
-          suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
-          attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
-          projectsLength={projects.length}
-        />
-        <SidebarChromeFooter />
-      </div>
-      <SidebarIconRail
-        projects={sortedProjects}
-        activeProjectKey={activeRouteProjectKey}
-        onCreateThread={createThreadInProject}
+      <SidebarProjectsContent
+        showArm64IntelBuildWarning={showArm64IntelBuildWarning}
+        arm64IntelBuildWarningDescription={arm64IntelBuildWarningDescription}
+        desktopUpdateButtonAction={desktopUpdateButtonAction}
+        desktopUpdateButtonDisabled={desktopUpdateButtonDisabled}
+        desktopUpdateActionPending={desktopUpdateActionPending}
+        handleDesktopUpdateButtonClick={handleDesktopUpdateButtonClick}
+        projectSortOrder={sidebarProjectSortOrder}
+        threadSortOrder={sidebarThreadSortOrder}
+        threadPreviewCount={sidebarThreadPreviewCount}
+        updateSettings={updateSettings}
+        openAddProject={openAddProjectCommandPalette}
+        newThreadTarget={newThreadTarget}
+        isManualProjectSorting={isManualProjectSorting}
+        projectDnDSensors={projectDnDSensors}
+        projectCollisionDetection={projectCollisionDetection}
+        handleProjectDragStart={handleProjectDragStart}
+        handleProjectDragEnd={handleProjectDragEnd}
+        handleProjectDragCancel={handleProjectDragCancel}
+        handleNewThread={handleNewThread}
+        archiveThread={archiveThread}
+        offerArchiveUndo={offerArchiveUndo}
+        deleteThread={deleteThread}
+        sortedProjects={sortedProjects}
+        expandedThreadListsByProject={expandedThreadListsByProject}
+        activeRouteProjectKey={activeRouteProjectKey}
+        routeThreadKey={routeThreadKey}
+        newThreadShortcutLabel={newThreadShortcutLabel}
+        // Thread jump shortcuts (Ctrl+1…) still work; the rows just don't badge them while
+        // the modifier is held.
+        threadJumpLabelByKey={EMPTY_THREAD_JUMP_LABELS}
+        attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
+        expandThreadListForProject={expandThreadListForProject}
+        collapseThreadListForProject={collapseThreadListForProject}
+        dragInProgressRef={dragInProgressRef}
+        suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
+        suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
+        attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
+        projectsLength={projects.length}
       />
-    </SidebarFoldMotion>
+      <SidebarChromeFooter />
+    </>
   );
 }
