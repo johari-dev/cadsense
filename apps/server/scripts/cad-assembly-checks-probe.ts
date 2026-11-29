@@ -20,7 +20,7 @@ import {
 const args = process.argv.slice(2);
 const flag = args.indexOf("--intent");
 const intentFile = flag >= 0 ? args[flag + 1] : undefined;
-const [dir, snapshotId] = args.filter((_, i) => i !== flag && i !== flag + 1);
+const [dir, snapshotId] = flag < 0 ? args : args.filter((_, i) => i !== flag && i !== flag + 1);
 const manifestFile = NodeFS.existsSync(NodePath.join(dir!, "manifest.json"))
   ? NodePath.join(dir!, "manifest.json")
   : NodePath.join(dir!, "manifests", `${snapshotId}.json`);
