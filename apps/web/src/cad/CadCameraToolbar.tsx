@@ -22,6 +22,10 @@ const toolbarControl =
 const sectionField =
   "h-7 w-full rounded-md border border-input bg-background px-2 text-[13px] text-foreground outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/24 disabled:opacity-60";
 
+/** The camera refit to frame every shown part, keeping its direction. */
+const fitCamera = (camera: CadViewState["camera"]): CadViewState["camera"] =>
+  camera.kind === "preset" ? { ...camera, fit: [] } : { kind: "pose", pose: camera.pose, fit: [] };
+
 function ToolbarDivider() {
   return <div aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-border" />;
 }
@@ -146,16 +150,7 @@ export function CadCameraToolbar({
               aria-label="Fit to view"
               disabled={disabled}
               className={toolbarControl}
-              onClick={() =>
-                // A fit keeps the camera's direction and frames every shown part.
-                onChange({
-                  ...view,
-                  camera:
-                    view.camera.kind === "preset"
-                      ? { ...view.camera, fit: [] }
-                      : { kind: "pose", pose: view.camera.pose, fit: [] },
-                })
-              }
+              onClick={() => onChange({ ...view, camera: fitCamera(view.camera) })}
             >
               <ZoomScanIcon aria-hidden="true" />
               <span className="@max-[592px]:sr-only">Fit</span>
@@ -188,7 +183,16 @@ export function CadCameraToolbar({
               aria-pressed={view.explosion > 0}
               disabled={disabled}
               className={toolbarControl}
-              onClick={() => onChange({ ...view, explosion: view.explosion > 0 ? 0 : 1 })}
+              onClick={() =>
+                // Spreading moves each part by almost half the model's size, so a close-up
+                // (an agent's or a comment's) would end up on empty space. The camera refits
+                // to the shown parts both ways, as Fit does.
+                onChange({
+                  ...view,
+                  explosion: view.explosion > 0 ? 0 : 1,
+                  camera: fitCamera(view.camera),
+                })
+              }
             >
               <ComponentsIcon aria-hidden="true" />
               <span className="@max-[592px]:sr-only">Explode</span>
