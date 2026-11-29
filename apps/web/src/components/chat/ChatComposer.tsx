@@ -421,7 +421,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   isEnvironmentUnavailable: boolean;
   hasSendableContent: boolean;
   preserveComposerFocusOnPointerDown?: boolean;
-  showSendWhileRunning?: boolean;
   onPreviousPendingQuestion: () => void;
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
@@ -457,7 +456,6 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
             isEnvironmentUnavailable={props.isEnvironmentUnavailable}
             hasSendableContent={props.hasSendableContent}
             preserveComposerFocusOnPointerDown={props.preserveComposerFocusOnPointerDown ?? false}
-            showSendWhileRunning={props.showSendWhileRunning ?? false}
             onPreviousPendingQuestion={props.onPreviousPendingQuestion}
             onInterrupt={props.onInterrupt}
             onImplementPlanInNewThread={props.onImplementPlanInNewThread}
@@ -3220,7 +3218,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     }
                     hasSendableContent={composerSendState.hasSendableContent}
                     preserveComposerFocusOnPointerDown={isMobileViewport}
-                    showSendWhileRunning={isMobileViewport}
                     onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
                     onInterrupt={handleInterruptPrimaryAction}
                     onImplementPlanInNewThread={handleImplementPlanInNewThreadPrimaryAction}
