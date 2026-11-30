@@ -624,9 +624,15 @@ export const rotatingCollisions = (
   });
 };
 
-/** A modeled game piece: a game-piece word and no drivetrain role, so a "Ball Bearing" is not one. */
+/** Placement aids teams model to locate parts ("Origin Cube", "Reference cube", "Ref Cube"). */
+const REFERENCE_GEOMETRY = /\b(origin|reference|ref)\b/i;
+/**
+ * A modeled game piece for compression and travel: a game-piece word, no drivetrain role (so a
+ * "Ball Bearing" is not one), and not reference geometry (so an "Origin Cube" is not one).
+ * `GAME_PIECE` alone still ranks overlaps in mesh-interference, where both read as intended.
+ */
 export const isGamePiece = (name: string) =>
-  GAME_PIECE.test(name) && cadDrivetrainRole(name) === null;
+  GAME_PIECE.test(name) && cadDrivetrainRole(name) === null && !REFERENCE_GEOMETRY.test(name);
 
 /** How far one roller or wheel reaches into a game piece; negative is the gap between them. */
 export interface CadRollerCompression {

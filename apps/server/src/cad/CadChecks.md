@@ -50,7 +50,7 @@ Both checks report findings for the user to confirm. They make no drafts, so the
 
 ### Compression
 
-A game piece is a part whose name matches `GAME_PIECE` and has no drivetrain role, so `Plastic Ball Bearing` is not a ball. For each recognized roller or wheel (`cadDrivetrainRole` kind `roller`, which includes wheels), `depth` is the roller's fitted radius minus the distance from its axis segment to the piece's triangles, so a roller pressing into the middle of a flat face counts even with no piece vertex near it. Rollers more than `CAD_CHECK_LIMITS.compressionGap` (a quarter inch) from every piece are left out. `compression: {minimumMeters, maximumMeters}` is the stated per-roller depth; `withinIntent` is null without it. Findings outside the stated range come first, then by depth, deepest first. `summary.gamePieces` tells the agent whether any piece was modeled at all.
+A game piece is a part whose name matches `GAME_PIECE`, has no drivetrain role, and is not reference geometry (`isGamePiece`), so `Plastic Ball Bearing` is not a ball and an `Origin Cube` or `Reference cube` placed to locate parts is not a cube. `mesh-interference` still ranks overlaps by `GAME_PIECE` alone, since reading a reference cube's overlap as intended is right there too. For each recognized roller or wheel (`cadDrivetrainRole` kind `roller`, which includes wheels), `depth` is the roller's fitted radius minus the distance from its axis segment to the piece's triangles, so a roller pressing into the middle of a flat face counts even with no piece vertex near it. Rollers more than `CAD_CHECK_LIMITS.compressionGap` (a quarter inch) from every piece are left out. `compression: {minimumMeters, maximumMeters}` is the stated per-roller depth; `withinIntent` is null without it. Findings outside the stated range come first, then by depth, deepest first. `summary.gamePieces` tells the agent whether any piece was modeled at all.
 
 The radius is the largest distance from the axis to any vertex of the roller, so a roller with a flange or pulley larger than its tread reads the flange. Depth is per roller: two opposed rollers each pressing 0.25 in into a note squeeze it 0.5 in in total, and the stated range must be per roller too.
 
@@ -59,6 +59,7 @@ Ways this can fail, each covered by `CadChecks.test.ts`:
 - A roller pressing into the middle of a flat face, away from every piece vertex, reads as clear.
 - A roller just short of the piece is left out, or one far from it is reported.
 - A bearing named "Ball Bearing", or another drivetrain part with a game-piece word, is treated as a game piece.
+- An origin or reference cube is treated as a game piece, so `summary.gamePieces` counts it and a roller touching it reads as a squeeze.
 - A depth inside the stated range is marked outside, or the reverse; or findings outside the range do not come first.
 - `withinIntent` is true or false when no range was stated.
 - A model with no game piece reports `summary.gamePieces` other than zero, so the agent cannot tell "no piece modeled" from "no roller touches it".

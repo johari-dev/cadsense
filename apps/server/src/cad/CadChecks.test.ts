@@ -926,6 +926,22 @@ describe("assembly checks", () => {
         assert.equal(result.summary.gamePieces, 0);
       }),
     );
+    it.effect("does not count reference geometry named like a game piece", () =>
+      Effect.gen(function* () {
+        // Teams place origin and reference cubes to locate things; a roller touching one is not a squeeze.
+        for (const name of ["Origin Cube <1>", "Reference cube <2>", "Ref Cube <1>"]) {
+          const result = yield* run(
+            occurrences.map((occurrence) =>
+              occurrence.number === 1 ? { ...occurrence, name } : occurrence,
+            ),
+            [piece, wheel, bearing],
+            checks,
+          );
+          assert.lengthOf(compression(result), 0, name);
+          assert.equal(result.summary.gamePieces, 0, name);
+        }
+      }),
+    );
   });
 
   describe("travel", () => {
