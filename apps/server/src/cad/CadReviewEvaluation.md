@@ -505,6 +505,36 @@ never enough. Checked in the app on the final rule:
 Two machine restarts and a Codex usage limit interrupted the runs; every interrupted run was
 set aside and rerun rather than graded.
 
+## Recorded check: November 30, 2026, assembly checks paired against main
+
+The question was whether the `compression` and `travel` checks (see "Assembly checks" in
+[CadChecks.md](CadChecks.md)) cost a review that never states a range of motion or a
+compression. `compression` runs by default and the transfer models its frisbee against three 2 in
+rollers, so this prompt exercises it; `travel` needs input, and no run passed any. Each model ran
+the transfer prompt three times through `cad-app-review-e2e.ts` on `origin/main` (`60b61c731`)
+and on the branch, main and branch started side by side, Claude only (the Codex proxy key was not
+in the shell). Both arms loaded the same user Claude configuration rather than an empty
+`CLAUDE_CONFIG_DIR`. One blind grader per model scored the eight items, writing, and findings
+outside the key:
+
+| Arm              | Runs | Score | Writing | Tool-like comments | Comments | Credible outside key | Median time | Median tokens processed |
+| ---------------- | ---- | ----- | ------- | ------------------ | -------- | -------------------- | ----------- | ----------------------- |
+| Opus 5.5, main   | 3    | 8.00  | 4.67    | 0                  | 10.7     | 5.3                  | 239 s       | 2.92M                   |
+| Opus 5.5, branch | 3    | 7.83  | 5.00    | 0                  | 10.3     | 3.3                  | 216 s       | 2.76M                   |
+| Sonnet 5.5, main | 3    | 7.83  | 3.00    | 4.33               | 10.3     | 3.7                  | 260 s       | 2.94M                   |
+| Sonnet, branch   | 3    | 7.83  | 4.00    | 1.67               | 12.0     | 5.7                  | 316 s       | 4.46M                   |
+
+No run contradicted the key, asked for a follow-up, or published a backstop comment. The one
+missed point on each branch arm is item 7 or 6, which every arm misses in some runs. Every
+Sonnet run on main told the student the disc touches the rollers "with zero gap, so nothing
+squeezes it": `cad_measure` surface clearance is unsigned, and the solids in fact overlap. Every
+Sonnet run on the branch quoted the measured 0.23 to 0.25 in per roller and asked whether that
+squeeze is intended. Sonnet on the branch took longer and processed more tokens; with three runs
+each, that and the writing difference are within the noise this document has seen before.
+
+A disk failure on the machine (write I/O errors, then a reboot) interrupted the first attempt;
+every run from it was set aside and the whole set rerun.
+
 ## Recorded check: October 31, 2026, context size
 
 The question was how much context the CAD tools cost each turn and how much can go without hurting
