@@ -104,6 +104,11 @@ export interface CadSnapshotStoreShape {
     snapshotId: string,
     bytes: Uint8Array,
   ) => Effect.Effect<void, CadSnapshotStoreError>;
+  /**
+   * Runs `use` with the snapshot protected from removal. Assets this process already hashed and
+   * whose file identity is unchanged are not hashed again, so a corruption that keeps a file's
+   * inode, size and times surfaces from `readAsset` instead. `load` always hashes every asset.
+   */
   readonly withPinned: <A, E, R>(
     snapshotId: string,
     use: (
@@ -262,9 +267,10 @@ export const make = Effect.gen(function* () {
     return bytes;
   };
   /**
-   * Checks a stored asset without returning its bytes. A regular file with the manifest's length
-   * whose inode and change times match a hash this process already verified is not read again.
-   * Anything else gets the full `verifyAsset`. Readers that return bytes always hash them.
+   * Checks a stored asset without returning its bytes, for pins only. A regular file with the
+   * manifest's length whose inode and change times match a hash this process already verified is
+   * not read again. Anything else gets the full `verifyAsset`. `load` and readers that return
+   * bytes always hash: acquisition and import use `load` to decide whether a snapshot needs repair.
    */
   const verifyStoredAsset = async (asset: CadStoredAsset) => {
     const known = verifiedAssets.get(asset.relativePath);
@@ -372,17 +378,20 @@ export const make = Effect.gen(function* () {
         return [...found.values()];
       }),
     );
-  const loadUnlocked = Effect.fn("CadSnapshotStore.load")(function* (snapshotId: string) {
+  const loadUnlocked = Effect.fn("CadSnapshotStore.load")(function* (
+    snapshotId: string,
+    verify: (asset: CadStoredAsset) => Promise<unknown>,
+  ) {
     yield* io(assertDirectories);
     const manifest = yield* io(() => readManifest(snapshotId), "corrupt").pipe(
       Effect.flatMap(validateManifest),
     );
     yield* verifyCadAssets(manifest.assets, (asset) =>
-      io(() => verifyStoredAsset(asset), "corrupt"),
+      io(() => verify(asset), "corrupt").pipe(Effect.asVoid),
     );
     return manifest;
   });
-  const load = (snapshotId: string) => lock.withPermits(1)(loadUnlocked(snapshotId));
+  const load = (snapshotId: string) => lock.withPermits(1)(loadUnlocked(snapshotId, verifyAsset));
 
   const putAsset = (input: Uint8Array) =>
     lock.withPermits(1)(
@@ -595,7 +604,7 @@ export const make = Effect.gen(function* () {
   const withPinned: CadSnapshotStoreShape["withPinned"] = (snapshotId, use) =>
     Effect.acquireUseRelease(
       lock.withPermits(1)(
-        loadUnlocked(snapshotId).pipe(
+        loadUnlocked(snapshotId, verifyStoredAsset).pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               pins.set(snapshotId, (pins.get(snapshotId) ?? 0) + 1);
