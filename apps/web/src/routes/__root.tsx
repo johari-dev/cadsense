@@ -17,6 +17,7 @@ import { CommandPalette } from "../components/CommandPalette";
 import { AddProjectDialog } from "../components/AddProjectDialog";
 import { parseSettingsSearch } from "../components/settings/settingsLocation";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
+import { RenderErrorBoundary } from "../components/RenderErrorBoundary";
 import { SlowRpcRequestToastCoordinator } from "../components/SlowRpcRequestToastCoordinator";
 import { Button } from "../components/ui/button";
 import {
@@ -90,14 +91,49 @@ function RootRouteView() {
   );
 }
 
-/** Mounts the settings modal, and so fetches its code, only while the `settings` param is set. */
+/**
+ * Mounts the settings modal, and so fetches its code, when settings first opens or once the
+ * browser goes idle after startup, whichever comes first. It then stays mounted and renders
+ * nothing while closed, as it did in the startup bundle, so a later open shows it in the same
+ * frame and keys typed while it opens never reach the composer.
+ */
 function LazySettingsOverlay() {
+  const open = useSearch({ from: "__root__", select: (search) => search.settings !== undefined });
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      const handle = window.requestIdleCallback(() => setIdle(true), { timeout: 5_000 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    const handle = window.setTimeout(() => setIdle(true), 2_000);
+    return () => window.clearTimeout(handle);
+  }, []);
+  if (!open && !idle) return null;
+  return (
+    // A chunk that fails to load (offline, replaced by a deploy, desktop backend restarting)
+    // must not take down the app. lazy() keeps the failure, so the fallback offers a reload.
+    <RenderErrorBoundary fallback={<SettingsLoadFailed />}>
+      <Suspense fallback={null}>
+        <SettingsOverlay />
+      </Suspense>
+    </RenderErrorBoundary>
+  );
+}
+
+/** Shown in place of settings, only while it is open, when its code failed to load. */
+function SettingsLoadFailed() {
   const open = useSearch({ from: "__root__", select: (search) => search.settings !== undefined });
   if (!open) return null;
   return (
-    <Suspense fallback={null}>
-      <SettingsOverlay />
-    </Suspense>
+    <div
+      role="alert"
+      className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 text-sm shadow-xl"
+    >
+      Settings didn't load.
+      <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+        Reload
+      </Button>
+    </div>
   );
 }
 
