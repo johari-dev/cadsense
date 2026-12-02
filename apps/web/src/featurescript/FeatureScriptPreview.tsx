@@ -29,9 +29,9 @@ import {
   WarningIcon as TriangleAlertIcon,
   XIcon,
 } from "~/lib/icons";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
-import { RenderErrorBoundary } from "../components/RenderErrorBoundary";
+import { ChunkLoadBoundary, lazyChunk } from "../components/ChunkLoadBoundary";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
@@ -85,9 +85,24 @@ import type {
 
 // Loaded on demand: the viewport pulls in three.js, and the chat timeline imports this file's
 // helpers, so a static import would put three.js on the app's startup path.
-const FeatureScriptViewport = lazy(() =>
-  import("./FeatureScriptViewport").then((module) => ({ default: module.FeatureScriptViewport })),
+const FeatureScriptViewport = lazyChunk(() =>
+  import("./FeatureScriptViewport").then((module) => module.FeatureScriptViewport),
 );
+
+/** Shown in place of the 3D preview when its code failed to load. */
+function FeatureScriptViewportLoadFailed({ retry }: { readonly retry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground"
+    >
+      The 3D preview didn't load.
+      <Button size="sm" variant="outline" onClick={retry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
 
 const NO_BASE = "";
 const FAILED: ReadonlySet<FeatureScriptPreviewStatus> = new Set(["ERROR", "INVALID", "STOPPED"]);
@@ -480,18 +495,9 @@ export function FeatureScriptPreview(props: FeatureScriptPreviewProps) {
           }}
         />
         <div className="relative min-w-0 flex-1">
-          {/* A viewport chunk that fails to load must not take down the app. lazy() keeps the
-              failure, so the message asks for a reload. */}
-          <RenderErrorBoundary
-            fallback={
-              <p
-                role="alert"
-                className="absolute inset-0 grid place-items-center px-4 text-center text-xs text-muted-foreground"
-              >
-                The 3D preview didn't load. Reload the app to try again.
-              </p>
-            }
-          >
+          {/* A viewport chunk that fails to load must not take down the app. Other errors still
+              reach the app's error view. */}
+          <ChunkLoadBoundary fallback={FeatureScriptViewportLoadFailed}>
             <Suspense fallback={null}>
               <FeatureScriptViewport
                 environmentId={props.environmentId}
@@ -524,7 +530,7 @@ export function FeatureScriptPreview(props: FeatureScriptPreviewProps) {
                 }
               />
             </Suspense>
-          </RenderErrorBoundary>
+          </ChunkLoadBoundary>
           {dragging ? (
             <span
               className="pointer-events-none absolute rounded-md border border-border bg-background/92 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-foreground"
