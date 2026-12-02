@@ -146,6 +146,8 @@ export interface CadCommentsCardProps {
    * docked panel instead of floating over the model; the collapsed toggle stays in the corner.
    */
   dock?: HTMLElement | null;
+  /** Opens the part inspector on a location's part, offered beside each chip on this revision. */
+  onInspectPart?: ((occurrenceId: string) => void) | undefined;
 }
 export function CadCommentsCard({
   threadRef,
@@ -163,6 +165,7 @@ export function CadCommentsCard({
   back,
   floating = false,
   dock = null,
+  onInspectPart,
 }: CadCommentsCardProps) {
   const [filter, setFilter] = useState<"open" | "reviewed" | "history">(
     historical ? "history" : "open",
@@ -251,6 +254,11 @@ export function CadCommentsCard({
   const discussComment = useDiscussCadComment(threadRef);
   const descriptor = useMemo(
     () => (manifest ? cadCommentModelDescriptor(manifest) : null),
+    [manifest],
+  );
+  // Parts in the shown scene, which the inspector can open from a location chip.
+  const shownParts = useMemo(
+    () => new Set(manifest?.nodes.flatMap((node) => (node.kind === "part" ? [node.id] : [])) ?? []),
     [manifest],
   );
   const displayed = comments.filter((c) =>
@@ -814,16 +822,33 @@ export function CadCommentsCard({
                         />
                       )}
                       {c.targets.map((t, i) => (
-                        <LocationChip
-                          key={i}
-                          label={t.label}
-                          selected={location === i}
-                          notice={location === i ? focusNotice : ""}
-                          wholePartNote={
-                            t.kind === "part" ? t.preciseLocationLimitation : undefined
-                          }
-                          onClick={() => choose(c, i)}
-                        />
+                        // The chip moves the camera to the location; Details opens its part in
+                        // the inspector, on the revision the scene shows.
+                        <span key={i} className="flex max-w-full min-w-0 items-center gap-0.5">
+                          <LocationChip
+                            label={t.label}
+                            selected={location === i}
+                            notice={location === i ? focusNotice : ""}
+                            wholePartNote={
+                              t.kind === "part" ? t.preciseLocationLimitation : undefined
+                            }
+                            onClick={() => choose(c, i)}
+                          />
+                          {onInspectPart &&
+                            !previousRevision &&
+                            !historical &&
+                            shownParts.has(t.occurrenceId) && (
+                              <Button
+                                size="compact"
+                                variant="ghost"
+                                aria-label={`Details for ${t.label}`}
+                                className="shrink-0 text-muted-foreground"
+                                onClick={() => onInspectPart(t.occurrenceId)}
+                              >
+                                Details
+                              </Button>
+                            )}
+                        </span>
                       ))}
                     </div>
                     {/* Named review actions on their own row, below the locations. Dismiss
