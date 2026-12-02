@@ -18,7 +18,7 @@ import { Button } from "../components/ui/button";
 import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePreview";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useCadCommentReviewStore } from "./cadCommentReviewStore";
-import { CommentBadge } from "./CadCommentsCard";
+import { CommentBadge } from "./CadCommentBadge";
 
 const MAX_THUMBNAILS = 6;
 const MAX_LISTED_COMMENTS = 4;
