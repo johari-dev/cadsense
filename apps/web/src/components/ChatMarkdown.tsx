@@ -837,6 +837,25 @@ const CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME = cn(
 );
 const MarkdownLinkContext = React.createContext(false);
 
+/**
+ * What the renderers in ChatMarkdown read from the message source. It reaches them through
+ * context, not a closure, so the renderers stay the same functions while a reply streams. A
+ * renderer that closed over the text would be a new component type on every token, and React
+ * would unmount and rebuild the whole message each time.
+ */
+interface MarkdownSource {
+  readonly text: string;
+  readonly fileLinkMetaByHref: ReadonlyMap<string, MarkdownFileLinkMeta>;
+  readonly inlineCodeFileLinkMetaByText: ReadonlyMap<string, MarkdownFileLinkMeta>;
+  readonly fileLinkParentSuffixByPath: ReadonlyMap<string, string>;
+}
+const MarkdownSourceContext = React.createContext<MarkdownSource>({
+  text: "",
+  fileLinkMetaByHref: new Map(),
+  inlineCodeFileLinkMetaByText: new Map(),
+  fileLinkParentSuffixByPath: new Map(),
+});
+
 function expandableMarkdownImageProps(
   onImageExpand: ((preview: ExpandedImagePreview) => void) | undefined,
   src: string,
@@ -1472,6 +1491,15 @@ function ChatMarkdown({
     ];
     return buildFileLinkParentSuffixByPath(filePaths);
   }, [inlineCodeFileLinkMetaByText, markdownFileLinkMetaByHref]);
+  const markdownSource = useMemo<MarkdownSource>(
+    () => ({
+      text,
+      fileLinkMetaByHref: markdownFileLinkMetaByHref,
+      inlineCodeFileLinkMetaByText,
+      fileLinkParentSuffixByPath,
+    }),
+    [fileLinkParentSuffixByPath, inlineCodeFileLinkMetaByText, markdownFileLinkMetaByHref, text],
+  );
   const markdownUrlTransform = useCallback((href: string) => {
     if (isWindowsDrivePathHref(href)) return href;
     return rewriteMarkdownFileUriHref(href) ?? defaultUrlTransform(href);
@@ -1585,16 +1613,16 @@ function ChatMarkdown({
   );
   /* eslint-disable react/no-unstable-nested-components -- ReactMarkdown requires component
    * renderers that close over this message's metadata. useMemo keeps them stable until that
-   * metadata changes. */
+   * metadata changes. Anything derived from the text comes from MarkdownSourceContext instead,
+   * so a streamed token never changes them. */
   const markdownComponents = useMemo<Components>(() => {
     const fileLinkChip = (
       fileLinkMeta: MarkdownFileLinkMeta,
       copyMarkdown: string,
+      parentSuffixByPath: MarkdownSource["fileLinkParentSuffixByPath"],
       className?: string,
     ) => {
-      const parentSuffix = fileLinkParentSuffixByPath.get(
-        fileLinkMeta.filePath.replaceAll("\\", "/"),
-      );
+      const parentSuffix = parentSuffixByPath.get(fileLinkMeta.filePath.replaceAll("\\", "/"));
       const labelParts = [fileLinkMeta.basename];
       if (typeof parentSuffix === "string" && parentSuffix.length > 0) {
         labelParts.push(parentSuffix);
@@ -1652,7 +1680,8 @@ function ChatMarkdown({
           <ol {...props} start={start} style={gutterStyle ? { ...style, ...gutterStyle } : style} />
         );
       },
-      li({ node, children, ...props }) {
+      li: function MarkdownListItem({ node, children, ...props }) {
+        const { text } = use(MarkdownSourceContext);
         const listItemStart = node?.position?.start.offset;
         const markerOffset =
           typeof listItemStart === "number" ? findTaskListMarkerOffset(text, listItemStart) : null;
@@ -1691,10 +1720,11 @@ function ChatMarkdown({
           />
         );
       },
-      a({ node, href, children, title: _title, ...props }) {
+      a: function MarkdownAnchor({ node, href, children, title: _title, ...props }) {
+        const source = use(MarkdownSourceContext);
         const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";
         const fileLinkMeta = normalizedHref
-          ? (markdownFileLinkMetaByHref.get(normalizedHref) ??
+          ? (source.fileLinkMetaByHref.get(normalizedHref) ??
             resolveMarkdownFileLinkMeta(normalizedHref, cwd))
           : null;
         if (!fileLinkMeta) {
@@ -1772,17 +1802,19 @@ function ChatMarkdown({
         return fileLinkChip(
           fileLinkMeta,
           `[${fileLinkMeta.basename}](${normalizedHref})`,
+          source.fileLinkParentSuffixByPath,
           props.className,
         );
       },
-      code({ node, children, className, ...props }) {
+      code: function MarkdownCode({ node, children, className, ...props }) {
+        const source = use(MarkdownSourceContext);
         if (node?.properties?.dataInlineCode != null) {
           const codeText = nodeToPlainText(children);
           const fileLinkMeta =
-            inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
+            source.inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
             resolveInlineCodeFileLinkMeta(codeText, cwd);
           if (fileLinkMeta) {
-            return fileLinkChip(fileLinkMeta, `\`${codeText}\``);
+            return fileLinkChip(fileLinkMeta, `\`${codeText}\``, source.fileLinkParentSuffixByPath);
           }
         }
         return (
@@ -1863,10 +1895,7 @@ function ChatMarkdown({
   }, [
     canUseShellActions,
     cwd,
-    fileLinkParentSuffixByPath,
-    inlineCodeFileLinkMetaByText,
     imageBaseDir,
-    markdownFileLinkMetaByHref,
     onTaskListChange,
     onImageExpand,
     openFileInPanel,
@@ -1875,7 +1904,6 @@ function ChatMarkdown({
     revealMarkdownFileInFileManager,
     revealInFileManagerLabel,
     skills,
-    text,
     threadRef,
   ]);
   /* eslint-enable react/no-unstable-nested-components */
@@ -1894,17 +1922,19 @@ function ChatMarkdown({
       )}
       onCopy={handleCopy}
     >
-      <ReactMarkdown
-        remarkPlugins={
-          lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS
-        }
-        rehypePlugins={parseRawHtml ? CHAT_MARKDOWN_REHYPE_PLUGINS : undefined}
-        skipHtml={false}
-        components={markdownComponents}
-        urlTransform={markdownUrlTransform}
-      >
-        {text}
-      </ReactMarkdown>
+      <MarkdownSourceContext value={markdownSource}>
+        <ReactMarkdown
+          remarkPlugins={
+            lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS
+          }
+          rehypePlugins={parseRawHtml ? CHAT_MARKDOWN_REHYPE_PLUGINS : undefined}
+          skipHtml={false}
+          components={markdownComponents}
+          urlTransform={markdownUrlTransform}
+        >
+          {text}
+        </ReactMarkdown>
+      </MarkdownSourceContext>
     </div>
   );
 }
