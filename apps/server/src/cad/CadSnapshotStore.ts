@@ -378,20 +378,27 @@ export const make = Effect.gen(function* () {
         return [...found.values()];
       }),
     );
+  /**
+   * `"reuse-verified"` is for pins only. Sync and import decide repair and reuse from `load`, so
+   * `load` must pass `"hash"`.
+   */
   const loadUnlocked = Effect.fn("CadSnapshotStore.load")(function* (
     snapshotId: string,
-    verify: (asset: CadStoredAsset) => Promise<unknown>,
+    verification: "hash" | "reuse-verified",
   ) {
     yield* io(assertDirectories);
     const manifest = yield* io(() => readManifest(snapshotId), "corrupt").pipe(
       Effect.flatMap(validateManifest),
     );
     yield* verifyCadAssets(manifest.assets, (asset) =>
-      io(() => verify(asset), "corrupt").pipe(Effect.asVoid),
+      io(async () => {
+        if (verification === "hash") await verifyAsset(asset);
+        else await verifyStoredAsset(asset);
+      }, "corrupt"),
     );
     return manifest;
   });
-  const load = (snapshotId: string) => lock.withPermits(1)(loadUnlocked(snapshotId, verifyAsset));
+  const load = (snapshotId: string) => lock.withPermits(1)(loadUnlocked(snapshotId, "hash"));
 
   const putAsset = (input: Uint8Array) =>
     lock.withPermits(1)(
@@ -604,7 +611,7 @@ export const make = Effect.gen(function* () {
   const withPinned: CadSnapshotStoreShape["withPinned"] = (snapshotId, use) =>
     Effect.acquireUseRelease(
       lock.withPermits(1)(
-        loadUnlocked(snapshotId, verifyStoredAsset).pipe(
+        loadUnlocked(snapshotId, "reuse-verified").pipe(
           Effect.tap(() =>
             Effect.sync(() => {
               pins.set(snapshotId, (pins.get(snapshotId) ?? 0) + 1);
