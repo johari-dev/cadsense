@@ -410,34 +410,41 @@ function extractCodeBlock(
 function MarkdownTable({ children, ...props }: React.ComponentProps<"table">) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
-  const [copied, setCopied] = useState(false);
+  // The table text that was copied, not a flag: renderers no longer remount when the message
+  // text changes, so "Copied" must not carry over to a table whose cells changed.
+  const contentText = nodeToPlainText(children);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const copied = copiedText === contentText;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLabel = copied ? "Copied" : "Copy table";
 
-  const handleCopy = useCallback((format: "markdown" | "csv") => {
-    const table = containerRef.current?.querySelector("table");
-    if (!table) return;
-    const text =
-      format === "markdown"
-        ? serializeTableElementToMarkdown(table)
-        : serializeTableElementToCsv(table);
-    void writeTextToClipboard(text, "table")
-      .then((didCopy) => {
-        // An empty table or code block copies nothing, so it shouldn't show "Copied".
-        if (!didCopy) return;
-        if (copiedTimerRef.current != null) {
-          clearTimeout(copiedTimerRef.current);
-        }
-        setCopied(true);
-        copiedTimerRef.current = setTimeout(() => {
-          setCopied(false);
-          copiedTimerRef.current = null;
-        }, 1200);
-      })
-      .catch((cause) => {
-        reportMarkdownActionFailure({ operation: "copy-table", format }, cause);
-      });
-  }, []);
+  const handleCopy = useCallback(
+    (format: "markdown" | "csv") => {
+      const table = containerRef.current?.querySelector("table");
+      if (!table) return;
+      const text =
+        format === "markdown"
+          ? serializeTableElementToMarkdown(table)
+          : serializeTableElementToCsv(table);
+      void writeTextToClipboard(text, "table")
+        .then((didCopy) => {
+          // An empty table or code block copies nothing, so it shouldn't show "Copied".
+          if (!didCopy) return;
+          if (copiedTimerRef.current != null) {
+            clearTimeout(copiedTimerRef.current);
+          }
+          setCopiedText(contentText);
+          copiedTimerRef.current = setTimeout(() => {
+            setCopiedText(null);
+            copiedTimerRef.current = null;
+          }, 1200);
+        })
+        .catch((cause) => {
+          reportMarkdownActionFailure({ operation: "copy-table", format }, cause);
+        });
+    },
+    [contentText],
+  );
 
   useEffect(
     () => () => {
@@ -586,7 +593,10 @@ function MarkdownCodeBlock({
   fenceTitle: string | null;
   children: ReactNode;
 }) {
-  const [copied, setCopied] = useState(false);
+  // The code that was copied, not a flag: renderers no longer remount when the message text
+  // changes, so "Copied" must not carry over to a block whose code was replaced.
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const copied = copiedCode === code;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLabel = copied ? "Copied" : "Copy code";
 
@@ -598,9 +608,9 @@ function MarkdownCodeBlock({
         if (copiedTimerRef.current != null) {
           clearTimeout(copiedTimerRef.current);
         }
-        setCopied(true);
+        setCopiedCode(code);
         copiedTimerRef.current = setTimeout(() => {
-          setCopied(false);
+          setCopiedCode(null);
           copiedTimerRef.current = null;
         }, 1200);
       })
@@ -836,6 +846,25 @@ const CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME = cn(
   "rounded-lg border border-border/40",
 );
 const MarkdownLinkContext = React.createContext(false);
+
+/**
+ * What the renderers in ChatMarkdown read from the message source. It reaches them through
+ * context, not a closure, so the renderers stay the same functions while a reply streams. A
+ * renderer that closed over the text would be a new component type on every token, and React
+ * would unmount and rebuild the whole message each time.
+ */
+interface MarkdownSource {
+  readonly text: string;
+  readonly fileLinkMetaByHref: ReadonlyMap<string, MarkdownFileLinkMeta>;
+  readonly inlineCodeFileLinkMetaByText: ReadonlyMap<string, MarkdownFileLinkMeta>;
+  readonly fileLinkParentSuffixByPath: ReadonlyMap<string, string>;
+}
+const MarkdownSourceContext = React.createContext<MarkdownSource>({
+  text: "",
+  fileLinkMetaByHref: new Map(),
+  inlineCodeFileLinkMetaByText: new Map(),
+  fileLinkParentSuffixByPath: new Map(),
+});
 
 function expandableMarkdownImageProps(
   onImageExpand: ((preview: ExpandedImagePreview) => void) | undefined,
@@ -1472,6 +1501,15 @@ function ChatMarkdown({
     ];
     return buildFileLinkParentSuffixByPath(filePaths);
   }, [inlineCodeFileLinkMetaByText, markdownFileLinkMetaByHref]);
+  const markdownSource = useMemo<MarkdownSource>(
+    () => ({
+      text,
+      fileLinkMetaByHref: markdownFileLinkMetaByHref,
+      inlineCodeFileLinkMetaByText,
+      fileLinkParentSuffixByPath,
+    }),
+    [fileLinkParentSuffixByPath, inlineCodeFileLinkMetaByText, markdownFileLinkMetaByHref, text],
+  );
   const markdownUrlTransform = useCallback((href: string) => {
     if (isWindowsDrivePathHref(href)) return href;
     return rewriteMarkdownFileUriHref(href) ?? defaultUrlTransform(href);
@@ -1585,16 +1623,16 @@ function ChatMarkdown({
   );
   /* eslint-disable react/no-unstable-nested-components -- ReactMarkdown requires component
    * renderers that close over this message's metadata. useMemo keeps them stable until that
-   * metadata changes. */
+   * metadata changes. Anything derived from the text comes from MarkdownSourceContext instead,
+   * so a streamed token never changes them. */
   const markdownComponents = useMemo<Components>(() => {
     const fileLinkChip = (
       fileLinkMeta: MarkdownFileLinkMeta,
       copyMarkdown: string,
+      parentSuffixByPath: MarkdownSource["fileLinkParentSuffixByPath"],
       className?: string,
     ) => {
-      const parentSuffix = fileLinkParentSuffixByPath.get(
-        fileLinkMeta.filePath.replaceAll("\\", "/"),
-      );
+      const parentSuffix = parentSuffixByPath.get(fileLinkMeta.filePath.replaceAll("\\", "/"));
       const labelParts = [fileLinkMeta.basename];
       if (typeof parentSuffix === "string" && parentSuffix.length > 0) {
         labelParts.push(parentSuffix);
@@ -1652,7 +1690,8 @@ function ChatMarkdown({
           <ol {...props} start={start} style={gutterStyle ? { ...style, ...gutterStyle } : style} />
         );
       },
-      li({ node, children, ...props }) {
+      li: function MarkdownListItem({ node, children, ...props }) {
+        const { text } = use(MarkdownSourceContext);
         const listItemStart = node?.position?.start.offset;
         const markerOffset =
           typeof listItemStart === "number" ? findTaskListMarkerOffset(text, listItemStart) : null;
@@ -1691,10 +1730,11 @@ function ChatMarkdown({
           />
         );
       },
-      a({ node, href, children, title: _title, ...props }) {
+      a: function MarkdownAnchor({ node, href, children, title: _title, ...props }) {
+        const source = use(MarkdownSourceContext);
         const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";
         const fileLinkMeta = normalizedHref
-          ? (markdownFileLinkMetaByHref.get(normalizedHref) ??
+          ? (source.fileLinkMetaByHref.get(normalizedHref) ??
             resolveMarkdownFileLinkMeta(normalizedHref, cwd))
           : null;
         if (!fileLinkMeta) {
@@ -1772,17 +1812,19 @@ function ChatMarkdown({
         return fileLinkChip(
           fileLinkMeta,
           `[${fileLinkMeta.basename}](${normalizedHref})`,
+          source.fileLinkParentSuffixByPath,
           props.className,
         );
       },
-      code({ node, children, className, ...props }) {
+      code: function MarkdownCode({ node, children, className, ...props }) {
+        const source = use(MarkdownSourceContext);
         if (node?.properties?.dataInlineCode != null) {
           const codeText = nodeToPlainText(children);
           const fileLinkMeta =
-            inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
+            source.inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
             resolveInlineCodeFileLinkMeta(codeText, cwd);
           if (fileLinkMeta) {
-            return fileLinkChip(fileLinkMeta, `\`${codeText}\``);
+            return fileLinkChip(fileLinkMeta, `\`${codeText}\``, source.fileLinkParentSuffixByPath);
           }
         }
         return (
@@ -1841,7 +1883,21 @@ function ChatMarkdown({
         return <MarkdownTable {...props} />;
       },
       details({ node: _node, children, open: detailsOpen }) {
-        return <MarkdownDetails open={detailsOpen}>{children}</MarkdownDetails>;
+        // MarkdownDetails reads `open` only on mount, and renderers no longer remount when the
+        // text changes. Keying on `open` and the summary resets it the way a remount did when
+        // the source flips `open` or a different block takes its place, while text streaming
+        // into the body keeps a block the user opened.
+        const summary = Children.toArray(children).find(
+          (child) => isValidElement(child) && child.type === "summary",
+        );
+        return (
+          <MarkdownDetails
+            key={`${detailsOpen ? "open" : "closed"}:${nodeToPlainText(summary)}`}
+            open={detailsOpen}
+          >
+            {children}
+          </MarkdownDetails>
+        );
       },
       pre({ node, children, ...props }) {
         const codeBlock = extractCodeBlock(children);
@@ -1863,10 +1919,7 @@ function ChatMarkdown({
   }, [
     canUseShellActions,
     cwd,
-    fileLinkParentSuffixByPath,
-    inlineCodeFileLinkMetaByText,
     imageBaseDir,
-    markdownFileLinkMetaByHref,
     onTaskListChange,
     onImageExpand,
     openFileInPanel,
@@ -1875,7 +1928,6 @@ function ChatMarkdown({
     revealMarkdownFileInFileManager,
     revealInFileManagerLabel,
     skills,
-    text,
     threadRef,
   ]);
   /* eslint-enable react/no-unstable-nested-components */
@@ -1894,17 +1946,19 @@ function ChatMarkdown({
       )}
       onCopy={handleCopy}
     >
-      <ReactMarkdown
-        remarkPlugins={
-          lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS
-        }
-        rehypePlugins={parseRawHtml ? CHAT_MARKDOWN_REHYPE_PLUGINS : undefined}
-        skipHtml={false}
-        components={markdownComponents}
-        urlTransform={markdownUrlTransform}
-      >
-        {text}
-      </ReactMarkdown>
+      <MarkdownSourceContext value={markdownSource}>
+        <ReactMarkdown
+          remarkPlugins={
+            lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS
+          }
+          rehypePlugins={parseRawHtml ? CHAT_MARKDOWN_REHYPE_PLUGINS : undefined}
+          skipHtml={false}
+          components={markdownComponents}
+          urlTransform={markdownUrlTransform}
+        >
+          {text}
+        </ReactMarkdown>
+      </MarkdownSourceContext>
     </div>
   );
 }
