@@ -6,15 +6,15 @@ import {
   type ErrorComponentProps,
   useLocation,
   useNavigate,
+  useSearch,
 } from "@tanstack/react-router";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "../branding";
 import { resolveServerBackedAppDisplayName } from "../branding.logic";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
 import { AddProjectDialog } from "../components/AddProjectDialog";
-import { SettingsOverlay } from "../components/settings/SettingsModal";
 import { parseSettingsSearch } from "../components/settings/settingsLocation";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { SlowRpcRequestToastCoordinator } from "../components/SlowRpcRequestToastCoordinator";
@@ -44,6 +44,13 @@ import {
   type KeybindingsUpdateToastController,
 } from "../components/KeybindingsUpdateToast.logic";
 
+// Every settings panel sits behind this import, so it loads the first time settings opens.
+const SettingsOverlay = lazy(() =>
+  import("../components/settings/SettingsModal").then((module) => ({
+    default: module.SettingsOverlay,
+  })),
+);
+
 export const Route = createRootRoute({
   beforeLoad: async () => {
     await resolveInitialPrimaryEnvironmentDescriptor();
@@ -64,7 +71,7 @@ function RootRouteView() {
       <AppSidebarLayout>
         <Outlet />
       </AppSidebarLayout>
-      <SettingsOverlay />
+      <LazySettingsOverlay />
     </CommandPalette>
   );
 
@@ -80,6 +87,17 @@ function RootRouteView() {
         {appShell}
       </AnchoredToastProvider>
     </ToastProvider>
+  );
+}
+
+/** Mounts the settings modal, and so fetches its code, only while the `settings` param is set. */
+function LazySettingsOverlay() {
+  const open = useSearch({ from: "__root__", select: (search) => search.settings !== undefined });
+  if (!open) return null;
+  return (
+    <Suspense fallback={null}>
+      <SettingsOverlay />
+    </Suspense>
   );
 }
 
