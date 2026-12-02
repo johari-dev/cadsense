@@ -29,7 +29,7 @@ import {
   WarningIcon as TriangleAlertIcon,
   XIcon,
 } from "~/lib/icons";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
@@ -75,16 +75,18 @@ import {
   type Rollback,
 } from "./featureScriptFeatureList";
 import { manipulatorRow, readManipulator } from "./featureScriptManipulators";
-import {
-  FeatureScriptViewport,
-  type ManipulatorDrag,
-  type ViewManipulator,
-} from "./FeatureScriptViewport";
+import type { ManipulatorDrag, ViewManipulator } from "./FeatureScriptViewport";
 import type {
   FeatureScriptPanelRun,
   FeatureScriptPreviewState,
   FeatureScriptRollbackState,
 } from "./useFeatureScriptPreview";
+
+// Loaded on demand: the viewport pulls in three.js, and the chat timeline imports this file's
+// helpers, so a static import would put three.js on the app's startup path.
+const FeatureScriptViewport = lazy(() =>
+  import("./FeatureScriptViewport").then((module) => ({ default: module.FeatureScriptViewport })),
+);
 
 const NO_BASE = "";
 const FAILED: ReadonlySet<FeatureScriptPreviewStatus> = new Set(["ERROR", "INVALID", "STOPPED"]);
@@ -477,35 +479,37 @@ export function FeatureScriptPreview(props: FeatureScriptPreviewProps) {
           }}
         />
         <div className="relative min-w-0 flex-1">
-          <FeatureScriptViewport
-            environmentId={props.environmentId}
-            after={model?.after ?? null}
-            before={before}
-            show={showing}
-            stale={rolled ? rollingBack : stale}
-            picking={picking !== null}
-            onPick={pick}
-            picks={allPicks}
-            fitRequest={fitRequest}
-            onLoadFailed={setMissingModel}
-            manipulators={manipulators}
-            onDrag={(drag) =>
-              setDragging(
-                drag && {
-                  ...drag,
-                  row:
-                    manipulators.find((drawn) => drawn.manipulator.key === drag.key)?.row ?? null,
-                },
-              )
-            }
-            onRelease={(manipulator, changes) =>
-              props.onManipulate({
-                key: manipulator.key,
-                manipulator: manipulator.expression,
-                changes,
-              })
-            }
-          />
+          <Suspense fallback={null}>
+            <FeatureScriptViewport
+              environmentId={props.environmentId}
+              after={model?.after ?? null}
+              before={before}
+              show={showing}
+              stale={rolled ? rollingBack : stale}
+              picking={picking !== null}
+              onPick={pick}
+              picks={allPicks}
+              fitRequest={fitRequest}
+              onLoadFailed={setMissingModel}
+              manipulators={manipulators}
+              onDrag={(drag) =>
+                setDragging(
+                  drag && {
+                    ...drag,
+                    row:
+                      manipulators.find((drawn) => drawn.manipulator.key === drag.key)?.row ?? null,
+                  },
+                )
+              }
+              onRelease={(manipulator, changes) =>
+                props.onManipulate({
+                  key: manipulator.key,
+                  manipulator: manipulator.expression,
+                  changes,
+                })
+              }
+            />
+          </Suspense>
           {dragging ? (
             <span
               className="pointer-events-none absolute rounded-md border border-border bg-background/92 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-foreground"
