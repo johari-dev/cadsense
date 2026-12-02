@@ -382,7 +382,7 @@ impl Collector {
             .map(|process| process.pid)
             .collect::<HashSet<_>>();
         roots.insert(config.root_pid);
-        let tracked = select_tracked_pids(&rows, &roots);
+        let mut tracked = select_tracked_pids(&rows, &roots);
 
         if METRICS_FOR_TRACKED_ONLY {
             let pids = tracked
@@ -394,6 +394,10 @@ impl Collector {
                 true,
                 process_refresh_kind(),
             );
+            // The metrics pass drops tracked processes that exited after the
+            // scan. A single pass would never have listed them, so leave them
+            // out rather than counting them as inaccessible.
+            tracked.retain(|pid| self.system.process(Pid::from_u32(*pid)).is_some());
         }
 
         (external_processes, tracked)
@@ -796,10 +800,19 @@ fn main() -> io::Result<()> {
                     }
                     Command::SetExternalProcesses { processes, .. } => {
                         if let Some(current) = config.as_mut() {
-                            current.external_processes = processes
+                            let next = processes
                                 .into_iter()
                                 .map(|process| (process.pid, process.start_time_ms))
-                                .collect();
+                                .collect::<HashMap<_, _>>();
+                            if next != current.external_processes {
+                                current.external_processes = next;
+                                // Only tracked PIDs get CPU reads where
+                                // METRICS_FOR_TRACKED_ONLY is set, so a newly
+                                // attached tree needs a baseline first.
+                                if METRICS_FOR_TRACKED_ONLY {
+                                    collector.prime_cpu_usage(current);
+                                }
+                            }
                         } else {
                             write_error(
                                 &mut writer,
