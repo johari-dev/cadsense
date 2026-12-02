@@ -8,7 +8,7 @@ import {
   useNavigate,
   useSearch,
 } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
+import { Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "../branding";
 import { resolveServerBackedAppDisplayName } from "../branding.logic";
@@ -17,7 +17,7 @@ import { CommandPalette } from "../components/CommandPalette";
 import { AddProjectDialog } from "../components/AddProjectDialog";
 import { parseSettingsSearch } from "../components/settings/settingsLocation";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
-import { RenderErrorBoundary } from "../components/RenderErrorBoundary";
+import { ChunkLoadBoundary, lazyChunk } from "../components/ChunkLoadBoundary";
 import { SlowRpcRequestToastCoordinator } from "../components/SlowRpcRequestToastCoordinator";
 import { Button } from "../components/ui/button";
 import {
@@ -46,10 +46,8 @@ import {
 } from "../components/KeybindingsUpdateToast.logic";
 
 // Every settings panel sits behind this import, so it loads the first time settings opens.
-const SettingsOverlay = lazy(() =>
-  import("../components/settings/SettingsModal").then((module) => ({
-    default: module.SettingsOverlay,
-  })),
+const SettingsOverlay = lazyChunk(() =>
+  import("../components/settings/SettingsModal").then((module) => module.SettingsOverlay),
 );
 
 export const Route = createRootRoute({
@@ -111,18 +109,27 @@ function LazySettingsOverlay() {
   if (!open && !idle) return null;
   return (
     // A chunk that fails to load (offline, replaced by a deploy, desktop backend restarting)
-    // must not take down the app. lazy() keeps the failure, so the fallback offers a reload.
-    <RenderErrorBoundary fallback={<SettingsLoadFailed />}>
+    // must not take down the app. Other errors still reach the root error view.
+    <ChunkLoadBoundary fallback={SettingsLoadFailed}>
       <Suspense fallback={null}>
         <SettingsOverlay />
       </Suspense>
-    </RenderErrorBoundary>
+    </ChunkLoadBoundary>
   );
 }
 
-/** Shown in place of settings, only while it is open, when its code failed to load. */
-function SettingsLoadFailed() {
+/**
+ * Shown in place of settings, only while it is open, when its code failed to load. Opening
+ * settings again retries before the frame paints, so a load that failed in the background is
+ * retried without showing this. A failure while settings is open shows it instead of looping.
+ */
+function SettingsLoadFailed({ retry }: { readonly retry: () => void }) {
   const open = useSearch({ from: "__root__", select: (search) => search.settings !== undefined });
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) retry();
+    wasOpen.current = open;
+  }, [open, retry]);
   if (!open) return null;
   return (
     <div
@@ -130,8 +137,8 @@ function SettingsLoadFailed() {
       className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 text-sm shadow-xl"
     >
       Settings didn't load.
-      <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
-        Reload
+      <Button size="sm" variant="outline" onClick={retry}>
+        Try again
       </Button>
     </div>
   );
