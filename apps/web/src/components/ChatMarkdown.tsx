@@ -586,7 +586,10 @@ function MarkdownCodeBlock({
   fenceTitle: string | null;
   children: ReactNode;
 }) {
-  const [copied, setCopied] = useState(false);
+  // The code that was copied, not a flag: renderers no longer remount when the message text
+  // changes, so "Copied" must not carry over to a block whose code was replaced.
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const copied = copiedCode === code;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLabel = copied ? "Copied" : "Copy code";
 
@@ -598,9 +601,9 @@ function MarkdownCodeBlock({
         if (copiedTimerRef.current != null) {
           clearTimeout(copiedTimerRef.current);
         }
-        setCopied(true);
+        setCopiedCode(code);
         copiedTimerRef.current = setTimeout(() => {
-          setCopied(false);
+          setCopiedCode(null);
           copiedTimerRef.current = null;
         }, 1200);
       })
@@ -1873,7 +1876,21 @@ function ChatMarkdown({
         return <MarkdownTable {...props} />;
       },
       details({ node: _node, children, open: detailsOpen }) {
-        return <MarkdownDetails open={detailsOpen}>{children}</MarkdownDetails>;
+        // MarkdownDetails reads `open` only on mount, and renderers no longer remount when the
+        // text changes. Keying on `open` and the summary resets it the way a remount did when
+        // the source flips `open` or a different block takes its place, while text streaming
+        // into the body keeps a block the user opened.
+        const summary = Children.toArray(children).find(
+          (child) => isValidElement(child) && child.type === "summary",
+        );
+        return (
+          <MarkdownDetails
+            key={`${detailsOpen ? "open" : "closed"}:${nodeToPlainText(summary)}`}
+            open={detailsOpen}
+          >
+            {children}
+          </MarkdownDetails>
+        );
       },
       pre({ node, children, ...props }) {
         const codeBlock = extractCodeBlock(children);
