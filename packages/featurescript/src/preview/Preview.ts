@@ -3,7 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodePerfHooks from "node:perf_hooks";
 import { toGlb } from "../geometry/Glb.ts";
-import { ordered, startsWith, type Entity, type GeometryState } from "../geometry/Model.ts";
+import {
+  emptyGeometry,
+  entitiesByBody,
+  ordered,
+  startsWith,
+  type Entity,
+  type GeometryState,
+} from "../geometry/Model.ts";
 import type { Oc, Shape } from "../geometry/occt.ts";
 import { errorOverlay, isDrawnBody, tessellate, type BodyMesh } from "../geometry/Tessellate.ts";
 import type { FeatureRun, FeatureScriptRuntime, PickedConnector } from "../Runtime.ts";
@@ -298,7 +305,8 @@ function summarize(
           ...(overlay?.mesh ? [overlay.mesh] : []),
         ]
       : [];
-  const solids = oc && geometry ? summarizeSolids(oc, geometry) : [];
+  const entitiesOf = entitiesByBody(geometry ?? emptyGeometry);
+  const solids = oc && geometry ? summarizeSolids(oc, geometry, entitiesOf) : [];
   const meshesBefore =
     options.before && oc && geometryBeforeLast ? tessellate(oc, geometryBeforeLast) : null;
   // Only when the previewed (last) feature ran; a fault earlier stops the run before it.
@@ -310,13 +318,7 @@ function summarize(
             solidVolumeMm3(oc, geometryBeforeLast),
           // Only faces the preview draws, so the count matches the amber faces on screen.
           createdFaces: ordered(geometry, (body) => isDrawnBody(geometry, body)).reduce(
-            (sum, body) =>
-              sum +
-              ordered(
-                geometry,
-                (entity) =>
-                  entity.body === body.id && entity.type === "FACE" && createdByLast(entity),
-              ).length,
+            (sum, body) => sum + entitiesOf(body.id).FACE.filter(createdByLast).length,
             0,
           ),
         }
@@ -448,10 +450,13 @@ const solidVolumeMm3 = (oc: Oc, geometry: GeometryState) =>
  * faces' triangulation when they're tessellated (exact bounds of curved faces take about a
  * thousand times longer), so they can sit up to the tessellation's deflection outside the solid.
  */
-function summarizeSolids(oc: Oc, geometry: GeometryState): SolidSummary[] {
+function summarizeSolids(
+  oc: Oc,
+  geometry: GeometryState,
+  entitiesOf: ReturnType<typeof entitiesByBody>,
+): SolidSummary[] {
   return solidBodies(geometry).map((body) => {
-    const count = (type: string) =>
-      ordered(geometry, (entity) => entity.body === body.id && entity.type === type).length;
+    const owned = entitiesOf(body.id);
     const box = new oc.Bnd_Box();
     oc.BRepBndLib.AddOptimal(body.shape, box, true, false);
     const name = untag(body.properties.get("NAME") ?? "");
@@ -464,9 +469,9 @@ function summarizeSolids(oc: Oc, geometry: GeometryState): SolidSummary[] {
         min: [box.GetXMin() * 1e3, box.GetYMin() * 1e3, box.GetZMin() * 1e3],
         max: [box.GetXMax() * 1e3, box.GetYMax() * 1e3, box.GetZMax() * 1e3],
       },
-      faces: count("FACE"),
-      edges: count("EDGE"),
-      vertices: count("VERTEX"),
+      faces: owned.FACE.length,
+      edges: owned.EDGE.length,
+      vertices: owned.VERTEX.length,
     };
   });
 }

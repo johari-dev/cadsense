@@ -1,4 +1,11 @@
-import { ordered, topology, type Entity, type GeometryState } from "./Model.ts";
+import {
+  entitiesByBody,
+  ordered,
+  topology,
+  type BodyEntities,
+  type Entity,
+  type GeometryState,
+} from "./Model.ts";
 import { curveKind, subShapes, type Oc, type Shape } from "./occt.ts";
 
 /** 0 is the plain material, 1 the highlight (the feature's faces), 2 errors (`setErrorEntities`). */
@@ -136,15 +143,14 @@ export function tessellate(
   options: TessellateOptions = {},
 ): BodyMesh[] {
   const deflection = options.deflection ?? DEFLECTION;
+  const entitiesOf = entitiesByBody(state);
   return ordered(state, (body) => isDrawnBody(state, body)).map((body) => {
     mesh(oc, body.shape, deflection);
     const placed = placements(oc);
+    const owned = entitiesOf(body.id);
     try {
       const buckets: [Bucket, Bucket, Bucket] = [bucket(), bucket(), bucket()];
-      const probes = ordered(
-        state,
-        (entity) => entity.body === body.id && entity.type === "FACE",
-      ).map((face, i) =>
+      const probes = owned.FACE.map((face, i) =>
         appendFace(
           oc,
           face.shape,
@@ -158,7 +164,7 @@ export function tessellate(
         name: `${body.createdBy.join(".")} (${body.id})`,
         groups: groupsOf(buckets),
         probes,
-        outline: outlineOf(oc, state, body, placed),
+        outline: outlineOf(oc, owned, placed),
       };
     } finally {
       placed.delete();
@@ -169,21 +175,15 @@ export function tessellate(
 /** A meshed body's {@link BodyMesh.outline}, from its EDGE and VERTEX entities. */
 function outlineOf(
   oc: Oc,
-  state: GeometryState,
-  body: Entity,
+  owned: BodyEntities,
   placed: Placements,
 ): NonNullable<BodyMesh["outline"]> {
   const outline = outlineOfEdges(
     oc,
-    ordered(state, (entity) => entity.body === body.id && entity.type === "EDGE").map(
-      (edge) => edge.shape,
-    ),
+    owned.EDGE.map((edge) => edge.shape),
     placed,
   );
-  const vertices = ordered(
-    state,
-    (entity) => entity.body === body.id && entity.type === "VERTEX",
-  ).flatMap((vertex) => pointOf(oc, vertex.shape));
+  const vertices = owned.VERTEX.flatMap((vertex) => pointOf(oc, vertex.shape));
   return { ...outline, vertices: new Float32Array(vertices) };
 }
 
