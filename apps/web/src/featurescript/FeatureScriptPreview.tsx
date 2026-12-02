@@ -31,6 +31,7 @@ import {
 } from "~/lib/icons";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { RenderErrorBoundary } from "../components/RenderErrorBoundary";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
@@ -479,37 +480,51 @@ export function FeatureScriptPreview(props: FeatureScriptPreviewProps) {
           }}
         />
         <div className="relative min-w-0 flex-1">
-          <Suspense fallback={null}>
-            <FeatureScriptViewport
-              environmentId={props.environmentId}
-              after={model?.after ?? null}
-              before={before}
-              show={showing}
-              stale={rolled ? rollingBack : stale}
-              picking={picking !== null}
-              onPick={pick}
-              picks={allPicks}
-              fitRequest={fitRequest}
-              onLoadFailed={setMissingModel}
-              manipulators={manipulators}
-              onDrag={(drag) =>
-                setDragging(
-                  drag && {
-                    ...drag,
-                    row:
-                      manipulators.find((drawn) => drawn.manipulator.key === drag.key)?.row ?? null,
-                  },
-                )
-              }
-              onRelease={(manipulator, changes) =>
-                props.onManipulate({
-                  key: manipulator.key,
-                  manipulator: manipulator.expression,
-                  changes,
-                })
-              }
-            />
-          </Suspense>
+          {/* A viewport chunk that fails to load must not take down the app. lazy() keeps the
+              failure, so the message asks for a reload. */}
+          <RenderErrorBoundary
+            fallback={
+              <p
+                role="alert"
+                className="absolute inset-0 grid place-items-center px-4 text-center text-xs text-muted-foreground"
+              >
+                The 3D preview didn't load. Reload the app to try again.
+              </p>
+            }
+          >
+            <Suspense fallback={null}>
+              <FeatureScriptViewport
+                environmentId={props.environmentId}
+                after={model?.after ?? null}
+                before={before}
+                show={showing}
+                stale={rolled ? rollingBack : stale}
+                picking={picking !== null}
+                onPick={pick}
+                picks={allPicks}
+                fitRequest={fitRequest}
+                onLoadFailed={setMissingModel}
+                manipulators={manipulators}
+                onDrag={(drag) =>
+                  setDragging(
+                    drag && {
+                      ...drag,
+                      row:
+                        manipulators.find((drawn) => drawn.manipulator.key === drag.key)?.row ??
+                        null,
+                    },
+                  )
+                }
+                onRelease={(manipulator, changes) =>
+                  props.onManipulate({
+                    key: manipulator.key,
+                    manipulator: manipulator.expression,
+                    changes,
+                  })
+                }
+              />
+            </Suspense>
+          </RenderErrorBoundary>
           {dragging ? (
             <span
               className="pointer-events-none absolute rounded-md border border-border bg-background/92 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-foreground"
