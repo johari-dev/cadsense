@@ -11,6 +11,7 @@ import {
   CadSnapshotManifest,
   type CadGeometryAsset,
 } from "@cadsense/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -26,6 +27,12 @@ import { verifyCadAssets } from "./CadAssetVerification.ts";
 export const CAD_DISK_RESERVE_BYTES = 2 * 1024 ** 3;
 const MAX_MANIFEST_BYTES = 128 * 1024 ** 2;
 const MAX_ASSET_BYTES = 512 * 1024 ** 2;
+/**
+ * How long an asset file must have sat unchanged before a verified hash is remembered for it. A
+ * rewrite inside the filesystem's timestamp granularity of an earlier check would leave the same
+ * size and times, so a file that fresh is hashed again next time instead.
+ */
+const VERIFIED_ASSET_SETTLE_MS = 2_000;
 /** Thumbnail formats the CAD panel encodes, by stored extension. See `CadThumbnails.ts`. */
 export const CAD_THUMBNAIL_EXTENSIONS = ["webp", "jpg"] as const;
 /** Largest thumbnail kept, in bytes. Uploads are capped at about 60 KB by their data URL length. */
@@ -125,6 +132,7 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const disk = yield* CadDiskSpace;
   const lock = yield* Semaphore.make(1);
+  const clock = yield* Clock.Clock;
   const database = yield* Effect.serviceOption(SqlClient.SqlClient);
   const root = NodePath.join(config.stateDir, "cad");
   const assets = NodePath.join(root, "assets");
@@ -228,11 +236,45 @@ export const make = Effect.gen(function* () {
     if (value.snapshotId !== id) throw failure("corrupt");
     return value;
   };
+  // Asset files this process has hashed, by file name, with the inode, size, and times they had
+  // just before that read. Loading a snapshot skips the hash while a file still matches.
+  const verifiedAssets = new Map<string, string>();
+  const assetFileIdentity = async (path: string) => {
+    const stat = await NodeFSP.lstat(path, { bigint: true });
+    return {
+      key: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+      byteLength: stat.size,
+      settled:
+        clock.currentTimeMillisUnsafe() -
+          Number(stat.mtimeMs > stat.ctimeMs ? stat.mtimeMs : stat.ctimeMs) >
+        VERIFIED_ASSET_SETTLE_MS,
+    };
+  };
   const verifyAsset = async (asset: CadStoredAsset) => {
     if (asset.relativePath !== `${decodeHash(asset.sha256)}.glb`) throw failure("corrupt");
-    const bytes = await readFile(NodePath.join(assets, asset.relativePath), MAX_ASSET_BYTES);
+    const path = NodePath.join(assets, asset.relativePath);
+    verifiedAssets.delete(asset.relativePath);
+    // Taken before the read, so a write during it changes the file's times and voids the entry.
+    const identity = await assetFileIdentity(path).catch(() => null);
+    const bytes = await readFile(path, MAX_ASSET_BYTES);
     if (bytes.length !== asset.byteLength || hash(bytes) !== asset.sha256) throw failure("corrupt");
+    if (identity?.settled) verifiedAssets.set(asset.relativePath, identity.key);
     return bytes;
+  };
+  /**
+   * Checks a stored asset without returning its bytes. A regular file with the manifest's length
+   * whose inode and change times match a hash this process already verified is not read again.
+   * Anything else gets the full `verifyAsset`. Readers that return bytes always hash them.
+   */
+  const verifyStoredAsset = async (asset: CadStoredAsset) => {
+    const known = verifiedAssets.get(asset.relativePath);
+    if (known !== undefined) {
+      const identity = await assetFileIdentity(NodePath.join(assets, asset.relativePath)).catch(
+        () => null,
+      );
+      if (identity?.key === known && identity.byteLength === BigInt(asset.byteLength)) return;
+    }
+    await verifyAsset(asset);
   };
   const validateManifest = (manifest: CadSnapshotManifest) =>
     completeSnapshotManifest(manifest, manifest.assets).pipe(
@@ -336,7 +378,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(validateManifest),
     );
     yield* verifyCadAssets(manifest.assets, (asset) =>
-      io(() => verifyAsset(asset), "corrupt").pipe(Effect.asVoid),
+      io(() => verifyStoredAsset(asset), "corrupt"),
     );
     return manifest;
   });
