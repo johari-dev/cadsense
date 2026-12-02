@@ -40,6 +40,11 @@ export const ListProjectionThreadMessagesInput = Schema.Struct({
 });
 export type ListProjectionThreadMessagesInput = typeof ListProjectionThreadMessagesInput.Type;
 
+export const GetLatestUserMessageAtInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type GetLatestUserMessageAtInput = typeof GetLatestUserMessageAtInput.Type;
+
 export const GetProjectionThreadMessageInput = Schema.Struct({
   messageId: MessageId,
 });
@@ -87,6 +92,15 @@ export interface ProjectionThreadMessageRepositoryShape {
   readonly listByThreadId: (
     input: ListProjectionThreadMessagesInput,
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadMessage>, ProjectionRepositoryError>;
+
+  /**
+   * Read the creation time of a thread's newest user message, or null when
+   * the thread has none. Reads no message text, so the cost does not grow
+   * with reply length.
+   */
+  readonly getLatestUserMessageAt: (
+    input: GetLatestUserMessageAtInput,
+  ) => Effect.Effect<IsoDateTime | null, ProjectionRepositoryError>;
 
   /**
    * Set or clear the user's rating on a projected message. `upsert` never
