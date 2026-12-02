@@ -256,6 +256,9 @@ const harness = (
       historical: false,
       back() {},
     },
+    inspector: null,
+    onInspect() {},
+    onCloseInspector() {},
   };
   const attach = (node: ReactNode): void => {
     if (Array.isArray(node)) {
