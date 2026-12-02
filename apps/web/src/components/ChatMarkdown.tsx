@@ -410,34 +410,41 @@ function extractCodeBlock(
 function MarkdownTable({ children, ...props }: React.ComponentProps<"table">) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
-  const [copied, setCopied] = useState(false);
+  // The table text that was copied, not a flag: renderers no longer remount when the message
+  // text changes, so "Copied" must not carry over to a table whose cells changed.
+  const contentText = nodeToPlainText(children);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const copied = copiedText === contentText;
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyLabel = copied ? "Copied" : "Copy table";
 
-  const handleCopy = useCallback((format: "markdown" | "csv") => {
-    const table = containerRef.current?.querySelector("table");
-    if (!table) return;
-    const text =
-      format === "markdown"
-        ? serializeTableElementToMarkdown(table)
-        : serializeTableElementToCsv(table);
-    void writeTextToClipboard(text, "table")
-      .then((didCopy) => {
-        // An empty table or code block copies nothing, so it shouldn't show "Copied".
-        if (!didCopy) return;
-        if (copiedTimerRef.current != null) {
-          clearTimeout(copiedTimerRef.current);
-        }
-        setCopied(true);
-        copiedTimerRef.current = setTimeout(() => {
-          setCopied(false);
-          copiedTimerRef.current = null;
-        }, 1200);
-      })
-      .catch((cause) => {
-        reportMarkdownActionFailure({ operation: "copy-table", format }, cause);
-      });
-  }, []);
+  const handleCopy = useCallback(
+    (format: "markdown" | "csv") => {
+      const table = containerRef.current?.querySelector("table");
+      if (!table) return;
+      const text =
+        format === "markdown"
+          ? serializeTableElementToMarkdown(table)
+          : serializeTableElementToCsv(table);
+      void writeTextToClipboard(text, "table")
+        .then((didCopy) => {
+          // An empty table or code block copies nothing, so it shouldn't show "Copied".
+          if (!didCopy) return;
+          if (copiedTimerRef.current != null) {
+            clearTimeout(copiedTimerRef.current);
+          }
+          setCopiedText(contentText);
+          copiedTimerRef.current = setTimeout(() => {
+            setCopiedText(null);
+            copiedTimerRef.current = null;
+          }, 1200);
+        })
+        .catch((cause) => {
+          reportMarkdownActionFailure({ operation: "copy-table", format }, cause);
+        });
+    },
+    [contentText],
+  );
 
   useEffect(
     () => () => {
