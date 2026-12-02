@@ -36,4 +36,4 @@ export interface PrepareRequest {
 }
 export type PrepareReply =
   | { readonly id: number; readonly prepared: Prepared }
-  | { readonly id: number; readonly error: string };
+  | { readonly id: number; readonly error: { readonly name: string; readonly message: string } };

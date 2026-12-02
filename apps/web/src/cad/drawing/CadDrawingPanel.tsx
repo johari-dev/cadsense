@@ -90,7 +90,10 @@ const prepareOffThread = (bytes: ArrayBuffer): Promise<Prepared> => {
       if (!job) return;
       jobs.delete(event.data.id);
       if ("prepared" in event.data) job.resolve(event.data.prepared);
-      else job.reject(new Error(event.data.error));
+      else
+        job.reject(
+          Object.assign(new Error(event.data.error.message), { name: event.data.error.name }),
+        );
     });
     worker.addEventListener("error", failWorker);
     worker.addEventListener("messageerror", failWorker);

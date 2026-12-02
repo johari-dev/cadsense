@@ -10,6 +10,14 @@ globalThis.addEventListener("message", (event: MessageEvent<PrepareRequest>) => 
   const { id, bytes } = event.data;
   preparePart(bytes).then(
     (prepared) => post({ id, prepared }),
-    (cause: unknown) => post({ id, error: cause instanceof Error ? cause.message : String(cause) }),
+    // Name and message, so the panel's String(cause) reads as it did on the main thread.
+    (cause: unknown) =>
+      post({
+        id,
+        error:
+          cause instanceof Error
+            ? { name: cause.name, message: cause.message }
+            : { name: "", message: String(cause) },
+      }),
   );
 });
