@@ -1,6 +1,7 @@
 import type { CadCheckFinding } from "@cadsense/contracts";
 import { clip } from "@cadsense/shared/String";
 import type { CadTriangleMesh, PartOccurrence } from "./CadChecks.ts";
+import { cadTriangleDistance } from "./CadSurfaceDistance.ts";
 
 /**
  * Deterministic drivetrain analysis: reads gears, pulleys, belts, shafts, bearings, motors, and
@@ -620,6 +621,83 @@ export const rotatingCollisions = (
         ],
       },
     ];
+  });
+};
+
+/** Placement aids teams model to locate parts ("Origin Cube", "Reference cube", "Ref Cube"). */
+const REFERENCE_GEOMETRY = /\b(origin|reference|ref)\b/i;
+/**
+ * A modeled game piece for compression and travel: a game-piece word, no drivetrain role (so a
+ * "Ball Bearing" is not one), and not reference geometry (so an "Origin Cube" is not one).
+ * `GAME_PIECE` alone still ranks overlaps in mesh-interference, where both read as intended.
+ */
+export const isGamePiece = (name: string) =>
+  GAME_PIECE.test(name) && cadDrivetrainRole(name) === null && !REFERENCE_GEOMETRY.test(name);
+
+/** How far one roller or wheel reaches into a game piece; negative is the gap between them. */
+export interface CadRollerCompression {
+  readonly roller: CadDrivetrainPart;
+  readonly piece: PartOccurrence;
+  readonly depth: number;
+}
+/**
+ * Roller and wheel depths into every modeled game piece within `gap` of them. Depth is the
+ * roller's fitted radius minus the distance from its axis segment to the piece's triangles, so a
+ * roller pressing into a flat face counts even when no piece vertex lies near it. See
+ * "Compression" in CadChecks.md.
+ */
+export const rollerCompression = (
+  parts: readonly CadDrivetrainPart[],
+  pieces: readonly PartOccurrence[],
+  meshes: ReadonlyMap<string, CadTriangleMesh | null>,
+  gap: number,
+): CadRollerCompression[] => {
+  const rollers = parts.filter((part) => part.role.kind === "roller");
+  return pieces.flatMap((piece) => {
+    const mesh = meshes.get(piece.geometryKey);
+    if (!mesh || rollers.length === 0) return [];
+    const { positions, indices } = mesh;
+    const world: Vector3[] = [];
+    const low = [Infinity, Infinity, Infinity];
+    const high = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < positions.length; i += 3) {
+      const point = applyPoint(
+        piece.transform,
+        positions[i]!,
+        positions[i + 1]!,
+        positions[i + 2]!,
+      );
+      world.push(point);
+      for (const k of [0, 1, 2] as const) {
+        low[k] = Math.min(low[k]!, point[k]);
+        high[k] = Math.max(high[k]!, point[k]);
+      }
+    }
+    return rollers.flatMap((roller): CadRollerCompression[] => {
+      const { center, axis, halfLength, radius } = roller.fit;
+      const ends = [scale(axis, -halfLength), scale(axis, halfLength)].map(
+        (offset): Vector3 => [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]],
+      ) as [Vector3, Vector3];
+      // The roller's box, grown by the gap, must meet the piece's box before triangles are read.
+      const reach = [0, 1, 2].map((k) => halfLength * Math.abs(axis[k]!) + radius + gap);
+      if (
+        [0, 1, 2].some((k) => center[k]! + reach[k]! < low[k]! || center[k]! - reach[k]! > high[k]!)
+      )
+        return [];
+      // The axis segment as a collapsed triangle, which keeps its edge as geometry.
+      const segment = [ends[0], ends[1], ends[1]] as const;
+      let distance = Infinity;
+      for (let i = 0; i < indices.length && distance > 0; i += 3) {
+        const triangle = [
+          world[indices[i]!]!,
+          world[indices[i + 1]!]!,
+          world[indices[i + 2]!]!,
+        ] as const;
+        distance = Math.min(distance, cadTriangleDistance(segment, triangle).distance);
+      }
+      const depth = radius - distance;
+      return depth >= -gap ? [{ roller, piece, depth }] : [];
+    });
   });
 };
 
