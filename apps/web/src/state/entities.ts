@@ -5,6 +5,7 @@ import type {
   EnvironmentThreadShell,
 } from "@cadsense/client-runtime/state/shell";
 import {
+  type EnvironmentThreadIdentity,
   type EnvironmentThreadStatus,
   mergeEnvironmentThread,
 } from "@cadsense/client-runtime/state/threads";
@@ -24,7 +25,11 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentProjects } from "./projects";
 import { environmentServerConfigsAtom } from "./server";
 import { allEnvironmentShellsBootstrappedAtom } from "./shell";
-import { environmentThreadDetails, environmentThreadShells } from "./threads";
+import {
+  environmentThreadDetails,
+  environmentThreadIdentities,
+  environmentThreadShells,
+} from "./threads";
 
 const EMPTY_PROJECT_REFS: ReadonlyArray<ScopedProjectRef> = Object.freeze([]);
 const EMPTY_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
@@ -46,6 +51,9 @@ const EMPTY_THREAD_SHELL_ATOM = Atom.make<EnvironmentThreadShell | null>(null).p
 );
 const EMPTY_THREAD_DETAIL_ATOM = Atom.make<EnvironmentThread | null>(null).pipe(
   Atom.withLabel("web-thread-detail:empty"),
+);
+const EMPTY_THREAD_IDENTITY_ATOM = Atom.make<EnvironmentThreadIdentity | null>(null).pipe(
+  Atom.withLabel("web-thread-identity:empty"),
 );
 const EMPTY_THREAD_STATUS_ATOM = Atom.make<EnvironmentThreadStatus>("empty").pipe(
   Atom.withLabel("web-thread-status:empty"),
@@ -182,6 +190,17 @@ export function useThread(
     }),
   );
   return useMemo(() => mergeEnvironmentThread(detail, shell), [detail, shell]);
+}
+
+/**
+ * Which thread `useThread` resolves to and which project owns it. Use this
+ * instead of `useThread` when the caller does not read messages or other
+ * thread content: the value changes only when the thread or its project does.
+ */
+export function useThreadIdentity(ref: ScopedThreadRef | null): EnvironmentThreadIdentity | null {
+  return useAtomValue(
+    ref === null ? EMPTY_THREAD_IDENTITY_ATOM : environmentThreadIdentities.identityAtom(ref),
+  );
 }
 
 export function useThreadMessages(
