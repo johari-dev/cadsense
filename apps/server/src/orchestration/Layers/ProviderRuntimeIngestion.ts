@@ -1553,6 +1553,13 @@ const make = Effect.gen(function* () {
         yield* flushStreamingAssistantDeltas;
       }
 
+      // Only assistant text deltas are projected. Reasoning, command output and
+      // file change deltas produce no command or activity, so they skip the
+      // thread and turn reads below. Providers send one of these per token.
+      if (event.type === "content.delta" && event.payload.streamKind !== "assistant_text") {
+        return;
+      }
+
       const thread = yield* resolveThreadShell(event.threadId);
       if (!thread) return;
 
@@ -1569,9 +1576,18 @@ const make = Effect.gen(function* () {
       const now = event.createdAt;
       const eventTurnId = toTurnId(event.turnId);
       const activeTurnId = thread.session?.activeTurnId ?? null;
-      const pendingTurnStart = yield* projectionTurnRepository.getPendingTurnStartByThreadId({
-        threadId: thread.id,
-      });
+      const isSessionLifecycleEvent =
+        event.type === "session.started" ||
+        event.type === "session.state.changed" ||
+        event.type === "session.exited" ||
+        event.type === "thread.started" ||
+        event.type === "turn.started" ||
+        event.type === "turn.completed";
+      // The pending turn start only decides session lifecycle state, so other
+      // events (deltas, tool items) do not read it.
+      const pendingTurnStart = isSessionLifecycleEvent
+        ? yield* projectionTurnRepository.getPendingTurnStartByThreadId({ threadId: thread.id })
+        : Option.none();
       const hasPendingTurnStart =
         Option.isSome(pendingTurnStart) && thread.session?.status === "starting";
 
@@ -1625,14 +1641,7 @@ const make = Effect.gen(function* () {
           ? yield* getSourceProposedPlanReferenceForAcceptedTurnStart(thread.id, eventTurnId)
           : null;
 
-      if (
-        event.type === "session.started" ||
-        event.type === "session.state.changed" ||
-        event.type === "session.exited" ||
-        event.type === "thread.started" ||
-        event.type === "turn.started" ||
-        event.type === "turn.completed"
-      ) {
+      if (isSessionLifecycleEvent) {
         const status = (() => {
           switch (event.type) {
             case "session.state.changed": {
