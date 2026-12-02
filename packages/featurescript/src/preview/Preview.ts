@@ -288,26 +288,41 @@ function summarize(
   // Tessellating first leaves each face's triangulation for the bounds below.
   const overlay = oc && errors.length > 0 ? errorOverlay(oc, errors, drawn) : null;
   const drawnErrors = errors.filter(drawn).length + (overlay?.drawn ?? 0);
-  const meshes =
+  const bodyMeshes =
     oc && geometry
-      ? [
-          ...tessellate(oc, geometry, {
-            highlight: createdByLast,
-            error: (face) => errorIds.has(face.id) || errorIds.has(face.body),
-          }),
-          ...(overlay?.mesh ? [overlay.mesh] : []),
-        ]
+      ? tessellate(oc, geometry, {
+          highlight: createdByLast,
+          error: (face) => errorIds.has(face.id) || errorIds.has(face.body),
+        })
       : [];
-  const solids = oc && geometry ? summarizeSolids(oc, geometry) : [];
+  const meshes = [...bodyMeshes, ...(overlay?.mesh ? [overlay.mesh] : [])];
+  // A solid in both models is measured once.
+  const volumes = new Map<Shape, number>();
+  const solids = oc && geometry ? summarizeSolids(oc, geometry, volumes) : [];
+  // A body the last feature left alone is the same mesh before it, unless the feature marked it
+  // as an error: in a model of many bodies (a STEP assembly) that is nearly all of them.
+  const unchanged =
+    options.before && geometry && geometryBeforeLast
+      ? unchangedBodies(geometryBeforeLast, geometry)
+      : new Set<string>();
+  const plain = new Map(
+    bodyMeshes.flatMap((mesh) =>
+      unchanged.has(mesh.bodyId) && mesh.groups.every((group) => group.material === 0)
+        ? [[mesh.bodyId, mesh] as const]
+        : [],
+    ),
+  );
   const meshesBefore =
-    options.before && oc && geometryBeforeLast ? tessellate(oc, geometryBeforeLast) : null;
+    options.before && oc && geometryBeforeLast
+      ? tessellate(oc, geometryBeforeLast, { meshed: (body) => plain.get(body.id) })
+      : null;
   // Only when the previewed (last) feature ran; a fault earlier stops the run before it.
   const changes =
     oc && geometry && geometryBeforeLast && previewed
       ? {
           volumeMm3:
             solids.reduce((sum, solid) => sum + solid.volumeMm3, 0) -
-            solidVolumeMm3(oc, geometryBeforeLast),
+            solidVolumeMm3(oc, geometryBeforeLast, volumes),
           // Only faces the preview draws, so the count matches the amber faces on screen.
           createdFaces: ordered(geometry, (body) => isDrawnBody(geometry, body)).reduce(
             (sum, body) =>
@@ -433,22 +448,48 @@ function previewManipulator(
 const solidBodies = (geometry: GeometryState) =>
   ordered(geometry, (entity) => entity.type === "BODY" && entity.bodyType === "SOLID");
 
-const volumeMm3 = (oc: Oc, shape: Shape) => {
+/** A shape's volume, computed once per shape and kept in `known`. */
+const volumeMm3 = (oc: Oc, shape: Shape, known: Map<Shape, number>) => {
+  const measured = known.get(shape);
+  if (measured !== undefined) return measured;
   const props = new oc.GProp_GProps();
   oc.BRepGProp.VolumeProperties(shape, props, false, false, false);
-  return props.Mass() * 1e9;
+  const volume = props.Mass() * 1e9;
+  known.set(shape, volume);
+  return volume;
 };
 
 /** Total volume of the solid bodies. */
-const solidVolumeMm3 = (oc: Oc, geometry: GeometryState) =>
-  solidBodies(geometry).reduce((sum, body) => sum + volumeMm3(oc, body.shape), 0);
+const solidVolumeMm3 = (oc: Oc, geometry: GeometryState, known: Map<Shape, number>) =>
+  solidBodies(geometry).reduce((sum, body) => sum + volumeMm3(oc, body.shape, known), 0);
+
+/**
+ * Ids of the bodies that are the same in `before` and `after`: each entity either state has for
+ * them is the same object in the other. Entities are immutable, so such a body's shape, faces,
+ * edges and vertices are the same too.
+ */
+function unchangedBodies(before: GeometryState, after: GeometryState): Set<string> {
+  const changed = new Set<string>();
+  for (const [id, entity] of before.entities)
+    if (after.entities.get(id) !== entity) changed.add(entity.body);
+  for (const [id, entity] of after.entities)
+    if (before.entities.get(id) !== entity) changed.add(entity.body);
+  const unchanged = new Set<string>();
+  for (const entity of before.entities.values())
+    if (!changed.has(entity.body)) unchanged.add(entity.body);
+  return unchanged;
+}
 
 /**
  * Volume, bounds and topology counts of every solid body, in creation order. Bounds come from the
  * faces' triangulation when they're tessellated (exact bounds of curved faces take about a
  * thousand times longer), so they can sit up to the tessellation's deflection outside the solid.
  */
-function summarizeSolids(oc: Oc, geometry: GeometryState): SolidSummary[] {
+function summarizeSolids(
+  oc: Oc,
+  geometry: GeometryState,
+  volumes: Map<Shape, number>,
+): SolidSummary[] {
   return solidBodies(geometry).map((body) => {
     const count = (type: string) =>
       ordered(geometry, (entity) => entity.body === body.id && entity.type === type).length;
@@ -459,7 +500,7 @@ function summarizeSolids(oc: Oc, geometry: GeometryState): SolidSummary[] {
       id: body.id,
       createdBy: body.createdBy.join("."),
       name: typeof name === "string" && name !== "" ? name : null,
-      volumeMm3: volumeMm3(oc, body.shape),
+      volumeMm3: volumeMm3(oc, body.shape, volumes),
       boundsMm: {
         min: [box.GetXMin() * 1e3, box.GetYMin() * 1e3, box.GetZMin() * 1e3],
         max: [box.GetXMax() * 1e3, box.GetYMax() * 1e3, box.GetZMax() * 1e3],
