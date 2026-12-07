@@ -4,6 +4,9 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "noEmit": true,
+    // Keeps tsconfig.tsbuildinfo beside each tsconfig (gitignored), so a repeat typecheck
+    // only re-checks what changed: about 4s to 0.4s for apps/server.
+    "incremental": true,
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,
