@@ -1055,6 +1055,10 @@ describe("assembly checks", () => {
         assert.include(sweep!.summary, "[0, -8.23, -8.23] in");
         assert.isFalse(sweep!.problem);
         assert.isTrue(collision!.problem);
+        // The entry's name is a label, not the subject: agents also name the range.
+        assert.match(collision!.summary, /^arm: it runs into Frame Rail <1> \(with Arm Tube <1>\)/);
+        assert.match(stop!.summary, /^arm: past 90°, it first meets Frame Rail <1>/);
+        assert.match(noStop!.summary, /^arm: nothing in the model stops it within 10° past 0°/);
         // The part hit, then the moving part that reaches it.
         assert.deepEqual(
           collision!.occurrences.map((o) => o.occurrenceId),
@@ -1181,6 +1185,18 @@ describe("assembly checks", () => {
           );
         // Nothing stops the arm below 0°, and the boss in its bore must not hide that.
         assert.include(found[3]!.summary, "0°");
+      }),
+    );
+    it.effect("takes a range with its ends in either order", () =>
+      Effect.gen(function* () {
+        const ordered = travel(yield* run(occurrences, assets, checks, rotate(0, 90)));
+        const reversed = travel(yield* run(occurrences, assets, checks, rotate(90, 0)));
+        assert.deepEqual(reversed, ordered);
+        // An end at the modeled pose has moved nowhere, so only the other end is described.
+        const below = travel(yield* run(occurrences, assets, checks, rotate(0, -30)));
+        assert.lengthOf(below[0]!.summary.match(/has moved/g) ?? [], 1);
+        assert.include(below[0]!.summary, "from -30° to 0°");
+        assert.include(below[0]!.summary, "At -30° its part farthest from the hinge");
       }),
     );
     it.effect("says when nothing stops the motion past an end", () =>
@@ -1397,7 +1413,7 @@ describe("cad_checks tool", () => {
         { travel: [{ ...slide, direction: [0, 0, 0] }] },
         { travel: [{ ...slide, movingOccurrenceIds: [id(999)] }] },
         { travel: [{ ...rotate, pivotOccurrenceId: id(999) }] },
-        { travel: [{ ...rotate, fromDegrees: 90, toDegrees: 0 }] },
+        { travel: [{ ...rotate, fromDegrees: 30, toDegrees: 30 }] },
         { compression: { minimumMeters: 0.01, maximumMeters: 0.005 } },
       ]) {
         const error = yield* readCadChecks(snapshot, state, geometry, {

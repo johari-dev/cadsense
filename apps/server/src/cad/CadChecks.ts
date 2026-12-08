@@ -961,10 +961,12 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
   const { occurrences, bounds, meshes, cache, parents, names, budget } = scene;
   const limits = CAD_CHECK_LIMITS;
   const rotate = range.motion === "rotate";
-  const [from, to] =
+  // The two ends may come in either order: "from stow down 15 degrees" is 0 to -15.
+  const stated =
     range.motion === "rotate"
       ? [range.fromDegrees, range.toDegrees]
       : [range.fromMeters, range.toMeters];
+  const [from, to] = [Math.min(...stated), Math.max(...stated)];
   const at = (position: number) =>
     rotate ? `${Number(position.toFixed(1)) + 0}°` : inches(position);
   const margin = rotate ? `${limits.overtravelDegrees}°` : inches(limits.overtravelMeters);
@@ -972,7 +974,9 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
     occurrenceId,
     name: names.get(occurrenceId) ?? occurrenceId,
   }));
-  const subject = range.name ?? given.map((part) => part.name).join(", ");
+  // Leads every summary as a label. Agents name the mechanism or the range, so it is never the
+  // subject of a sentence.
+  const label = range.name ?? given.map((part) => part.name).join(", ");
   const pivot =
     range.motion === "rotate"
       ? occurrences.find((occurrence) => occurrence.occurrenceId === range.pivotOccurrenceId)
@@ -994,7 +998,9 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
   };
   const movers = occurrences.filter((occurrence) => isMoving(occurrence.occurrenceId));
   if (movers.length === 0)
-    return [sweep(`No unsuppressed part is under ${subject}, so nothing moved.`)];
+    return [
+      sweep(`${label}: no unsuppressed part is among the moving occurrences, so nothing moved.`),
+    ];
 
   let motion: (position: number) => Matrix;
   let hinge: { readonly center: Vector3; readonly axis: Vector3 } | null = null;
@@ -1006,7 +1012,7 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
     if (!pivot || !fit)
       return [
         sweep(
-          `${pivot?.name ?? "The pivot"} is suppressed or has no readable mesh, so no hinge axis could be fitted. Pick a shaft or bearing on the pivot.`,
+          `${label}: ${pivot?.name ?? "the pivot"} is suppressed or has no readable mesh, so no hinge axis could be fitted. Pick a shaft or bearing on the pivot.`,
         ),
       ];
     // The pivot's principal axis nearest the given one, turned to agree with it.
@@ -1017,7 +1023,7 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
     if (alignment < limits.travelAxisMatch)
       return [
         sweep(
-          `None of ${pivot.name}'s fitted axes is within 25° of the given axis (the closest is ${Math.round((Math.acos(Math.min(1, alignment)) * 180) / Math.PI)}° off), so the hinge is unknown. Give the axis the pivot turns about.`,
+          `${label}: none of ${pivot.name}'s fitted axes is within 25° of the given axis (the closest is ${Math.round((Math.acos(Math.min(1, alignment)) * 180) / Math.PI)}° off), so the hinge is unknown. Give the axis the pivot turns about.`,
         ),
       ];
     const line = {
@@ -1218,7 +1224,7 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
         kind: "collision",
         problem: true,
         positions: [first, last],
-        summary: `${upperFirst(subject)} runs into ${other.name} (${reach}) ${first === last ? `at ${at(first)}` : `from ${at(first)} to ${at(last)}`}, inside its stated ${at(from)} to ${at(to)} travel. They share up to ${cubicInches(movers[0]!.volume)} beyond what they share as modeled.`,
+        summary: `${label}: it runs into ${other.name} (${reach}) ${first === last ? `at ${at(first)}` : `from ${at(first)} to ${at(last)}`}, inside the stated ${at(from)} to ${at(to)} travel. At the deepest they share ${cubicInches(movers[0]!.volume)}.`,
         occurrences: [
           ref(other),
           ...movers.slice(0, limits.travelCollisionParts).map(({ mover }) => ref(mover)),
@@ -1249,7 +1255,7 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
           kind: "no-stop",
           problem: false,
           positions: null,
-          summary: `Nothing in the model stops ${subject} within ${margin} past ${at(limit)}. Ask the user whether a hard stop, or a soft limit in code, holds it at that end.`,
+          summary: `${label}: nothing in the model stops it within ${margin} past ${at(limit)}. Ask the user whether a hard stop, or a soft limit in code, holds it at that end.`,
           occurrences: listed,
         },
       ];
@@ -1259,7 +1265,7 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
         kind: "stop",
         problem: false,
         positions: [best.position, best.position],
-        summary: `Past ${at(limit)}, ${subject} first meets ${best.contact.other.name} (with ${best.contact.mover.name}) at ${at(best.position)}. Ask the user whether that is the stop they intend.`,
+        summary: `${label}: past ${at(limit)}, it first meets ${best.contact.other.name} (with ${best.contact.mover.name}) at ${at(best.position)}. Ask the user whether that is the stop they intend.`,
         occurrences: [ref(best.contact.other), ref(best.contact.mover)],
       },
     ];
@@ -1280,17 +1286,20 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
     if (!tracked || reach > tracked.reach) tracked = { mover, point, reach };
   }
   const ends = tracked
-    ? (from === 0 ? [to] : [from, to]).map((position) => {
-        const moved = sub(applyPoint(motion(position), tracked.point), tracked.point)
-          .map((meters) => Number((meters / INCH).toFixed(2)) + 0)
-          .join(", ");
-        const what = hinge ? `its part farthest from the hinge, ${tracked.mover.name},` : "it";
-        return `At ${at(position)} ${what} has moved [${moved}] in (x, y, z from the modeled pose; Z is up).`;
-      })
+    ? [from, to]
+        // An end at the modeled pose has moved nowhere.
+        .filter((position) => position !== 0)
+        .map((position) => {
+          const moved = sub(applyPoint(motion(position), tracked.point), tracked.point)
+            .map((meters) => Number((meters / INCH).toFixed(2)) + 0)
+            .join(", ");
+          const what = hinge ? `its part farthest from the hinge, ${tracked.mover.name},` : "it";
+          return `At ${at(position)} ${what} has moved [${moved}] in (x, y, z from the modeled pose; Z is up).`;
+        })
     : [];
 
   const notes = [
-    `Swept ${subject} (${counted(movers.length)}) ${how} from ${at(from)} to ${at(to)} in ${insideSteps + 1} positions, plus ${margin} past each end.`,
+    `${label}: swept ${counted(movers.length)} ${how} from ${at(from)} to ${at(to)} in ${insideSteps + 1} positions, plus ${margin} past each end.`,
     ...ends,
     collisions.length > 0
       ? `It runs into ${collisions.length === 1 ? "1 part that stays put" : `${collisions.length} parts that stay put`} inside the range.`
@@ -2163,7 +2172,7 @@ const intentProblem = (manifest: CadSnapshotManifest, input: CadChecksInput): st
       range.motion === "rotate"
         ? [range.fromDegrees, range.toDegrees, range.axis]
         : [range.fromMeters, range.toMeters, range.direction];
-    if (!(from < to)) return `${at}: the start of the range must be below its end.`;
+    if (from === to) return `${at}: the two ends of the range must differ.`;
     if (!(norm(direction) > 1e-9))
       return `${at}: ${range.motion === "rotate" ? "axis" : "direction"} must not be zero.`;
     const missing = range.movingOccurrenceIds.find((id) => !nodes.has(id));

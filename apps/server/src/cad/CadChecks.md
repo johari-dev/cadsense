@@ -68,7 +68,7 @@ Ways this can fail, each covered by `CadChecks.test.ts`:
 
 ### Travel
 
-Each `travel` entry names the parts that move (`movingOccurrenceIds`, assemblies or parts), the motion, and the stated range relative to the modeled pose. A `rotate` entry names a pivot part and a world `axis`; the hinge is whichever of the pivot's three fitted principal axes lies closest to `axis`, flipped to agree with it, so positive angles follow the right-hand rule about the axis the agent gave. If none lies within about 25° of it, the sweep reports that instead of guessing. A `slide` entry gives a world `direction`.
+Each `travel` entry names the parts that move (`movingOccurrenceIds`, assemblies or parts), the motion, and the stated range relative to the modeled pose, with its two ends in either order. Its optional `name` labels the entry's findings; agents name the mechanism ("the arm") or the range ("Below stow check"), so summaries lead with it as a label and never use it as the subject of a sentence. A `rotate` entry names a pivot part and a world `axis`; the hinge is whichever of the pivot's three fitted principal axes lies closest to `axis`, flipped to agree with it, so positive angles follow the right-hand rule about the axis the agent gave. If none lies within about 25° of it, the sweep reports that instead of guessing. A `slide` entry gives a world `direction`.
 
 The check samples the range at most every 5° or half inch (more coarsely for long ranges, capped at `travelPositions` positions), plus 10° or one inch past each end. At each position it moves every unsuppressed part under the moving occurrences, intersects each one whose box meets a part that stays put with the same exact solids as `mesh-interference`, and compares the volume with the same pair at the modeled pose. A contact counts only when the shared volume grows past both one cubic millimeter and twice what it was at the modeled pose: bearings on their shaft and bolts in their holes are already in contact there, and those that stay in contact are not news. Static parts coaxial with a rotate entry's hinge (the pivot shaft, its bearings and spacers) never count. Game pieces and placement cubes are not parts of the robot, so they are left out on both sides: they neither stop the mechanism nor move with it. Moving parts against each other are never checked; they move as one body.
 
@@ -101,7 +101,9 @@ Ways this can fail, each covered by `CadChecks.test.ts`:
 - A pivot whose axes are all far from `axis` is used anyway.
 - A part that is not a closed solid is reported clear instead of counted as unchecked.
 - Moving parts under a suppressed assembly, or the moving parts themselves, are treated as static.
-- `travel` selected without ranges, a range whose start is not below its end, a zero axis, or an occurrence ID not in the snapshot is accepted, or is rejected only after geometry was read.
+- `travel` selected without ranges, a range whose two ends are equal, a zero axis, or an occurrence ID not in the snapshot is accepted, or is rejected only after geometry was read.
+- A range stated from its high end to its low end ("from 0 to -15") is refused or swept differently, costing the agent a failed call.
+- An entry's `name` is used as the subject of its summaries, so a range named "Below stow check" reads "Below stow check first meets the frame tube".
 - Two calls with different ranges share a cursor or a cached pass.
 - A call that states intent without `checks` runs every default check again, so the follow-up call an agent makes once it knows the part IDs repeats the whole first pass (minutes on a full robot) and returns its findings a second time.
 
