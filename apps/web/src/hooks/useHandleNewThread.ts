@@ -15,7 +15,7 @@ import {
 } from "../composerDraftStore";
 import { resolveNewThreadModelSelectionOverride } from "../lib/chatThreadActions";
 import { newDraftId, newThreadId } from "../lib/utils";
-import { readThreadShell, useProjects, useThread } from "../state/entities";
+import { readThreadShell, useProjects, useThreadIdentity } from "../state/entities";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { toastManager } from "../components/ui/toast";
 
@@ -166,7 +166,9 @@ export function useHandleNewThread() {
     select: (params) => resolveThreadRouteTarget(params),
   });
   const routeThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
-  const activeThread = useThread(routeThreadRef);
+  // Identity only: this hook runs in always-mounted components, which must not
+  // re-render for every streamed message of the open thread.
+  const activeThread = useThreadIdentity(routeThreadRef);
   const getDraftThread = useComposerDraftStore((store) => store.getDraftThread);
   const activeDraftThread = useComposerDraftStore(() =>
     routeTarget
