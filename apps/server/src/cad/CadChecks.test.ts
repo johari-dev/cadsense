@@ -21,6 +21,7 @@ import {
   readCadTriangleMesh,
   runCadChecks,
   type CadBounds,
+  type CadCheckRuns,
   type CadTriangleMesh,
 } from "./CadChecks.ts";
 import { initialCadView } from "./CadViewState.ts";
@@ -792,9 +793,8 @@ describe("mesh interference", () => {
   );
 });
 
-/** Outward-wound hexagonal tube along local Z: a plate with a hex bore. Rings share angles. */
-const hexBore = (outer: number, inner: number, length: number) => {
-  const n = 6;
+/** Outward-wound n-sided tube along local Z: a plate with a hex or round bore. Rings share angles. */
+const ringPrimitive = (outer: number, inner: number, length: number, n: number) => {
   const positions: number[] = [];
   for (const radius of [outer, inner])
     for (const z of [-length / 2, length / 2])
@@ -813,8 +813,10 @@ const hexBore = (outer: number, inner: number, length: number) => {
       ...[ot + i, ot + j, it + j, ot + i, it + j, it + i],
     ];
   }).flat();
-  return meshGlb([{ positions, indices }]);
+  return { positions, indices };
 };
+const hexBore = (outer: number, inner: number, length: number) =>
+  meshGlb([ringPrimitive(outer, inner, length, 6)]);
 /** Turns local Z onto world X, then translates: how a cylinder along local Z becomes a rod along X. */
 const alongX = (x: number, y: number, z: number) => [
   0,
@@ -867,13 +869,13 @@ describe("assembly checks", () => {
       { number: 3, part: 11, name: "Intake Roller <1>", transform: alongX(0.15, 0.05, 0.078) },
       // 20 mm above the face, well past the quarter-inch gap.
       { number: 4, part: 11, name: "Intake Roller <2>", transform: alongX(0.15, 0.25, 0.095) },
-      // A bearing on the wheel's axis, named like a ball: not a game piece.
-      // Just past the wheel's end, on its axis: a game piece there would read as fully pressed.
+      // A bearing in the middle of the wheel, named like a ball: not a game piece. A game piece
+      // there would read as fully pressed.
       {
         number: 5,
         part: 12,
         name: "6455K43_Plastic Ball Bearing <1>",
-        transform: alongX(0.205, 0.15, 0.07),
+        transform: alongX(0.15, 0.15, 0.07),
       },
     ];
     const bearing = solidCylinder(0.03, 0.01);
@@ -926,20 +928,51 @@ describe("assembly checks", () => {
         assert.equal(result.summary.gamePieces, 0);
       }),
     );
-    it.effect("does not count reference geometry named like a game piece", () =>
+    it.effect("leaves out origin and reference cubes, but not a piece placed for reference", () =>
       Effect.gen(function* () {
-        // Teams place origin and reference cubes to locate things; a roller touching one is not a squeeze.
-        for (const name of ["Origin Cube <1>", "Reference cube <2>", "Ref Cube <1>"]) {
-          const result = yield* run(
+        const named = (name: string) =>
+          run(
             occurrences.map((occurrence) =>
               occurrence.number === 1 ? { ...occurrence, name } : occurrence,
             ),
             [piece, wheel, bearing],
             checks,
           );
+        // Teams place origin and reference cubes to locate things; a roller touching one is not a squeeze.
+        for (const name of ["Origin Cube <1>", "Reference cube <2>", "Ref Cube <1>"]) {
+          const result = yield* named(name);
           assert.lengthOf(compression(result), 0, name);
           assert.equal(result.summary.gamePieces, 0, name);
         }
+        // A note or ball named for reference is the game piece itself.
+        for (const name of ["Reference Note <1>", "Note (reference) <1>", "Ball ref <2>"]) {
+          const result = yield* named(name);
+          assert.lengthOf(compression(result), 2, name);
+          assert.equal(result.summary.gamePieces, 1, name);
+        }
+      }),
+    );
+    it.effect("leaves out a piece that sits past the roller's end", () =>
+      Effect.gen(function* () {
+        const result = yield* run(
+          [
+            ...occurrences,
+            // Along X at the piece's mid-height, its end face 10 mm from the piece's side: closer
+            // to the end of its axis than its 25 mm radius, with nothing of the piece along it.
+            {
+              number: 6,
+              part: 11,
+              name: "Intake Roller <3>",
+              transform: alongX(-0.06, 0.15, 0.025),
+            },
+          ],
+          [piece, wheel, bearing],
+          checks,
+        );
+        assert.deepEqual(
+          compression(result).map((finding) => finding.occurrences[0]!.occurrenceId),
+          [id(2), id(3)],
+        );
       }),
     );
   });
@@ -980,6 +1013,18 @@ describe("assembly checks", () => {
       },
       // Would block the arm at 20°, but it is suppressed.
       { number: 7, part: 13, name: "Old Frame <1>", parent: 101, transform: translate(0, 0.15, 0) },
+      // In the same place: a placement cube and a game piece, neither of them part of the robot.
+      { number: 14, part: 13, name: "Origin Cube <1>", transform: translate(0, 0.15, 0) },
+      { number: 15, part: 13, name: "Reference Note <1>", transform: translate(0, 0.15, 0) },
+      // A placement cube inside the arm assembly, shaped like the tube and 150 mm toward the
+      // frame: swept along, it would reach the frame at 20°.
+      {
+        number: 16,
+        part: 12,
+        name: "Reference cube <3>",
+        parent: 100,
+        transform: translate(0, -0.15, 0),
+      },
     ];
     const rotate = (fromDegrees: number, toDegrees: number, axis: Point = [1, 0, 0]) => ({
       travel: [
@@ -1004,16 +1049,17 @@ describe("assembly checks", () => {
         );
         const [sweep, collision, noStop, stop] = found;
         // The open cover is moving but not a closed solid, so it is counted, not cleared.
-        assert.include(sweep!.summary, "1 part");
+        assert.include(sweep!.summary, "1 part near the motion is not a closed solid");
         assert.isFalse(sweep!.problem);
         assert.isTrue(collision!.problem);
+        // The part hit, then the moving part that reaches it.
         assert.deepEqual(
           collision!.occurrences.map((o) => o.occurrenceId),
-          [id(3), id(4)],
+          [id(4), id(3)],
         );
         assert.deepEqual(collision!.positions, [45, 90]);
         // Past 90° the tube still sits in the frame, which counts as the stop.
-        assert.equal(stop!.occurrences[1]?.occurrenceId, id(4));
+        assert.equal(stop!.occurrences[0]?.occurrenceId, id(4));
         // Nothing stops the arm below 0°: the user hears about it. Neither the coaxial shaft nor
         // the block the hub was already touching shows up anywhere.
         assert.include(noStop!.summary, "0°");
@@ -1033,8 +1079,105 @@ describe("assembly checks", () => {
         assert.deepEqual(found[2]!.positions, [45, 45]);
         assert.deepEqual(
           found[2]!.occurrences.map((o) => o.occurrenceId),
-          [id(3), id(4)],
+          [id(4), id(3)],
         );
+      }),
+    );
+    it.effect("reports a part hit by several moving parts once", () =>
+      Effect.gen(function* () {
+        const found = travel(
+          yield* run(
+            [
+              ...occurrences,
+              // A second arm tube 25 mm over, and a third beside it, all swinging into the frame.
+              {
+                number: 9,
+                part: 12,
+                name: "Arm Tube <2>",
+                parent: 100,
+                transform: translate(0.025, 0, 0),
+              },
+              {
+                number: 10,
+                part: 12,
+                name: "Arm Tube <3>",
+                parent: 100,
+                transform: translate(-0.025, 0, 0),
+              },
+            ],
+            assets,
+            checks,
+            rotate(0, 90),
+          ),
+        );
+        assert.deepEqual(
+          found.map((finding) => finding.kind),
+          ["sweep", "collision", "no-stop", "stop"],
+        );
+        const collision = found[1]!;
+        assert.equal(collision.occurrences[0]?.occurrenceId, id(4));
+        assert.sameMembers(
+          collision.occurrences.slice(1).map((o) => o.occurrenceId),
+          [id(3), id(9), id(10)],
+        );
+        assert.deepEqual(collision.positions, [45, 90]);
+        assert.include(collision.summary, "3 of its parts");
+        assert.include(found[0]!.summary, "1 part that stays put");
+      }),
+    );
+    it.effect("leaves out a boss turning in its bore, but not a pin beside the hinge", () =>
+      Effect.gen(function* () {
+        // A side plate that stays put: a round bore on the hinge and a lug hanging below it, so
+        // its fitted axis is off the hinge and the coaxial skip does not cover it. The boss moves
+        // with the arm and fills the bore: two 32-sided polygons of one circle, which overlap in
+        // slivers all the way around once the boss turns.
+        const plate = meshGlb([
+          ringPrimitive(0.04, 0.015, 0.006, 32),
+          boxPrimitive([0.05, -0.02, -0.003], [0.2, 0.02, 0.003]),
+        ]);
+        const boss = solidCylinder(0.015, 0.02, 32);
+        // A stop pin 20 mm from the hinge, wider than the arm tube whose root swings into it. At
+        // 90° what they share spans about 53° around the hinge: wide, and still to one side.
+        const pin = solidBox([-0.005, -0.03, -0.012], [0.005, -0.02, 0.012]);
+        const found = travel(
+          yield* run(
+            [
+              ...occurrences,
+              { number: 11, part: 17, name: "Side Plate <1>", transform: alongX(-0.04, 0, 0) },
+              {
+                number: 12,
+                part: 18,
+                name: "Arm Boss <1>",
+                parent: 100,
+                transform: alongX(-0.04, 0, 0),
+              },
+              { number: 13, part: 19, name: "Stop Pin <1>" },
+            ],
+            [...assets, plate, boss, pin],
+            checks,
+            rotate(0, 90),
+          ),
+        );
+        assert.deepEqual(
+          found.map((finding) => finding.kind),
+          ["sweep", "collision", "collision", "no-stop", "stop"],
+        );
+        // The frame and the pin; the plate the boss turns in is nowhere.
+        const hit = (obstacle: string) =>
+          found.find(
+            (finding) =>
+              finding.kind === "collision" && finding.occurrences[0]?.occurrenceId === obstacle,
+          );
+        assert.deepEqual(hit(id(4))?.positions, [45, 90]);
+        // The pin stays hit to the end of the range, where the contact is widest.
+        assert.equal(hit(id(13))?.positions?.[1], 90);
+        for (const finding of found.slice(1))
+          assert.notInclude(
+            finding.occurrences.map((o) => o.occurrenceId),
+            id(11),
+          );
+        // Nothing stops the arm below 0°, and the boss in its bore must not hide that.
+        assert.include(found[3]!.summary, "0°");
       }),
     );
     it.effect("says when nothing stops the motion past an end", () =>
@@ -1105,7 +1248,7 @@ describe("assembly checks", () => {
         assert.include(below!.summary, "0 in");
         assert.deepEqual(
           above!.occurrences.map((o) => o.occurrenceId),
-          [id(1), id(3)],
+          [id(3), id(1)],
         );
         assert.closeTo(above!.positions![0], 0.0327, 1e-4);
       }),
@@ -1274,6 +1417,39 @@ describe("cad_checks tool", () => {
           },
         ],
       });
+      // Intent alone runs only the checks that read it: the call follows a default one, which it
+      // must not repeat.
+      const loadsBefore = loads.length;
+      const alone = yield* readCadChecks(snapshot, state, geometry, {
+        expectedRevision: 3,
+        ...slide(0.1),
+      });
+      assert.deepEqual(alone.checks, ["travel"]);
+      for (const finding of alone.findings) assert.equal(finding.check, "travel");
+      assert.notProperty(alone.summary, "gamePieces");
+      // Bounds and triangles, once each.
+      assert.equal(loads.length, loadsBefore + 2);
+      const squeeze = yield* readCadChecks(snapshot, state, geometry, {
+        expectedRevision: 3,
+        compression: { minimumMeters: 0.005, maximumMeters: 0.01 },
+        ...slide(0.1),
+      });
+      assert.deepEqual(squeeze.checks, ["compression", "travel"]);
+      // One activation's passes are kept by snapshot, checks, and stated intent: another range
+      // sweeps again instead of returning the first range's findings.
+      const runs: CadCheckRuns = new Map();
+      const sweptTo = (toMeters: number) =>
+        readCadChecks(snapshot, state, geometry, { expectedRevision: 3, ...slide(toMeters) }, runs);
+      const near = yield* sweptTo(0.1);
+      const far = yield* sweptTo(0.2);
+      assert.equal(runs.size, 2);
+      assert.include(
+        near.findings[0]?.check === "travel" ? near.findings[0].summary : "",
+        "3.94 in",
+      );
+      assert.include(far.findings[0]?.check === "travel" ? far.findings[0].summary : "", "7.87 in");
+      assert.deepEqual((yield* sweptTo(0.1)).findings, near.findings);
+      assert.equal(runs.size, 2);
       const first = yield* readCadChecks(snapshot, state, geometry, {
         expectedRevision: 3,
         checks: ["coincident-instances"],

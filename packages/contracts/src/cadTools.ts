@@ -102,7 +102,8 @@ export const CadChecksInput = Schema.Struct({
   checks: Schema.optionalKey(Schema.Array(CadCheckName).check(Schema.isMinLength(1))),
   cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
-  // Stated intent. Either one adds its check to the selection.
+  // Stated intent. Without `checks`, only the checks that read it run; with `checks`, each adds
+  // its check to the selection.
   compression: Schema.optionalKey(CadCompressionIntent),
   travel: Schema.optionalKey(
     Schema.Array(CadTravelRange).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
@@ -174,8 +175,9 @@ export const CadCheckFinding = Schema.Union([
   }),
   Schema.Struct({
     check: Schema.Literal("travel"),
-    // sweep: what was swept. collision: a part hit inside the stated range. stop: the first part
-    // hit past one end. no-stop: nothing in the model stops the motion past that end.
+    // sweep: what was swept. collision: a part that stays put and is hit inside the stated range.
+    // stop: the first part hit past one end. no-stop: nothing in the model stops the motion past
+    // that end.
     kind: Schema.Literals(["sweep", "collision", "stop", "no-stop"]),
     // True only for a collision inside the stated range.
     problem: Schema.Boolean,
@@ -183,6 +185,8 @@ export const CadCheckFinding = Schema.Union([
     // slide; null for sweep and no-stop.
     positions: Schema.NullOr(Schema.Tuple([Schema.Number, Schema.Number])),
     summary: Schema.String,
+    // collision and stop: the part hit, then the moving parts that reach it, deepest first.
+    // sweep and no-stop: what was asked to move, then the pivot.
     occurrences: Schema.Array(CadCheckOccurrence),
   }),
 ]);

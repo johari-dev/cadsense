@@ -33,6 +33,7 @@ import {
   fullName,
   GAME_PIECE,
   isGamePiece,
+  isPlacementCube,
   lineDistance,
   norm,
   PARALLEL,
@@ -44,6 +45,7 @@ import {
   rollerCompression,
   rotatingCollisions,
   scale,
+  sub,
   upperFirst,
 } from "./CadDrivetrain.ts";
 import { MAX_PART_EXPORT_BYTES } from "./CadGeometry.ts";
@@ -79,6 +81,10 @@ export const CAD_CHECK_LIMITS = {
   travelAxisMatch: Math.cos((25 * Math.PI) / 180),
   // Static parts this close to the hinge line, and parallel to it, are pivot hardware.
   travelCoaxial: 0.002,
+  // A contact spanning this many degrees around the hinge is a fit around the pivot, not a hit.
+  travelWrapDegrees: 170,
+  // Moving parts listed on one travel collision; the summary counts the rest.
+  travelCollisionParts: 5,
 } as const;
 
 type Vector3 = readonly [number, number, number];
@@ -495,7 +501,7 @@ export const CAD_CHECK_EXPLANATIONS = {
   compression:
     "How far each recognized roller or wheel presses into a modeled game piece (depth in meters, per roller), or the gap when it stops less than a quarter inch short. withinIntent compares it with the stated compression and is null without one. A human double check: ask the user to confirm each depth against the squeeze they intend. Nothing is measured when no game piece is modeled (summary.gamePieces is 0).",
   travel:
-    "Moves the stated parts through the stated range and past each end, and reports moving parts that run into parts that stay put, compared with the modeled pose so fits already touching there are left out. Mates are not read, so the range is only as right as the input. collision (problem: true) is a hit inside the stated range; stop is the first part met past an end; no-stop means nothing in the model stops it there. A human double check: show these to the user to confirm, since sampling every few degrees or half inch can step over a thin part.",
+    "Moves the stated parts through the stated range and past each end, and reports moving parts that run into parts that stay put, compared with the modeled pose so fits already touching there are left out. Mates are not read, so the range is only as right as the input, and a part left out of movingOccurrenceIds stays put: when a sprocket, motor, or cover that rides on the mechanism reads as hit, list it and sweep again. collision (problem: true) is one part that stays put and is hit inside the stated range, with the moving parts that reach it; stop is the first part met past an end; no-stop means nothing in the model stops it there. A fit that wraps the hinge, such as a tube turning in its bore, is not a hit. A human double check: show these to the user to confirm, since sampling every few degrees or half inch can step over a thin part.",
 } satisfies Record<CadCheckName, string>;
 
 /** Unsuppressed part occurrences at their original placement (explosion ignored). */
@@ -691,8 +697,18 @@ const solidCache = (solids: CadCheckSolids | undefined) => {
     local.set(geometryKey, built);
     return built;
   };
-  /** The intersection volume of two placed solids and each one's own volume. Frees every copy. */
-  const intersect = (solidA: CadSolid, placeA: Matrix, solidB: CadSolid, placeB: Matrix) => {
+  /**
+   * The intersection volume of two placed solids and each one's own volume. With `pointsOver`,
+   * `points` are the shared solid's vertices in world meters (x, y, z in each `stride`) when its
+   * volume is above that, so only contacts worth a second look are read back. Frees every copy.
+   */
+  const intersect = (
+    solidA: CadSolid,
+    placeA: Matrix,
+    solidB: CadSolid,
+    placeB: Matrix,
+    pointsOver: number | null = null,
+  ) => {
     const temporary: CadSolid[] = [];
     try {
       const placedA = solidA.transform(columnMajor(placeA));
@@ -701,7 +717,14 @@ const solidCache = (solids: CadCheckSolids | undefined) => {
       temporary.push(placedB);
       const common = placedA.intersect(placedB);
       temporary.push(common);
-      return { volume: common.volume(), volumeA: placedA.volume(), volumeB: placedB.volume() };
+      const volume = common.volume();
+      const mesh = pointsOver !== null && volume > pointsOver ? common.getMesh() : null;
+      return {
+        volume,
+        volumeA: placedA.volume(),
+        volumeB: placedB.volume(),
+        points: mesh ? { values: mesh.vertProperties, stride: mesh.numProp } : null,
+      };
     } finally {
       for (const placed of temporary) placed.delete();
     }
@@ -1035,9 +1058,9 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
     })),
   ];
 
-  // Parts that stay put. Game pieces are held or carried, so they never stop a mechanism.
+  // Parts that stay put.
   const fixed = occurrences.flatMap((occurrence) => {
-    if (isMoving(occurrence.occurrenceId) || isGamePiece(occurrence.name)) return [];
+    if (isMoving(occurrence.occurrenceId)) return [];
     const box = worldCadBounds(occurrence.transform, bounds.get(occurrence.geometryKey));
     return box ? [{ occurrence, box }] : [];
   });
@@ -1056,6 +1079,48 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
       coaxial.set(occurrence.occurrenceId, known);
     }
     return known;
+  };
+
+  // Two directions across the hinge, to measure angles around it.
+  const across = ((): readonly [Vector3, Vector3] | null => {
+    if (!hinge) return null;
+    const [x, y, z] = hinge.axis;
+    // Start from the world axis the hinge leans on least, so the cross product is never short.
+    const seed: Vector3 =
+      Math.abs(x) <= Math.abs(y) && Math.abs(x) <= Math.abs(z)
+        ? [1, 0, 0]
+        : Math.abs(y) <= Math.abs(z)
+          ? [0, 1, 0]
+          : [0, 0, 1];
+    const u = unit([
+      y * seed[2] - z * seed[1],
+      z * seed[0] - x * seed[2],
+      x * seed[1] - y * seed[0],
+    ]);
+    return [u, [y * u[2] - z * u[1], z * u[0] - x * u[2], x * u[1] - y * u[0]]];
+  })();
+  /**
+   * True when a shared solid wraps the hinge: its vertices span `travelWrapDegrees` or more around
+   * the hinge line. A boss turning in its bore overlaps it in slivers all the way around, while a
+   * part the motion runs into sits to one side. See "Travel" in CadChecks.md.
+   */
+  const wrapsHinge = (points: { readonly values: Float32Array; readonly stride: number }) => {
+    if (!hinge || !across) return false;
+    const angles: number[] = [];
+    for (let i = 0; i + 2 < points.values.length; i += points.stride) {
+      const offset = sub(
+        [points.values[i]!, points.values[i + 1]!, points.values[i + 2]!],
+        hinge.center,
+      );
+      const [u, v] = [dot(offset, across[0]), dot(offset, across[1])];
+      // A vertex on the hinge line has no direction around it.
+      if (Math.hypot(u, v) > 1e-5) angles.push(Math.atan2(v, u));
+    }
+    if (angles.length < 2) return false;
+    angles.sort((a, b) => a - b);
+    let gap = angles[0]! + 2 * Math.PI - angles.at(-1)!;
+    for (let i = 1; i < angles.length; i++) gap = Math.max(gap, angles[i]! - angles[i - 1]!);
+    return 2 * Math.PI - gap >= (limits.travelWrapDegrees * Math.PI) / 180;
   };
 
   interface Contact {
@@ -1104,8 +1169,17 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
             return shared;
           })();
         budget.remaining--;
-        const { volume } = cache.intersect(solid, placed, otherSolid, other.transform);
-        if (volume <= baseline + Math.max(limits.overlapVolume, baseline)) continue;
+        // A contact must more than double what the pair shares as modeled.
+        const threshold = baseline + Math.max(limits.overlapVolume, baseline);
+        const { volume, points } = cache.intersect(
+          solid,
+          placed,
+          otherSolid,
+          other.transform,
+          hinge ? threshold : null,
+        );
+        if (volume <= threshold) continue;
+        if (points && wrapsHinge(points)) continue;
         const contact = contacts.get(key) ?? { mover, other, hits: [] };
         contact.hits.push({ ...sample, volume });
         contacts.set(key, contact);
@@ -1114,24 +1188,43 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
   }
   const sampled = (side: Side) =>
     stoppedAt === null || samples.slice(stoppedAt).every((sample) => sample.side !== side);
-  const pairOf = (contact: Contact) => [ref(contact.mover), ref(contact.other)];
 
-  const collisions = [...contacts.values()]
-    .flatMap((contact) => {
-      const inside = contact.hits.filter((hit) => hit.side === "inside");
-      if (inside.length === 0) return [];
-      const first = inside[0]!.position;
-      const last = inside.at(-1)!.position;
-      const most = Math.max(...inside.map((hit) => hit.volume));
+  // One collision for each part that stays put and is hit inside the range, however many moving
+  // parts reach it: an arm that swings into a frame tube hits it with every plate and screw.
+  const struck = new Map<string, { other: PartOccurrence; reached: Contact[] }>();
+  for (const contact of contacts.values()) {
+    if (!contact.hits.some((hit) => hit.side === "inside")) continue;
+    const entry = struck.get(contact.other.occurrenceId) ?? { other: contact.other, reached: [] };
+    entry.reached.push(contact);
+    struck.set(contact.other.occurrenceId, entry);
+  }
+  const collisions = [...struck.values()]
+    .map(({ other, reached }) => {
+      const deepest = (contact: Contact) =>
+        Math.max(...contact.hits.flatMap((hit) => (hit.side === "inside" ? [hit.volume] : [])));
+      const movers = reached
+        .map((contact) => ({ mover: contact.mover, volume: deepest(contact) }))
+        .sort((a, b) => b.volume - a.volume || byId(a.mover, b.mover));
+      const positions = reached.flatMap((contact) =>
+        contact.hits.flatMap((hit) => (hit.side === "inside" ? [hit.position] : [])),
+      );
+      const [first, last] = [Math.min(...positions), Math.max(...positions)];
+      const reach =
+        movers.length === 1
+          ? `with ${movers[0]!.mover.name}`
+          : `with ${movers.length} of its parts, deepest ${movers[0]!.mover.name}`;
       const finding: TravelFinding = {
         check: "travel",
         kind: "collision",
         problem: true,
         positions: [first, last],
-        summary: `${contact.mover.name} runs into ${contact.other.name} ${first === last ? `at ${at(first)}` : `from ${at(first)} to ${at(last)}`}, inside the stated ${at(from)} to ${at(to)} travel of ${subject}. They share up to ${cubicInches(most)} beyond what they share as modeled.`,
-        occurrences: pairOf(contact),
+        summary: `${upperFirst(subject)} runs into ${other.name} (${reach}) ${first === last ? `at ${at(first)}` : `from ${at(first)} to ${at(last)}`}, inside its stated ${at(from)} to ${at(to)} travel. They share up to ${cubicInches(movers[0]!.volume)} beyond what they share as modeled.`,
+        occurrences: [
+          ref(other),
+          ...movers.slice(0, limits.travelCollisionParts).map(({ mover }) => ref(mover)),
+        ],
       };
-      return [{ first, finding }];
+      return { first, finding };
     })
     .sort((a, b) => a.first - b.first || byPair(a.finding, b.finding))
     .map(({ finding }) => finding);
@@ -1167,7 +1260,7 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
         problem: false,
         positions: [best.position, best.position],
         summary: `Past ${at(limit)}, ${subject} first meets ${best.contact.other.name} (with ${best.contact.mover.name}) at ${at(best.position)}. Ask the user whether that is the stop they intend.`,
-        occurrences: pairOf(best.contact),
+        occurrences: [ref(best.contact.other), ref(best.contact.mover)],
       },
     ];
   };
@@ -1175,7 +1268,7 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
   const notes = [
     `Swept ${subject} (${counted(movers.length)}) ${how} from ${at(from)} to ${at(to)} in ${insideSteps + 1} positions, plus ${margin} past each end.`,
     collisions.length > 0
-      ? `${collisions.length} moving and fixed ${collisions.length === 1 ? "pair runs" : "pairs run"} into each other inside the range.`
+      ? `It runs into ${collisions.length === 1 ? "1 part that stays put" : `${collisions.length} parts that stay put`} inside the range.`
       : "Nothing new touches it inside the range.",
     ...(unchecked.size > 0
       ? [
@@ -1202,7 +1295,11 @@ const travelFindings = (
   const cache = solidCache(solids);
   try {
     const scene: TravelScene = {
-      occurrences,
+      // Game pieces are held or carried, and placement cubes locate parts: neither is a part of
+      // the robot, so they neither stop a mechanism nor move with it.
+      occurrences: occurrences.filter(
+        (occurrence) => !isGamePiece(occurrence.name) && !isPlacementCube(occurrence.name),
+      ),
       bounds,
       meshes: solids?.meshes,
       cache,
@@ -2046,7 +2143,7 @@ const intentProblem = (manifest: CadSnapshotManifest, input: CadChecksInput): st
       return `${at}: ${range.motion === "rotate" ? "axis" : "direction"} must not be zero.`;
     const missing = range.movingOccurrenceIds.find((id) => !nodes.has(id));
     if (missing !== undefined)
-      return `${at}: ${missing} is not an occurrence in this snapshot. Copy IDs from cad_hierarchy or cad_find_parts.`;
+      return `${at}: ${missing.slice(0, 8)} is not an occurrence in this snapshot. Copy IDs from cad_hierarchy or cad_find_parts.`;
     if (range.motion === "rotate" && nodes.get(range.pivotOccurrenceId)?.kind !== "part")
       return `${at}: pivotOccurrenceId must be a part occurrence in this snapshot, such as the pivot shaft or a bearing on it.`;
   }
@@ -2074,8 +2171,11 @@ export const readCadChecks = Effect.fn("readCadChecks")(function* (
 ): Effect.fn.Return<CadChecksResult, CadViewError> {
   const input = yield* decodeCadToolInput(CadChecksInput, rawInput);
   if (input.expectedRevision !== state.revision) return yield* cadRevisionConflict(state);
-  const selected = new Set<CadCheckName>(input.checks ?? CAD_DEFAULT_CHECKS);
-  // Stated intent adds the check that reads it.
+  const stated = input.compression !== undefined || input.travel !== undefined;
+  // Stated intent alone runs only the checks that read it: an agent needs part IDs before it can
+  // state a range, so that call follows the default one and must not repeat it. With `checks`,
+  // intent adds its check to the selection.
+  const selected = new Set<CadCheckName>(input.checks ?? (stated ? [] : CAD_DEFAULT_CHECKS));
   if (input.compression) selected.add("compression");
   if (input.travel) selected.add("travel");
   if (selected.has("travel") && !input.travel)
@@ -2090,14 +2190,13 @@ export const readCadChecks = Effect.fn("readCadChecks")(function* (
   };
   const checks = CAD_CHECK_NAMES.filter((name) => selected.has(name));
   // A pass depends on the stated intent too, so its digest keys the cursor and the cached pass.
-  const stated =
-    intent.compression || intent.travel
-      ? `@${NodeCrypto.createHash("sha256")
-          .update(encodeInputJson({ expectedRevision: 0, ...intent }))
-          .digest("hex")
-          .slice(0, 12)}`
-      : "";
-  const prefix = `${state.snapshotId}:${checks.join("+")}${stated}:`;
+  const digest = stated
+    ? `@${NodeCrypto.createHash("sha256")
+        .update(encodeInputJson({ expectedRevision: 0, ...intent }))
+        .digest("hex")
+        .slice(0, 12)}`
+    : "";
+  const prefix = `${state.snapshotId}:${checks.join("+")}${digest}:`;
   const suffix = input.cursor?.slice(prefix.length);
   if (
     input.cursor !== undefined &&
