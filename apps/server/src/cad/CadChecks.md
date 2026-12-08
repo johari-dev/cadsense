@@ -78,7 +78,7 @@ Parts left out of `movingOccurrenceIds` stay put, so a sprocket or motor that ri
 
 Findings for one entry, in order:
 
-- `sweep`: what moved, about what, over which range, how many positions, how many parts that stay put are hit inside the range, and how many parts could not be checked because their meshes are not closed solids. It also says when the intersection budget (`travelIntersections`) ran out, which leaves later positions unchecked.
+- `sweep`: what moved, about what, over which range, how many positions, how many parts that stay put are hit inside the range, and how many parts could not be checked because their meshes are not closed solids. It also says where the mechanism ends up: how far, in world x, y, and z, the moving part farthest from the hinge has gone at each end of the range. An angle's sign is easy to read backwards, and "moved 23 in down" for an arm that should rise shows it at once. It also says when the intersection budget (`travelIntersections`) ran out, which leaves later positions unchecked.
 - `collision`, `problem: true`: the mechanism runs into a part that stays put somewhere inside the stated range, with the first and last positions it does and the largest shared volume. One per part hit, earliest first, however many moving parts reach it: a frame tube an arm swings into is one finding, not one for each plate, bearing, and screw of the arm. Its occurrences are the part hit, then up to five of the moving parts that reach it, deepest first.
 - `stop` or `no-stop`, once for each end: the first part the motion meets past that end (the part, then the moving part that reaches it), or that nothing in the model stops it within the margin. A stop past the limit is a fact. A `no-stop` is a lead for the user: the stop may be a soft limit in code or a part not modeled yet.
 
@@ -90,6 +90,7 @@ Ways this can fail, each covered by `CadChecks.test.ts`:
 
 - A part that runs into the moving parts partway through the range is missed, or reported at the wrong position.
 - The sign of the motion is ignored: flipping `axis` or `direction` does not change which side gets hit.
+- The agent reads the turn direction backwards, and nothing in the result shows which way the mechanism went, so a sound arm is reported as running into the frame.
 - The pivot's own bearings, shaft, or spacers, or any pair already touching at the modeled pose without growing, is reported at every position.
 - A round boss or tube that moves with the mechanism and turns in a round hole of a part that stays put is reported as a collision at every position and as the stop past both ends, hiding that nothing stops the motion.
 - The wrap rule hides a part the mechanism swings into beside the hinge.

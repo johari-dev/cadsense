@@ -501,7 +501,7 @@ export const CAD_CHECK_EXPLANATIONS = {
   compression:
     "How far each recognized roller or wheel presses into a modeled game piece (depth in meters, per roller), or the gap when it stops less than a quarter inch short. withinIntent compares it with the stated compression and is null without one. A human double check: ask the user to confirm each depth against the squeeze they intend. Nothing is measured when no game piece is modeled (summary.gamePieces is 0).",
   travel:
-    "Moves the stated parts through the stated range and past each end, and reports moving parts that run into parts that stay put, compared with the modeled pose so fits already touching there are left out. Mates are not read, so the range is only as right as the input, and a part left out of movingOccurrenceIds stays put: when a sprocket, motor, or cover that rides on the mechanism reads as hit, list it and sweep again. collision (problem: true) is one part that stays put and is hit inside the stated range, with the moving parts that reach it; stop is the first part met past an end; no-stop means nothing in the model stops it there. A fit that wraps the hinge, such as a tube turning in its bore, is not a hit. A human double check: show these to the user to confirm, since sampling every few degrees or half inch can step over a thin part.",
+    "Moves the stated parts through the stated range and past each end, and reports moving parts that run into parts that stay put, compared with the modeled pose so fits already touching there are left out. Mates are not read, so the range is only as right as the input, and a part left out of movingOccurrenceIds stays put: when a sprocket, motor, or cover that rides on the mechanism reads as hit, list it and sweep again. collision (problem: true) is one part that stays put and is hit inside the stated range, with the moving parts that reach it; stop is the first part met past an end; no-stop means nothing in the model stops it there. A fit that wraps the hinge, such as a tube turning in its bore, is not a hit. The sweep finding says how far the mechanism has moved in x, y, and z at each end: when that is not the way it should go, flip the axis or direction and sweep again before reporting anything. A human double check: show these to the user to confirm, since sampling every few degrees or half inch can step over a thin part.",
 } satisfies Record<CadCheckName, string>;
 
 /** Unsuppressed part occurrences at their original placement (explosion ignored). */
@@ -1265,8 +1265,33 @@ const sweepTravel = (range: CadTravelRange, scene: TravelScene): TravelFinding[]
     ];
   };
 
+  // Where the mechanism ends up, so a turn or direction read backwards shows in the result: how
+  // far the moving part farthest from the hinge has gone at each end of the range.
+  let tracked: { mover: PartOccurrence; point: Vector3; reach: number } | null = null;
+  for (const mover of movers) {
+    const box = worldCadBounds(mover.transform, bounds.get(mover.geometryKey));
+    if (!box) continue;
+    const point: Vector3 = [
+      (box.min[0] + box.max[0]) / 2,
+      (box.min[1] + box.max[1]) / 2,
+      (box.min[2] + box.max[2]) / 2,
+    ];
+    const reach = hinge ? lineDistance(point, hinge.center, hinge.axis) : 0;
+    if (!tracked || reach > tracked.reach) tracked = { mover, point, reach };
+  }
+  const ends = tracked
+    ? (from === 0 ? [to] : [from, to]).map((position) => {
+        const moved = sub(applyPoint(motion(position), tracked.point), tracked.point)
+          .map((meters) => Number((meters / INCH).toFixed(2)) + 0)
+          .join(", ");
+        const what = hinge ? `its part farthest from the hinge, ${tracked.mover.name},` : "it";
+        return `At ${at(position)} ${what} has moved [${moved}] in (x, y, z from the modeled pose; Z is up).`;
+      })
+    : [];
+
   const notes = [
     `Swept ${subject} (${counted(movers.length)}) ${how} from ${at(from)} to ${at(to)} in ${insideSteps + 1} positions, plus ${margin} past each end.`,
+    ...ends,
     collisions.length > 0
       ? `It runs into ${collisions.length === 1 ? "1 part that stays put" : `${collisions.length} parts that stay put`} inside the range.`
       : "Nothing new touches it inside the range.",

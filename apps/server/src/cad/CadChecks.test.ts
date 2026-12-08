@@ -1050,6 +1050,9 @@ describe("assembly checks", () => {
         const [sweep, collision, noStop, stop] = found;
         // The open cover is moving but not a closed solid, so it is counted, not cleared.
         assert.include(sweep!.summary, "1 part near the motion is not a closed solid");
+        // The tube's middle, 209 mm above the hinge, ends up level with it on the -Y side.
+        assert.include(sweep!.summary, "At 90° its part farthest from the hinge, Arm Tube <1>");
+        assert.include(sweep!.summary, "[0, -8.23, -8.23] in");
         assert.isFalse(sweep!.problem);
         assert.isTrue(collision!.problem);
         // The part hit, then the moving part that reaches it.
@@ -1194,6 +1197,7 @@ describe("assembly checks", () => {
       Effect.gen(function* () {
         // About -X the arm swings toward +Y, away from the frame.
         const found = travel(yield* run(occurrences, assets, checks, rotate(0, 90, [-1, 0, 0])));
+        assert.include(found[0]!.summary, "[0, 8.23, -8.23] in");
         assert.notInclude(
           found.map((finding) => finding.kind),
           "collision",
@@ -1244,7 +1248,8 @@ describe("assembly checks", () => {
           found.map((finding) => finding.kind),
           ["sweep", "no-stop", "stop"],
         );
-        const [, below, above] = found;
+        const [swept, below, above] = found;
+        assert.include(swept!.summary, "At 0.79 in it has moved [0, 0, 0.79] in");
         assert.include(below!.summary, "0 in");
         assert.deepEqual(
           above!.occurrences.map((o) => o.occurrenceId),
