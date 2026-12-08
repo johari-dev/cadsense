@@ -1,3 +1,4 @@
+import type { ChangeOverlay } from "./Change.ts";
 import type { BodyMesh, Point } from "./Tessellate.ts";
 
 /**
@@ -10,6 +11,16 @@ const MATERIALS = [
   { name: "highlight", baseColorFactor: [0.98, 0.79, 0.25, 1] },
   { name: "error", baseColorFactor: [0.86, 0.12, 0.1, 1] },
   { name: "outline", baseColorFactor: [0.0123, 0.0158, 0.0194, 1], extras: { outline: true } },
+] as const;
+/**
+ * A change overlay's materials, after the others: amber for the material a feature added and the
+ * edges it made, white for the edges that are gone. Each says which it is in its extras, since a
+ * viewer draws them its own way (gone edges dashed).
+ */
+const CHANGE_MATERIALS = [
+  { name: "added", baseColorFactor: [0.98, 0.79, 0.25, 1], extras: { change: "added" } },
+  { name: "gone", baseColorFactor: [1, 1, 1, 1], extras: { change: "gone" } },
+  { name: "made", baseColorFactor: [0.98, 0.79, 0.25, 1], extras: { change: "made" } },
 ] as const;
 /** glTF primitive modes. */
 const POINTS = 0;
@@ -28,8 +39,12 @@ const rounded = (point: Point) => point.map((n) => Math.round(n * 1e9) / 1e9);
  * What a viewer needs to name what a click hit: a triangle's vertices carry its face's index
  * (`_FACE`), and a body node's `extras.faces` has each face's probe; an outline segment's ends
  * carry its edge's index (`_EDGE`), and `extras.edges` has each edge's middle on its curve.
+ *
+ * `change` (what the last feature changed) becomes one more node, an overlay with `extras.change`
+ * and the point to label it at: triangles for added material, then LINES for gone edges and for
+ * made ones, each in its own {@link CHANGE_MATERIALS} material.
  */
-export function toGlb(meshes: readonly BodyMesh[]): Uint8Array {
+export function toGlb(meshes: readonly BodyMesh[], change?: ChangeOverlay | null): Uint8Array {
   const chunks: Uint8Array[] = [];
   let byteLength = 0;
   const bufferViews: object[] = [];
@@ -115,10 +130,40 @@ export function toGlb(meshes: readonly BodyMesh[]): Uint8Array {
       ? [unshaded(outline.vertices, POINTS, OUTLINE_MATERIAL)]
       : []),
   ]);
-  const gltfMeshes = meshes.map((mesh, i) => ({
+  const gltfMeshes: { name: string; primitives: object[] }[] = meshes.map((mesh, i) => ({
     name: mesh.name,
     primitives: [...triangles[i]!, ...unshadedOf[i]!],
   }));
+  const materials: readonly { name: string; baseColorFactor: readonly number[] }[] = change
+    ? [...MATERIALS, ...CHANGE_MATERIALS]
+    : MATERIALS;
+  const changeMaterial = (kind: (typeof CHANGE_MATERIALS)[number]["name"]) =>
+    MATERIALS.length + CHANGE_MATERIALS.findIndex((material) => material.name === kind);
+  const lines = (positions: Float32Array, kind: "gone" | "made") => ({
+    attributes: { POSITION: addView(positions, bounds(positions)) },
+    mode: LINES,
+    material: changeMaterial(kind),
+  });
+  if (change)
+    gltfMeshes.push({
+      name: "Change",
+      primitives: [
+        ...(change.added
+          ? [
+              {
+                attributes: {
+                  POSITION: addView(change.added.positions, bounds(change.added.positions)),
+                  NORMAL: addView(change.added.normals),
+                },
+                indices: addView(change.added.indices),
+                material: changeMaterial("added"),
+              },
+            ]
+          : []),
+        ...(some(change.gone) ? [lines(change.gone, "gone")] : []),
+        ...(some(change.made) ? [lines(change.made, "made")] : []),
+      ],
+    });
   const json = {
     asset: { version: "2.0", generator: "@cadsense/featurescript" },
     scene: 0,
@@ -126,19 +171,30 @@ export function toGlb(meshes: readonly BodyMesh[]): Uint8Array {
     // An overlay's node says so (three.js reads extras into userData), so a viewer can leave it
     // out of picking; a body's names the body, so a viewer can find the body a click hit, and
     // has its faces' probes and its edges' middles.
-    nodes: meshes.map((mesh, i) => ({
-      name: mesh.name,
-      mesh: i,
-      extras: mesh.overlay
-        ? { overlay: true }
-        : {
-            body: mesh.bodyId,
-            faces: (mesh.probes ?? []).map((probe) => (probe ? rounded(probe) : null)),
-            edges: (mesh.outline?.midpoints ?? []).map(rounded),
-          },
-    })),
+    nodes: [
+      ...meshes.map((mesh, i) => ({
+        name: mesh.name,
+        mesh: i,
+        extras: mesh.overlay
+          ? { overlay: true }
+          : {
+              body: mesh.bodyId,
+              faces: (mesh.probes ?? []).map((probe) => (probe ? rounded(probe) : null)),
+              edges: (mesh.outline?.midpoints ?? []).map(rounded),
+            },
+      })),
+      ...(change
+        ? [
+            {
+              name: "Change",
+              mesh: meshes.length,
+              extras: { overlay: true, change: true, at: rounded(change.at) },
+            },
+          ]
+        : []),
+    ],
     meshes: gltfMeshes,
-    materials: MATERIALS.map(({ name, baseColorFactor, ...rest }) => ({
+    materials: materials.map(({ name, baseColorFactor, ...rest }) => ({
       name,
       pbrMetallicRoughness: { baseColorFactor, metallicFactor: 0, roughnessFactor: 0.7 },
       ...rest,

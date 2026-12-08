@@ -80,8 +80,9 @@ export const decideCadComments = Effect.fn("decideCadComments")(function* (
       return yield* fail("invalid-comment-link");
     ids.add(c.id);
   }
-  for (const p of command.proposals) {
-    const comment = comments.find((c) => c.id === p.commentId);
+  // Proposals and fixes annotate an open finding of this chat; the user's review owns the rest.
+  for (const { commentId } of [...command.proposals, ...command.fixes]) {
+    const comment = comments.find((c) => c.id === commentId);
     if (!comment || comment.state !== "open") return yield* fail("comment-not-open");
   }
   for (const r of command.receipts) {
@@ -101,6 +102,7 @@ export const decideCadComments = Effect.fn("decideCadComments")(function* (
       comments: command.comments,
       receipts: command.receipts,
       proposals: command.proposals,
+      fixes: command.fixes,
     },
   };
 });

@@ -114,6 +114,15 @@ const REJECTION_REASONS: Readonly<Record<string, string>> = {
   "comment-unavailable": "the comment it refers to is not in this chat",
   "comment-not-open": "the comment it refers to is already reviewed",
   "snapshot-not-newer": "its evidence is not from a newer model revision",
+  "snapshot-other-root": "its evidence is from another model",
+  "question-required": "it offered several fixes without saying what to choose",
+  "tradeoff-required": "it offered several fixes without saying what each costs",
+  "duplicate-option": "it offered the same fix twice",
+  "preview-unavailable": "its preview is not from this chat or is gone",
+  "preview-failed": "its preview did not run",
+  "checks-required": "its fix has no checks",
+  "checks-failing": "its fix failed a check",
+  "script-too-large": "its fix script is too large to keep",
 };
 
 /** Plain wording for why the server rejected a finding. */
@@ -133,10 +142,11 @@ export function describeCadCommentRejection(rejection: {
 
 /** "Wrote 2 comments, proposed 1 resolution", or the fallback when nothing was published. */
 export function describeCadCommentsPublished(card: CadCommentsPublishedCard): string {
-  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const count = (n: number, noun: string, plural = `${noun}s`) => `${n} ${n === 1 ? noun : plural}`;
   const summary = [
     card.published.length ? `wrote ${count(card.published.length, "comment")}` : "",
     card.proposed.length ? `proposed ${count(card.proposed.length, "resolution")}` : "",
+    card.fixes.length ? `suggested ${count(card.fixes.length, "fix", "fixes")}` : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -145,16 +155,19 @@ export function describeCadCommentsPublished(card: CadCommentsPublishedCard): st
 
 /**
  * The card's heading: "11 review comments" when the turn only wrote comments, otherwise the
- * full summary so resolution proposals stay named.
+ * full summary so resolution proposals and fixes stay named.
  */
 export function describeCadCommentsHeading(card: CadCommentsPublishedCard): string {
   const count = card.published.length;
-  return count > 0 && card.proposed.length === 0
+  return count > 0 && card.proposed.length === 0 && card.fixes.length === 0
     ? `${count} review comment${count === 1 ? "" : "s"}`
     : describeCadCommentsPublished(card);
 }
 
-/** Comments one turn published or proposed to resolve, each opening its location in the CAD panel. */
+/**
+ * Comments one turn published, proposed to resolve, or suggested a fix for, each opening its
+ * location in the CAD panel.
+ */
 export function CadPublishedComments({
   card,
   threadRef,
@@ -208,8 +221,18 @@ export function CadPublishedComments({
             detail: "Resolution proposed",
           }),
         )}
+        {card.fixes.map((fix) =>
+          commentRow({
+            key: `fix-${fix.commentId}`,
+            number: fix.number,
+            title: fix.title,
+            severity: null,
+            onOpen: () => openCadComments(threadRef, fix.commentId),
+            detail: "Fix suggested",
+          }),
+        )}
       </div>
-      {count > 0 || card.proposed.length > 0 ? (
+      {count > 0 || card.proposed.length > 0 || card.fixes.length > 0 ? (
         <Button
           variant="outline"
           className="mt-3 h-8.5 w-full bg-transparent text-[0.8667rem] dark:bg-transparent sm:h-8.5 sm:text-[0.8667rem]"

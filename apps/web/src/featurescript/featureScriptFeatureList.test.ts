@@ -12,7 +12,8 @@ import {
  * The preview's feature list: the agent's earlier steps and the previewed feature, each with its
  * status from the run, and the rollback bar between them. Ways this goes wrong: statuses from a
  * run of other steps (dropped or changed since) land on the wrong rows; a run that didn't load
- * shows every step as OK; a step after one that stopped the run reads as OK; the same file twice
+ * shows every step as OK; a step after one that stopped the run reads as OK; one of Onshape's own
+ * features never matches its run, since it has no workspace path; the same file twice
  * takes one status for both; a step reads as its file when the run knows its name; rows on the
  * wrong side of the bar are dimmed; a rollback kept after its steps were dropped asks the server
  * for a step that isn't there; a drag or a key press puts the bar above the base or past the end.
@@ -35,6 +36,27 @@ const fullRun = {
 };
 
 describe("featureList", () => {
+  it("matches one of Onshape's own features to its run by std's file, and names it", () => {
+    // An earlier native step has no workspace path; the run reports std's file for it.
+    const list = featureList({
+      before: [{ native: "fillet" }],
+      path: "wire-run.fs",
+      featureName: "Wire run",
+      run: { steps: [ran("onshape/std/fillet.fs", "Fillet"), ran("wire-run.fs", "Wire run")] },
+      rollback: null,
+    });
+    expect(list.steps.map((step) => [step.name, step.status])).toEqual([["Fillet", "OK"]]);
+    expect(list.feature.status).toBe("OK");
+    const unrun = featureList({
+      before: [{ native: "fillet" }],
+      path: "wire-run.fs",
+      featureName: "Wire run",
+      run: null,
+      rollback: null,
+    });
+    expect(unrun.steps[0]?.name).toBe("fillet");
+  });
+
   it("gives each earlier step and the feature its status from a run of these steps", () => {
     const list = featureList({
       before,

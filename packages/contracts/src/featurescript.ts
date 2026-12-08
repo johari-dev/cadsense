@@ -7,9 +7,9 @@ import {
   CadFeatureScriptPreviewResult,
   FEATURESCRIPT_PREVIEW_STATUSES,
   FEATURESCRIPT_PREVIEW_VIEWS,
-  FeatureScriptChanges,
   FeatureScriptFailure,
 } from "./cadTools.ts";
+import { FeatureScriptChanges, NativeFeature } from "./featurescriptCheck.ts";
 
 const WorkspacePath = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024));
 const MAX_SOURCE_LENGTH = 1024 * 1024;
@@ -236,7 +236,10 @@ export type FeatureScriptPanelPreview = typeof FeatureScriptPanelPreview.Type;
 /** Chat record of one `cad_featurescript_preview` call. Images are attachment ids. */
 export const CadFeatureScriptPreviewCard = Schema.Struct({
   status: Schema.Literals(FEATURESCRIPT_PREVIEW_STATUSES),
+  /** The previewed feature's file; std's own for a native feature, which has no workspace file. */
   path: Schema.String,
+  /** The Onshape feature it previewed, when it wasn't a script. */
+  native: Schema.NullOr(NativeFeature).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** The previewed feature's `defineFeature` constant and "Feature Type Name", when it loaded. */
   feature: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   typeName: Schema.NullOr(Schema.String),

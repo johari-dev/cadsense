@@ -3,6 +3,7 @@ import {
   CadFeatureScriptPreviewInput,
   CadViewError,
   FEATURESCRIPT_PREVIEW_VIEWS,
+  featureScriptStepPath,
   type CadFeatureScriptPreviewCard,
   type CadFeatureScriptPreviewResult,
   type CadFeatureScriptPreviewStep,
@@ -21,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import type * as Result from "effect/Result";
 import * as Semaphore from "effect/Semaphore";
+import * as NodeCrypto from "node:crypto";
 import * as NodeURL from "node:url";
 import * as NodeWorkerThreads from "node:worker_threads";
 import { createAttachmentId } from "../attachmentStore.ts";
@@ -28,6 +30,11 @@ import { decodeCadToolInput } from "../cad/CadViewState.ts";
 import { ServerConfig } from "../config.ts";
 import type { DailyCounter } from "../telemetry/AnalyticsEvents.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
+import { localCadMicroversionId } from "../localCad/LocalCadFiles.ts";
+import {
+  featureScriptRunsDirectory,
+  writeFeatureScriptPreviewRun,
+} from "./FeatureScriptPreviewRuns.ts";
 import type {
   FeatureScriptWorkerData,
   PreviewJob,
@@ -38,8 +45,9 @@ import type {
  * Local FeatureScript previews, for agents (`cad_featurescript_preview`) and the file panel. Scripts
  * and an optional STEP base come from the project workspace; the features run on the local runtime
  * in `packages/featurescript` inside one warm worker thread, one preview at a time. Nothing calls
- * Onshape. An agent's run writes its artifacts to `<attachments>/featurescript-previews/<run>/`;
- * the panel's models are attachments named `fspanel-*`, and only the newest are kept.
+ * Onshape. An agent's run writes its artifacts to `<attachments>/featurescript-previews/<run>/`,
+ * with `run.json` (see FeatureScriptPreviewRuns) when it ran for a chat; the panel's models are
+ * attachments named `fspanel-*`, and only the newest are kept.
  */
 export interface FeatureScriptPreviewDelivery {
   readonly result: CadFeatureScriptPreviewResult;
@@ -354,18 +362,21 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
       return images;
     });
 
-    /** A step whose script is read from the workspace. */
+    /** A step to run: one of Onshape's features, or a script read from the workspace. */
     const readStep = Effect.fn("FeatureScriptPreviews.readStep")(function* (
       root: string,
       field: string,
-      step: typeof CadFeatureScriptPreviewStep.Type,
+      step: CadFeatureScriptPreviewStep,
     ) {
-      const file = yield* readWorkspaceFile(root, field, step.path, MAX_SCRIPT_BYTES);
+      const parameters = step.parameters === undefined ? {} : { parameters: step.parameters };
+      if (step.native !== undefined) return { native: step.native, ...parameters };
+      // The step's schema admits exactly one of native and path.
+      const file = yield* readWorkspaceFile(root, field, step.path ?? "", MAX_SCRIPT_BYTES);
       return {
         path: file.path,
         source: new TextDecoder().decode(file.bytes),
         ...(step.feature === undefined ? {} : { feature: step.feature }),
-        ...(step.parameters === undefined ? {} : { parameters: step.parameters }),
+        ...parameters,
       };
     });
 
@@ -382,13 +393,15 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
         )),
         yield* readStep(root, "path", request),
       ];
+      const last = steps.at(-1)!;
       const base =
         request.base === undefined
           ? null
           : yield* readWorkspaceFile(workspaceRoot, "base", request.base, MAX_BASE_BYTES);
       const view = request.view ?? "iso";
-      const runsDir = path.join(config.attachmentsDir, "featurescript-previews");
-      const outDir = path.join(runsDir, yield* runName);
+      const runsDir = featureScriptRunsDirectory(path, config.attachmentsDir);
+      const runId = yield* runName;
+      const outDir = path.join(runsDir, runId);
       const outcome = yield* runJob({
         id: nextJob++,
         steps,
@@ -398,6 +411,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
         editing: null,
         manipulatorChange: null,
         rollback: null,
+        checks: request.checks ?? [],
         output: { kind: "agent", view, outDir },
       });
       yield* pruneRuns(runsDir).pipe(Effect.ignore);
@@ -406,9 +420,11 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
           ? {
               result: {
                 status: "STOPPED",
+                runId: null,
                 summary: outcome.failure,
                 failure: { message: outcome.failure, location: null, unsupported: false },
                 changes: null,
+                checks: [],
                 features: [],
                 solids: [],
                 artifacts: null,
@@ -418,9 +434,11 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
             ? {
                 result: {
                   status: "INVALID",
+                  runId: null,
                   summary: outcome.success.summary,
                   failure: outcome.success.failure,
                   changes: null,
+                  checks: [],
                   features: [],
                   solids: [],
                   artifacts: null,
@@ -429,9 +447,11 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
             : {
                 result: {
                   status: worstStatus(outcome.success.features),
+                  runId: null,
                   summary: outcome.success.summary,
                   failure: outcome.success.failure,
                   changes: outcome.success.changes,
+                  checks: outcome.success.checks,
                   features: outcome.success.features,
                   solids: outcome.success.solids,
                   artifacts: { directory: outDir, image: path.join(outDir, `${view}.png`), view },
@@ -442,7 +462,8 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
       const { result } = delivery;
       const card: CadFeatureScriptPreviewCard = {
         status: result.status,
-        path: steps.at(-1)!.path,
+        path: featureScriptStepPath(request),
+        native: "native" in last ? last.native : null,
         // A script that didn't load names no feature; keep the one the agent asked for.
         feature: result.features.at(-1)?.feature ?? request.feature ?? null,
         typeName: result.features.at(-1)?.typeName ?? null,
@@ -460,7 +481,48 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
             )
           : [],
       };
-      return { ...delivery, card };
+      // The record is what a fix attaches; without it the run can't be cited, so it gets no id.
+      const recorded = yield* writeFeatureScriptPreviewRun(
+        { fs, path, attachmentsDir: config.attachmentsDir },
+        outDir,
+        {
+          runId,
+          threadId,
+          status: result.status,
+          steps: steps.map((step, i) => {
+            const typeName = result.features[i]?.typeName ?? "";
+            const parameters = step.parameters ?? {};
+            return "native" in step
+              ? { kind: "native" as const, feature: step.native, typeName, parameters }
+              : {
+                  kind: "custom" as const,
+                  path: step.path,
+                  feature: result.features[i]?.feature ?? step.feature ?? "",
+                  typeName,
+                  parameters,
+                  source: step.source,
+                };
+          }),
+          base: base
+            ? {
+                path: base.path,
+                sha256: NodeCrypto.createHash("sha256").update(base.bytes).digest("hex"),
+                revision: localCadMicroversionId(base.bytes),
+              }
+            : null,
+          checks: result.checks,
+          changes: result.changes,
+          image: card.images.find((image) => image.view === "iso")?.attachmentId ?? null,
+        },
+      ).pipe(
+        Effect.as(true),
+        Effect.catch((cause) =>
+          Effect.logWarning("FeatureScript preview run was not recorded", cause).pipe(
+            Effect.as(false),
+          ),
+        ),
+      );
+      return { ...delivery, result: { ...result, runId: recorded ? runId : null }, card };
     });
 
     const panel = Effect.fn("FeatureScriptPreviews.panel")(function* (
@@ -510,6 +572,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
             : null,
         manipulatorChange: rollback === null ? (input.manipulatorChange ?? null) : null,
         rollback,
+        checks: [],
         output: { kind: "panel", after: file(after), before: file(before) },
       });
       yield* prunePanelModels().pipe(Effect.ignore);

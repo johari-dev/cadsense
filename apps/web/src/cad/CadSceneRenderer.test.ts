@@ -9,16 +9,24 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { createCadSceneRenderer } from "./CadSceneRenderer";
 import {
   BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
   Camera,
+  Group,
+  LineBasicMaterial,
+  LineSegments,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
   PerspectiveCamera,
   Quaternion,
   Vector3,
+  type Object3D,
   type Plane,
+  type Scene,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import * as CadBudget from "@cadsense/shared/cadSceneBudget";
 
 const calls = vi.hoisted(() => ({ render: vi.fn(), dispose: vi.fn(), forceContextLoss: vi.fn() }));
@@ -1129,4 +1137,243 @@ it("ends the previous review when the next target is missing", async () => {
     renderer.dispose();
     parser.mockRestore();
   }
+});
+
+/**
+ * A suggested fix previewed on the model: its geometry, in the model's own world coordinates,
+ * drawn in place of the parts. Failure modes: the fix drawn on top of the parts (both visible, so
+ * the change hides inside the old faces); the parts left hidden after the preview clears or a new
+ * snapshot loads; raycasts, the project thumbnail or later frames seeing the swap; comment pins
+ * hidden while previewing; the fix's own edge lines drawn on top of the outline pass; a replaced,
+ * cleared or disposed preview never freed.
+ */
+describe("fix preview", () => {
+  const shown = (object: Object3D) => {
+    for (let at: Object3D | null = object; at; at = at.parent) if (!at.visible) return false;
+    return true;
+  };
+  /** What a GLB's change node loads as: added material, and gone and made edges as plain lines. */
+  const changeNode = () => {
+    const node = new Group();
+    node.userData = { overlay: true, change: true, at: [0.005, 0, 0] };
+    const lines = (kind: "gone" | "made") => {
+      const geometry = new BufferGeometry();
+      geometry.setAttribute(
+        "position",
+        new BufferAttribute(new Float32Array([0, 0, 0, 0.01, 0, 0, 0.01, 0, 0, 0.01, 0.01, 0]), 3),
+      );
+      const material = new LineBasicMaterial();
+      material.userData = { change: kind };
+      return new LineSegments(geometry, material);
+    };
+    const material = new MeshBasicMaterial();
+    material.userData = { change: "added" };
+    const added = new Mesh(new BoxGeometry(0.01, 0.01, 0.01), material);
+    added.name = "added material";
+    node.add(added, lines("gone"), lines("made"));
+    return node;
+  };
+  const fixObject = (withChange = false) => {
+    const group = new Group();
+    const face = new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial());
+    face.name = "fixed face";
+    const edges = new LineSegments(new BufferGeometry(), new LineBasicMaterial());
+    group.add(face, edges);
+    if (withChange) group.add(changeNode());
+    return { group, face, edges };
+  };
+  /**
+   * A renderer showing one part, and each live frame as the meshes its draw calls drew, in order
+   * (a thumbnail's draw call lands at the start of the live frame that follows it).
+   */
+  const harness = async () => {
+    const frames: Mesh[][][] = [];
+    let drawing: Mesh[][] = [];
+    calls.render.mockImplementation((scene: Scene) => {
+      const meshes: Mesh[] = [];
+      scene.traverse((object) => {
+        if (object instanceof Mesh && shown(object)) meshes.push(object);
+      });
+      drawing.push(meshes);
+    });
+    const part = await new GLTFLoader().parseAsync(geometry(), "");
+    const partFace = new Mesh(new BoxGeometry(0.02, 0.02, 0.02), new MeshBasicMaterial());
+    partFace.name = "part face";
+    part.scene.add(partFace);
+    const parser = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValueOnce(part);
+    const canvas = canvasHarness();
+    const renderer = createCadSceneRenderer({ canvas: canvas.canvas });
+    renderer.subscribeFrames(() => {
+      frames.push(drawing);
+      drawing = [];
+    });
+    const onePart = {
+      ...manifest,
+      nodes: [{ ...manifest.nodes[0]!, kind: "part" as const, sourcePartKey: geometryKey }],
+    };
+    await renderer.load(onePart, async () => geometry());
+    renderer.apply(state);
+    return {
+      renderer,
+      manifest: onePart,
+      canvas,
+      partFace,
+      /** The last live frame's draw calls, each as the names of the meshes it drew. */
+      last: () => frames.at(-1)!.map((call) => call.map((mesh) => mesh.name)),
+      lastMeshes: () => frames.at(-1)!,
+      done: () => {
+        renderer.dispose();
+        parser.mockRestore();
+        calls.render.mockReset();
+      },
+    };
+  };
+
+  it("draws the fix in place of the parts for live frames only, and keeps pins", async () => {
+    const h = await harness();
+    const { renderer } = h;
+    try {
+      expect(h.last()).toEqual([["part face"]]);
+      const target = {
+        kind: "part",
+        label: "part",
+        occurrenceId: id,
+        preciseLocationLimitation: "whole part",
+      } as const;
+      const pin = renderer.commentProjection(target);
+      expect(pin?.visible).toBe(true);
+
+      const fix = fixObject();
+      renderer.showFixPreview(fix.group);
+      expect(h.last()).toEqual([["fixed face"]]);
+      // Its own edge lines would double the outline pass.
+      expect(fix.edges.visible).toBe(false);
+      // Outside the draw call nothing is swapped: raycasts and picking see the real parts.
+      expect(shown(h.partFace)).toBe(true);
+      expect(renderer.commentProjection(target)).toEqual(pin);
+      renderer.apply({ ...state, revision: 1 });
+      expect(h.last()).toEqual([["fixed face"]]);
+
+      // A thumbnail shows the model as it is; the live frame after it shows the fix again.
+      const thumbnail = renderer.captureOverview();
+      h.canvas.completeCapture();
+      await thumbnail;
+      expect(h.last()).toEqual([["part face"], ["fixed face"]]);
+
+      const freed = vi.spyOn(fix.face.geometry, "dispose");
+      renderer.showFixPreview(fixObject().group);
+      expect(freed).toHaveBeenCalled();
+      expect(h.last()).toEqual([["fixed face"]]);
+      renderer.showFixPreview(null);
+      expect(h.last()).toEqual([["part face"]]);
+
+      const last = fixObject();
+      renderer.showFixPreview(last.group);
+      const freedLast = vi.spyOn(last.face.geometry, "dispose");
+      renderer.dispose();
+      expect(freedLast).toHaveBeenCalled();
+    } finally {
+      h.done();
+    }
+  });
+
+  /**
+   * The renderer outlives the panel that shows a preview: the panel drops its reference to it
+   * before the preview's own cleanup runs, and the next panel gets the same renderer back.
+   * Failure modes: the fix stays drawn, with no banner, when the panel closes and reopens; it is
+   * drawn over a model loaded after it (a sync); a let-go renderer keeps the fix's memory.
+   */
+  it("drops the fix when the panel lets go of the renderer, and when a model loads", async () => {
+    const h = await harness();
+    const { renderer } = h;
+    try {
+      const first = fixObject(true);
+      const freed = vi.spyOn(first.face.geometry, "dispose");
+      renderer.showFixPreview(first.group);
+      expect(h.last()[0]).toEqual(["fixed face", "added material"]);
+      // The panel closes without the preview's cleanup reaching the renderer, then reopens.
+      renderer.suspend();
+      expect(freed).toHaveBeenCalled();
+      renderer.resume();
+      renderer.apply({ ...state, revision: 1 });
+      expect(h.last()).toEqual([["part face"]]);
+      expect(renderer.fixPreviewAnchor()).toBeNull();
+
+      const second = fixObject();
+      const freedSecond = vi.spyOn(second.face.geometry, "dispose");
+      renderer.showFixPreview(second.group);
+      expect(h.last()).toEqual([["fixed face"]]);
+      await renderer.load(h.manifest, async () => geometry());
+      expect(freedSecond).toHaveBeenCalled();
+      renderer.apply({ ...state, revision: 2 });
+      expect(h.last()).toEqual([["part face"]]);
+    } finally {
+      h.done();
+    }
+  });
+
+  /**
+   * What the fix changes, drawn so the preview can't be mistaken for the model. Failure modes: the
+   * gone edges drawn solid like real edges, hidden inside the material that replaced them, or
+   * white on a light part with nothing to set them off; made
+   * edges in the model's own edge color; the overlay still drawn while the switch shows the model
+   * as it is, or in a thumbnail, or after the preview clears; added material lost with the lines;
+   * no point to hang the label on, or one given while the fix isn't shown; lines never freed.
+   */
+  it("draws gone edges dashed and made edges amber over the fix, and switches back to the model", async () => {
+    const h = await harness();
+    const { renderer } = h;
+    try {
+      expect(renderer.fixPreviewAnchor()).toBeNull();
+      renderer.showFixPreview(fixObject(true).group);
+      // The fix with its added material, then the change's lines over everything.
+      expect(h.last()).toEqual([
+        ["fixed face", "added material"],
+        ["fix gone halo", "fix gone", "fix made"],
+      ]);
+      const [halo, gone, made] = h.lastMeshes()[1]! as [Mesh, Mesh, Mesh];
+      // A dark edge under the white dashes, dashed in step with them and wider.
+      expect((halo.material as LineMaterial).dashed).toBe(true);
+      expect((halo.material as LineMaterial).linewidth).toBeGreaterThan(
+        (gone.material as LineMaterial).linewidth,
+      );
+      const goneMaterial = gone.material as LineMaterial;
+      const madeMaterial = made.material as LineMaterial;
+      expect(goneMaterial.dashed).toBe(true);
+      expect(goneMaterial.depthTest).toBe(false);
+      expect(goneMaterial.color.getHex()).toBe(0xffffff);
+      expect(madeMaterial.dashed).toBe(false);
+      expect(madeMaterial.color.getHex()).not.toBe(0xffffff);
+      const anchor = renderer.fixPreviewAnchor();
+      expect(anchor?.visible).toBe(true);
+      expect(Number.isFinite(anchor?.x) && Number.isFinite(anchor?.y)).toBe(true);
+
+      // The switch: the model as it is, nothing of the fix, and no label to place.
+      renderer.setFixPreviewShown(false);
+      expect(h.last()).toEqual([["part face"]]);
+      expect(renderer.fixPreviewAnchor()).toBeNull();
+      renderer.setFixPreviewShown(true);
+      expect(h.last()).toEqual([
+        ["fixed face", "added material"],
+        ["fix gone halo", "fix gone", "fix made"],
+      ]);
+
+      // A thumbnail has neither the fix nor its lines.
+      const thumbnail = renderer.captureOverview();
+      h.canvas.completeCapture();
+      await thumbnail;
+      expect(h.last()[0]).toEqual(["part face"]);
+
+      const freed = vi.spyOn(gone.geometry, "dispose");
+      renderer.showFixPreview(null);
+      expect(freed).toHaveBeenCalled();
+      expect(h.last()).toEqual([["part face"]]);
+      // A new preview starts shown, whatever the switch said for the last one.
+      renderer.setFixPreviewShown(false);
+      renderer.showFixPreview(fixObject(true).group);
+      expect(h.last()[0]).toEqual(["fixed face", "added material"]);
+    } finally {
+      h.done();
+    }
+  });
 });

@@ -371,12 +371,14 @@ describe("CAD review rows", () => {
           published: [comment("fillet", 5)],
           rejected: [{ publicationKey: "fillet-2", title: "Finding 5", reason: "invalid-input" }],
           proposed: [],
+          fixes: [],
         }),
         // A later conflict on an already-published key is a new failure, not a fix.
         published("published-6", {
           published: [],
           rejected: [{ publicationKey: "fillet", title: "Other", reason: "idempotency-conflict" }],
           proposed: [],
+          fixes: [],
         }),
       ],
       isWorking: false,
@@ -413,12 +415,14 @@ describe("CAD review rows", () => {
             { publicationKey: "dropped", title: null, reason: "candidate-expired" },
           ],
           proposed: [],
+          fixes: [],
         }),
         tool("publish-2", "cad_comments_publish"),
         published("published-2", {
           published: [comment("retried", 2)],
           rejected: [],
           proposed: [{ publicationKey: "fixed", commentId: "c0", number: 0, title: "Earlier" }],
+          fixes: [],
         }),
         reply("reply"),
       ],
@@ -430,9 +434,19 @@ describe("CAD review rows", () => {
     const unfolded = deriveMessagesTimelineRows({
       timelineEntries: [
         tool("publish-3", "cad_comments_publish"),
-        published("published-3", { published: [comment("third", 3)], rejected: [], proposed: [] }),
+        published("published-3", {
+          published: [comment("third", 3)],
+          rejected: [],
+          proposed: [],
+          fixes: [],
+        }),
         tool("publish-4", "cad_comments_publish"),
-        published("published-4", { published: [comment("fourth", 4)], rejected: [], proposed: [] }),
+        published("published-4", {
+          published: [comment("fourth", 4)],
+          rejected: [],
+          proposed: [],
+          fixes: [],
+        }),
       ],
       isWorking: false,
       activeTurnStartedAt: null,
@@ -444,6 +458,7 @@ describe("CAD review rows", () => {
       published: [comment("first", 1), comment("retried", 2)],
       rejected: [{ publicationKey: "dropped", title: null, reason: "candidate-expired" }],
       proposed: [{ publicationKey: "fixed", commentId: "c0", number: 0, title: "Earlier" }],
+      fixes: [],
     });
   });
 });

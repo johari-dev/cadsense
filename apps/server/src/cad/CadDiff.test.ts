@@ -465,6 +465,7 @@ describe("retainedCadCandidates", () => {
     turnId: TurnId.make("turn"),
     outdated: null,
     proposal: null,
+    fix: null,
   });
   it("merges lineage roles with this root's comment snapshots and ignores other roots", () => {
     const olderId = "00000000-0000-4000-8000-00000000000c";

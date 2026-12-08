@@ -136,12 +136,18 @@ export function projectEvent(
       });
     case "thread.cad-comments-committed": {
       const proposals = new Map(event.payload.proposals.map((p) => [p.commentId, p.proposal]));
+      const fixes = new Map(event.payload.fixes.map((f) => [f.commentId, f.fix]));
       return Effect.succeed({
         ...nextBase,
         cadComments: [
           ...(model.cadComments ?? []).map((c) => {
             const proposal = proposals.get(c.id);
-            return proposal ? { ...c, proposal } : c;
+            const fix = fixes.get(c.id);
+            return {
+              ...c,
+              ...(proposal ? { proposal } : {}),
+              ...(fix ? { fix } : {}),
+            };
           }),
           ...event.payload.comments,
         ],
