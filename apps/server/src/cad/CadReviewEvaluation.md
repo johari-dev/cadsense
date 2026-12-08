@@ -535,6 +535,45 @@ each, that and the writing difference are within the noise this document has see
 A disk failure on the machine (write I/O errors, then a reboot) interrupted the first attempt;
 every run from it was set aside and the whole set rerun.
 
+### December 7, 2026: travel with a brief, and the final code
+
+No run above passed `travel`, so no agent had used it. A review of the branch then changed what
+agents read: travel collisions are grouped by the part hit, a contact that wraps the hinge is
+left out, the sweep says where the mechanism ends up, a call that states intent runs only its own
+checks, and compression and travel findings carry IDs beside their text like the other readings.
+Two checks on that code, through the app, Opus 5.5 and Sonnet 5.5 at high effort:
+
+**Travel.** The telescoping arm (419 parts) with the first arm prompt above and this brief:
+
+> The whole telescope pivots on the MAXSpline shaft. The motors and gearboxes on the pivot plates
+> stay put. It is drawn at stow, lying level. From there it swings up 100 degrees to score, and it
+> should never go below stow.
+
+The answer, from `cad-assembly-checks-probe.ts`: nothing is hit from 0° to 100°, the front frame
+tube stops the arm 10° below stow, and nothing stops it past 100°. Turned the wrong way, the arm's
+far end drops 20 in and two frame tubes read as collisions. All three runs (one Opus, two Sonnet)
+called `cad_checks` with `travel` after the default call, chose the MAXSpline as the pivot and
+the right turn direction, and got that answer. Opus and one Sonnet run listed the pivot shaft and
+its sprockets and collars as moving with the telescope (14 occurrences); the other Sonnet run
+listed the telescope alone. Each published one question, not a blocker:
+
+> **Nothing stops the arm at stow.** I swung the arm about the MAXSpline: it clears everything
+> from stow to 100° up, but nothing in the model stops it at either end. About 10° below stow the
+> telescope hits this front frame tube. What holds it at stow and at 100°: a hard stop, or only a
+> soft limit in code?
+
+The runs also showed three things the tool now handles. Opus stated a second range as 0° to -15°
+and was refused, so a range's ends may come in either order. Every run named the range ("Below
+stow check") where the summaries expected the mechanism's name, so the name is a label now. And
+the sweep described an end at the modeled pose as having moved `[0, 0, 0]`.
+
+**No stated intent.** One more transfer run per model on the final code. Opus published 12
+comments and Sonnet 11, each covering all eight items by title, each quoting the 0.23 to 0.25 in
+squeeze and 5.71:1, with no follow-up and no backstop comment. These two were read, not graded
+blind.
+
+Codex has not run on this branch; the proxy key was missing from the shell both days.
+
 ## Recorded check: October 31, 2026, context size
 
 The question was how much context the CAD tools cost each turn and how much can go without hurting
