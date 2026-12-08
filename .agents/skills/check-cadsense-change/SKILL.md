@@ -21,12 +21,13 @@ It diffs against the merge base with `origin/main`, uncommitted and untracked fi
 - **`--fix`** lets `vp check` rewrite format and lint fixes in place.
 - **`--base HEAD`** narrows the check to uncommitted work, which is the fastest loop while iterating.
 - **`--all`** runs every package. A change to a root config file (`package.json`, the lockfile, `tsconfig.base.json`, `vite.config.ts`, `patches/`, the oxlint plugin) widens to all packages on its own.
+- **A changed file that is not a JS or TS module** (a fixture, a `.fs` file in the FeatureScript std, a package's `package.json`) runs every test in its package and in each dependent package. `--changed` follows imports, and a test can read such a file from disk.
 
 Typical times on this machine: a web-only edit takes about 10s. An edit in `packages/shared` reaches about 70 server test files, which run one at a time, so about 2 minutes. A full run takes about 3 minutes. Typecheck is incremental, so a repeat run only re-checks what changed.
 
 ## When the check selects no tests
 
-`test` passes with zero test files when no unit test imports the changed code. `apps/server/src/server.ts` and `ws.ts` are like this. Cover that code with an end-to-end script instead.
+`test` passes with zero test files when no unit test imports the changed module. `apps/server/src/server.ts` and `ws.ts` are like this. Cover that code with an end-to-end script instead.
 
 ## Verify behaviour end to end
 

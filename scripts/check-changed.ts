@@ -14,6 +14,10 @@
  *   3. test       the same packages with `vitest --changed <base>`, which runs only the test
  *                 files that import a changed file, across package lines
  *
+ * `--changed` follows imports, so it cannot see a change to a file a test reads from disk (a
+ * fixture, the FeatureScript std). A changed file that is not a JS or TS module runs every
+ * test in its package and in each package that depends on it.
+ *
  * A change to a root config file (see GLOBAL_PATHS) widens all three steps to the whole repo.
  *
  * Every step and every package runs to the end, whatever failed before it. That is why this
@@ -44,6 +48,8 @@ const GLOBAL_PATHS = [
   "patches/",
   "oxlint-plugin-cadsense/",
 ];
+/** The files vitest's `--changed` can trace from a test through its imports. */
+const MODULE_FILE = /\.[cm]?[jt]sx?$/;
 /** Package tasks that run at once. tsgo and vitest each use many cores already. */
 const CONCURRENCY = 2;
 /** Vitest workers per package. With CONCURRENCY packages at once, about half the cores. */
@@ -176,6 +182,9 @@ const depth = (pkg: WorkspacePackage, all: ReadonlyArray<WorkspacePackage>): num
   return seen.size;
 };
 
+const dirs = (packages: Iterable<WorkspacePackage>) =>
+  [...packages].map((pkg) => pkg.dir).join(", ");
+
 /** Runs `command` in `cwd` with its output in `log`. Never rejects. */
 const run = (label: string, cwd: string, command: ReadonlyArray<string>, log: string) =>
   new Promise<Run>((resolve) => {
@@ -184,7 +193,12 @@ const run = (label: string, cwd: string, command: ReadonlyArray<string>, log: st
     const started = Date.now();
     const [executable = "", ...args] = command;
     const child = NodeChildProcess.spawn(executable, args, { cwd, stdio: ["ignore", fd, fd] });
-    const finish = (exitCode: number) => {
+    // A command that cannot start emits "error" and then "close", so finish only once.
+    let finished = false;
+    const finish = (exitCode: number, note = "") => {
+      if (finished) return;
+      finished = true;
+      if (note !== "") NodeFS.writeSync(fd, note);
       NodeFS.closeSync(fd);
       resolve({
         label,
@@ -195,7 +209,7 @@ const run = (label: string, cwd: string, command: ReadonlyArray<string>, log: st
         log: NodePath.relative(repo, log),
       });
     };
-    child.once("error", () => finish(1));
+    child.once("error", (error) => finish(1, `Could not start ${executable}: ${error.message}\n`));
     child.once("close", (code) => finish(code ?? 1));
   });
 
@@ -233,12 +247,31 @@ const report = (step: string, runs: ReadonlyArray<Run>, ms: number) => {
   if (failed.length > 0) console.log("");
 };
 
-/** Runs `script` in each package that has it, and reports the step. */
+/**
+ * Deletes a package's typecheck cache when a tsconfig it reads is newer than the cache. tsgo
+ * keeps the diagnostics of unchanged files and does not notice a change to the Effect
+ * plugin's rules, so without this a rule change would report the old rules' result.
+ */
+const dropStaleTypecheckCache = (pkg: WorkspacePackage) => {
+  const cache = NodePath.join(repo, pkg.dir, "tsconfig.tsbuildinfo");
+  const cachedAt = NodeFS.statSync(cache, { throwIfNoEntry: false })?.mtimeMs;
+  if (cachedAt === undefined) return;
+  const configs = [
+    NodePath.join(repo, "tsconfig.base.json"),
+    NodePath.join(repo, pkg.dir, "tsconfig.json"),
+  ];
+  const stale = configs.some(
+    (config) => (NodeFS.statSync(config, { throwIfNoEntry: false })?.mtimeMs ?? 0) > cachedAt,
+  );
+  if (stale) NodeFS.rmSync(cache);
+};
+
+/** Runs `script` in each package that has it, with the arguments `args` gives, and reports the step. */
 const packageStep = async (
   step: string,
   packages: ReadonlyArray<WorkspacePackage>,
   script: string,
-  args: ReadonlyArray<string>,
+  args: (pkg: WorkspacePackage) => ReadonlyArray<string>,
 ) => {
   const started = Date.now();
   const runs = await pool(
@@ -249,7 +282,7 @@ const packageStep = async (
           run(
             pkg.dir,
             NodePath.join(repo, pkg.dir),
-            ["vp", "run", script, ...args],
+            ["vp", "run", script, ...args(pkg)],
             NodePath.join(out, step, `${pkg.dir.replaceAll("/", "-")}.log`),
           ),
       ),
@@ -274,12 +307,17 @@ const owners = workspace.filter((pkg) => files.some((file) => file.startsWith(`$
 const packages = (wide ? [...workspace] : withDependents(owners, workspace)).toSorted(
   (a, b) => depth(b, workspace) - depth(a, workspace),
 );
+// A test can read these from disk, and no import records that. See the header.
+const unimported = owners.filter((pkg) =>
+  files.some((file) => file.startsWith(`${pkg.dir}/`) && !MODULE_FILE.test(file)),
+);
+const allTests = new Set(wide ? packages : withDependents(unimported, workspace));
 const existing = files.filter((file) => NodeFS.existsSync(NodePath.join(repo, file)));
 
 console.log(
   `base ${base.slice(0, 9)}, ${files.length} changed files, ${
     wide ? "all packages" : `owners: ${owners.map((p) => p.dir).join(", ") || "none"}`
-  }`,
+  }${wide || allTests.size === 0 ? "" : `, all tests in: ${dirs(allTests)}`}`,
 );
 
 const steps: Array<{ readonly step: string; readonly runs: ReadonlyArray<Run> }> = [];
@@ -294,12 +332,14 @@ if (wide || existing.length > 0) {
   steps.push({ step: "check", runs: [check] });
 }
 if (packages.length > 0) {
-  steps.push(await packageStep("typecheck", packages, "typecheck", []));
-  // A root config change can break any test, and vitest --changed would not see that.
+  packages.forEach(dropStaleTypecheckCache);
+  steps.push(await packageStep("typecheck", packages, "typecheck", () => []));
   // With --changed, a package with no related test files exits 0 on its own.
-  const selection = wide ? [] : ["--changed", base];
   steps.push(
-    await packageStep("test", packages, "test", [...selection, `--maxWorkers=${TEST_WORKERS}`]),
+    await packageStep("test", packages, "test", (pkg) => [
+      ...(allTests.has(pkg) ? [] : ["--changed", base]),
+      `--maxWorkers=${TEST_WORKERS}`,
+    ]),
   );
 }
 
@@ -307,7 +347,15 @@ const ok = steps.every(({ runs }) => runs.every((r) => r.exitCode === 0));
 NodeFS.writeFileSync(
   NodePath.join(out, "summary.json"),
   `${JSON.stringify(
-    { base, wide, files, owners: owners.map((p) => p.dir), steps, ok },
+    {
+      base,
+      wide,
+      files,
+      owners: owners.map((p) => p.dir),
+      allTests: [...allTests].map((p) => p.dir),
+      steps,
+      ok,
+    },
     null,
     2,
   )}\n`,
