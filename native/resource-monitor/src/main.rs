@@ -333,28 +333,24 @@ impl Collector {
         }
     }
 
-    fn prime_cpu_usage(&mut self) {
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            process_refresh_kind(),
-        );
+    fn prime_cpu_usage(&mut self, config: &CollectorConfig) {
+        self.refresh_tracked(config);
         self.cpu_baseline_refreshed_at = Some(Instant::now());
     }
 
-    fn sample(&mut self, config: &CollectorConfig, request_id: Option<String>) -> SnapshotEvent {
-        if let Some(delay) =
-            remaining_cpu_measurement_delay(self.cpu_baseline_refreshed_at.take(), Instant::now())
-        {
-            thread::sleep(delay);
-        }
-        let collection_started = Instant::now();
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            process_refresh_kind(),
-        );
-        self.cpu_baseline_refreshed_at = Some(Instant::now());
+    /// Refreshes sysinfo's process table and returns the external processes that
+    /// are still alive plus the PIDs a snapshot reports (roots and descendants).
+    ///
+    /// Walking the tree only needs each process's pid, parent and start time,
+    /// which sysinfo fills in for every refresh kind. Where
+    /// `METRICS_FOR_TRACKED_ONLY` is set the scan therefore reads nothing else,
+    /// and a second refresh reads metrics for the tracked PIDs alone.
+    fn refresh_tracked(
+        &mut self,
+        config: &CollectorConfig,
+    ) -> (Vec<ExternalProcess>, HashSet<u32>) {
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, scan_refresh_kind());
 
         let rows = self
             .system
@@ -386,7 +382,37 @@ impl Collector {
             .map(|process| process.pid)
             .collect::<HashSet<_>>();
         roots.insert(config.root_pid);
-        let tracked = select_tracked_pids(&rows, &roots);
+        let mut tracked = select_tracked_pids(&rows, &roots);
+
+        if METRICS_FOR_TRACKED_ONLY {
+            let pids = tracked
+                .iter()
+                .map(|pid| Pid::from_u32(*pid))
+                .collect::<Vec<_>>();
+            self.system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&pids),
+                true,
+                process_refresh_kind(),
+            );
+            // The metrics pass drops tracked processes that exited after the
+            // scan. A single pass would never have listed them, so leave them
+            // out rather than counting them as inaccessible.
+            tracked.retain(|pid| self.system.process(Pid::from_u32(*pid)).is_some());
+        }
+
+        (external_processes, tracked)
+    }
+
+    fn sample(&mut self, config: &CollectorConfig, request_id: Option<String>) -> SnapshotEvent {
+        if let Some(delay) =
+            remaining_cpu_measurement_delay(self.cpu_baseline_refreshed_at.take(), Instant::now())
+        {
+            thread::sleep(delay);
+        }
+        let collection_started = Instant::now();
+        let (external_processes, tracked) = self.refresh_tracked(config);
+        self.cpu_baseline_refreshed_at = Some(Instant::now());
+
         let tracked_process_count = tracked.len();
         let mut processes = tracked
             .into_iter()
@@ -450,6 +476,25 @@ impl Collector {
     }
 }
 
+/// Windows pays for every metric with a separate call per process, and reading
+/// a command line means reading the target's memory. One sample of a ~500
+/// process host spent ~250ms doing that for processes the snapshot then drops.
+///
+/// Linux keeps the single full refresh: sysinfo records CPU ticks there on
+/// every refresh, so a second pass would measure CPU over the microseconds
+/// between the two and report 0%.
+const METRICS_FOR_TRACKED_ONLY: bool = cfg!(windows);
+
+/// What the scan of every process reads.
+fn scan_refresh_kind() -> ProcessRefreshKind {
+    if METRICS_FOR_TRACKED_ONLY {
+        ProcessRefreshKind::nothing().without_tasks()
+    } else {
+        process_refresh_kind()
+    }
+}
+
+/// What a snapshot needs for each process it reports.
 fn process_refresh_kind() -> ProcessRefreshKind {
     ProcessRefreshKind::nothing()
         .with_memory()
@@ -741,23 +786,33 @@ fn main() -> io::Result<()> {
                         ..
                     } => {
                         let sample_interval = clamp_sample_interval(sample_interval_ms);
-                        config = Some(CollectorConfig {
+                        let next = CollectorConfig {
                             root_pid,
                             sample_interval,
                             external_processes: external_processes
                                 .into_iter()
                                 .map(|process| (process.pid, process.start_time_ms))
                                 .collect(),
-                        });
-                        collector.prime_cpu_usage();
+                        };
+                        collector.prime_cpu_usage(&next);
+                        config = Some(next);
                         next_sample_at = sample_interval.map(|_| Instant::now());
                     }
                     Command::SetExternalProcesses { processes, .. } => {
                         if let Some(current) = config.as_mut() {
-                            current.external_processes = processes
+                            let next = processes
                                 .into_iter()
                                 .map(|process| (process.pid, process.start_time_ms))
-                                .collect();
+                                .collect::<HashMap<_, _>>();
+                            if next != current.external_processes {
+                                current.external_processes = next;
+                                // Only tracked PIDs get CPU reads where
+                                // METRICS_FOR_TRACKED_ONLY is set, so a newly
+                                // attached tree needs a baseline first.
+                                if METRICS_FOR_TRACKED_ONLY {
+                                    collector.prime_cpu_usage(current);
+                                }
+                            }
                         } else {
                             write_error(
                                 &mut writer,
