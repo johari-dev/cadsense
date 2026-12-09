@@ -52,14 +52,62 @@ export const CAD_CHECK_NAMES = [
   "overlapping-bounds",
   "coincident-instances",
   "degenerate-geometry",
+  "compression",
+  "travel",
 ] as const;
 export const CadCheckName = Schema.Literals(CAD_CHECK_NAMES);
 export type CadCheckName = typeof CadCheckName.Type;
+const Direction3 = Schema.Tuple([Schema.Finite, Schema.Finite, Schema.Finite]);
+const MovingOccurrenceIds = Schema.Array(CadHash).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(64),
+);
+const MechanismName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
+/**
+ * A range of motion the designer stated, for the travel check to sweep. Mates do not reach
+ * Cadsense, so the agent names what moves and how. Positions are relative to the modeled pose.
+ */
+export const CadTravelRange = Schema.Union([
+  Schema.Struct({
+    motion: Schema.Literal("rotate"),
+    name: Schema.optionalKey(MechanismName),
+    // Assemblies or parts that move together; everything else in the root stays put.
+    movingOccurrenceIds: MovingOccurrenceIds,
+    // A shaft, bearing, or tube on the pivot. Its fitted axis closest to `axis` is the hinge line.
+    pivotOccurrenceId: CadHash,
+    // World direction of the hinge. Positive angles turn by the right-hand rule about it.
+    axis: Direction3,
+    fromDegrees: Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 })),
+    toDegrees: Schema.Finite.check(Schema.isBetween({ minimum: -360, maximum: 360 })),
+  }),
+  Schema.Struct({
+    motion: Schema.Literal("slide"),
+    name: Schema.optionalKey(MechanismName),
+    movingOccurrenceIds: MovingOccurrenceIds,
+    // World direction of travel; positive positions move along it.
+    direction: Direction3,
+    fromMeters: Schema.Finite.check(Schema.isBetween({ minimum: -3, maximum: 3 })),
+    toMeters: Schema.Finite.check(Schema.isBetween({ minimum: -3, maximum: 3 })),
+  }),
+]);
+export type CadTravelRange = typeof CadTravelRange.Type;
+/** How far each roller or wheel should press into the game piece, as the designer stated it. */
+export const CadCompressionIntent = Schema.Struct({
+  minimumMeters: Schema.Finite.check(Schema.isBetween({ minimum: -0.1, maximum: 0.5 })),
+  maximumMeters: Schema.Finite.check(Schema.isBetween({ minimum: -0.1, maximum: 0.5 })),
+});
+export type CadCompressionIntent = typeof CadCompressionIntent.Type;
 export const CadChecksInput = Schema.Struct({
   expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   checks: Schema.optionalKey(Schema.Array(CadCheckName).check(Schema.isMinLength(1))),
   cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+  // Stated intent. Without `checks`, only the checks that read it run; with `checks`, each adds
+  // its check to the selection.
+  compression: Schema.optionalKey(CadCompressionIntent),
+  travel: Schema.optionalKey(
+    Schema.Array(CadTravelRange).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+  ),
 });
 export type CadChecksInput = typeof CadChecksInput.Type;
 const CadCheckOccurrence = Schema.Struct({ occurrenceId: CadHash, name: Schema.String });
@@ -114,6 +162,32 @@ export const CadCheckFinding = Schema.Union([
     check: Schema.Literal("degenerate-geometry"),
     occurrences: Schema.Array(CadCheckOccurrence),
     size: Schema.NullOr(Meters3),
+  }),
+  Schema.Struct({
+    check: Schema.Literal("compression"),
+    // The roller or wheel, then the game piece.
+    occurrences: Schema.Array(CadCheckOccurrence),
+    // How far the roller reaches into the piece as modeled; negative is the gap between them.
+    depth: Schema.Number,
+    // Whether depth falls in the stated compression; null when none was stated.
+    withinIntent: Schema.NullOr(Schema.Boolean),
+    reading: Schema.String,
+  }),
+  Schema.Struct({
+    check: Schema.Literal("travel"),
+    // sweep: what was swept. collision: a part that stays put and is hit inside the stated range.
+    // stop: the first part hit past one end. no-stop: nothing in the model stops the motion past
+    // that end.
+    kind: Schema.Literals(["sweep", "collision", "stop", "no-stop"]),
+    // True only for a collision inside the stated range.
+    problem: Schema.Boolean,
+    // First and last sampled positions with the contact, in degrees for rotate and meters for
+    // slide; null for sweep and no-stop.
+    positions: Schema.NullOr(Schema.Tuple([Schema.Number, Schema.Number])),
+    summary: Schema.String,
+    // collision and stop: the part hit, then the moving parts that reach it, deepest first.
+    // sweep and no-stop: what was asked to move, then the pivot.
+    occurrences: Schema.Array(CadCheckOccurrence),
   }),
 ]);
 export type CadCheckFinding = typeof CadCheckFinding.Type;
@@ -188,6 +262,8 @@ export const CadChecksResult = Schema.Struct({
     pairsEvaluated: Schema.Int,
     pairBudget: Schema.Int,
     budgetExhausted: Schema.Boolean,
+    // Modeled game pieces the compression check measured against; present when it ran.
+    gamePieces: Schema.optionalKey(Schema.Int),
   }),
 });
 export type CadChecksResult = typeof CadChecksResult.Type;

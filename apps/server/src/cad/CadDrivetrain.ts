@@ -1,6 +1,7 @@
 import type { CadCheckFinding } from "@cadsense/contracts";
 import { clip } from "@cadsense/shared/String";
 import type { CadTriangleMesh, PartOccurrence } from "./CadChecks.ts";
+import { cadTriangleDistance } from "./CadSurfaceDistance.ts";
 
 /**
  * Deterministic drivetrain analysis: reads gears, pulleys, belts, shafts, bearings, motors, and
@@ -620,6 +621,120 @@ export const rotatingCollisions = (
         ],
       },
     ];
+  });
+};
+
+/**
+ * A cube a team models to locate parts ("Origin Cube", "Reference cube", "Ref Cube"). It is not a
+ * part of the robot, so nothing presses into it and nothing runs into it.
+ */
+export const isPlacementCube = (name: string) => /\b(origin|reference|ref)\s+cube\b/i.test(name);
+/**
+ * A modeled game piece for compression and travel: a game-piece word, no drivetrain role (so a
+ * "Ball Bearing" is not one), and not a placement cube (so an "Origin Cube" is not one, while a
+ * "Reference Note" still is). `GAME_PIECE` alone still ranks overlaps in mesh-interference, where
+ * both read as intended.
+ */
+export const isGamePiece = (name: string) =>
+  GAME_PIECE.test(name) && cadDrivetrainRole(name) === null && !isPlacementCube(name);
+
+/** How far one roller or wheel reaches into a game piece; negative is the gap between them. */
+export interface CadRollerCompression {
+  readonly roller: CadDrivetrainPart;
+  readonly piece: PartOccurrence;
+  readonly depth: number;
+}
+/** The part of a convex polygon where `along(point)` is at most `limit`. */
+const clipPolygon = (
+  polygon: readonly Vector3[],
+  along: (point: Vector3) => number,
+  limit: number,
+): Vector3[] => {
+  const kept: Vector3[] = [];
+  for (const [index, point] of polygon.entries()) {
+    const next = polygon[(index + 1) % polygon.length]!;
+    const [here, there] = [along(point) - limit, along(next) - limit];
+    if (here <= 0) kept.push(point);
+    // The edge crosses the plane: keep the crossing point.
+    if (here < 0 !== there < 0 && here !== 0 && there !== 0) {
+      const t = here / (here - there);
+      kept.push([
+        point[0] + (next[0] - point[0]) * t,
+        point[1] + (next[1] - point[1]) * t,
+        point[2] + (next[2] - point[2]) * t,
+      ]);
+    }
+  }
+  return kept;
+};
+/**
+ * Roller and wheel depths into every modeled game piece within `gap` of them. Depth is the
+ * roller's fitted radius minus the distance from its axis to the piece's triangles, so a roller
+ * pressing into a flat face counts even when no piece vertex lies near it. Each triangle is cut to
+ * the slab between the roller's end planes first: a piece that sits past the roller's end is near
+ * the end of its axis but not along it. See "Compression" in CadChecks.md.
+ */
+export const rollerCompression = (
+  parts: readonly CadDrivetrainPart[],
+  pieces: readonly PartOccurrence[],
+  meshes: ReadonlyMap<string, CadTriangleMesh | null>,
+  gap: number,
+): CadRollerCompression[] => {
+  const rollers = parts.filter((part) => part.role.kind === "roller");
+  return pieces.flatMap((piece) => {
+    const mesh = meshes.get(piece.geometryKey);
+    if (!mesh || rollers.length === 0) return [];
+    const { positions, indices } = mesh;
+    const world: Vector3[] = [];
+    const low = [Infinity, Infinity, Infinity];
+    const high = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < positions.length; i += 3) {
+      const point = applyPoint(
+        piece.transform,
+        positions[i]!,
+        positions[i + 1]!,
+        positions[i + 2]!,
+      );
+      world.push(point);
+      for (const k of [0, 1, 2] as const) {
+        low[k] = Math.min(low[k]!, point[k]);
+        high[k] = Math.max(high[k]!, point[k]);
+      }
+    }
+    return rollers.flatMap((roller): CadRollerCompression[] => {
+      const { center, axis, halfLength, radius } = roller.fit;
+      const ends = [scale(axis, -halfLength), scale(axis, halfLength)].map(
+        (offset): Vector3 => [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]],
+      ) as [Vector3, Vector3];
+      // The roller's box, grown by the gap, must meet the piece's box before triangles are read.
+      const reach = [0, 1, 2].map((k) => halfLength * Math.abs(axis[k]!) + radius + gap);
+      if (
+        [0, 1, 2].some((k) => center[k]! + reach[k]! < low[k]! || center[k]! - reach[k]! > high[k]!)
+      )
+        return [];
+      // The axis segment as a collapsed triangle, which keeps its edge as geometry.
+      const segment = [ends[0], ends[1], ends[1]] as const;
+      const forward = (point: Vector3) => dot(sub(point, center), axis);
+      const backward = (point: Vector3) => -forward(point);
+      let distance = Infinity;
+      for (let i = 0; i < indices.length && distance > 0; i += 3) {
+        const triangle = [world[indices[i]!]!, world[indices[i + 1]!]!, world[indices[i + 2]!]!];
+        const offsets = triangle.map(forward);
+        if (offsets.every((offset) => offset > halfLength)) continue;
+        if (offsets.every((offset) => offset < -halfLength)) continue;
+        // Inside the slab, the nearest point of the axis line is always on the segment.
+        const within = offsets.every((offset) => Math.abs(offset) <= halfLength)
+          ? triangle
+          : clipPolygon(clipPolygon(triangle, forward, halfLength), backward, halfLength);
+        for (let k = 1; k + 1 < within.length; k++)
+          distance = Math.min(
+            distance,
+            cadTriangleDistance(segment, [within[0]!, within[k]!, within[k + 1]!]).distance,
+          );
+      }
+      const depth = radius - distance;
+      return depth >= -gap ? [{ roller, piece, depth }] : [];
+    });
   });
 };
 

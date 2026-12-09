@@ -1490,6 +1490,58 @@ it.effect("runs cad_checks over the pinned snapshot and caches part bounds per a
   }).pipe(Effect.scoped, Effect.provide(dependencies)),
 );
 
+it.effect("sweeps stated travel through the provider tools after the default checks", () =>
+  Effect.gen(function* () {
+    // Block B starts 10 mm inside Block A; sliding A toward it more than doubles what they share.
+    const { tools } = yield* cubeBlockTools([
+      { number: 5, name: "Block A", transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] },
+      {
+        number: 6,
+        name: "Block B",
+        transform: [1, 0, 0, 0.04, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      },
+    ]);
+    const turnId = TurnId.make("travel");
+    const context = yield* decodeRevision(
+      (yield* tools.invoke(null, turnId, "cad_context", {})).result,
+    );
+    yield* tools.invoke(null, turnId, "cad_checks", { expectedRevision: context.revision });
+    // This fixture's zero-padded IDs stay whole; CadShortIds.test.ts covers prefixes in any field.
+    const blockId = (value: number) => value.toString(16).padStart(64, "0");
+    const [blockA, blockB] = [blockId(5), blockId(6)];
+    const swept = yield* decodeChecks(
+      (yield* tools.invoke(null, turnId, "cad_checks", {
+        expectedRevision: context.revision,
+        travel: [
+          {
+            motion: "slide",
+            name: "block A",
+            movingOccurrenceIds: [blockA],
+            direction: [1, 0, 0],
+            fromMeters: 0,
+            toMeters: 0.02,
+          },
+        ],
+      })).result,
+    );
+    // Stated intent alone runs only its own check, so the follow-up call repeats nothing.
+    assert.deepEqual(swept.checks, ["travel"]);
+    assert.deepEqual(
+      swept.findings.map((finding) => (finding.check === "travel" ? finding.kind : finding.check)),
+      ["sweep", "collision", "no-stop", "stop"],
+    );
+    const collision = swept.findings[1]!;
+    if (collision.check === "travel") {
+      // Like other readings, the summary names the parts and the finding carries only their IDs.
+      assert.deepEqual(collision.occurrenceIds, [blockB, blockA]);
+      assert.notProperty(collision, "occurrences");
+      assert.match(collision.summary, /Block B/);
+      assert.isTrue(collision.problem);
+    }
+    yield* tools.close;
+  }).pipe(Effect.scoped, Effect.provide(dependencies)),
+);
+
 const storageHarness = Effect.fn(function* () {
   const h = yield* harness();
   const failures = { cleanup: false, quiescence: false };

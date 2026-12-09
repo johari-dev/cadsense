@@ -63,13 +63,14 @@ const descriptions = {
   cad_hierarchy:
     "Read a bounded page of the selected CAD component tree with occurrence visibility. Input: {parentOccurrenceId?, cursor?, limit?}; omit parentOccurrenceId for the top level. Every entry on a page is a direct child of the page's parentOccurrenceId. A page may hold fewer entries than limit to stay small, so follow nextCursor. Part entries include material and massKg when the CAD source records them; a missing massKg means unknown, not zero. Mass is per occurrence, so sum parts yourself and say which have no mass.",
   cad_checks: [
-    'Run deterministic checks over every unsuppressed part in the selected root and read a page of findings with occurrence IDs. Input: {expectedRevision, checks?:["drivetrain","mesh-interference","overlapping-bounds","coincident-instances","degenerate-geometry"], cursor?, limit?}. Default: everything except overlapping-bounds.',
+    'Run deterministic checks over every unsuppressed part in the selected root and read a page of findings with occurrence IDs. Input: {expectedRevision, checks?:["drivetrain","mesh-interference","overlapping-bounds","coincident-instances","degenerate-geometry","compression","travel"], compression?, travel?, cursor?, limit?}. Default: everything except overlapping-bounds and travel.',
     REVISION_NOTE,
     "drivetrain findings come first. They trace power from each motor through recognized gears, belts, chains, and shafts, check gear center distances and belt or chain lengths, and find shafts with no bearing. A drivetrain finding with problem: true is a verified defect in the model as drawn: comment on each one.",
     "The first page also returns drafts: one ready cad_comments_publish item per proven defect (drivetrain problems, spinning parts running into other parts, and near-total duplicates). Where the checks prove the spot, the draft already has an inspected point target, and draftImages names the image attached to this result that shows its marker: look at it before publishing. Other drafts have whole-part targets as a fallback. Reword them for the student, replace a whole-part target with a located and inspected point when the problem sits at one spot, add expectedCatalogVersion from cad_comments_list, and publish them.",
     CAD_DRAFT_DECLINE_RULE,
     "mesh-interference lists part pairs whose solids actually intersect, with a plain-language reading of each, ordered so likely duplicates and real collisions come before overlaps inside one subassembly, squeezed game pieces, and fastener threads. Intended fits touch at zero volume. coincident-instances lists duplicate placements of one part; degenerate-geometry lists parts with unknown or near-zero bounds.",
     "Treat each duplicate or collision reading as a problem to explain, not a hint: capture the pair isolated and say what is wrong or ask why it is intended. summary.meshUnknown counts parts that are not closed solids; request overlapping-bounds for bounding-box leads on those. Read summary.budgetExhausted to know whether every pair was evaluated. Each page states every selected check's explanation once in explanations; a page may hold fewer findings than limit to stay small, so follow nextCursor.",
+    'compression and travel check the assembly against intent the designer stated, as a double check for the user. compression measures how far each roller or wheel presses into a modeled game piece; when the brief or the user states the compression, pass it per roller as compression:{minimumMeters,maximumMeters}. Cadsense cannot read mates, so travel moves parts only when you state the range: when the brief or the user gives one, pass travel:[{motion:"rotate",name?,movingOccurrenceIds,pivotOccurrenceId,axis:[x,y,z],fromDegrees,toDegrees}] (a pivot shaft or bearing, a world hinge direction, positive by the right-hand rule) or [{motion:"slide",name?,movingOccurrenceIds,direction:[x,y,z],fromMeters,toMeters}], positions relative to the modeled pose, with assembly or part IDs from cad_hierarchy. List everything that moves with the mechanism: a part left out stays put and reads as hit. A call with compression or travel and no checks runs only those checks, so make it after the default call. It reports each part that stays put and is hit inside the range (collision, problem: true), the first part met past each end (stop), and ends nothing stops (no-stop). These checks never draft comments: ask the user to confirm each finding, since the range you passed is your reading of their intent.',
   ].join(" "),
   cad_diff:
     "Compare two retained snapshots of the selected root and list what changed: added, removed, moved (placement relative to the parent), geometry-changed, renamed, suppression-changed, and visibility-changed occurrences with IDs on both sides. targetSnapshotId defaults to the current snapshot; baseSnapshotId defaults to the newest earlier retained snapshot, such as the one earlier comments inspected, and baseSelection explains the choice. retainedSnapshots lists the bases available with createdAt and microversion. Page with nextCursor. Use it when earlier comments exist to focus on changed components and reuse unchanged findings; it changes no view state.",
@@ -224,11 +225,19 @@ const agentFoundPart = ({
   ...(omittedAncestorCount > 0 ? { omittedAncestorCount } : {}),
   ...(textTruncated ? { textTruncated } : {}),
 });
-const [MeshFinding, DrivetrainFinding, ...OtherFindings] = CadCheckFinding.members;
+const [
+  MeshFinding,
+  DrivetrainFinding,
+  BoundsFinding,
+  CoincidentFinding,
+  DegenerateFinding,
+  CompressionFinding,
+  TravelFinding,
+] = CadCheckFinding.members;
 const OccurrenceIds = Schema.Array(CadHash);
 /**
- * A cad_checks finding as agents read it. Mesh readings and drivetrain summaries already name the
- * parts and state the shared volume, so those findings carry only the occurrence IDs beside them.
+ * A cad_checks finding as agents read it. Mesh and compression readings and drivetrain and travel
+ * summaries already name the parts, so those findings carry only the occurrence IDs beside them.
  * Findings without a reading keep their names and numbers.
  */
 export const CadAgentCheckFinding = Schema.Union([
@@ -244,7 +253,24 @@ export const CadAgentCheckFinding = Schema.Union([
     summary: DrivetrainFinding.fields.summary,
     occurrenceIds: OccurrenceIds,
   }),
-  ...OtherFindings,
+  BoundsFinding,
+  CoincidentFinding,
+  DegenerateFinding,
+  Schema.Struct({
+    check: CompressionFinding.fields.check,
+    occurrenceIds: OccurrenceIds,
+    depth: CompressionFinding.fields.depth,
+    withinIntent: CompressionFinding.fields.withinIntent,
+    reading: CompressionFinding.fields.reading,
+  }),
+  Schema.Struct({
+    check: TravelFinding.fields.check,
+    kind: TravelFinding.fields.kind,
+    problem: TravelFinding.fields.problem,
+    positions: TravelFinding.fields.positions,
+    summary: TravelFinding.fields.summary,
+    occurrenceIds: OccurrenceIds,
+  }),
 ]);
 /** cad_checks as agents read it. */
 export const CadAgentChecksResult = CadChecksResult.pipe(
@@ -260,6 +286,23 @@ const agentCheckFinding = (finding: CadCheckFinding): typeof CadAgentCheckFindin
         check: finding.check,
         kind: finding.kind,
         problem: finding.problem,
+        summary: finding.summary,
+        occurrenceIds,
+      };
+    case "compression":
+      return {
+        check: finding.check,
+        occurrenceIds,
+        depth: finding.depth,
+        withinIntent: finding.withinIntent,
+        reading: finding.reading,
+      };
+    case "travel":
+      return {
+        check: finding.check,
+        kind: finding.kind,
+        problem: finding.problem,
+        positions: finding.positions,
         summary: finding.summary,
         occurrenceIds,
       };
