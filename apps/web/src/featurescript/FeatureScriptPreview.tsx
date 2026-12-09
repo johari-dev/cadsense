@@ -29,8 +29,9 @@ import {
   WarningIcon as TriangleAlertIcon,
   XIcon,
 } from "~/lib/icons";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { ChunkLoadBoundary, lazyChunk } from "../components/ChunkLoadBoundary";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Input } from "../components/ui/input";
@@ -75,16 +76,33 @@ import {
   type Rollback,
 } from "./featureScriptFeatureList";
 import { manipulatorRow, readManipulator } from "./featureScriptManipulators";
-import {
-  FeatureScriptViewport,
-  type ManipulatorDrag,
-  type ViewManipulator,
-} from "./FeatureScriptViewport";
+import type { ManipulatorDrag, ViewManipulator } from "./FeatureScriptViewport";
 import type {
   FeatureScriptPanelRun,
   FeatureScriptPreviewState,
   FeatureScriptRollbackState,
 } from "./useFeatureScriptPreview";
+
+// Loaded on demand: the viewport pulls in three.js, and the chat timeline imports this file's
+// helpers, so a static import would put three.js on the app's startup path.
+const FeatureScriptViewport = lazyChunk(() =>
+  import("./FeatureScriptViewport").then((module) => module.FeatureScriptViewport),
+);
+
+/** Shown in place of the 3D preview when its code failed to load. */
+function FeatureScriptViewportLoadFailed({ retry }: { readonly retry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground"
+    >
+      The 3D preview didn't load.
+      <Button size="sm" variant="outline" onClick={retry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
 
 const NO_BASE = "";
 const FAILED: ReadonlySet<FeatureScriptPreviewStatus> = new Set(["ERROR", "INVALID", "STOPPED"]);
@@ -477,35 +495,42 @@ export function FeatureScriptPreview(props: FeatureScriptPreviewProps) {
           }}
         />
         <div className="relative min-w-0 flex-1">
-          <FeatureScriptViewport
-            environmentId={props.environmentId}
-            after={model?.after ?? null}
-            before={before}
-            show={showing}
-            stale={rolled ? rollingBack : stale}
-            picking={picking !== null}
-            onPick={pick}
-            picks={allPicks}
-            fitRequest={fitRequest}
-            onLoadFailed={setMissingModel}
-            manipulators={manipulators}
-            onDrag={(drag) =>
-              setDragging(
-                drag && {
-                  ...drag,
-                  row:
-                    manipulators.find((drawn) => drawn.manipulator.key === drag.key)?.row ?? null,
-                },
-              )
-            }
-            onRelease={(manipulator, changes) =>
-              props.onManipulate({
-                key: manipulator.key,
-                manipulator: manipulator.expression,
-                changes,
-              })
-            }
-          />
+          {/* A viewport chunk that fails to load must not take down the app. Other errors still
+              reach the app's error view. */}
+          <ChunkLoadBoundary fallback={FeatureScriptViewportLoadFailed}>
+            <Suspense fallback={null}>
+              <FeatureScriptViewport
+                environmentId={props.environmentId}
+                after={model?.after ?? null}
+                before={before}
+                show={showing}
+                stale={rolled ? rollingBack : stale}
+                picking={picking !== null}
+                onPick={pick}
+                picks={allPicks}
+                fitRequest={fitRequest}
+                onLoadFailed={setMissingModel}
+                manipulators={manipulators}
+                onDrag={(drag) =>
+                  setDragging(
+                    drag && {
+                      ...drag,
+                      row:
+                        manipulators.find((drawn) => drawn.manipulator.key === drag.key)?.row ??
+                        null,
+                    },
+                  )
+                }
+                onRelease={(manipulator, changes) =>
+                  props.onManipulate({
+                    key: manipulator.key,
+                    manipulator: manipulator.expression,
+                    changes,
+                  })
+                }
+              />
+            </Suspense>
+          </ChunkLoadBoundary>
           {dragging ? (
             <span
               className="pointer-events-none absolute rounded-md border border-border bg-background/92 px-1.5 py-0.5 text-[11px] whitespace-nowrap text-foreground"
