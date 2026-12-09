@@ -212,7 +212,19 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
   // While a comment is selected, maps the user's view to the displayed one. Camera edits and
   // saves keep flowing through it; closing the review restores the user's view.
   let review: ((state: CadViewState) => CadViewState) | null = null;
-  const displayed = (state: CadViewState) => (review ? review(state) : state);
+  // Parts the user selected in the viewer (see setSelection). They stay highlighted through
+  // every view change, on top of the view's own highlight, without entering the saved view.
+  let selection: readonly string[] = [];
+  const displayed = (input: CadViewState) => {
+    const state = review ? review(input) : input;
+    const index = model?.index;
+    const own = state.highlightedOccurrenceIds ?? [];
+    // A selection from another snapshot names nothing here; the view schema caps highlights.
+    const added = selection.filter((id) => index?.nodes.has(id) && !own.includes(id));
+    return added.length && own.length + added.length <= 256
+      ? { ...state, highlightedOccurrenceIds: [...own, ...added] }
+      : state;
+  };
   let focusOffset = { x: 0, y: 0 };
   // Null for capture renderers, whose fits keep the sphere framing agent captures expect.
   let insets: CadFrameInsets | null = null;
@@ -1031,6 +1043,23 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
       model.apply(displayed(state), review ? REVIEW_APPLY : undefined);
       render();
     },
+    /**
+     * Highlights the parts the user selected, for the part inspector, until the next call. The
+     * selection survives view changes and scene loads; ids the shown scene lacks are ignored.
+     */
+    setSelection: (occurrenceIds: readonly string[]) => {
+      if (
+        occurrenceIds.length === selection.length &&
+        occurrenceIds.every((id, i) => id === selection[i])
+      )
+        return;
+      selection = [...occurrenceIds];
+      if (!model || !view || disposed || lost) return;
+      model.apply(displayed(view), review ? REVIEW_APPLY : undefined);
+      render();
+    },
+    /** An occurrence's size along its part frame's axes, in meters (see CadSceneModel). */
+    partExtents: (occurrenceId: string) => model?.partExtents(occurrenceId) ?? null,
     /**
      * The occurrence id of the frontmost solid part at a viewport point (CSS pixels),
      * skipping faded and ghosted context. Null on empty space.
