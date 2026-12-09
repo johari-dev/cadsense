@@ -15,9 +15,8 @@ vi.mock("../state/entities", () => ({
 }));
 import ChatMarkdown, {
   canUseMarkdownFileShellActions,
-  hasMarkdownFilePrimaryAction,
+  markdownFilePrimaryAction,
   orderedListGutterStyle,
-  shouldUseMarkdownFileBrowserPrimaryAction,
 } from "./ChatMarkdown";
 
 describe("canUseMarkdownFileShellActions", () => {
@@ -29,42 +28,6 @@ describe("canUseMarkdownFileShellActions", () => {
 
   it("hides shell actions when no environment owns the markdown", () => {
     expect(canUseMarkdownFileShellActions(null)).toBe(false);
-  });
-});
-
-describe("hasMarkdownFilePrimaryAction", () => {
-  it("keeps the chip interactive when Explorer, browser, or panel can open it", () => {
-    expect(
-      hasMarkdownFilePrimaryAction({
-        canOpenInBrowser: false,
-        canOpenInPanel: false,
-        canReveal: true,
-      }),
-    ).toBe(true);
-    expect(
-      hasMarkdownFilePrimaryAction({
-        canOpenInBrowser: true,
-        canOpenInPanel: false,
-        canReveal: false,
-      }),
-    ).toBe(true);
-    expect(
-      hasMarkdownFilePrimaryAction({
-        canOpenInBrowser: false,
-        canOpenInPanel: true,
-        canReveal: false,
-      }),
-    ).toBe(true);
-  });
-
-  it("removes the link affordance when no primary action can open the file", () => {
-    expect(
-      hasMarkdownFilePrimaryAction({
-        canOpenInBrowser: false,
-        canOpenInPanel: false,
-        canReveal: false,
-      }),
-    ).toBe(false);
   });
 });
 
@@ -80,46 +43,49 @@ describe("ChatMarkdown file option chips", () => {
   });
 });
 
-describe("shouldUseMarkdownFileBrowserPrimaryAction", () => {
-  it("uses the browser when it is the only available primary action", () => {
-    expect(
-      shouldUseMarkdownFileBrowserPrimaryAction({
-        iconPath: "/tmp/report.html",
-        canOpenInBrowser: true,
-        canOpenInPanel: false,
-        canReveal: false,
-      }),
-    ).toBe(true);
+describe("markdownFilePrimaryAction", () => {
+  const none = { canOpenInBrowser: false, canOpenInPanel: false, canReveal: false };
+
+  it("reveals in the file manager whenever it can, even over panel and browser", () => {
+    for (const iconPath of ["/tmp/project/walkthrough", "/tmp/report.html", "/tmp/report.pdf"]) {
+      expect(
+        markdownFilePrimaryAction({
+          iconPath,
+          canOpenInBrowser: true,
+          canOpenInPanel: true,
+          canReveal: true,
+        }),
+      ).toBe("reveal");
+    }
   });
 
-  it("preserves panel and Explorer defaults for HTML files", () => {
+  it("falls back to the browser for PDFs or when the panel cannot open the file", () => {
     expect(
-      shouldUseMarkdownFileBrowserPrimaryAction({
-        iconPath: "/tmp/report.html",
-        canOpenInBrowser: true,
-        canOpenInPanel: false,
-        canReveal: true,
-      }),
-    ).toBe(false);
-    expect(
-      shouldUseMarkdownFileBrowserPrimaryAction({
-        iconPath: "/tmp/report.html",
-        canOpenInBrowser: true,
-        canOpenInPanel: true,
-        canReveal: false,
-      }),
-    ).toBe(false);
-  });
-
-  it("continues to open PDF files in the browser by default", () => {
-    expect(
-      shouldUseMarkdownFileBrowserPrimaryAction({
+      markdownFilePrimaryAction({
+        ...none,
         iconPath: "/tmp/report.pdf",
         canOpenInBrowser: true,
         canOpenInPanel: true,
-        canReveal: true,
       }),
-    ).toBe(true);
+    ).toBe("browser");
+    expect(
+      markdownFilePrimaryAction({ ...none, iconPath: "/tmp/report.html", canOpenInBrowser: true }),
+    ).toBe("browser");
+  });
+
+  it("falls back to the panel when reveal is unavailable", () => {
+    expect(
+      markdownFilePrimaryAction({
+        ...none,
+        iconPath: "/tmp/report.html",
+        canOpenInBrowser: true,
+        canOpenInPanel: true,
+      }),
+    ).toBe("panel");
+  });
+
+  it("has no primary action when nothing can open the path", () => {
+    expect(markdownFilePrimaryAction({ ...none, iconPath: "/tmp/main.ts" })).toBeNull();
   });
 });
 
