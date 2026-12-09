@@ -24,14 +24,7 @@ import { cn } from "../../lib/utils";
 import type { RightPanelDrawing } from "../../rightPanelStore";
 import { cadPanelEnvironment } from "../../state/cadPanel";
 import { useEnvironmentHttpBaseUrl } from "../../state/environments";
-import {
-  analyzePart,
-  METERS_PER_INCH,
-  projectView,
-  viewSpecs,
-  type DrawingView,
-  type PartAnalysis,
-} from "./analysis";
+import { METERS_PER_INCH } from "./analysis";
 import {
   glbExtents,
   resolveDrawingSheets,
@@ -39,7 +32,7 @@ import {
   type DrawingSheetEntry,
   type ShopRoute,
 } from "./drawingModel";
-import { loadGlbPart } from "./loadPart";
+import { preparePart, type Prepared, type PrepareReply, type PrepareRequest } from "./preparePart";
 import { SHEET_H, SHEET_W } from "./sheetKit";
 import { FormalSheet, type SheetData } from "./sheets";
 import {
@@ -58,33 +51,65 @@ const SHEET_STYLE = {
   "--sheet-font": '"Inter", "Helvetica Neue", Arial, sans-serif',
 } as CSSProperties;
 
-interface Prepared {
-  readonly part: PartAnalysis;
-  readonly views: Record<"front" | "top" | "right" | "iso", DrawingView>;
-}
-
 // Parts keep their bytes and analysis for the session; the same mesh always draws the same way.
 const assetBySha = new Map<string, Promise<ArrayBuffer>>();
 const preparedBySha = new Map<string, Promise<Prepared>>();
 
+// One worker prepares sheets in turn, so drawing a part never freezes the app. It starts with the
+// first drawing and lives for the session. Where a worker cannot start, or once it has failed, the
+// parts it was given and every later part are prepared on this thread instead.
+let worker: Worker | null = null;
+let workerFailed = typeof Worker === "undefined";
+let lastJob = 0;
+const jobs = new Map<
+  number,
+  {
+    bytes: ArrayBuffer;
+    resolve: (value: Prepared | Promise<Prepared>) => void;
+    reject: (cause: Error) => void;
+  }
+>();
+const failWorker = () => {
+  workerFailed = true;
+  worker?.terminate();
+  worker = null;
+  for (const job of jobs.values()) job.resolve(preparePart(job.bytes));
+  jobs.clear();
+};
+const prepareOffThread = (bytes: ArrayBuffer): Promise<Prepared> => {
+  if (workerFailed) return preparePart(bytes);
+  if (!worker) {
+    try {
+      worker = new Worker(new URL("./preparePart.worker.ts", import.meta.url), { type: "module" });
+    } catch {
+      failWorker();
+      return preparePart(bytes);
+    }
+    worker.addEventListener("message", (event: MessageEvent<PrepareReply>) => {
+      const job = jobs.get(event.data.id);
+      if (!job) return;
+      jobs.delete(event.data.id);
+      if ("prepared" in event.data) job.resolve(event.data.prepared);
+      else
+        job.reject(
+          Object.assign(new Error(event.data.error.message), { name: event.data.error.name }),
+        );
+    });
+    worker.addEventListener("error", failWorker);
+    worker.addEventListener("messageerror", failWorker);
+  }
+  const id = ++lastJob;
+  const request: PrepareRequest = { id, bytes };
+  // The bytes are copied, not transferred: assetBySha keeps them for sorting and later sheets.
+  // eslint-disable-next-line unicorn/require-post-message-target-origin -- a dedicated worker has no target origin.
+  worker.postMessage(request);
+  return new Promise((resolve, reject) => jobs.set(id, { bytes, resolve, reject }));
+};
+
 const prepare = (sha256: string, fetchAsset: (sha256: string) => Promise<ArrayBuffer>) => {
   const cached = preparedBySha.get(sha256);
   if (cached) return cached;
-  const work = fetchAsset(sha256)
-    .then(loadGlbPart)
-    .then((mesh) => {
-      const part = analyzePart(mesh);
-      const specs = viewSpecs(part.frame);
-      return {
-        part,
-        views: {
-          front: projectView(part, specs.front),
-          top: projectView(part, specs.top),
-          right: projectView(part, specs.right),
-          iso: projectView(part, specs.iso),
-        },
-      };
-    });
+  const work = fetchAsset(sha256).then(prepareOffThread);
   work.catch(() => preparedBySha.delete(sha256));
   preparedBySha.set(sha256, work);
   return work;
@@ -270,7 +295,7 @@ export function CadDrawingPanel({
   useEffect(() => {
     if (!entry || !fetchAsset || prepared[entry.sha256] || entry.triangles > MAX_TRIANGLES) return;
     let live = true;
-    // Let the "Drawing" state paint before the main thread is busy.
+    // Let the "Drawing" state paint first: without a worker, preparing keeps this thread busy.
     const timer = setTimeout(() => {
       prepare(entry.sha256, fetchAsset)
         .then((value) => live && setPrepared((current) => ({ ...current, [entry.sha256]: value })))
