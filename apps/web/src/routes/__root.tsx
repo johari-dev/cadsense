@@ -6,17 +6,18 @@ import {
   type ErrorComponentProps,
   useLocation,
   useNavigate,
+  useSearch,
 } from "@tanstack/react-router";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "../branding";
 import { resolveServerBackedAppDisplayName } from "../branding.logic";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
 import { CommandPalette } from "../components/CommandPalette";
 import { AddProjectDialog } from "../components/AddProjectDialog";
-import { SettingsOverlay } from "../components/settings/SettingsModal";
 import { parseSettingsSearch } from "../components/settings/settingsLocation";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
+import { ChunkLoadBoundary, lazyChunk } from "../components/ChunkLoadBoundary";
 import { SlowRpcRequestToastCoordinator } from "../components/SlowRpcRequestToastCoordinator";
 import { Button } from "../components/ui/button";
 import {
@@ -44,6 +45,11 @@ import {
   type KeybindingsUpdateToastController,
 } from "../components/KeybindingsUpdateToast.logic";
 
+// Every settings panel sits behind this import, so it loads the first time settings opens.
+const SettingsOverlay = lazyChunk(() =>
+  import("../components/settings/SettingsModal").then((module) => module.SettingsOverlay),
+);
+
 export const Route = createRootRoute({
   beforeLoad: async () => {
     await resolveInitialPrimaryEnvironmentDescriptor();
@@ -64,7 +70,7 @@ function RootRouteView() {
       <AppSidebarLayout>
         <Outlet />
       </AppSidebarLayout>
-      <SettingsOverlay />
+      <LazySettingsOverlay />
     </CommandPalette>
   );
 
@@ -80,6 +86,61 @@ function RootRouteView() {
         {appShell}
       </AnchoredToastProvider>
     </ToastProvider>
+  );
+}
+
+/**
+ * Mounts the settings modal, and so fetches its code, when settings first opens or once the
+ * browser goes idle after startup, whichever comes first. It then stays mounted and renders
+ * nothing while closed, as it did in the startup bundle, so a later open shows it in the same
+ * frame and keys typed while it opens never reach the composer.
+ */
+function LazySettingsOverlay() {
+  const open = useSearch({ from: "__root__", select: (search) => search.settings !== undefined });
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      const handle = window.requestIdleCallback(() => setIdle(true), { timeout: 5_000 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    const handle = window.setTimeout(() => setIdle(true), 2_000);
+    return () => window.clearTimeout(handle);
+  }, []);
+  if (!open && !idle) return null;
+  return (
+    // A chunk that fails to load (offline, replaced by a deploy, desktop backend restarting)
+    // must not take down the app. Other errors still reach the root error view.
+    <ChunkLoadBoundary fallback={SettingsLoadFailed}>
+      <Suspense fallback={null}>
+        <SettingsOverlay />
+      </Suspense>
+    </ChunkLoadBoundary>
+  );
+}
+
+/**
+ * Shown in place of settings, only while it is open, when its code failed to load. Opening
+ * settings again retries before the frame paints, so a load that failed in the background is
+ * retried without showing this. A failure while settings is open shows it instead of looping.
+ */
+function SettingsLoadFailed({ retry }: { readonly retry: () => void }) {
+  const open = useSearch({ from: "__root__", select: (search) => search.settings !== undefined });
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) retry();
+    wasOpen.current = open;
+  }, [open, retry]);
+  if (!open) return null;
+  return (
+    <div
+      role="alert"
+      className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 text-sm shadow-xl"
+    >
+      Settings didn't load.
+      <Button size="sm" variant="outline" onClick={retry}>
+        Try again
+      </Button>
+    </div>
   );
 }
 
