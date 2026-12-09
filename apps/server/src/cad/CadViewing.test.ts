@@ -1658,10 +1658,12 @@ it.effect(
             turnId: firstTurn,
             outdated: null,
             proposal: null,
+            fix: null,
           },
         ],
         receipts: [],
         proposals: [],
+        fixes: [],
       });
       const later = "2026-09-06T00:00:00Z";
       const revised = yield* decodeSnapshot({
@@ -3074,6 +3076,7 @@ it.effect("lists comments for agents without each comment's model descriptor", (
       turnId: "first-review",
       outdated: null,
       proposal: null,
+      fix: null,
     };
     const { tools } = yield* duplicateScene(fakeComments({ listed: [comment] }).service);
     const [listed] = (yield* decodeRawComments(

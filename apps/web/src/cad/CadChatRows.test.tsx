@@ -50,6 +50,7 @@ const card = {
   ],
   rejected: [{ publicationKey: "gusset", title: "Add bolt heads", reason: "candidate-expired" }],
   proposed: [],
+  fixes: [],
 };
 
 it("opens a published comment at its location in the CAD panel", () => {
@@ -88,6 +89,7 @@ it("lists resolution proposals apart from written comments and opens their comme
     proposed: [
       { publicationKey: "fixed", commentId: "comment-2", number: 2, title: "Loose cable" },
     ],
+    fixes: [],
   };
   expect(describeCadCommentsPublished(proposals)).toBe("Proposed 1 resolution");
   expect(describeCadCommentsPublished({ ...card, proposed: proposals.proposed })).toBe(
@@ -108,4 +110,33 @@ it("lists resolution proposals apart from written comments and opens their comme
     id: "comment-2",
     target: "all",
   });
+});
+
+it("names suggested fixes apart from written comments and opens their comment", () => {
+  const fixes = {
+    published: [],
+    rejected: [],
+    proposed: [],
+    fixes: [
+      { publicationKey: "fix-1", commentId: "comment-1", number: 1, title: "Hole near edge" },
+      { publicationKey: "fix-2", commentId: "comment-3", number: 3, title: "Sharp corner" },
+    ],
+  };
+  expect(describeCadCommentsPublished(fixes)).toBe("Suggested 2 fixes");
+  expect(describeCadCommentsHeading({ ...card, fixes: fixes.fixes.slice(0, 1) })).toBe(
+    "Wrote 1 comment, suggested 1 fix",
+  );
+  const tree = CadPublishedComments({ card: fixes, threadRef });
+  expect(text(tree)).toContain("Fix suggested");
+  const button = elements(tree)
+    .filter((element) => element.type === "button")
+    .find((element) => text(element).includes("Sharp corner"));
+  (button!.props.onClick as () => void)();
+  expect(useCadCommentReviewStore.getState().pending[scopedThreadKey(threadRef)]).toEqual({
+    id: "comment-3",
+    target: "all",
+  });
+  expect(describeCadCommentRejection({ title: "Fillet", reason: "checks-failing" })).toBe(
+    '"Fillet" was not published: its fix failed a check.',
+  );
 });

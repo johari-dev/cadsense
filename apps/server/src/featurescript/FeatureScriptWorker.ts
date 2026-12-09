@@ -30,6 +30,7 @@ import {
   toGlb,
   writePreview,
   type PickedConnector,
+  type PreviewCheck,
   type PreviewStep,
   type SolidSummary,
   type View,
@@ -72,6 +73,8 @@ export interface PreviewJob {
    * GLB, with no dialog; see `runPreview`'s `rollback`.
    */
   readonly rollback: number | null;
+  /** Requirements read before and after the last feature; see `runPreview`'s `checks`. */
+  readonly checks: readonly PreviewCheck[];
   readonly output: PreviewOutput;
 }
 
@@ -83,6 +86,7 @@ export type PreviewJobResult = { readonly memoryBytes: number } & (
       readonly summary: string;
       readonly failure: FeatureScriptFailure | null;
       readonly changes: FeatureScriptChanges | null;
+      readonly checks: CadFeatureScriptPreviewResult["checks"];
       readonly features: CadFeatureScriptPreviewResult["features"];
       readonly solids: readonly SolidSummary[];
       readonly elapsedMs: number;
@@ -197,10 +201,14 @@ const run = async (job: PreviewJob): Promise<PreviewJobResult> => {
   try {
     result = runPreview(loaded, job.steps, job.base ?? undefined, {
       before: output.kind === "panel",
+      // An agent's run with checks may become a fix, which is drawn on the model with what it
+      // changes. Other runs skip that work.
+      change: output.kind === "agent" && job.checks.length > 0,
       connectors: job.connectors,
       ...(job.editing ? { editing: job.editing } : {}),
       ...(job.manipulatorChange ? { manipulatorChange: job.manipulatorChange } : {}),
       ...(job.rollback === null ? {} : { rollback: job.rollback }),
+      checks: job.checks,
     });
   } catch (error) {
     const summary = describeFailure(error);
@@ -221,7 +229,11 @@ const run = async (job: PreviewJob): Promise<PreviewJobResult> => {
   let panel: Extract<PreviewJobResult, { kind: "ran" }>["panel"] = null;
   if (output.kind === "agent") {
     writePreview(result, output.outDir, {
-      steps: job.steps.map(({ path, feature, parameters }) => ({ path, feature, parameters })),
+      steps: job.steps.map((step) =>
+        "native" in step
+          ? { native: step.native, parameters: step.parameters }
+          : { path: step.path, feature: step.feature, parameters: step.parameters },
+      ),
     });
     png = NodeFS.readFileSync(NodePath.join(output.outDir, `${output.view}.png`));
   } else if (job.rollback !== null) {
@@ -276,6 +288,7 @@ const run = async (job: PreviewJob): Promise<PreviewJobResult> => {
     summary: describePreview(loaded, result),
     failure,
     changes: result.changes,
+    checks: result.checks,
     features: result.features.map(({ path, spec, run }) => ({
       path,
       feature: spec.name,

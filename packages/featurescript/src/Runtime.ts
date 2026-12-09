@@ -105,7 +105,7 @@ export interface FeatureRun {
  * What a thrown value says: a `regenError`'s custom message or `ErrorStringEnum` member, a thrown
  * string as is, anything else formatted.
  */
-function thrownMessage(value: FsValue): string {
+export function thrownMessage(value: FsValue): string {
   const thrown = untag(value);
   if (typeof thrown === "string") return thrown;
   if (thrown instanceof FsMap) {
@@ -217,6 +217,17 @@ export class FeatureScriptRuntime {
     options: {
       readonly base?: Uint8Array;
       readonly connectors?: readonly PickedConnector[];
+      /**
+       * Reads the context just before the last step runs (`"before"`) and after it ran without a
+       * fault (`"after"`), such as preview checks. Whatever it does to the context (geometry,
+       * variables) is undone; wrap each separate reading in `isolated` so one reading's changes
+       * never reach the next.
+       */
+      readonly inspect?: (
+        context: FsValue,
+        stage: "before" | "after",
+        isolated: <T>(read: () => T) => T,
+      ) => void;
     } = {},
   ): PartStudioRun {
     const context = this.callStd("context.fs", "newContext");
@@ -242,8 +253,22 @@ export class FeatureScriptRuntime {
     }
     const results: FeatureRun[] = [];
     let geometryBeforeLast = model.geometry;
+    // Everything a rollback restores: geometry, variables, the operations on record.
+    const isolated = <T>(read: () => T): T => {
+      const snapshot = model.snapshot();
+      try {
+        return read();
+      } finally {
+        model.restore(snapshot);
+      }
+    };
+    const inspect = (stage: "before" | "after") => {
+      const { inspect: read } = options;
+      if (read) isolated(() => read(context, stage, isolated));
+    };
     for (const [index, step] of steps.entries()) {
       geometryBeforeLast = model.geometry;
+      if (index === steps.length - 1) inspect("before");
       const consoleStart = this.interpreter.console.length;
       const noticesStart = this.interpreter.notices.length;
       const id = this.callStd("context.fs", "makeId", [`Feature${index + 1}`]);
@@ -303,6 +328,7 @@ export class FeatureScriptRuntime {
         model.geometry = geometryBeforeLast;
         break;
       }
+      if (index === steps.length - 1) inspect("after");
     }
     return {
       features: results,

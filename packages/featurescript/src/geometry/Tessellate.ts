@@ -173,6 +173,42 @@ export function tessellate(
   });
 }
 
+/** Triangles in meters: three vertex indices each, wound counterclockwise seen from outside. */
+export interface ShapeMesh {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  readonly indices: Uint32Array;
+}
+
+/**
+ * The faces of `shapes` as one mesh, for drawing shapes that aren't bodies of the model, such as
+ * the material a feature added. Null when they have no triangles.
+ */
+export function meshShapes(
+  oc: Oc,
+  shapes: readonly Shape[],
+  deflection = DEFLECTION,
+): ShapeMesh | null {
+  const faces = bucket();
+  const placed = placements(oc);
+  try {
+    let face = 0;
+    for (const shape of shapes) {
+      mesh(oc, shape, deflection);
+      for (const faceShape of subShapes(oc, shape, "FACE"))
+        appendFace(oc, faceShape, faces, placed, face++);
+    }
+  } finally {
+    placed.delete();
+  }
+  if (faces.triangles === 0) return null;
+  return {
+    positions: faces.positions.slice(0, faces.vertices * 3),
+    normals: faces.normals.slice(0, faces.vertices * 3),
+    indices: faces.indices.slice(0, faces.triangles * 3),
+  };
+}
+
 /** A meshed body's {@link BodyMesh.outline}, from its EDGE and VERTEX entities. */
 function outlineOf(
   oc: Oc,

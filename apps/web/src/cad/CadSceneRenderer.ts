@@ -28,6 +28,7 @@ import {
   measureCadGeometry,
 } from "@cadsense/shared/cadSceneBudget";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { takeFixChange } from "./CadFixChange";
 import { prefetchCadAssets } from "./CadAssetPrefetch";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { DEFAULT_CAD_APPEARANCE, type CadAppearance } from "./CadAppearance";
@@ -296,28 +297,74 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
     }
   };
   /**
-   * Draws the model, its outline, and any faded context from `eye` over the flat themed clear
-   * color, without comment markers or frame callbacks.
+   * A suggested fix shown in place of the model (see `showFixPreview`): its geometry in the
+   * model's world coordinates. It's swapped in only while a live frame draws, and dropped when a
+   * model loads or the renderer is suspended, so it never outlives the panel that asked for it.
    */
-  const drawScene = (eye: THREE.PerspectiveCamera | THREE.OrthographicCamera) => {
-    renderer.clippingPlanes = model?.clippingPlanes() ?? [];
-    renderer.render(scene, eye);
-    // The edge pass sees what this pass drew: the renderer's section planes clip it too, CAD
-    // materials are double-sided like its normal override, and it skips see-through (ghosted)
-    // parts. Faded context is on its own layer, so only the parts in focus get edges.
-    if (model && outlineSupported)
-      outline.render(
-        scene,
-        eye,
-        model.bounds.getSize(outlineBounds).length(),
-        model.hasHighlight() ? CAD_HIGHLIGHT_LAYER : undefined,
-      );
-    if (model?.hasFaded()) drawContext(eye);
+  let fixPreview: THREE.Object3D | null = null;
+  // The switch between the fix and the model as it is; a new preview starts on the fix.
+  let fixShown = true;
+  // What the fix changes (see `takeFixChange`), drawn over the fix, and where to label it.
+  const fixLines = new THREE.Group();
+  const fixLineScene = new THREE.Scene();
+  fixLineScene.add(fixLines);
+  let fixAnchor: THREE.Vector3 | null = null;
+  const clearFixPreview = () => {
+    if (!fixPreview) return;
+    scene.remove(fixPreview);
+    disposeCadObjects([fixPreview, ...fixLines.children]);
+    fixLines.clear();
+    fixAnchor = null;
+    fixPreview = null;
+  };
+  /**
+   * Draws the model, its outline, and any faded context from `eye` over the flat themed clear
+   * color, without comment markers or frame callbacks. With `withFix`, a fix preview replaces the
+   * model for this draw only, so raycasts, picking and thumbnails always see the model as it is.
+   */
+  const drawScene = (eye: THREE.PerspectiveCamera | THREE.OrthographicCamera, withFix = false) => {
+    const swapped = withFix && fixShown && fixPreview !== null && model !== null;
+    if (swapped) {
+      model!.group.visible = false;
+      fixPreview!.visible = true;
+    }
+    try {
+      renderer.clippingPlanes = model?.clippingPlanes() ?? [];
+      renderer.render(scene, eye);
+      // The edge pass sees what this pass drew: the renderer's section planes clip it too, CAD
+      // materials are double-sided like its normal override, and it skips see-through (ghosted)
+      // parts. Faded context is on its own layer, so only the parts in focus get edges.
+      if (model && outlineSupported)
+        outline.render(
+          scene,
+          eye,
+          model.bounds.getSize(outlineBounds).length(),
+          model.hasHighlight() ? CAD_HIGHLIGHT_LAYER : undefined,
+        );
+      if (model?.hasFaded()) drawContext(eye);
+    } finally {
+      if (swapped) {
+        model!.group.visible = true;
+        fixPreview!.visible = false;
+      }
+    }
   };
   const render = () => {
     assertAvailable();
     const start = options.onFrame ? performance.now() : 0;
-    drawScene(camera);
+    drawScene(camera, true);
+    if (fixShown && fixPreview && fixLines.children.length) {
+      const autoClear = renderer.autoClear;
+      const clippingPlanes = renderer.clippingPlanes;
+      renderer.autoClear = false;
+      renderer.clippingPlanes = [];
+      try {
+        renderer.render(fixLineScene, camera);
+      } finally {
+        renderer.autoClear = autoClear;
+        renderer.clippingPlanes = clippingPlanes;
+      }
+    }
     if (commentMarkers.children.length) {
       const autoClear = renderer.autoClear;
       const clippingPlanes = renderer.clippingPlanes;
@@ -545,6 +592,8 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
   ) => {
     assertAvailable();
     cancelTransition();
+    // A fix preview belongs to the model it was shown on and the panel that showed it.
+    clearFixPreview();
     const token = ++generation;
     const cached = cachedScenes.get(manifest.snapshotId);
     if (cached) {
@@ -1517,6 +1566,8 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
     },
     suspend: () => {
       cancelTransition();
+      // The panel that showed a fix is letting go; the next one must start on the model.
+      clearFixPreview();
       interactive = false;
       if (controls) {
         controls.enabled = false;
@@ -1532,6 +1583,52 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
     transition,
     capture,
     captureOverview,
+    /**
+     * Shows a suggested fix in place of the model in live frames, or the model again for null.
+     * `object` is the fix's geometry in the model's world coordinates (meters, Z up), which the
+     * renderer then owns and frees. Its edge lines are hidden: the outline pass draws its edges as
+     * it does the model's. What it changes is drawn over it so it can't be taken for the model:
+     * edges that are gone dashed, edges it makes and material it adds in amber. Comment pins stay,
+     * and captures and thumbnails show the model as it is.
+     */
+    showFixPreview: (object: THREE.Object3D | null) => {
+      assertAvailable();
+      clearFixPreview();
+      fixShown = true;
+      if (object) {
+        const change = takeFixChange(object);
+        fixLines.add(...change.lines);
+        fixAnchor = change.at;
+        object.traverse((child) => {
+          if (child instanceof THREE.LineSegments || child instanceof THREE.Points)
+            child.visible = false;
+        });
+        object.visible = false;
+        scene.add(object);
+        fixPreview = object;
+      }
+      if (model && view) render();
+    },
+    /** Draws the fix preview (true) or the model as it is (false), keeping the preview loaded. */
+    setFixPreviewShown: (shown: boolean) => {
+      assertAvailable();
+      if (fixShown === shown) return;
+      fixShown = shown;
+      if (fixPreview && model && view) render();
+    },
+    /**
+     * Where the fix's change is in the viewport (CSS pixels), to hang a label on. Null when no fix
+     * is drawn, or its model says nothing of what it changes.
+     */
+    fixPreviewAnchor: () => {
+      if (!fixPreview || !fixShown || !fixAnchor) return null;
+      const projected = fixAnchor.clone().project(camera);
+      return {
+        x: ((projected.x + 1) * width) / 2,
+        y: ((1 - projected.y) * height) / 2,
+        visible: projected.z >= -1 && projected.z <= 1,
+      };
+    },
     setAppearance: (next: CadAppearance) => {
       assertAvailable();
       if (next.background === appearance.background && next.dark === appearance.dark) return;
@@ -1635,6 +1732,7 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
       cancelTransition();
       if (disposed) return;
       clearCommentMarkers();
+      clearFixPreview();
       outline.dispose();
       contextDepth.dispose();
       contextSurface.dispose();

@@ -26,6 +26,8 @@ import {
   type CadCommentsCatalog,
   cadCommentsCatalog,
   type CadCommentOutdatedReason,
+  type CadCommentFixAttached,
+  CadCommentFixOption,
   type CadCommentProposed,
   type CadCommentReceipt,
   type CadCommentTarget,
@@ -63,6 +65,8 @@ import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import { pruneCadCommentEvidence } from "./CadCommentEvidence.ts";
 import { cadCommentOutdatedCheck } from "./CadCommentOutdated.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
+import { createAttachmentId } from "../attachmentStore.ts";
+import { readFeatureScriptPreviewRun } from "../featurescript/FeatureScriptPreviewRuns.ts";
 
 const fail = (reason: string) => new CadCommentError({ reason });
 /**
@@ -112,7 +116,11 @@ const error = (cause: unknown) =>
       : isRenderError(cause)
         ? fail(`render-${cause.reason}`)
         : fail(cause instanceof Error && cause.message ? cause.message : "unavailable");
+/** The statuses a preview may end with and still be a fix: its feature ran. */
+const isFixStatus = Schema.is(CadCommentFixOption.fields.status);
 const digest = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
+/** A fix stores its scripts' text, so keep it to what a fix needs. */
+const MAX_FIX_SOURCE_CHARACTERS = 64 * 1024;
 /** A chat's retained evidence: `<inspectionId>.png` and `.json` for each published inspection. */
 export const cadCommentEvidenceDirectory = (path: Path.Path, stateDir: string, threadId: string) =>
   path.join(stateDir, "cad", "comment-evidence", digest(threadId));
@@ -120,7 +128,7 @@ const uuid = () => NodeCrypto.randomUUID();
 // Include recovery guidance in responses: resumed providers can retain older descriptions.
 const inputGuidance = (schema: Schema.Top) =>
   schema === CadCommentPublication
-    ? 'New item: {kind:"new",publicationKey,inspectedSnapshotId,title,body,severity,category,targets:[{kind:"point",label,candidateId,inspectionId,confirmationReason}]}. severity is blocker|concern|question|nit; category is interference|access|assembly|wiring|structure|manufacturing|other. Use snapshotId from the inspected capture. Precise targets require locate then visual verification of inspect. Whole-part fallback target: {kind:"part",label,occurrenceId,preciseLocationLimitation}, inside targets. Reuse item: {kind:"reuse",publicationKey,inspectedSnapshotId,reuseCommentId}. Resolution proposal: {kind:"propose-resolve",publicationKey,inspectedSnapshotId,commentId,explanation}.'
+    ? 'New item: {kind:"new",publicationKey,inspectedSnapshotId,title,body,severity,category,targets:[{kind:"point",label,candidateId,inspectionId,confirmationReason}]}. severity is blocker|concern|question|nit; category is interference|access|assembly|wiring|structure|manufacturing|other. Use snapshotId from the inspected capture. Precise targets require locate then visual verification of inspect. Whole-part fallback target: {kind:"part",label,occurrenceId,preciseLocationLimitation}, inside targets. Reuse item: {kind:"reuse",publicationKey,inspectedSnapshotId,reuseCommentId}. Resolution proposal: {kind:"propose-resolve",publicationKey,inspectedSnapshotId,commentId,explanation}. Suggested fix: {kind:"propose-fix",publicationKey,inspectedSnapshotId,commentId,options:[{runId,title,tradeoff?}],question?}, runId from a cad_featurescript_preview whose checks all passed; With several options, question and a tradeoff on every option are required.'
     : schema === CadCommentLocateInput
       ? `Input: {captureId,picks:[{pickKey,intendedOccurrenceId,x,y}]}. Use x/y in original ${CAD_CAPTURE_SIZE.width} by ${CAD_CAPTURE_SIZE.height} image pixels, not pixelX/pixelY.`
       : "";
@@ -807,7 +815,8 @@ export const make = Effect.gen(function* () {
       const existing = (model.cadComments ?? []).filter((c) => c.threadId === threadId);
       const comments: CadComment[] = [],
         receipts: CadCommentReceipt[] = [],
-        proposals: CadCommentProposed[] = [];
+        proposals: CadCommentProposed[] = [],
+        fixes: CadCommentFixAttached[] = [];
       const results: {
         publicationKey: string;
         commentId?: string;
@@ -820,8 +829,9 @@ export const make = Effect.gen(function* () {
       const titles = new Map<string, string>();
       // Reused findings already appeared in an earlier turn, so chat does not count them as written.
       const reusedKeys = new Set<string>();
-      // Proposals change no comment text; chat lists them apart from written findings.
+      // Proposals and fixes change no comment text; chat lists them apart from written findings.
       const proposedKeys = new Set<string>();
+      const fixKeys = new Set<string>();
       for (const raw of request.items) {
         const key =
           typeof raw === "object" && raw !== null && "publicationKey" in raw
@@ -892,6 +902,34 @@ export const make = Effect.gen(function* () {
               },
             });
             proposedKeys.add(item.publicationKey);
+          } else if (item.kind === "propose-fix") {
+            const old = existing.find((c) => c.id === item.commentId);
+            if (!old) return yield* fail("comment-unavailable");
+            if (old.state !== "open") return yield* fail("comment-not-open");
+            if (binding.manifest.rootId !== old.rootId) return yield* fail("snapshot-other-root");
+            // Several options are a choice for the user: what it decides, what each costs, and
+            // options that differ.
+            if (item.options.length > 1 && item.question === undefined)
+              return yield* fail("question-required");
+            if (
+              item.options.length > 1 &&
+              item.options.some((option) => option.tradeoff === undefined)
+            )
+              return yield* fail("tradeoff-required");
+            if (new Set(item.options.map((option) => option.runId)).size < item.options.length)
+              return yield* fail("duplicate-option");
+            const options = yield* Effect.forEach(item.options, fixOption);
+            commentId = old.id;
+            fixes.push({
+              commentId,
+              fix: {
+                options,
+                question: item.question ?? null,
+                turnId,
+                createdAt: DateTime.formatIso(yield* DateTime.now),
+              },
+            });
+            fixKeys.add(item.publicationKey);
           } else {
             if (
               item.link &&
@@ -950,6 +988,7 @@ export const make = Effect.gen(function* () {
               turnId,
               outdated: null,
               proposal: null,
+              fix: null,
             });
           }
           receipts.push({ threadId, key: item.publicationKey, hash, commentId });
@@ -989,6 +1028,7 @@ export const make = Effect.gen(function* () {
             comments,
             receipts,
             proposals,
+            fixes,
           })
           .pipe(
             Effect.uninterruptible,
@@ -1042,8 +1082,82 @@ export const make = Effect.gen(function* () {
         latest,
         titles,
         proposedKeys,
+        fixKeys,
       );
       return { result: { results: delivered, catalogVersion: latest.length } };
+    });
+    /**
+     * One option of a suggested fix, from the preview run it cites: only this chat's runs whose
+     * feature ran and whose checks all passed. The model is copied into the chat's attachments,
+     * since run directories are pruned; the image already is one, from the run's chat card.
+     */
+    const fixOption = Effect.fn("CadComments.fixOption")(function* (option: {
+      readonly runId: string;
+      readonly title: string;
+      readonly tradeoff?: string;
+    }) {
+      const found = yield* readFeatureScriptPreviewRun(
+        { fs, path, attachmentsDir: config.attachmentsDir },
+        option.runId,
+      );
+      if (Option.isNone(found) || found.value.record.threadId !== threadId)
+        return yield* new CadCommentError({
+          reason: "preview-unavailable",
+          details: `No preview ${option.runId} from this chat. Use the runId cad_featurescript_preview returned; older runs are removed as newer ones are made, so preview again if this one is gone.`,
+        });
+      const { record, directory } = found.value;
+      const { steps, status } = record;
+      if (steps.length === 0 || !isFixStatus(status))
+        return yield* new CadCommentError({
+          reason: "preview-failed",
+          details: `Preview ${option.runId} ended ${status}. Fix it and preview it again.`,
+        });
+      if (record.checks.length === 0)
+        return yield* new CadCommentError({
+          reason: "checks-required",
+          details:
+            "A fix needs checks that state the finding's requirement. Preview again with checks.",
+        });
+      const failing = record.checks.filter((check) => !check.passed);
+      if (failing.length)
+        return yield* new CadCommentError({
+          reason: "checks-failing",
+          details: failing
+            .map(
+              (check) =>
+                `${check.label}: ${check.after ?? "no reading"}${check.failure ? ` (${check.failure})` : ""}`,
+            )
+            .join("; "),
+        });
+      if (
+        steps.reduce((sum, step) => sum + (step.kind === "custom" ? step.source.length : 0), 0) >
+        MAX_FIX_SOURCE_CHARACTERS
+      )
+        return yield* fail("script-too-large");
+      const modelId = createAttachmentId(threadId);
+      const copied =
+        modelId !== null &&
+        (yield* fs
+          .copyFile(
+            path.join(directory, "result.glb"),
+            path.join(config.attachmentsDir, `${modelId}.bin`),
+          )
+          .pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ));
+      return {
+        runId: record.runId,
+        title: option.title,
+        tradeoff: option.tradeoff ?? null,
+        steps,
+        base: record.base,
+        status,
+        checks: record.checks,
+        changes: record.changes,
+        image: record.image,
+        model: copied ? modelId : null,
+      } satisfies CadCommentFixOption;
     });
     /** Appends the chat activity for this call. Display only, so failures never fail the tool. */
     const recordPublication = (
@@ -1056,13 +1170,32 @@ export const make = Effect.gen(function* () {
       latest: readonly CadComment[],
       titles: ReadonlyMap<string, string>,
       proposedKeys: ReadonlySet<string>,
+      fixKeys: ReadonlySet<string>,
     ) =>
       Effect.gen(function* () {
         const committed = (result: (typeof results)[number]) =>
           result.replayed === false ? latest.find((c) => c.id === result.commentId) : undefined;
+        /** The committed findings these publication keys proposed something for. */
+        const named = (keys: ReadonlySet<string>) =>
+          results.flatMap((result) => {
+            const comment = keys.has(result.publicationKey) ? committed(result) : undefined;
+            return comment
+              ? [
+                  {
+                    publicationKey: result.publicationKey,
+                    commentId: comment.id,
+                    number: comment.number,
+                    title: comment.title,
+                  },
+                ]
+              : [];
+          });
         const card: CadCommentsPublishedCard = {
           published: results.flatMap((result) => {
-            const comment = proposedKeys.has(result.publicationKey) ? undefined : committed(result);
+            const comment =
+              proposedKeys.has(result.publicationKey) || fixKeys.has(result.publicationKey)
+                ? undefined
+                : committed(result);
             return comment
               ? [
                   {
@@ -1088,25 +1221,22 @@ export const make = Effect.gen(function* () {
                   },
                 ],
           ),
-          proposed: results.flatMap((result) => {
-            const comment = proposedKeys.has(result.publicationKey) ? committed(result) : undefined;
-            return comment
-              ? [
-                  {
-                    publicationKey: result.publicationKey,
-                    commentId: comment.id,
-                    number: comment.number,
-                    title: comment.title,
-                  },
-                ]
-              : [];
-          }),
+          proposed: named(proposedKeys),
+          fixes: named(fixKeys),
         };
-        if (!card.published.length && !card.rejected.length && !card.proposed.length) return;
-        const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+        if (
+          !card.published.length &&
+          !card.rejected.length &&
+          !card.proposed.length &&
+          !card.fixes.length
+        )
+          return;
+        const count = (n: number, noun: string, plural = `${noun}s`) =>
+          `${n} ${n === 1 ? noun : plural}`;
         const summary = [
           card.published.length ? `wrote ${count(card.published.length, "comment")}` : "",
           card.proposed.length ? `proposed ${count(card.proposed.length, "resolution")}` : "",
+          card.fixes.length ? `suggested ${count(card.fixes.length, "fix", "fixes")}` : "",
         ]
           .filter(Boolean)
           .join(", ");

@@ -2,12 +2,18 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodePerfHooks from "node:perf_hooks";
+import { changeOverlay, type ChangeOverlay } from "../geometry/Change.ts";
 import { toGlb } from "../geometry/Glb.ts";
 import { ordered, startsWith, type Entity, type GeometryState } from "../geometry/Model.ts";
 import type { Oc, Shape } from "../geometry/occt.ts";
 import { errorOverlay, isDrawnBody, tessellate, type BodyMesh } from "../geometry/Tessellate.ts";
-import type { FeatureRun, FeatureScriptRuntime, PickedConnector } from "../Runtime.ts";
-import type { FsFrame } from "../runtime/Errors.ts";
+import {
+  thrownMessage,
+  type FeatureRun,
+  type FeatureScriptRuntime,
+  type PickedConnector,
+} from "../Runtime.ts";
+import { FsThrow, type FsFrame } from "../runtime/Errors.ts";
 import { STD_PREFIX, type ModuleInstance } from "../runtime/Modules.ts";
 import { formatValue, FsMap, FsTagged, untag, type FsValue } from "../runtime/Value.ts";
 import { defaultDefinition, featureSpecs, type FeatureSpec } from "../spec/FeatureSpec.ts";
@@ -28,8 +34,11 @@ import {
 } from "./Dialog.ts";
 import { renderPng, type View } from "./Render.ts";
 
-/** One feature to run: a module's source, which feature in it, and parameters as FeatureScript expressions. */
-export interface PreviewStep {
+/** One feature to run: a script or one of Onshape's own features. */
+export type PreviewStep = ScriptPreviewStep | NativePreviewStep;
+
+/** A feature from a script: the module's source, which feature in it, and its inputs. */
+export interface ScriptPreviewStep {
   readonly path: string;
   readonly source: string;
   /** The `defineFeature` constant; defaults to the module's first feature. */
@@ -41,6 +50,55 @@ export interface PreviewStep {
    * renamed or moved), run the first feature with its defaults instead of failing.
    */
   readonly fallbackToFirst?: boolean;
+}
+
+/**
+ * One of Onshape's own features by its std name (`fillet`, `chamfer`, `moveFace`, ...), the feature
+ * a person adds from Onshape's toolbar. Its inputs, and checks after it, are expressions with std's
+ * geometry in scope (`qContainsPoint`, `vector`, `millimeter`), as in a Part Studio script.
+ */
+export interface NativePreviewStep {
+  readonly native: string;
+  /** Input id to a FeatureScript expression. Unset inputs take Onshape's defaults. */
+  readonly parameters?: Readonly<Record<string, string>>;
+}
+
+/** Where std defines the native feature `name`: Onshape names each feature's file after it. */
+export const nativeFeaturePath = (name: string) => `${STD_PREFIX}${name}.fs`;
+
+/**
+ * The scope native steps' inputs and checks evaluate in: std's own feature files don't import all of
+ * its geometry. Not a workspace file (`<` and `>` aren't valid in one on Windows).
+ */
+const NATIVE_SCOPE = {
+  path: "<cadsense native features>.fs",
+  source: `FeatureScript 3083;\nimport(path : "onshape/std/geometry.fs", version : "3083.0");\n`,
+};
+
+/**
+ * A requirement the previewed feature must meet, read from the model before and after it.
+ * `measure` is a FeatureScript expression in the previewed file's scope with `context` bound, such
+ * as `evDistance(context, {...}).distance`. With `atLeast` or `atMost` (expressions in the same
+ * units) it passes when the reading is inside them; without either, the reading must be `true`.
+ */
+export interface PreviewCheck {
+  readonly label: string;
+  readonly measure: string;
+  readonly atLeast?: string;
+  readonly atMost?: string;
+}
+
+/**
+ * A check's readings as a person would type them (`17 mm`), null where the measure had no value
+ * (it threw, or the feature didn't run). `failure` says why a check didn't pass, other than its
+ * reading being out of bounds.
+ */
+export interface CheckResult {
+  readonly label: string;
+  readonly before: string | null;
+  readonly after: string | null;
+  readonly passed: boolean;
+  readonly failure: string | null;
 }
 
 export interface SolidSummary {
@@ -107,6 +165,13 @@ export interface PreviewResult {
   readonly meshesBefore: readonly BodyMesh[] | null;
   /** What the last feature did to the model; null without a kernel or when it didn't run. */
   readonly changes: PreviewChanges | null;
+  /**
+   * What the last feature changed, for a viewer to draw over `meshes`, when asked for: edges that
+   * are gone, edges it made, material it added. Null when it failed or changed nothing to draw.
+   */
+  readonly change: ChangeOverlay | null;
+  /** The `checks` it was given, in order, read before and after the last feature. */
+  readonly checks: readonly CheckResult[];
   readonly elapsedMs: number;
 }
 
@@ -157,6 +222,10 @@ export interface PreviewOptions {
    * still counts, so the panel's unsaved text wins for an earlier step of the same file.
    */
   readonly rollback?: number;
+  /** Also work out what the last feature changed; see {@link PreviewResult.change}. */
+  readonly change?: boolean;
+  /** Requirements read before and after the last feature. A rollback reads none. */
+  readonly checks?: readonly PreviewCheck[];
 }
 
 /**
@@ -200,10 +269,13 @@ function runSteps(
   runtime.loader.unloadUserModules();
   // A step's source is that file's text for the whole run, imports included, and a later step's
   // wins: the panel's unsaved text for its file over the copy an earlier step read from disk.
-  const sources = new Map(steps.map((step) => [step.path, step.source]));
+  const sources = new Map(
+    steps.flatMap((step) => ("native" in step ? [] : [[step.path, step.source] as const])),
+  );
   runtime.loader.useSources(sources);
   const running = options.rollback === undefined ? steps : steps.slice(0, options.rollback);
   const prepared = running.map((step) => {
+    if ("native" in step) return prepareNative(runtime, step);
     const module = runtime.load(step.path, sources.get(step.path));
     const specs = featureSpecs(runtime.interpreter, module);
     const named = step.feature
@@ -223,6 +295,7 @@ function runSteps(
     return {
       path: step.path,
       module,
+      scope: module,
       spec,
       parameters,
       lazy,
@@ -244,6 +317,13 @@ function runSteps(
         : {},
     ),
   );
+  // Compiled before anything runs, so a check that doesn't parse stops the preview by name.
+  const checkModule = prepared.at(-1)?.scope;
+  const checks =
+    options.rollback === undefined && checkModule
+      ? (options.checks ?? []).map((check) => compileCheck(runtime, checkModule, check))
+      : [];
+  const readings = { before: [] as CheckReading[], after: [] as CheckReading[] };
   const started = NodePerfHooks.performance.now();
   const run = runtime.runFeatures(
     prepared.map(
@@ -252,16 +332,125 @@ function runSteps(
     {
       ...(base ? { base } : {}),
       ...(options.connectors ? { connectors: options.connectors } : {}),
+      ...(checks.length
+        ? {
+            inspect: (context, stage, isolated) => {
+              readings[stage] = checks.map((check) =>
+                isolated(() => readCheck(runtime, check, context)),
+              );
+            },
+          }
+        : {}),
     },
   );
   const elapsedMs = NodePerfHooks.performance.now() - started;
-  return { prepared, dialogs, run, elapsedMs };
+  return { prepared, dialogs, run, elapsedMs, readings };
 }
+
+/**
+ * Prepares one of Onshape's own features. Only a feature std defines in its own file runs, so a
+ * name can't reach another file or a std function that isn't a feature.
+ */
+function prepareNative(runtime: FeatureScriptRuntime, step: NativePreviewStep) {
+  const path = nativeFeaturePath(step.native);
+  const unknown = () => new Error(`${step.native} is not one of Onshape's features.`);
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(step.native)) throw unknown();
+  let module: ModuleInstance;
+  try {
+    module = runtime.load(path);
+  } catch (error) {
+    throw new Error(`${step.native} is not one of Onshape's features.`, { cause: error });
+  }
+  const spec = featureSpecs(runtime.interpreter, module).find(
+    (candidate) => candidate.name === step.native,
+  );
+  if (!spec) throw unknown();
+  const scope = runtime.load(NATIVE_SCOPE.path, NATIVE_SCOPE.source);
+  const parameters = step.parameters ?? {};
+  const { values, lazy } = evaluateInputs(runtime, scope, parameters);
+  return {
+    path,
+    module,
+    scope,
+    spec,
+    parameters,
+    lazy,
+    values,
+    definition: defaultDefinition(spec, values),
+  };
+}
+
+/** A check as a lambda of `context` returning `[reading, passed]`, and whether it has bounds. */
+interface CompiledCheck {
+  readonly check: PreviewCheck;
+  readonly lambda: FsValue;
+  readonly bounded: boolean;
+}
+interface CheckReading {
+  readonly value: string | null;
+  readonly passed: boolean;
+  readonly failure: string | null;
+}
+
+function compileCheck(
+  runtime: FeatureScriptRuntime,
+  module: ModuleInstance,
+  check: PreviewCheck,
+): CompiledCheck {
+  const bounds = [
+    check.atLeast === undefined ? null : `value >= (${check.atLeast})`,
+    check.atMost === undefined ? null : `value <= (${check.atMost})`,
+  ].filter((bound) => bound !== null);
+  const passed = bounds.length ? bounds.join(" && ") : "value == true";
+  try {
+    return {
+      check,
+      bounded: bounds.length > 0,
+      lambda: runtime.evaluate(
+        module,
+        `function(context) { const value = (${check.measure}); return [value, ${passed}]; }`,
+      ),
+    };
+  } catch (error) {
+    throw new Error(`Check "${check.label}" doesn't parse: ${errorMessage(error)}`, {
+      cause: error,
+    });
+  }
+}
+
+/** Reads one check on `context`. A measure that throws reads as no value and doesn't pass. */
+function readCheck(
+  runtime: FeatureScriptRuntime,
+  { lambda, bounded }: CompiledCheck,
+  context: FsValue,
+): CheckReading {
+  try {
+    const result = untag(runtime.interpreter.callFunction(lambda, [context]));
+    const [value, passed] = Array.isArray(result) ? result : [];
+    if (value === undefined) return { value: null, passed: false, failure: "No reading." };
+    if (!bounded && typeof untag(value) !== "boolean")
+      return {
+        value: formatInput(value),
+        passed: false,
+        failure: "A check without atLeast or atMost must be true or false.",
+      };
+    return { value: formatInput(value), passed: untag(passed ?? false) === true, failure: null };
+  } catch (error) {
+    return { value: null, passed: false, failure: errorMessage(error) };
+  }
+}
+
+const errorMessage = (error: unknown) =>
+  error instanceof FsThrow
+    ? thrownMessage(error.value)
+    : error instanceof Error
+      ? error.message
+      : String(error);
 
 /** The result of steps `runSteps` ran: models, solids, changes, and each feature's dialog. */
 function summarize(
   runtime: FeatureScriptRuntime,
-  { prepared, dialogs, run, elapsedMs }: ReturnType<typeof runSteps>,
+  { prepared, dialogs, run, elapsedMs, readings }: ReturnType<typeof runSteps>,
   options: PreviewOptions,
 ): PreviewResult {
   const { oc, geometry, geometryBeforeLast } = run;
@@ -299,10 +488,13 @@ function summarize(
   // A solid in both models is measured once.
   const volumes = new Map<Shape, number>();
   const solids = oc && geometry ? summarizeSolids(oc, geometry, volumes) : [];
-  // A body the last feature left alone is the same mesh before it, unless the feature marked it
-  // as an error: in a model of many bodies (a STEP assembly) that is nearly all of them.
+  // The model before the last feature is drawn for the panel's Before view, and to work out what
+  // the feature changed. A body the feature left alone is the same mesh before it, unless the
+  // feature marked it as an error: in a model of many bodies (a STEP assembly) that is nearly all
+  // of them.
+  const wantsBefore = options.before === true || options.change === true;
   const unchanged =
-    options.before && geometry && geometryBeforeLast
+    wantsBefore && geometry && geometryBeforeLast
       ? unchangedBodies(geometryBeforeLast, geometry)
       : new Set<string>();
   const plain = new Map(
@@ -312,9 +504,25 @@ function summarize(
         : [],
     ),
   );
-  const meshesBefore =
-    options.before && oc && geometryBeforeLast
+  const drawnBefore =
+    wantsBefore && oc && geometryBeforeLast
       ? tessellate(oc, geometryBeforeLast, { meshed: (body) => plain.get(body.id) })
+      : null;
+  const meshesBefore = options.before ? drawnBefore : null;
+  // A feature that failed was rolled back: the model is as it was.
+  const change =
+    options.change &&
+    previewed &&
+    oc &&
+    geometry &&
+    geometryBeforeLast &&
+    drawnBefore &&
+    run.features.at(-1)?.status !== "ERROR"
+      ? changeOverlay(
+          oc,
+          { state: geometryBeforeLast, meshes: drawnBefore },
+          { state: geometry, meshes: bodyMeshes },
+        )
       : null;
   // Only when the previewed (last) feature ran; a fault earlier stops the run before it.
   const changes =
@@ -420,6 +628,31 @@ function summarize(
     parameters: null,
     meshesBefore,
     changes,
+    change,
+    // A feature that failed was rolled back, so its checks would read the model it didn't change.
+    checks:
+      options.rollback === undefined
+        ? (options.checks ?? []).map((check, i): CheckResult => {
+            const before = readings.before[i]?.value ?? null;
+            const after =
+              runOf(prepared.length - 1)?.status === "ERROR" ? undefined : readings.after[i];
+            return after
+              ? {
+                  label: check.label,
+                  before,
+                  after: after.value,
+                  passed: after.passed,
+                  failure: after.failure,
+                }
+              : {
+                  label: check.label,
+                  before,
+                  after: null,
+                  passed: false,
+                  failure: "The feature didn't run, so this wasn't checked.",
+                };
+          })
+        : [],
     elapsedMs,
   };
 }
@@ -521,8 +754,14 @@ export function userLocation(
   stack: readonly FsFrame[],
 ): SourceLocation | null {
   for (const frame of stack) {
-    // The dialog's step is ours, not the user's; a failure in it is located in std or not at all.
-    if (frame.file.startsWith(STD_PREFIX) || frame.file === DIALOG_MODULE) continue;
+    // The dialog's step and the native scope are ours, not the user's; a failure in them is located
+    // in std or not at all.
+    if (
+      frame.file.startsWith(STD_PREFIX) ||
+      frame.file === DIALOG_MODULE ||
+      frame.file === NATIVE_SCOPE.path
+    )
+      continue;
     const module = [...runtime.loader.loaded].find((candidate) => candidate.path === frame.file);
     if (!module) continue;
     return { path: frame.file, ...positionAt(module.file, frame.span.start) };
@@ -607,7 +846,7 @@ export function writePreview(
     files.push(path);
   };
   for (const view of VIEWS) write(`${view}.png`, renderPng(result.meshes, view));
-  write("result.glb", toGlb(result.meshes));
+  write("result.glb", toGlb(result.meshes, result.change));
   write(
     "report.json",
     `${JSON.stringify(
@@ -625,6 +864,7 @@ export function writePreview(
         })),
         solids: result.solids,
         changes: result.changes,
+        checks: result.checks,
       },
       null,
       2,

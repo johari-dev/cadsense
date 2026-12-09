@@ -49,6 +49,8 @@ import { OrchestrationCommandReceiptRepositoryLive } from "../persistence/Layers
 import { OrchestrationEventStoreLive } from "../persistence/Layers/OrchestrationEventStore.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { make as makeComments } from "./CadComments.ts";
+import { make as makePreviews } from "../featurescript/FeatureScriptPreviews.ts";
+import { localCadMicroversionId } from "../localCad/LocalCadFiles.ts";
 import { make as makeStore, CadDiskSpace, CadSnapshotStore } from "./CadSnapshotStore.ts";
 import { CadRenderBroker } from "./CadRenderBroker.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
@@ -422,6 +424,7 @@ it.effect("records each publication in chat, including rejected findings, but no
       ],
       rejected: [{ publicationKey: "malformed", title: "Loose cable", reason: "invalid-input" }],
       proposed: [],
+      fixes: [],
     });
   }).pipe(Effect.scoped, Effect.provide(dependencies)),
 );
@@ -1239,6 +1242,7 @@ it.effect(
             title: "Check this fastener",
           },
         ],
+        fixes: [],
       });
       // The user's resolution supersedes the proposal, and a reviewed finding takes no new proposal.
       yield* h.service.review({
@@ -1349,5 +1353,338 @@ it.effect("turns a dismissal reason into a project review learning the user can 
       .learnings(ProjectId.make("missing-project"))
       .pipe(Stream.runCollect, Effect.flip);
     assert.equal(unknownProject.reason, "project-unavailable");
+  }).pipe(Effect.scoped, Effect.provide(dependencies)),
+);
+/**
+ * A suggested fix is a FeatureScript preview the agent attaches to a finding. Failure modes: a fix
+ * that cites a run that doesn't exist, ran for another chat, failed, carried no checks, or failed
+ * one of them; a fix on another chat's finding or a reviewed one; several options with no question
+ * for the user; the stored script following later edits of the file instead of what was checked;
+ * images or the model that aren't attachments of the chat, or aren't readable; a replay that
+ * attaches the fix twice or a changed payload under the same key; the fix lost from the stored
+ * projection; chat never naming the fix; the user's review wiping the fix's record; a choice whose
+ * options don't say what they cost, or are the same run twice; a later fix failing to replace the
+ * earlier one.
+ */
+it.effect("attaches a checked FeatureScript fix to an open finding of this chat", () =>
+  Effect.gen(function* () {
+    const h = yield* harness();
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = yield* ServerConfig;
+    const previews = yield* makePreviews();
+    const first = yield* h.service.activate(threadId, "test", TurnId.make("first"));
+    yield* first.invoke("cad_comments_publish", {
+      expectedCatalogVersion: 0,
+      items: [makeFinding(h.snapshot)],
+    });
+    const comment = (yield* h.query.getCommandReadModel()).cadComments![0]!;
+    // The plate spans x 0..100 mm; a 6 mm hole at x mm leaves 97 - x mm to the right edge.
+    const workspace = yield* fs.makeTempDirectoryScoped({ prefix: "cadsense-fix-" });
+    yield* fs.copyFile(
+      yield* path.fromFileUrl(
+        new URL(
+          "../../../../packages/featurescript/corpus/bolt-circle/plate.step",
+          import.meta.url,
+        ),
+      ),
+      path.join(workspace, "plate.step"),
+    );
+    const hole = (x: number, extra = "") => `FeatureScript 3083;
+import(path : "onshape/std/geometry.fs", version : "3083.0");
+annotation { "Feature Type Name" : "Hole" }
+export const hole = defineFeature(function(context is Context, id is Id, definition is map)
+    precondition {}
+    {
+        ${extra}
+        fCylinder(context, id + "tool", { "topCenter" : vector(${x}, 30, 12) * millimeter, "bottomCenter" : vector(${x}, 30, -2) * millimeter, "radius" : 3 * millimeter });
+        opBoolean(context, id + "cut", { "tools" : qCreatedBy(id + "tool", EntityType.BODY), "targets" : qCreatedBy(makeId("Base"), EntityType.BODY), "operationType" : BooleanOperationType.SUBTRACTION });
+    });
+`;
+    const edge = {
+      label: "Hole edge distance at least 2x its diameter",
+      measure:
+        'evDistance(context, { "side0" : qGeometry(qCreatedBy(makeId("Feature1"), EntityType.FACE), GeometryType.CYLINDER), "side1" : qContainsPoint(qCreatedBy(makeId("Base"), EntityType.FACE), vector(100, 30, 5) * millimeter) }).distance',
+      atLeast: "12 * millimeter",
+    };
+    const runOf = Effect.fn(function* (
+      source: string,
+      checks: readonly (typeof edge)[],
+      thread = threadId,
+    ) {
+      yield* fs.writeFileString(path.join(workspace, "hole.fs"), source);
+      const delivered = yield* previews.preview(
+        workspace,
+        { path: "hole.fs", base: "plate.step", ...(checks.length ? { checks } : {}) },
+        thread,
+      );
+      return delivered.result.runId!;
+    });
+    const tooClose = yield* runOf(hole(88), [edge]);
+    const unchecked = yield* runOf(hole(80), []);
+    const failed = yield* runOf(hole(80, 'throw regenError("no");'), [edge]);
+    const elsewhere = yield* runOf(hole(80), [edge], otherThreadId);
+    const good = yield* runOf(hole(80), [edge]);
+    const larger = yield* runOf(hole(70), [edge]);
+    // Edited after the check: the fix keeps what was checked.
+    yield* fs.writeFileString(path.join(workspace, "hole.fs"), hole(95));
+
+    const fixItem = (overrides: Record<string, unknown>) => ({
+      kind: "propose-fix",
+      publicationKey: "fix",
+      inspectedSnapshotId: h.snapshot.snapshotId,
+      commentId: comment.id,
+      options: [{ runId: good, title: "Move the hole to x = 80 mm" }],
+      ...overrides,
+    });
+    const decodeFailures = Schema.decodeUnknownEffect(
+      Schema.Struct({
+        results: Schema.Array(
+          Schema.Struct({
+            reason: Schema.optionalKey(Schema.String),
+            details: Schema.optionalKey(Schema.String),
+            commentId: Schema.optionalKey(Schema.String),
+            replayed: Schema.optionalKey(Schema.Boolean),
+          }),
+        ),
+      }),
+    );
+    const turnId = TurnId.make("second");
+    const a = yield* h.service.activate(threadId, "test", turnId);
+    const propose = (activation: typeof a, overrides: Record<string, unknown>, version = 1) =>
+      Effect.gen(function* () {
+        const response = yield* activation.invoke("cad_comments_publish", {
+          expectedCatalogVersion: version,
+          items: [fixItem(overrides)],
+        });
+        return (yield* decodeFailures(response.result)).results[0]!;
+      });
+    const option = (runId: string) => ({ options: [{ runId, title: "A fix" }] });
+    assert.equal((yield* propose(a, option("missing-run"))).reason, "preview-unavailable");
+    assert.equal((yield* propose(a, option(elsewhere))).reason, "preview-unavailable");
+    assert.equal((yield* propose(a, option(failed))).reason, "preview-failed");
+    assert.equal((yield* propose(a, option(unchecked))).reason, "checks-required");
+    const failing = yield* propose(a, option(tooClose));
+    assert.equal(failing.reason, "checks-failing");
+    assert.include(failing.details ?? "", edge.label);
+    assert.equal(
+      (yield* propose(a, {
+        options: [
+          { runId: good, title: "Move the hole" },
+          { runId: larger, title: "Move it further" },
+        ],
+      })).reason,
+      "question-required",
+    );
+    // Several options are a decision for the user: each says what it costs, and they differ.
+    const question = "Keep the hole where the frame has it, or even out the spacing?";
+    assert.equal(
+      (yield* propose(a, {
+        question,
+        options: [
+          { runId: good, title: "Move the hole", tradeoff: "Needs a new frame hole." },
+          { runId: larger, title: "Move it further" },
+        ],
+      })).reason,
+      "tradeoff-required",
+    );
+    assert.equal(
+      (yield* propose(a, {
+        question,
+        options: [
+          { runId: good, title: "Move the hole", tradeoff: "Needs a new frame hole." },
+          { runId: good, title: "Move the hole again", tradeoff: "The same thing." },
+        ],
+      })).reason,
+      "duplicate-option",
+    );
+    assert.equal((yield* propose(a, { commentId: "missing" })).reason, "comment-unavailable");
+    const other = yield* h.service.activate(otherThreadId, "other", turnId);
+    assert.equal((yield* propose(other, {}, 0)).reason, "comment-unavailable");
+    assert.equal((yield* h.query.getCommandReadModel()).cadCommentReceipts?.length, 1);
+
+    const accepted = yield* propose(a, {});
+    assert.equal(accepted.commentId, comment.id);
+    assert.equal(accepted.replayed, false);
+    const fix = (yield* h.query.getCommandReadModel()).cadComments?.[0]?.fix;
+    assert.equal(fix?.question, null);
+    const stored = fix?.options[0];
+    assert.equal(stored?.title, "Move the hole to x = 80 mm");
+    // A plain cut has no native feature here, so it is kept as a script with its text as checked.
+    assert.deepEqual(stored?.steps, [
+      {
+        kind: "custom",
+        path: "hole.fs",
+        feature: "hole",
+        typeName: "Hole",
+        parameters: {},
+        source: hole(80),
+      },
+    ]);
+    assert.deepEqual(stored?.base?.path, "plate.step");
+    assert.deepEqual(
+      stored?.checks.map(({ label, before, after, passed }) => ({ label, before, after, passed })),
+      [{ label: edge.label, before: null, after: "17 mm", passed: true }],
+    );
+    // Images and the model are this chat's attachments, so they load and go with it.
+    for (const attachmentId of [stored!.image, stored!.model]) {
+      assert.isTrue(attachmentId?.startsWith(`${threadId}-`), `${attachmentId} is not the chat's`);
+    }
+    const model = yield* fs.readFile(path.join(config.attachmentsDir, `${stored!.model}.bin`));
+    assert.equal(new TextDecoder().decode(model.subarray(0, 4)), "glTF");
+    assert.isTrue(yield* fs.exists(path.join(config.attachmentsDir, `${stored!.image}.png`)));
+
+    assert.equal((yield* propose(a, {})).replayed, true);
+    assert.equal(
+      (yield* propose(a, { options: [{ runId: larger, title: "Changed" }] })).reason,
+      "idempotency-conflict",
+    );
+    const persisted = yield* readThreadCadComments(threadId);
+    assert.deepEqual(persisted[0]?.fix?.options[0]?.steps, stored?.steps);
+    const thread = yield* h.query.getThreadDetailById(threadId);
+    const card = Option.getOrUndefined(thread)?.activities.find(
+      (activity) =>
+        activity.kind === CAD_COMMENTS_PUBLISHED_ACTIVITY &&
+        activity.turnId === turnId &&
+        activity.summary === "Suggested 1 fix",
+    );
+    assert.deepEqual((yield* decodePublishedCard(card?.payload)).fixes, [
+      { publicationKey: "fix", commentId: comment.id, number: 1, title: "Check this fastener" },
+    ]);
+    // A later fix replaces the earlier one, here with a choice for the user.
+    const replaced = yield* propose(a, {
+      publicationKey: "fix-choice",
+      question,
+      options: [
+        { runId: good, title: "Move the hole", tradeoff: "Needs a new frame hole." },
+        { runId: larger, title: "Move it further", tradeoff: "Even spacing, further in." },
+      ],
+    });
+    assert.equal(replaced.commentId, comment.id);
+    const choice = (yield* readThreadCadComments(threadId))[0]?.fix;
+    assert.equal(choice?.question, question);
+    assert.deepEqual(
+      choice?.options.map(({ title, tradeoff }) => [title, tradeoff]),
+      [
+        ["Move the hole", "Needs a new frame hole."],
+        ["Move it further", "Even spacing, further in."],
+      ],
+    );
+    // The user's review keeps the fix as a record of what was suggested; a reviewed finding takes
+    // no new one.
+    yield* h.service.review({
+      threadId,
+      commentId: comment.id,
+      expectedVersion: 0,
+      state: "resolved",
+      commandId: CommandId.make("resolve-fixed"),
+    });
+    assert.equal((yield* readThreadCadComments(threadId))[0]?.fix?.options.length, 2);
+    assert.equal((yield* propose(a, { publicationKey: "again" })).reason, "comment-not-open");
+  }).pipe(Effect.scoped, Effect.provide(dependencies)),
+);
+/**
+ * A fix made of Onshape's own features lands in the student's feature tree as a normal feature.
+ * Failure modes: a native step stored as script text, or without the inputs and type name the card
+ * shows; a native preview's card offering a workspace file that doesn't exist; a step naming both
+ * a script and a native feature running one of them silently; the base's revision recorded in a
+ * form local imports don't use, so the viewer never finds the model the fix lines up with.
+ */
+it.effect("stores a fix made of Onshape's own features as native steps", () =>
+  Effect.gen(function* () {
+    const h = yield* harness();
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const previews = yield* makePreviews();
+    const first = yield* h.service.activate(threadId, "test", TurnId.make("first"));
+    yield* first.invoke("cad_comments_publish", {
+      expectedCatalogVersion: 0,
+      items: [makeFinding(h.snapshot)],
+    });
+    const comment = (yield* h.query.getCommandReadModel()).cadComments![0]!;
+    const workspace = yield* fs.makeTempDirectoryScoped({ prefix: "cadsense-native-fix-" });
+    yield* fs.copyFile(
+      yield* path.fromFileUrl(
+        new URL(
+          "../../../../packages/featurescript/corpus/bolt-circle/plate.step",
+          import.meta.url,
+        ),
+      ),
+      path.join(workspace, "plate.step"),
+    );
+    // The plate's top edge at x = 100 mm.
+    const parameters = {
+      entities:
+        'qContainsPoint(qCreatedBy(makeId("Base"), EntityType.EDGE), vector(100, 30, 10) * millimeter)',
+      radius: "4 * millimeter",
+    };
+    const rounded = {
+      label: "The edge is rounded",
+      measure:
+        "size(evaluateQuery(context, qGeometry(qOwnedByBody(qBodyType(qEverything(EntityType.BODY), BodyType.SOLID), EntityType.FACE), GeometryType.CYLINDER)))",
+      atLeast: "1",
+    };
+    const both = yield* previews
+      .preview(
+        workspace,
+        { path: "plate.step", native: "fillet", base: "plate.step", parameters },
+        threadId,
+      )
+      .pipe(Effect.flip);
+    assert.equal(both.reason, "invalid-operation");
+    assert.include(both.details ?? "", "path or native");
+    const neither = yield* previews
+      .preview(workspace, { base: "plate.step", parameters }, threadId)
+      .pipe(Effect.flip);
+    assert.include(neither.details ?? "", "path or native");
+    // Working out what a feature changed is for fixes: a preview with no checks skips it.
+    const changeOf = Effect.fn(function* (run: {
+      readonly result: { readonly artifacts: { readonly directory: string } | null };
+    }) {
+      const glb = yield* fs.readFile(path.join(run.result.artifacts!.directory, "result.glb"));
+      // The GLB's JSON chunk: its length is at byte 12, its text from byte 20.
+      const length = new DataView(glb.buffer, glb.byteOffset).getUint32(12, true);
+      return new TextDecoder().decode(glb.subarray(20, 20 + length)).includes('"change"');
+    });
+    const unchecked = yield* previews.preview(
+      workspace,
+      { native: "fillet", base: "plate.step", parameters },
+      threadId,
+    );
+    assert.isFalse(yield* changeOf(unchecked));
+    const delivered = yield* previews.preview(
+      workspace,
+      { native: "fillet", base: "plate.step", parameters, checks: [rounded] },
+      threadId,
+    );
+    assert.equal(delivered.result.status, "OK");
+    assert.isTrue(yield* changeOf(delivered));
+    assert.equal(delivered.card?.native, "fillet");
+    assert.equal(delivered.card?.typeName, "Fillet");
+    const a = yield* h.service.activate(threadId, "test", TurnId.make("second"));
+    const response = yield* a.invoke("cad_comments_publish", {
+      expectedCatalogVersion: 1,
+      items: [
+        {
+          kind: "propose-fix",
+          publicationKey: "round",
+          inspectedSnapshotId: h.snapshot.snapshotId,
+          commentId: comment.id,
+          options: [{ runId: delivered.result.runId, title: "Round the top edge, R4 mm" }],
+        },
+      ],
+    });
+    assert.equal((yield* decodeReceipts(response.result)).results[0]?.commentId, comment.id);
+    const stored = (yield* readThreadCadComments(threadId))[0]?.fix?.options[0];
+    assert.deepEqual(stored?.steps, [
+      { kind: "native", feature: "fillet", typeName: "Fillet", parameters },
+    ]);
+    // The revision a local project imports these bytes as, so the viewer can draw the fix there.
+    const plate = yield* fs.readFile(path.join(workspace, "plate.step"));
+    assert.equal(stored?.base?.revision, localCadMicroversionId(plate));
+    assert.deepEqual(
+      stored?.checks.map(({ before, after, passed }) => ({ before, after, passed })),
+      [{ before: "0", after: "1", passed: true }],
+    );
   }).pipe(Effect.scoped, Effect.provide(dependencies)),
 );

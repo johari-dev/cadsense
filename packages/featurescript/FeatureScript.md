@@ -27,17 +27,84 @@ Parameters are FeatureScript expressions; unset inputs take their defaults. It w
 
 An agent can run this, read the PNGs and the summary, edit the script, and run it again.
 
+### Checks
+
+`--checks checks.json` (and the agent tool's `checks`) states requirements the feature must meet,
+as `[{ label, measure, atLeast?, atMost? }]`. `measure` is a FeatureScript expression in the
+previewed file's scope with `context` bound; `atLeast` and `atMost` are expressions in its units
+(`12 * millimeter`). Without either, the measure must be `true` or `false`. Each check compiles
+to a lambda before anything runs, so one that doesn't parse stops the preview by name. The runtime
+reads it just before the last feature runs and again after it (`runFeatures`' `inspect`), each
+reading isolated by a context snapshot, so a measure that builds geometry or sets a variable never
+changes the model, the feature or the next reading.
+A measure that throws reads as no value: expected before the feature (the face doesn't exist
+yet), a failed check after it. A feature that failed fails all its checks, since its rollback
+left the model unchanged. Readings use a person's units (`17 mm`) and go into `report.json`; the
+CLI prints one line per check and exits 1 if any fails.
+
+```sh
+pnpm fs:preview packages/featurescript/test/fixtures/hole-fix/hole.fs \
+  --base packages/featurescript/corpus/bolt-circle/plate.step \
+  --checks packages/featurescript/test/fixtures/hole-fix/checks.json
+```
+
+passes with the hole 17 mm from the edge, and fails with `--param 'x=88 * millimeter'` (9 mm).
+Checks are what make a preview a fix: `cad_comments_publish` only attaches a run whose checks all
+passed (see `apps/server/src/cad/CadComments.md`).
+
+### What a feature changed
+
+With `change` (agent runs with checks ask for it; other runs and the file panel don't), a preview also works out what its
+last feature changed, for a viewer to draw over the model (`src/geometry/Change.ts`):
+
+- **Gone and made edges.** Both models' edges are compared as drawn, for the bodies the feature
+  touched: a body it left alone is one mesh shared by both models and is skipped. Edges drawn
+  identically drop out by lookup; the rest are cut into pieces about 1/256 of the model's size, and a piece counts as
+  on the other model's edges within 0.1 mm (twice the mesher's deflection). So an edge that grew
+  gives only its new part, and a change smaller than 0.1 mm isn't found. It works for features that
+  only move faces, which create none.
+- **Added material.** The changed bodies after, less the changed bodies before (a boolean cut),
+  meshed. Solids under 0.01 mm^3 are dropped as slivers. Skipped past 5000 faces, and left out when
+  the kernel fails, since this is for display.
+
+`result.glb` then has one more node, `Change`, with `extras.change`, `extras.overlay` (nothing to
+pick) and `extras.at` (the middle of the change). Its primitives use materials whose `extras.change`
+is `added` (triangles), `gone` or `made` (lines). A failed feature, rolled back, has no change.
+
+### Native features
+
+A step can be one of Onshape's own features by its std name instead of a script's feature:
+`--native fillet` in the CLI, `{native: "fillet", parameters}` for the agent tool. It runs std's
+`fillet` from `onshape/std/fillet.fs`, the same feature a person adds from Onshape's toolbar, so a
+fix made of native steps lands in their feature tree as a normal, editable feature rather than a
+custom feature from a Feature Studio. Fixes use a script only when no native feature can make the
+change. The tool allows `fillet`, `chamfer`, `extrude` and `shell` (each has an Onshape
+recording under `conformance/`) and `moveFace` (local face-operation tests); the runtime itself
+runs any feature std defines in a file of its name and refuses other names. Inputs and checks on a
+native step are evaluated in `<cadsense native features>.fs`, a module that imports std's
+geometry, since std's own files don't import all of it; a failure inside the feature is never
+located in a user file.
+
+```sh
+pnpm fs:preview --native fillet \
+  --param 'entities=qContainsPoint(qCreatedBy(makeId("Base"), EntityType.EDGE), vector(100, 30, 10) * millimeter)' \
+  --param 'radius=4 * millimeter' \
+  --base packages/featurescript/corpus/bolt-circle/plate.step \
+  --checks packages/featurescript/test/fixtures/fillet-fix/checks.json
+```
+
 ### In the app
 
 Agents in a CAD chat get the same thing as the `cad_featurescript_preview` tool (in-app Claude and
 Codex; not the standalone `cadsense mcp` server, whose review workspaces an outside agent can't
-write to). Input is `{path, feature?, parameters?, before?, base?, view?}`, with `path`, `before[].path`
+write to). Input is `{path or native, feature?, parameters?, before?, base?, view?, checks?}`, with `path`, `before[].path`
 and `base` relative to the project workspace. It returns a status (`OK`, `INFO`, `WARNING`, `ERROR`,
 or `INVALID` when the script doesn't load, or `STOPPED` on a timeout or crash), the same summary as
 the CLI, the first failure with its line in the user's script (a failure inside std is reported at
 the user's line that called into it), the volume change and the number of faces the feature made,
-the solids, and the chosen view as a PNG. Artifacts for each run go to
-`<state>/attachments/featurescript-previews/<time>-<id>/`, and the newest 50 are kept. Each call also
+the solids, the check readings (see [Checks](#checks)), a `runId`, and the chosen view as a PNG.
+Artifacts for each run go to `<state>/attachments/featurescript-previews/<time>-<id>/`, with
+`run.json` for a chat's run (the record a fix attaches), and the newest 50 are kept. Each call also
 shows in the chat as a card (`cad.featurescript.previewed` activity) with the status, the failing
 line, the views (copied into the thread's attachments) and the change; its links open the script in
 the file panel with the agent's inputs, base and earlier features (`before`).

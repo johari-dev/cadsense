@@ -56,6 +56,8 @@ import {
   type CadCommentScreenPin,
 } from "./CadCommentGeometry";
 import { useDiscussCadComment } from "./useDiscussCadComment";
+import { CadCommentFix, fixChangeLabel, fixLinesUpWith } from "./CadCommentFix";
+import { CadFixPreview } from "./CadFixPreview";
 
 /** How long the card animates when it opens or closes; matches the transitions in CadPanel.css. */
 const CARD_ANIMATION_MS = 240;
@@ -188,6 +190,15 @@ export function CadCommentsCard({
   const [hiddenSeverities, setHiddenSeverities] = useState<ReadonlySet<CadCommentSeverity>>(
     () => new Set(),
   );
+  // The fix option shown in a comment, whether it's drawn on the model, and while it is, whether
+  // the viewport's switch shows the fix or the model as it is. Only the expanded comment's fix can
+  // be previewed; leaving it, or closing the card, ends the preview.
+  const [fixView, setFixView] = useState<{
+    id: string;
+    option: number;
+    previewing: boolean;
+    showing: "fix" | "current";
+  } | null>(null);
   // The pin group fanned out around its count marker, by the key of its first pin.
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const collapseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -301,7 +312,11 @@ export function CadCommentsCard({
       );
   }, [selection?.id, descriptor, historical]);
   useEffect(() => {
+    setFixView((current) => (current?.id === selection?.id ? current : null));
+  }, [selection?.id]);
+  useEffect(() => {
     if (!open) {
+      setFixView(null);
       renderer.current?.endCommentReview();
       setHoverReady(false);
       lastFocus.current = "";
@@ -794,6 +809,36 @@ export function CadCommentsCard({
                         Proposed resolution: {c.proposal.explanation}
                       </p>
                     )}
+                    {c.fix &&
+                      (() => {
+                        const shownOption = fixView?.id === c.id ? fixView.option : 0;
+                        const option = c.fix.options[shownOption] ?? c.fix.options[0]!;
+                        return (
+                          <CadCommentFix
+                            fix={c.fix}
+                            selected={shownOption}
+                            onSelect={(index) =>
+                              // Choosing an option shows it, even from the model as it is.
+                              setFixView((current) => ({
+                                id: c.id,
+                                option: index,
+                                previewing: current?.id === c.id && current.previewing,
+                                showing: "fix",
+                              }))
+                            }
+                            previewable={!previousRevision && fixLinesUpWith(option, manifest)}
+                            previewing={fixView?.id === c.id && fixView.previewing}
+                            onPreview={(on) =>
+                              setFixView({
+                                id: c.id,
+                                option: shownOption,
+                                previewing: on,
+                                showing: "fix",
+                              })
+                            }
+                          />
+                        );
+                      })()}
                     {c.state === "dismissed" && c.reviewReason && (
                       <p className="text-[12px] text-muted-foreground">
                         Dismissed: {c.reviewReason}
@@ -1015,6 +1060,24 @@ export function CadCommentsCard({
           </Button>
         </div>
       )}
+      {(() => {
+        // The expanded comment's previewed option, when it lines up with the model shown.
+        const previewed = fixView?.previewing ? displayed.find((c) => c.id === fixView.id) : null;
+        const option = previewed?.fix?.options[fixView!.option];
+        if (!open || !fixView || !option?.model || !fixLinesUpWith(option, manifest)) return null;
+        return (
+          <CadFixPreview
+            key={option.model}
+            renderer={renderer}
+            environmentId={threadRef.environmentId}
+            model={option.model}
+            title={option.title}
+            showing={fixView.showing}
+            onShow={(showing) => setFixView({ ...fixView, showing })}
+            label={fixChangeLabel(option)}
+          />
+        );
+      })()}
       {/* Docked, the card stays in its column while the column closes, then unmounts. */}
       {docked && (open || settling) && createPortal(panel, dock)}
       {/* Docked, the surface is only ever the chip; it fades out while the column is open. */}

@@ -495,8 +495,24 @@ function mergeCadCommentCards(
         publications.flatMap(({ card }) => card.proposed).map((p) => [p.commentId, p]),
       ).values(),
     ];
-    if (published.length > 0 || latestRejected.length > 0 || proposed.length > 0)
-      merged.set(publications.at(-1)!.id, { published, rejected: latestRejected, proposed });
+    // A finding fixed again in a later call keeps only the latest fix.
+    const fixes = [
+      ...new Map(
+        publications.flatMap(({ card }) => card.fixes).map((f) => [f.commentId, f]),
+      ).values(),
+    ];
+    if (
+      published.length > 0 ||
+      latestRejected.length > 0 ||
+      proposed.length > 0 ||
+      fixes.length > 0
+    )
+      merged.set(publications.at(-1)!.id, {
+        published,
+        rejected: latestRejected,
+        proposed,
+        fixes,
+      });
   }
   return merged;
 }

@@ -18,6 +18,12 @@ import { CadCameraPose, CadUpdateViewInput, CadViewState } from "./cadView.ts";
 import { IsoDateTime } from "./baseSchemas.ts";
 import { OnshapeWorkspaceId } from "./onshape.ts";
 import { LocalCadSourceStatus } from "./localCad.ts";
+import {
+  FeatureScriptChanges,
+  FeatureScriptCheck,
+  FeatureScriptCheckResult,
+  NativeFeature,
+} from "./featurescriptCheck.ts";
 
 export const CadHierarchyInput = Schema.Struct({
   parentOccurrenceId: Schema.optionalKey(CadHash),
@@ -299,9 +305,19 @@ export const CadDiffResult = Schema.Struct({
 export type CadDiffResult = typeof CadDiffResult.Type;
 
 const WorkspaceFile = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024));
-/** One feature to run: a workspace `.fs` file, which feature in it, and inputs as FeatureScript expressions. */
+/** A step names a workspace script or one of Onshape's features: one of them, never both. */
+const pathOrNative = Schema.makeFilter(
+  (step: { readonly path?: string; readonly native?: string }) =>
+    (step.path === undefined) !== (step.native === undefined) ||
+    "Give path or native: path for a workspace script, native for one of Onshape's features.",
+);
+/**
+ * One feature to run, with inputs as FeatureScript expressions: a feature in a workspace `.fs`
+ * file (`path`, `feature`), or one of Onshape's own features by name (`native`).
+ */
 export const CadFeatureScriptPreviewStep = Schema.Struct({
-  path: WorkspaceFile,
+  path: Schema.optionalKey(WorkspaceFile),
+  native: Schema.optionalKey(NativeFeature),
   feature: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
   parameters: Schema.optionalKey(
     Schema.Record(
@@ -310,8 +326,16 @@ export const CadFeatureScriptPreviewStep = Schema.Struct({
       Schema.String.check(Schema.isMaxLength(64 * 1024)),
     ),
   ),
-});
+}).check(pathOrNative);
 export type CadFeatureScriptPreviewStep = typeof CadFeatureScriptPreviewStep.Type;
+/**
+ * The file a step's feature is defined in, as runs report it: its workspace file, or std's own for
+ * a native feature, which has no workspace file to open.
+ */
+export const featureScriptStepPath = (step: {
+  readonly path?: string;
+  readonly native?: NativeFeature;
+}): string => (step.native === undefined ? (step.path ?? "") : `onshape/std/${step.native}.fs`);
 export const FEATURESCRIPT_PREVIEW_VIEWS = ["iso", "top", "front", "right"] as const;
 /** Runs `before` features, then this one, locally on top of an optional workspace STEP `base`. */
 export const CadFeatureScriptPreviewInput = Schema.Struct({
@@ -321,7 +345,9 @@ export const CadFeatureScriptPreviewInput = Schema.Struct({
   ),
   base: Schema.optionalKey(WorkspaceFile),
   view: Schema.optionalKey(Schema.Literals(FEATURESCRIPT_PREVIEW_VIEWS)),
-});
+  /** Requirements read before and after this feature; a fix needs at least one, all passing. */
+  checks: Schema.optionalKey(Schema.Array(FeatureScriptCheck).check(Schema.isMaxLength(10))),
+}).check(pathOrNative);
 export type CadFeatureScriptPreviewInput = typeof CadFeatureScriptPreviewInput.Type;
 export const FEATURESCRIPT_PREVIEW_STATUSES = [
   "OK",
@@ -350,24 +376,23 @@ export const FeatureScriptFailure = Schema.Struct({
   unsupported: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type FeatureScriptFailure = typeof FeatureScriptFailure.Type;
-/** What the previewed (last) feature did to the model. */
-export const FeatureScriptChanges = Schema.Struct({
-  /** Solid volume after the feature minus before it. */
-  volumeMm3: Schema.Number,
-  /** Faces the feature created, the ones drawn in amber. */
-  createdFaces: Schema.Int,
-});
-export type FeatureScriptChanges = typeof FeatureScriptChanges.Type;
 export const CadFeatureScriptPreviewResult = Schema.Struct({
   /**
    * The worst feature status. INVALID: the script didn't load (syntax errors, a missing feature, a
    * bad parameter or base file). STOPPED: the preview timed out or its worker crashed.
    */
   status: Schema.Literals(FEATURESCRIPT_PREVIEW_STATUSES),
+  /**
+   * This run, for `cad_comments_publish` to attach as a fix. Null when it ran for no chat. Runs
+   * are kept until 50 newer ones replace them.
+   */
+  runId: Schema.NullOr(Schema.String),
   /** Inputs, outcome and cause per feature, and the resulting solids, as plain text. */
   summary: Schema.String,
   failure: Schema.NullOr(FeatureScriptFailure),
   changes: Schema.NullOr(FeatureScriptChanges),
+  /** The input's checks, in order, read before and after the feature. */
+  checks: Schema.Array(FeatureScriptCheckResult),
   features: Schema.Array(
     Schema.Struct({
       path: Schema.String,

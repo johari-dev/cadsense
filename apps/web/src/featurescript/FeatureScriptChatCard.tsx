@@ -104,16 +104,19 @@ export function FeatureScriptChatCard(props: {
           {card.typeName ?? "FeatureScript"}
         </span>
         <span className="min-w-0 truncate text-xs text-muted-foreground">
-          {card.path.split("/").at(-1)}
+          {card.native ? "Onshape feature" : card.path.split("/").at(-1)}
         </span>
         <span className="flex-1" />
-        <button
-          type="button"
-          className="shrink-0 text-xs text-secondary-label underline-offset-2 hover:text-foreground hover:underline"
-          onClick={open}
-        >
-          {location ? `Open line ${location.line}` : "Open file"}
-        </button>
+        {/* One of Onshape's own features has no workspace file to open. */}
+        {card.native ? null : (
+          <button
+            type="button"
+            className="shrink-0 text-xs text-secondary-label underline-offset-2 hover:text-foreground hover:underline"
+            onClick={open}
+          >
+            {location ? `Open line ${location.line}` : "Open file"}
+          </button>
+        )}
       </div>
       {card.failure ? (
         <p className="flex gap-2 border-t border-border/60 px-2.5 py-2 font-mono text-[11.5px] break-words text-red-200">
