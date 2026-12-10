@@ -333,6 +333,7 @@ function useSettingsRestore() {
       ...(settings.showOnshapeSyncApiCalls !== DEFAULT_UNIFIED_SETTINGS.showOnshapeSyncApiCalls
         ? ["Onshape API calls per sync"]
         : []),
+      ...(settings.cadSnapshots !== DEFAULT_UNIFIED_SETTINGS.cadSnapshots ? ["CAD snapshots"] : []),
       ...(isTextGenerationModelDirty ? ["Thread title model"] : []),
       ...(settings.enableUsageAnalytics !== DEFAULT_UNIFIED_SETTINGS.enableUsageAnalytics
         ? ["Usage analytics"]
@@ -344,6 +345,7 @@ function useSettingsRestore() {
       settings.showPermissionSettings,
       settings.showContextWindowIndicator,
       settings.showOnshapeSyncApiCalls,
+      settings.cadSnapshots,
       settings.fontFamilyCode,
       settings.fontFamilySans,
       settings.fontSizeCode,
@@ -369,6 +371,7 @@ function useSettingsRestore() {
       showPermissionSettings: DEFAULT_UNIFIED_SETTINGS.showPermissionSettings,
       showContextWindowIndicator: DEFAULT_UNIFIED_SETTINGS.showContextWindowIndicator,
       showOnshapeSyncApiCalls: DEFAULT_UNIFIED_SETTINGS.showOnshapeSyncApiCalls,
+      cadSnapshots: DEFAULT_UNIFIED_SETTINGS.cadSnapshots,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
       fontFamilySans: DEFAULT_UNIFIED_SETTINGS.fontFamilySans,
       fontFamilyCode: DEFAULT_UNIFIED_SETTINGS.fontFamilyCode,
@@ -428,6 +431,17 @@ export function AppearanceSettingsPanel() {
                 updateSettings({ showOnshapeSyncApiCalls: Boolean(checked) })
               }
               aria-label="Show Onshape API calls per sync"
+            />
+          }
+        />
+        <SettingsRow
+          {...searchableSetting("cad-snapshots")}
+          description="Add a Snapshot button to the CAD toolbar. It renders the current view with studio lighting and saves a PNG. Needs WebGPU."
+          control={
+            <Switch
+              checked={settings.cadSnapshots}
+              onCheckedChange={(checked) => updateSettings({ cadSnapshots: Boolean(checked) })}
+              aria-label="Show CAD snapshots"
             />
           }
         />

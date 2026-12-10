@@ -194,6 +194,8 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   // Shows how many Onshape API calls the running and finished sync used in its toast.
   showOnshapeSyncApiCalls: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  // Preview: the CAD toolbar's Snapshot button, which path traces the current view.
+  cadSnapshots: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 
@@ -685,5 +687,6 @@ export const ClientSettingsPatch = Schema.Struct({
   showPermissionSettings: Schema.optionalKey(Schema.Boolean),
   showContextWindowIndicator: Schema.optionalKey(Schema.Boolean),
   showOnshapeSyncApiCalls: Schema.optionalKey(Schema.Boolean),
+  cadSnapshots: Schema.optionalKey(Schema.Boolean),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

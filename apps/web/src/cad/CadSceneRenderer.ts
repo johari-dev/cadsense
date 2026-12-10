@@ -16,7 +16,7 @@ import {
   cadCommentCameraUp,
   cadCommentInspectionDirections,
 } from "./CadCommentGeometry";
-import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
+import type { CadPartMetadata, CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
 import { CAD_CAPTURE_SIZE, CadCameraPose } from "@cadsense/contracts";
 import { revealCadOccurrences } from "@cadsense/shared/cadScene";
 import * as Schema from "effect/Schema";
@@ -48,6 +48,20 @@ import {
 } from "./CadSceneModel";
 
 export { CadRendererError } from "./CadSceneModel";
+/** The shown parts and camera of a view, for a presentation snapshot (see `snapshotSource`). */
+export interface CadSnapshotSource {
+  readonly parts: ReadonlyArray<{
+    readonly metadata: CadPartMetadata | null;
+    readonly meshes: ReadonlyArray<{
+      readonly geometry: THREE.BufferGeometry;
+      readonly matrixWorld: THREE.Matrix4;
+      readonly material: THREE.Material | THREE.Material[];
+    }>;
+  }>;
+  readonly camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  /** The viewer's width over height, which the camera's projection was set up for. */
+  readonly aspect: number;
+}
 /** Parts in front of a reviewed target stay faintly visible for context. */
 const REVIEW_GHOST_OPACITY = 0.15;
 // Comment reviews mute the parts outside an isolation instead of hiding them.
@@ -1508,6 +1522,37 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
       });
       render();
       return hits;
+    },
+    /**
+     * What a presentation snapshot renders from the current view: each shown part (faded context
+     * left out) with its meshes' world transforms and unstyled materials and its Onshape
+     * metadata, plus a copy of the camera. Geometry is shared with this renderer; a snapshot
+     * must copy it before changing it. Null before a view is applied.
+     */
+    snapshotSource: (): CadSnapshotSource | null => {
+      const manifest = activeSnapshot === null ? null : cachedScenes.get(activeSnapshot)?.manifest;
+      if (!model || !view || !manifest) return null;
+      const shown = model;
+      shown.group.updateMatrixWorld(true);
+      const parts: CadSnapshotSource["parts"][number][] = [];
+      for (const [id, entry] of shown.objects) {
+        if (!entry.object.visible || shown.isFaded(id)) continue;
+        const key = shown.index.nodes.get(id)?.sourcePartKey;
+        const meshes: CadSnapshotSource["parts"][number]["meshes"][number][] = [];
+        entry.object.traverseVisible((object) => {
+          if (object instanceof THREE.Mesh)
+            meshes.push({
+              geometry: object.geometry,
+              matrixWorld: object.matrixWorld.clone(),
+              material: shown.unstyledMaterial(object),
+            });
+        });
+        parts.push({
+          metadata: key ? (shown.index.parts.get(key)?.metadata ?? null) : null,
+          meshes,
+        });
+      }
+      return { parts, camera: camera.clone(), aspect: width / height };
     },
     cachedManifest: (snapshotId: string) => cachedScenes.get(snapshotId)?.manifest ?? null,
     displayedManifest: () =>
