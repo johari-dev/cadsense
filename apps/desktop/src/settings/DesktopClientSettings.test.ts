@@ -33,6 +33,7 @@ const clientSettings: ClientSettings = {
   showPermissionSettings: false,
   showContextWindowIndicator: false,
   showOnshapeSyncApiCalls: false,
+  cadSnapshots: false,
   sidebarProjectSortOrder: "updated_at",
   sidebarThreadPreviewCount: 5,
   sidebarThreadSortOrder: "updated_at",

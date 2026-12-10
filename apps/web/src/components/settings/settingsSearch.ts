@@ -17,6 +17,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   { id: "show-permission-settings", title: "Permission settings", tab: "appearance" },
   { id: "show-context-window-indicator", title: "Context window indicator", tab: "appearance" },
   { id: "show-onshape-sync-api-calls", title: "Onshape API calls per sync", tab: "appearance" },
+  { id: "cad-snapshots", title: "CAD snapshots (preview)", tab: "appearance" },
   { id: "providers", title: "Providers", tab: "providers" },
   { id: "text-generation-model", title: "Thread title model", tab: "providers" },
   {

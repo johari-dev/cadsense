@@ -234,6 +234,8 @@ export const buildCadSceneModel = (
     hasFaded: () => faded.size > 0,
     /** Whether the last applied view highlights any shown part (see CAD_HIGHLIGHT_LAYER). */
     hasHighlight: () => highlighting,
+    /** An object's own material, without the highlight or ghost copy the last view put on it. */
+    unstyledMaterial: (object: THREE.Mesh) => overrides.get(object)?.original ?? object.material,
     dispose: clearOverrides,
   };
 };
