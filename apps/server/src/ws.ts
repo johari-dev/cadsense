@@ -1375,6 +1375,7 @@ const makeWsRpcLayer = (
             ),
             { "rpc.aggregate": "provider" },
           ),
+        [WS_METHODS.serverProviderSignIn]: (input) => providerSetupRunner.signIn(input),
         [WS_METHODS.serverRunProviderSetup]: (input) =>
           observeRpcEffect(WS_METHODS.serverRunProviderSetup, providerSetupRunner.run(input), {
             "rpc.aggregate": "server",

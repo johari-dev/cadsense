@@ -6,7 +6,7 @@
  *
  *   NN-*.png        a screenshot after each step
  *   dev.log         dev runner, server, and web output
- *   opened.log      every URL the CLIs tried to open in a browser
+ *   opened.log      sign-in hosts opened by the CLIs or the app
  *   summary.json    each check with pass/fail and the values it compared
  *
  *   node apps/server/scripts/provider-sign-out-e2e.ts --out .cadsense/provider-sign-out-e2e/run
@@ -21,7 +21,7 @@
  * token rejected, and clear it before the test signs out. This also makes Claude's sign-out take the
  * slow path a user without network would see. No step needs the network.
  *
- * Browser launches go to a stub on PATH (and $BROWSER) that writes the URL to opened.log, so the
+ * Browser launches go to a stub or a Chromium route that records just the host, so the
  * sign-in steps open nothing on the desktop. They stop at "waiting on the browser", since finishing
  * needs a real account.
  *
@@ -80,7 +80,7 @@ const env: NodeJS.ProcessEnv = Object.fromEntries(
 NodeFS.mkdirSync(shims, { recursive: true });
 for (const name of ["xdg-open", "wslview", "sensible-browser", "x-www-browser", "open"]) {
   const stub = NodePath.join(shims, name);
-  NodeFS.writeFileSync(stub, `#!/bin/sh\necho "${name} $*" >> "${openedLog}"\n`);
+  NodeFS.writeFileSync(stub, `#!/bin/sh\necho "$1" | cut -d/ -f3 >> "${openedLog}"\n`);
   NodeFS.chmodSync(stub, 0o755);
 }
 Object.assign(env, {
@@ -179,6 +179,10 @@ const browser = await chromium.launch(
   process.env.CADSENSE_CHROMIUM_PATH ? { executablePath: process.env.CADSENSE_CHROMIUM_PATH } : {},
 );
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+await page.context().route("https://**/*", async (route) => {
+  NodeFS.appendFileSync(openedLog, `${new URL(route.request().url()).hostname}\n`);
+  await route.fulfill({ body: "Test browser" });
+});
 const pageErrors: string[] = [];
 page.on("pageerror", (error) => pageErrors.push(error.message));
 let shots = 0;
@@ -194,10 +198,10 @@ const run = async (name: string, action: (page: Page) => Promise<unknown>) => {
   console.log(`${index} ${name}`, observed ?? "");
 };
 
-/** The settings row for one provider: the deepest element holding its title and its switch. */
+/** The settings row for one provider: the element holding its title, switch and sign-in controls. */
 const row = (label: "Codex" | "Claude") =>
   page
-    .locator("div")
+    .locator("[data-settings-row]")
     .filter({ hasText: label })
     .filter({ has: page.getByRole("switch", { name: `Enable ${label}` }) })
     .last();
@@ -207,7 +211,7 @@ const opened = () => (NodeFS.existsSync(openedLog) ? NodeFS.readFileSync(openedL
 
 try {
   await run("signed-in", async (page) => {
-    await page.goto(`${url}settings/providers`, { waitUntil: "networkidle" });
+    await page.goto(`${url}?settings=providers`, { waitUntil: "networkidle" });
     // Probes can take a while on a cold start; wait for both rows to settle.
     await rowButton("Codex", "Sign out").waitFor({ timeout: 90_000 });
     await rowButton("Claude", "Sign out").waitFor({ timeout: 90_000 });
@@ -237,21 +241,21 @@ try {
 
   await run("codex-sign-in-started", async () => {
     await rowButton("Codex", "Sign in").click();
-    await row("Codex").getByText("Finish signing in to Codex in your browser.").waitFor();
+    await rowButton("Codex", "Open sign-in page").waitFor();
     return waitFor("Codex to open its login page", () =>
-      opened().includes("https://auth.openai.com/") ? true : undefined,
+      opened().includes("auth.openai.com") ? true : undefined,
     );
   });
   check("Sign in after sign-out opens the OpenAI login", opened().includes("auth.openai.com"));
 
   await run("claude-sign-in-started", async () => {
     await rowButton("Claude", "Sign in").click();
-    await row("Claude").getByText("Finish signing in to Claude in your browser.").waitFor();
+    await rowButton("Claude", "Open sign-in page").waitFor();
     return waitFor("Claude to open its login page", () =>
-      /https:\/\/claude\.(com|ai)\//.test(opened()) ? true : undefined,
+      /claude\.(com|ai)/.test(opened()) ? true : undefined,
     );
   });
-  check("Sign in after sign-out opens the Claude login", /claude\.(com|ai)\//.test(opened()));
+  check("Sign in after sign-out opens the Claude login", /claude\.(com|ai)/.test(opened()));
 
   check("the page had no errors", pageErrors.length === 0, { pageErrors });
 } finally {

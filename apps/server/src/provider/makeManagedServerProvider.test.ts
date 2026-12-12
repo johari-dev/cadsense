@@ -39,7 +39,7 @@ interface TestSettings {
 
 const setupCommands = {
   install: { executable: "npm", args: ["install", "-g", "@openai/codex@latest"] },
-  signIn: { executable: "codex", args: ["login"] },
+  signIn: { provider: "codex", executable: "codex", args: ["login"] },
   signOut: { executable: "codex", args: ["logout"] },
 } as const;
 

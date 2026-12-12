@@ -37,7 +37,7 @@ export type ReviewerStage =
   | { readonly kind: "installFailed"; readonly reason: string }
   | { readonly kind: "turnedOff" }
   | { readonly kind: "needsSignIn" }
-  | { readonly kind: "signingIn" }
+  | { readonly kind: "signingIn"; readonly startedAt: string; readonly ready: boolean }
   | { readonly kind: "signInFailed"; readonly reason: string }
   /** `signedIn` is false for a reviewer that runs without an account, such as a local model. */
   | { readonly kind: "ready"; readonly signedIn: boolean };
@@ -69,7 +69,8 @@ export function reviewerStage(provider: ServerProvider | undefined): ReviewerSta
   if (isReviewerReady(provider)) {
     return { kind: "ready", signedIn: provider.auth.status === "authenticated" };
   }
-  if (setup?.status === "running") return { kind: "signingIn" };
+  if (setup?.status === "running")
+    return { kind: "signingIn", startedAt: setup.startedAt, ready: setup.signInReady === true };
   if (setup?.status === "failed") {
     const reason = setup.reason ?? "The command did not finish.";
     return setup.action === "install"

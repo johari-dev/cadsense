@@ -148,6 +148,8 @@ export const ServerProviderSetupState = Schema.Struct({
   action: ServerProviderSetupAction,
   status: Schema.Literals(["running", "failed"]),
   startedAt: IsoDateTime,
+  // The link and device code are private to the window that started this attempt.
+  signInReady: Schema.optionalKey(Schema.Boolean),
   // Why the command failed. Only set when `status` is "failed".
   reason: Schema.optionalKey(TrimmedNonEmptyString),
 });
@@ -577,8 +579,33 @@ export type ServerProviderUpdatedPayload = typeof ServerProviderUpdatedPayload.T
 export const ServerProviderSetupInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   action: ServerProviderSetupAction,
+  signIn: Schema.optionalKey(
+    Schema.Struct({
+      key: TrimmedNonEmptyString,
+      local: Schema.Boolean,
+    }),
+  ),
 });
 export type ServerProviderSetupInput = typeof ServerProviderSetupInput.Type;
+
+export const ProviderSignInPrompt = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("browser"), url: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("pasteCode"), url: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("deviceCode"), url: Schema.String, code: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("verifying") }),
+]);
+export type ProviderSignInPrompt = typeof ProviderSignInPrompt.Type;
+
+export const ProviderSignInRequest = Schema.Struct({
+  instanceId: ProviderInstanceId,
+  key: TrimmedNonEmptyString,
+  action: Schema.Union([
+    Schema.Literal("read"),
+    Schema.Literal("cancel"),
+    Schema.Struct({ code: Schema.String }),
+  ]),
+});
+export type ProviderSignInRequest = typeof ProviderSignInRequest.Type;
 
 export class ServerProviderSetupError extends Schema.TaggedErrorClass<ServerProviderSetupError>()(
   "ServerProviderSetupError",

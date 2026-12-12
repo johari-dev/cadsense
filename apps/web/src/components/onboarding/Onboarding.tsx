@@ -3,7 +3,7 @@ import { scopeProjectRef } from "@cadsense/client-runtime/environment";
 import type { EnvironmentId, ServerProvider, ServerProviderSetupAction } from "@cadsense/contracts";
 import { useEffect, useState } from "react";
 
-import { ArrowSquareOutIcon } from "~/lib/icons";
+import { ProviderSignIn, useProviderSetup } from "../ProviderSignIn";
 import { cn } from "~/lib/utils";
 import { singleCadModelName } from "../../cad/cadModelName";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -219,9 +219,7 @@ function ReviewerStep({
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly onShowResults: () => void;
 }) {
-  const runProviderSetup = useAtomCommand(serverEnvironment.runProviderSetup, {
-    reportFailure: false,
-  });
+  const runProviderSetup = useProviderSetup(environmentId);
   // The reviewer the student picked on this screen. `"picker"` returns to
   // the first screen even while an earlier attempt's failure is on record.
   const [choice, setChoice] = useState<Reviewer["instanceId"] | "picker" | null>(null);
@@ -261,10 +259,9 @@ function ReviewerStep({
 
   const run = async (reviewer: Reviewer, action: ServerProviderSetupAction) => {
     setRequesting(true);
-    const result = await runProviderSetup({
-      environmentId,
-      input: { instanceId: reviewer.instanceId, action },
-    }).finally(() => setRequesting(false));
+    const result = await runProviderSetup({ instanceId: reviewer.instanceId, action }).finally(() =>
+      setRequesting(false),
+    );
     if (result._tag === "Success") return result.value.providers;
     // Failures the runner records show up on the snapshot; anything else is
     // shown here.
@@ -298,6 +295,7 @@ function ReviewerStep({
           />
         ) : (
           <ReviewerProgress
+            environmentId={environmentId}
             reviewer={active}
             stage={reviewerStage(providerFor(active))}
             requesting={requesting}
@@ -344,8 +342,8 @@ function ChooseReviewer({
         Start free with ChatGPT
       </Button>
       <p className="mt-2 text-center text-muted-foreground text-xs">
-        We install Codex, OpenAI's sign-in tool, then open ChatGPT in your browser. Free, Plus and
-        Pro accounts all use this button.
+        We install Codex, OpenAI's sign-in tool, then help you sign in. Free, Plus and Pro accounts
+        all use this button.
       </p>
       <div className="mt-4 flex items-center gap-3 rounded-lg border border-border bg-background/40 px-3 py-2.5">
         <ClaudeAI className="size-4 shrink-0" aria-hidden />
@@ -373,6 +371,7 @@ function ChooseReviewer({
 
 /** Install progress, the browser sign-in wait, both failures, and the finished state. */
 function ReviewerProgress({
+  environmentId,
   reviewer,
   stage,
   requesting,
@@ -380,6 +379,7 @@ function ReviewerProgress({
   onRetry,
   onBack,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly reviewer: Reviewer;
   readonly stage: ReviewerStage;
   readonly requesting: boolean;
@@ -440,23 +440,20 @@ function ReviewerProgress({
           </StepRow>
         ) : stage.kind === "signingIn" ? (
           <StepRow mark="waiting">
-            <p>{signInLabel} in your browser</p>
-            <p className="mt-1 text-muted-foreground text-xs">
-              We opened {reviewer.account} in a browser tab. Sign in there, then come back. This
-              page moves on by itself. We'll wait up to 10 minutes.
-            </p>
-            <div className="mt-3 flex gap-2">
-              <Button size="sm" variant="outline" onClick={onSignIn}>
-                <ArrowSquareOutIcon className="size-3.5" aria-hidden />
-                Open sign-in again
-              </Button>
-            </div>
+            <ProviderSignIn
+              key={stage.startedAt}
+              environmentId={environmentId}
+              instanceId={reviewer.instanceId}
+              account={reviewer.account}
+              ready={stage.ready}
+              onRestart={onSignIn}
+            />
           </StepRow>
         ) : stage.kind === "signInFailed" ? (
           <StepRow mark="failed">
             <p>Sign-in didn't finish</p>
             <p className="mt-1 text-muted-foreground text-xs">
-              Trying again opens a fresh sign-in page.
+              Try again to get a new sign-in link.
             </p>
             <FailureDetails reason={stage.reason} />
             <div className="mt-3 flex gap-2">
@@ -476,7 +473,7 @@ function ReviewerProgress({
           <StepRow mark="pending">
             <p>{signInLabel}</p>
             <p className="mt-1 text-muted-foreground text-xs">
-              Opens {reviewer.account} in your browser.
+              Continue with {reviewer.account} in your browser.
             </p>
             <div className="mt-3 flex gap-2">
               <Button size="sm" onClick={onSignIn}>
