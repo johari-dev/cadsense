@@ -47,9 +47,9 @@ import {
   CadCommentsCard,
   CadSeverityIcon,
   CadSeverityLabel,
-  CommentBadge,
   SeverityBadge,
 } from "./CadCommentsCard";
+import { CommentBadge } from "./CadCommentBadge";
 
 afterEach(() => {
   hooks.reset();
