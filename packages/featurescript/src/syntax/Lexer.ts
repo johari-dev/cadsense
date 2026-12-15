@@ -91,6 +91,11 @@ const PUNCTUATORS = [
   ".",
 ] as const;
 export type Punctuator = (typeof PUNCTUATORS)[number];
+/**
+ * {@link PUNCTUATORS} by first character, each list still longest first, so the scanner only tries
+ * the few that can start where it stands. Over half of std's 820,000 tokens are punctuators.
+ */
+const PUNCTUATORS_BY_START = Map.groupBy(PUNCTUATORS, (punctuator) => punctuator.charCodeAt(0));
 
 export type Token =
   | {
@@ -266,7 +271,7 @@ export function tokenize(file: SourceFile): { tokens: Token[]; diagnostics: Diag
       tokens.push({ kind: "string", value, start, end: i });
       continue;
     }
-    const punctuator = PUNCTUATORS.find((p) => text.startsWith(p, i));
+    const punctuator = PUNCTUATORS_BY_START.get(c)?.find((p) => text.startsWith(p, i));
     // `?.` before a digit is a conditional with a number (`a ?.5 : 1`); `?[` only without a space.
     if (punctuator && !(punctuator === "?." && isDigit(text.charCodeAt(i + 2)))) {
       tokens.push({ kind: "punctuator", value: punctuator, start, end: i + punctuator.length });

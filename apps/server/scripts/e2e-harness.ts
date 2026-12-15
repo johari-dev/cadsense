@@ -321,12 +321,27 @@ export const runE2e = async (out: string, body: (run: E2eRun) => Promise<void>):
     },
 
     launchChromium: async () => {
-      const browser = await chromium.launch({
-        ...(process.env.CADSENSE_CHROMIUM_PATH
-          ? { executablePath: process.env.CADSENSE_CHROMIUM_PATH }
-          : {}),
-        args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
-      });
+      const browser = await chromium
+        .launch({
+          ...(process.env.CADSENSE_CHROMIUM_PATH
+            ? { executablePath: process.env.CADSENSE_CHROMIUM_PATH }
+            : {}),
+          args: [
+            "--use-angle=swiftshader",
+            "--enable-unsafe-swiftshader",
+            "--ignore-gpu-blocklist",
+          ],
+        })
+        .catch((error: unknown) => {
+          // Playwright's own advice, `npx playwright install`, fetches the browser for whatever
+          // Playwright npm has now, not the build this pinned playwright-core launches.
+          if (error instanceof Error && error.message.includes("Executable doesn't exist"))
+            throw new Error(
+              "This playwright-core's Chromium is not installed. Run:\n  node apps/server/node_modules/playwright-core/cli.js install --only-shell chromium",
+              { cause: error },
+            );
+          throw error;
+        });
       defer(() => browser.close());
       return browser;
     },
