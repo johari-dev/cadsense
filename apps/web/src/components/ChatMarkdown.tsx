@@ -124,25 +124,26 @@ export function canUseMarkdownFileShellActions(environmentId: EnvironmentId | nu
   return environmentId !== null;
 }
 
-export function hasMarkdownFilePrimaryAction(input: {
-  canOpenInBrowser: boolean;
-  canOpenInPanel: boolean;
-  canReveal: boolean;
-}): boolean {
-  return input.canOpenInBrowser || input.canOpenInPanel || input.canReveal;
-}
+export type MarkdownFilePrimaryAction = "reveal" | "browser" | "panel";
 
-export function shouldUseMarkdownFileBrowserPrimaryAction(input: {
+/** Picks what a left click on a file or folder chip does. Revealing in the OS
+    file manager always wins when the environment can do it; the panel and
+    browser stay reachable from the context menu. Returns null when nothing can
+    open the path, so the chip falls back to a menu-only button. */
+export function markdownFilePrimaryAction(input: {
   iconPath: string;
   canOpenInBrowser: boolean;
   canOpenInPanel: boolean;
   canReveal: boolean;
-}): boolean {
-  return (
+}): MarkdownFilePrimaryAction | null {
+  if (input.canReveal) return "reveal";
+  if (
     input.canOpenInBrowser &&
-    (shouldOpenMarkdownFileLinkInBrowserByDefault(input.iconPath) ||
-      (!input.canOpenInPanel && !input.canReveal))
-  );
+    (shouldOpenMarkdownFileLinkInBrowserByDefault(input.iconPath) || !input.canOpenInPanel)
+  ) {
+    return "browser";
+  }
+  return input.canOpenInPanel ? "panel" : null;
 }
 
 const EMPTY_MARKDOWN_SKILLS: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">> = [];
@@ -1191,13 +1192,11 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
     })();
   }, [onReveal, targetPath]);
 
+  const canOpenInPanel = threadRef !== undefined && Boolean(workspaceRelativePath);
   const handleOpenInFilePreview = useCallback(() => {
-    if (!threadRef || !workspaceRelativePath) {
-      handleRevealInFileManager();
-      return;
-    }
+    if (!canOpenInPanel || !workspaceRelativePath) return;
     onOpenInPanel(workspaceRelativePath, line);
-  }, [handleRevealInFileManager, line, onOpenInPanel, threadRef, workspaceRelativePath]);
+  }, [canOpenInPanel, line, onOpenInPanel, workspaceRelativePath]);
 
   const handleCopy = useCallback(
     (value: string, title: string) => {
@@ -1235,6 +1234,9 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       try {
         const clicked = await api.contextMenu.show(
           [
+            ...(canOpenInPanel
+              ? ([{ id: "open-in-panel", label: "Open in file preview" }] as const)
+              : []),
             ...(onOpenInBrowser
               ? ([{ id: "open-in-browser", label: "Open in integrated browser" }] as const)
               : []),
@@ -1245,6 +1247,10 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
           position,
         );
 
+        if (clicked === "open-in-panel") {
+          handleOpenInFilePreview();
+          return;
+        }
         if (clicked === "open-in-browser") {
           handleOpenInBrowser();
           return;
@@ -1268,9 +1274,11 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
       }
     },
     [
+      canOpenInPanel,
       displayPath,
       handleCopy,
       handleOpenInBrowser,
+      handleOpenInFilePreview,
       handleRevealInFileManager,
       onOpenInBrowser,
       onReveal,
@@ -1295,26 +1303,18 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
     [showFileContextMenu],
   );
 
-  const canOpenInBrowser = onOpenInBrowser !== undefined;
-  const canOpenInPanel = threadRef !== undefined && Boolean(workspaceRelativePath);
-  const canReveal = onReveal !== undefined;
-  const hasPrimaryAction = hasMarkdownFilePrimaryAction({
-    canOpenInBrowser,
-    canOpenInPanel,
-    canReveal,
-  });
-  const useBrowserPrimaryAction = shouldUseMarkdownFileBrowserPrimaryAction({
+  const primaryAction = markdownFilePrimaryAction({
     iconPath,
-    canOpenInBrowser,
+    canOpenInBrowser: onOpenInBrowser !== undefined,
     canOpenInPanel,
-    canReveal,
+    canReveal: onReveal !== undefined,
   });
 
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          hasPrimaryAction ? (
+          primaryAction !== null ? (
             <a
               href={href}
               className={cn(
@@ -1326,11 +1326,9 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                if (useBrowserPrimaryAction) {
-                  handleOpenInBrowser();
-                  return;
-                }
-                handleOpenInFilePreview();
+                if (primaryAction === "reveal") handleRevealInFileManager();
+                else if (primaryAction === "browser") handleOpenInBrowser();
+                else handleOpenInFilePreview();
               }}
               onContextMenu={handleContextMenu}
             >
