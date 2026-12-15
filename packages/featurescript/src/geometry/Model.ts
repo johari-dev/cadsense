@@ -611,6 +611,30 @@ export const ordered = (
     .filter(filter)
     .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id, "en", { numeric: true }));
 
+/** A body's faces, edges and vertices, each in {@link ordered}'s order. */
+export interface BodyEntities {
+  readonly FACE: readonly Entity[];
+  readonly EDGE: readonly Entity[];
+  readonly VERTEX: readonly Entity[];
+}
+const NO_ENTITIES: BodyEntities = { FACE: [], EDGE: [], VERTEX: [] };
+
+/**
+ * Looks up a body's faces, edges and vertices by its id, from one pass over `state`. Use it to
+ * visit every body's entities: filtering {@link ordered} per body reads every entity for each
+ * body, which takes seconds on a model of hundreds of bodies.
+ */
+export function entitiesByBody(state: GeometryState): (bodyId: string) => BodyEntities {
+  const byBody = new Map<string, { FACE: Entity[]; EDGE: Entity[]; VERTEX: Entity[] }>();
+  for (const entity of ordered(state)) {
+    if (entity.type === "BODY") continue;
+    let owned = byBody.get(entity.body);
+    if (!owned) byBody.set(entity.body, (owned = { FACE: [], EDGE: [], VERTEX: [] }));
+    owned[entity.type].push(entity);
+  }
+  return (bodyId) => byBody.get(bodyId) ?? NO_ENTITIES;
+}
+
 /** True when `id` starts with all of `prefix`'s components. */
 export const startsWith = (id: readonly string[], prefix: readonly string[]) =>
   prefix.length <= id.length && prefix.every((part, i) => id[i] === part);

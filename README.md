@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://cadsense.johari-dev.com">
-    <img src="./apps/marketing/public/landing/app-review-2880w.webp" width="100%" alt="Cadsense with three CAD projects in the sidebar, a review chat in the middle, and a disc transfer open in the viewer with three review comments pinned to its parts" />
+    <img src="./assets/readme/hero.webp" width="100%" alt="Cadsense with robot mechanisms and their review threads in the sidebar, a review of a flywheel shooter in the chat, and the shooter open in the viewer with three review comments pinned to its parts" />
   </a>
 </p>
 

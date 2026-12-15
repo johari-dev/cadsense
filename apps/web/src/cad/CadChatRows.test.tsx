@@ -4,7 +4,7 @@ import { isValidElement, type ReactNode } from "react";
 import { afterEach, expect, it } from "vite-plus/test";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useCadCommentReviewStore } from "./cadCommentReviewStore";
-import { CommentBadge } from "./CadCommentsCard";
+import { CommentBadge } from "./CadCommentBadge";
 import {
   CadPublishedComments,
   describeCadCommentRejection,
