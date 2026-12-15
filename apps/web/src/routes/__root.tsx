@@ -8,7 +8,7 @@ import {
   useNavigate,
   useSearch,
 } from "@tanstack/react-router";
-import { Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_BASE_NAME, APP_DISPLAY_NAME, APP_STAGE_LABEL } from "../branding";
 import { resolveServerBackedAppDisplayName } from "../branding.logic";
@@ -110,7 +110,7 @@ function LazySettingsOverlay() {
   return (
     // A chunk that fails to load (offline, replaced by a deploy, desktop backend restarting)
     // must not take down the app. Other errors still reach the root error view.
-    <ChunkLoadBoundary fallback={SettingsLoadFailed}>
+    <ChunkLoadBoundary fallback={<SettingsLoadFailed />}>
       <Suspense fallback={null}>
         <SettingsOverlay />
       </Suspense>
@@ -119,17 +119,11 @@ function LazySettingsOverlay() {
 }
 
 /**
- * Shown in place of settings, only while it is open, when its code failed to load. Opening
- * settings again retries before the frame paints, so a load that failed in the background is
- * retried without showing this. A failure while settings is open shows it instead of looping.
+ * Shown in place of settings, only while it is open, when its code failed to load. Reload keeps
+ * the `settings` param, so settings opens once the app is back.
  */
-function SettingsLoadFailed({ retry }: { readonly retry: () => void }) {
+function SettingsLoadFailed() {
   const open = useSearch({ from: "__root__", select: (search) => search.settings !== undefined });
-  const wasOpen = useRef(open);
-  useLayoutEffect(() => {
-    if (open && !wasOpen.current) retry();
-    wasOpen.current = open;
-  }, [open, retry]);
   if (!open) return null;
   return (
     <div
@@ -137,8 +131,8 @@ function SettingsLoadFailed({ retry }: { readonly retry: () => void }) {
       className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 text-sm shadow-xl"
     >
       Settings didn't load.
-      <Button size="sm" variant="outline" onClick={retry}>
-        Try again
+      <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+        Reload
       </Button>
     </div>
   );
