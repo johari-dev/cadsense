@@ -362,7 +362,7 @@ impl Collector {
                 (pid, ppid, process.start_time().saturating_mul(1_000))
             })
             .collect::<Vec<_>>();
-        let external_processes = config
+        let mut external_processes = config
             .external_processes
             .iter()
             .filter_map(|(pid, expected_start_time_ms)| {
@@ -395,9 +395,18 @@ impl Collector {
                 process_refresh_kind(),
             );
             // The metrics pass drops tracked processes that exited after the
-            // scan. A single pass would never have listed them, so leave them
-            // out rather than counting them as inaccessible.
-            tracked.retain(|pid| self.system.process(Pid::from_u32(*pid)).is_some());
+            // scan. A single pass taken now would list neither them nor the
+            // processes reachable only through them, so select again from the
+            // survivors rather than counting the dead as inaccessible.
+            let survivors = rows
+                .iter()
+                .filter(|(pid, _, _)| {
+                    tracked.contains(pid) && self.system.process(Pid::from_u32(*pid)).is_some()
+                })
+                .copied()
+                .collect::<Vec<_>>();
+            tracked = select_tracked_pids(&survivors, &roots);
+            external_processes.retain(|process| tracked.contains(&process.pid));
         }
 
         (external_processes, tracked)
