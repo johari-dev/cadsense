@@ -60,6 +60,11 @@ export interface TessellateOptions {
   readonly error?: (face: Entity) => boolean;
   /** Linear deflection in meters. Default 0.05 mm. */
   readonly deflection?: number;
+  /**
+   * The mesh a caller already has for `body`, returned as is instead of meshing it again: the same
+   * body of another state, meshed with these options (see `runPreview`'s before and after).
+   */
+  readonly meshed?: (body: Entity) => BodyMesh | undefined;
 }
 
 /** The mesher's default linear deflection: 0.05 mm. */
@@ -137,6 +142,8 @@ export function tessellate(
 ): BodyMesh[] {
   const deflection = options.deflection ?? DEFLECTION;
   return ordered(state, (body) => isDrawnBody(state, body)).map((body) => {
+    const meshed = options.meshed?.(body);
+    if (meshed) return meshed;
     mesh(oc, body.shape, deflection);
     const placed = placements(oc);
     try {
