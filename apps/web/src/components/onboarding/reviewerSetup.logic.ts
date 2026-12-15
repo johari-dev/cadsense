@@ -83,20 +83,26 @@ export function reviewerStage(provider: ServerProvider | undefined): ReviewerSta
 }
 
 /**
- * The reviewer onboarding should show progress for: one with setup running
- * or failed, else one that is installed but not signed in yet (say, after a
- * reload right after its install finished). ChatGPT wins ties.
+ * Resume the most recent running setup, then the most recent failure, then an
+ * installed reviewer that needs sign-in. ChatGPT wins ties.
  */
 export function reviewerInSetup(
   providers: ReadonlyArray<ServerProvider>,
 ): ProviderInstanceId | null {
-  const providerFor = (reviewer: Reviewer) =>
-    providers.find((provider) => provider.instanceId === reviewer.instanceId);
-  const reviewer =
-    REVIEWERS.find((candidate) => providerFor(candidate)?.setup !== undefined) ??
-    REVIEWERS.find((candidate) => {
-      const provider = providerFor(candidate);
-      return provider?.installed === true && provider.enabled && !isReviewerReady(provider);
-    });
-  return reviewer?.instanceId ?? null;
+  const reviewers = REVIEWERS.map((reviewer) =>
+    providers.find((provider) => provider.instanceId === reviewer.instanceId),
+  );
+  const attempts = reviewers.flatMap((provider) =>
+    provider?.setup && provider.setup.action !== "signOut"
+      ? [{ instanceId: provider.instanceId, ...provider.setup }]
+      : [],
+  );
+  attempts.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  const latest = attempts.find((attempt) => attempt.status === "running") ?? attempts[0];
+  if (latest) return latest.instanceId;
+  return (
+    reviewers.find(
+      (provider) => provider?.installed && provider.enabled && !isReviewerReady(provider),
+    )?.instanceId ?? null
+  );
 }

@@ -34,6 +34,7 @@ stub(
   "codex",
   `
 if [ "$1 $2" = "login --device-auth" ]; then
+  if [ -f "$CODEX_HOME/reject-login" ]; then exit 1; fi
   printf '   \\033[34mhttps://auth.openai.com/codex/device\\033[0m\\n'
   printf '   \\033[34mABCD-EFGH\\033[0m\\n'
   sleep 90
@@ -151,13 +152,44 @@ await runE2e(out, async (run) => {
       opened.includes("https://auth.openai.com/codex/device"),
     );
   });
-  await step("paste-code", async () => {
+  await step("failed-device-login", async () => {
     await settingsButton("Cancel").click();
     await signIn("Codex").waitFor();
     await page.goto(remote, { waitUntil: "networkidle" });
+    NodeFS.writeFileSync(NodePath.join(out, "codex-home", "reject-login"), "");
+    await button("Sign in to ChatGPT").click();
+    await button("Try again").waitFor();
+    run.check(
+      "the CLI failure appears once",
+      !(await page.getByText("Cadsense could not set up ChatGPT. Try again.").count()),
+    );
+  });
+  await step("restart-in-another-tab", async () => {
     await button("Choose a different AI").click();
     await button("Use Claude").click();
     await field.waitFor();
+    await field.fill("first-draft");
+    const other = await context.newPage();
+    await other.goto(remote, { waitUntil: "networkidle" });
+    const replacement = other.getByLabel("Code from Claude");
+    const restart = other.getByRole("button", { name: "Restart sign-in" });
+    await restart.waitFor();
+    run.check("a separate tab cannot see the code prompt", !(await replacement.count()));
+    await restart.click();
+    await replacement.waitFor();
+    await button("Restart sign-in").waitFor();
+    run.check(
+      "restarting moves the prompt without showing a failure in the first tab",
+      !(await field.count()) &&
+        !(await page.getByText("Cadsense could not set up Claude. Try again.").count()) &&
+        (await replacement.inputValue()) === "",
+    );
+    await other.close();
+  });
+  await step("paste-code", async () => {
+    await button("Restart sign-in").click();
+    await field.waitFor();
+    run.check("restart clears the old code", (await field.inputValue()) === "");
     await page.reload({ waitUntil: "networkidle" });
     await field.waitFor();
     await button("Open Claude").click();
@@ -166,14 +198,6 @@ await runE2e(out, async (run) => {
       "reload retains the valid Claude link",
       opened.includes("https://claude.ai/oauth/authorize?state=test-only"),
     );
-    const other = await page.context().newPage();
-    await other.goto(remote, { waitUntil: "networkidle" });
-    await other.getByText("Restart sign-in").waitFor();
-    run.check(
-      "a separate tab cannot see the code prompt",
-      !(await other.getByLabel("Code from Claude").count()),
-    );
-    await other.close();
   });
   await step("rejected-code", async () => {
     await field.fill("bad-code");
@@ -181,8 +205,10 @@ await runE2e(out, async (run) => {
     await button("Try again").waitFor();
     const text = await page.locator("main").first().innerText();
     run.check(
-      "a failed login shows no URL or pasted code",
-      !text.includes("test-only") && !text.includes("bad-code"),
+      "the latest failure stays on Claude without exposing the URL or pasted code",
+      text.includes("Claude Code installed") &&
+        !text.includes("test-only") &&
+        !text.includes("bad-code"),
     );
   });
   await step("verified", async () => {

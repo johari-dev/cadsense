@@ -265,7 +265,8 @@ export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
         commandFailure = result.failure;
       } else if (result.success === "cancelled") {
         yield* providerRegistry.setSetupState(input.instanceId, null);
-        return yield* providerRegistry.getProviders;
+        // The CLI may have saved credentials just before the user cancelled.
+        return yield* providerRegistry.refreshInstance(input.instanceId);
       } else if (result.success === null) {
         commandFailure =
           input.action === "signIn"

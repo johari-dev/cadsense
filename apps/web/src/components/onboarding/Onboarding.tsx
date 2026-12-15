@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isAtomCommandInterrupted } from "@cadsense/client-runtime/state/runtime";
 import { scopeProjectRef } from "@cadsense/client-runtime/environment";
 import type { EnvironmentId, ServerProvider, ServerProviderSetupAction } from "@cadsense/contracts";
 import { useEffect, useState } from "react";
@@ -225,7 +226,7 @@ function ReviewerStep({
   const [choice, setChoice] = useState<Reviewer["instanceId"] | "picker" | null>(null);
   // Errors the server could not record on a snapshot, such as a provider
   // that is not running at all.
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [failedReviewer, setFailedReviewer] = useState<Reviewer | null>(null);
   // True while this window's install or sign-in request is in flight, so a
   // reviewer that is "not installed" with no request running shows an
   // Install button instead of waiting forever.
@@ -245,6 +246,11 @@ function ReviewerStep({
         REVIEWERS.find((reviewer) => isReviewerReady(providerFor(reviewer)))?.instanceId ??
         null);
   const active = REVIEWERS.find((reviewer) => reviewer.instanceId === activeId) ?? null;
+  // Check the live snapshot, since the request started before the runner recorded its failure.
+  const localError =
+    active && active === failedReviewer && !providerFor(active)?.setup
+      ? `Cadsense could not set up ${active.account}. Try again.`
+      : null;
   const waitingOnBrowser =
     active !== null && reviewerStage(providerFor(active)).kind === "signingIn";
 
@@ -263,18 +269,15 @@ function ReviewerStep({
       setRequesting(false),
     );
     if (result._tag === "Success") return result.value.providers;
-    // Failures the runner records show up on the snapshot; anything else is
-    // shown here.
-    if (providerFor(reviewer)?.setup === undefined) {
-      setLocalError(`Cadsense could not set up ${reviewer.account}. Try again.`);
-    }
+    // Another window can restart sign-in and interrupt this request.
+    if (!isAtomCommandInterrupted(result)) setFailedReviewer(reviewer);
     return null;
   };
 
   /** Installs the reviewer's CLI when missing, then opens its sign-in. */
   const start = async (reviewer: Reviewer) => {
     setChoice(reviewer.instanceId);
-    setLocalError(null);
+    setFailedReviewer(null);
     let provider: ServerProvider | undefined = providerFor(reviewer);
     if (provider?.installed !== true) {
       const providersAfterInstall = await run(reviewer, "install");
@@ -300,12 +303,12 @@ function ReviewerStep({
             stage={reviewerStage(providerFor(active))}
             requesting={requesting}
             onSignIn={() => {
-              setLocalError(null);
+              setFailedReviewer(null);
               void run(active, "signIn");
             }}
             onRetry={() => void start(active)}
             onBack={() => {
-              setLocalError(null);
+              setFailedReviewer(null);
               setChoice("picker");
             }}
           />

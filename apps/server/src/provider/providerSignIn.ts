@@ -78,7 +78,7 @@ export const makeProviderSignIns = Effect.fnUntraced(function* () {
       return null;
     }
     const code = action.code.trim();
-    if (attempt.prompt.kind !== "pasteCode" || !code || code.length > 4096 || /\s/u.test(code)) {
+    if (attempt.prompt.kind !== "pasteCode" || !/^[!-~]{1,4096}$/u.test(code)) {
       return yield* new ServerProviderSetupError({
         instanceId,
         action: "signIn",

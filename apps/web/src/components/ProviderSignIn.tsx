@@ -17,14 +17,14 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 // Keep only an opaque attempt key across reloads. Neither a link nor a code goes into storage.
-const pending = new Map<string, string>();
+const pending = new Map<string, NonNullable<ServerProviderSetupInput["signIn"]>>();
 function storageKey(environmentId: EnvironmentId, instanceId: ProviderInstanceId) {
   return `cadsense:sign-in:${environmentId}:${instanceId}`;
 }
 
 function readAttempt(name: string) {
   try {
-    return pending.get(name) ?? sessionStorage.getItem(name);
+    return pending.get(name)?.key ?? sessionStorage.getItem(name);
   } catch {
     return null;
   }
@@ -42,13 +42,14 @@ export function useProviderSetup(environmentId: EnvironmentId) {
       (Boolean(window.desktopBridge) || isLoopbackHostname(window.location.hostname));
     const name = storageKey(environmentId, input.instanceId);
     const key = randomUUID();
-    pending.set(name, key);
+    const signIn = { local, key };
+    pending.set(name, signIn);
     try {
       sessionStorage.setItem(name, key);
     } catch {
       // Storage can be disabled. The current window still has its key.
     }
-    return run({ environmentId, input: { ...input, signIn: { local, key } } });
+    return run({ environmentId, input: { ...input, signIn } });
   };
 }
 
@@ -95,7 +96,13 @@ export function ProviderSignIn({
       const next = result._tag === "Success" ? result.value : null;
       setPrompt(next);
       // Claude's helper captured the browser launch. Codex already opened its own.
-      if (pending.get(name) === key && next?.kind === "browser" && account === "Claude") {
+      const attempt = pending.get(name);
+      if (
+        attempt?.local &&
+        attempt.key === key &&
+        next?.kind === "browser" &&
+        account === "Claude"
+      ) {
         pending.delete(name);
         void ensureLocalApi()
           .shell.openExternal(next.url)
