@@ -4,6 +4,12 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "noEmit": true,
+    // Keeps tsconfig.tsbuildinfo beside each tsconfig (gitignored), so a repeat typecheck
+    // only re-checks what changed: about 4s to 0.4s for apps/server.
+    // The cache does not notice a change to the Effect plugin's rules below.
+    // scripts/check-changed.ts deletes a cache older than its tsconfig. A bare `tsgo` does not,
+    // so delete tsconfig.tsbuildinfo by hand after a rule change.
+    "incremental": true,
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,
