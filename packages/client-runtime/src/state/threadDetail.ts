@@ -58,6 +58,50 @@ export function mergeEnvironmentThread(
   };
 }
 
+/** The fields of a merged thread that say which thread it is and which project owns it. */
+export type EnvironmentThreadIdentity = Pick<
+  EnvironmentThread,
+  "environmentId" | "id" | "projectId"
+>;
+
+/**
+ * Identity of the thread that `mergeEnvironmentThread` returns, without its
+ * collections. The value keeps its reference until one of its fields changes,
+ * so a subscriber that only needs to know which thread is open does not
+ * re-render for each streamed message or shell metadata update.
+ */
+export function createEnvironmentThreadIdentityAtoms(input: {
+  readonly detailAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThread | null>;
+  readonly shellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>;
+}) {
+  const identityAtomFamily = Atom.family((key: string) => {
+    const ref = parseThreadKey(key);
+    let previous: EnvironmentThreadIdentity | null = null;
+    return Atom.make((get): EnvironmentThreadIdentity | null => {
+      const thread = mergeEnvironmentThread(get(input.detailAtom(ref)), get(input.shellAtom(ref)));
+      if (thread === null) {
+        previous = null;
+      } else if (
+        previous === null ||
+        previous.environmentId !== thread.environmentId ||
+        previous.id !== thread.id ||
+        previous.projectId !== thread.projectId
+      ) {
+        previous = {
+          environmentId: thread.environmentId,
+          id: thread.id,
+          projectId: thread.projectId,
+        };
+      }
+      return previous;
+    }).pipe(Atom.withLabel(`environment-thread-identity:${key}`));
+  });
+
+  return {
+    identityAtom: (ref: ScopedThreadRef) => identityAtomFamily(threadKey(ref)),
+  };
+}
+
 export function createEnvironmentThreadDetailAtoms<E>(
   threadStateAtom: (
     environmentId: ScopedThreadRef["environmentId"],
