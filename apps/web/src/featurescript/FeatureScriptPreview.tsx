@@ -90,15 +90,15 @@ const FeatureScriptViewport = lazyChunk(() =>
 );
 
 /** Shown in place of the 3D preview when its code failed to load. */
-function FeatureScriptViewportLoadFailed({ retry }: { readonly retry: () => void }) {
+function FeatureScriptViewportLoadFailed() {
   return (
     <div
       role="alert"
       className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-xs text-muted-foreground"
     >
       The 3D preview didn't load.
-      <Button size="sm" variant="outline" onClick={retry}>
-        Try again
+      <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+        Reload
       </Button>
     </div>
   );
@@ -497,7 +497,7 @@ export function FeatureScriptPreview(props: FeatureScriptPreviewProps) {
         <div className="relative min-w-0 flex-1">
           {/* A viewport chunk that fails to load must not take down the app. Other errors still
               reach the app's error view. */}
-          <ChunkLoadBoundary fallback={FeatureScriptViewportLoadFailed}>
+          <ChunkLoadBoundary fallback={<FeatureScriptViewportLoadFailed />}>
             <Suspense fallback={null}>
               <FeatureScriptViewport
                 environmentId={props.environmentId}
