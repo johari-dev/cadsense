@@ -4,6 +4,7 @@ import Migration0055 from "./Migrations/055_CadReviewLearnings.ts";
 import Migration0056 from "./Migrations/056_MessageRatings.ts";
 import Migration0057 from "./Migrations/057_LocalCadProjectSources.ts";
 import Migration0058 from "./Migrations/058_OnshapeApiUsage.ts";
+import Migration0059 from "./Migrations/059_ProjectionThreadActivitiesKindIndex.ts";
 /**
  * MigrationsLive - Migration runner with inline loader
  *
@@ -117,6 +118,7 @@ export const migrationEntries = [
   [56, "MessageRatings", Migration0056],
   [57, "LocalCadProjectSources", Migration0057],
   [58, "OnshapeApiUsage", Migration0058],
+  [59, "ProjectionThreadActivitiesKindIndex", Migration0059],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

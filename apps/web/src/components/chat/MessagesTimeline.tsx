@@ -620,10 +620,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     };
   }, [timelineViewportElement, rows.length]);
 
+  // Parsed once per thread. Rows hand this object to ChatMarkdown, which rebuilds a message's
+  // whole markdown tree when it gets a new one, so it must not change with the rest of
+  // sharedState (the agent panel model changes on every tool event).
+  const threadRef = useMemo(() => parseScopedThreadKey(routeThreadKey), [routeThreadKey]);
   const sharedState = useMemo<TimelineRowSharedState>(
     () => ({
       routeThreadKey,
-      threadRef: parseScopedThreadKey(routeThreadKey),
+      threadRef,
       markdownCwd,
       workspaceRoot,
       skills,
@@ -640,6 +644,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }),
     [
       routeThreadKey,
+      threadRef,
       markdownCwd,
       workspaceRoot,
       skills,

@@ -66,8 +66,13 @@ export type DraftId = typeof DraftId.Type;
 
 const COMPOSER_PERSIST_DEBOUNCE_MS = 300;
 
+// The debounce wraps the JSON layer, so a store write only records the newest
+// state. `JSON.stringify` of every draft, attached image data URLs included,
+// then runs once per debounce window instead of once per keystroke.
 const composerDebouncedStorage = createDebouncedStorage(
-  typeof localStorage !== "undefined" ? localStorage : createMemoryStorage(),
+  createJSONStorage<PersistedComposerDraftStoreState>(() =>
+    typeof localStorage !== "undefined" ? localStorage : createMemoryStorage(),
+  ),
   COMPOSER_PERSIST_DEBOUNCE_MS,
 );
 
@@ -3318,7 +3323,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
     {
       name: COMPOSER_DRAFT_STORAGE_KEY,
       version: COMPOSER_DRAFT_STORAGE_VERSION,
-      storage: createJSONStorage(() => composerDebouncedStorage),
+      storage: composerDebouncedStorage,
       migrate: migratePersistedComposerDraftStoreState,
       partialize: partializeComposerDraftStoreState,
       merge: (persistedState, currentState) => {
