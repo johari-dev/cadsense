@@ -2,7 +2,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "../../components/ui/button";
 import type { CadSceneRenderer } from "../CadSceneRenderer";
-import type { CadSnapshotJob } from "./cadSnapshotRender";
+import { startCadSnapshot, type CadSnapshotJob } from "./cadSnapshotJob";
 
 /**
  * Output sizes. Both are 16:9 for slides and video; the camera widens or heightens the viewer's
@@ -23,8 +23,9 @@ type Status =
 
 /**
  * The Snapshot popover above the CAD toolbar. Opening it path traces what the viewer shows right
- * now with Studio lighting; the preview is the output itself, refining in place. Retake renders
- * the viewer's current view again. Closing it frees the GPU.
+ * now with Studio lighting, in a worker; the preview is the output itself, refining in place.
+ * Retake renders the viewer's current view again. Closing it, or changing the size, ends the
+ * worker and frees the GPU.
  */
 export function CadSnapshotPanel({ renderer }: { renderer: RefObject<CadSceneRenderer | null> }) {
   const [size, setSize] = useState<(typeof SIZES)[number]>(SIZES[0]);
@@ -50,55 +51,24 @@ export function CadSnapshotPanel({ renderer }: { renderer: RefObject<CadSceneRen
     const canvas = document.createElement("canvas");
     canvas.className = "block h-full w-full";
     host.replaceChildren(canvas);
-    let cancelled = false;
-    let started: CadSnapshotJob | null = null;
-    void import("./cadSnapshotRender")
-      .then(({ startCadSnapshot }) =>
-        startCadSnapshot({
-          source,
-          canvas,
-          width: size.width,
-          height: size.height,
-          samples: SAMPLES,
-          onSamples: (samples) => {
-            if (!cancelled) setStatus({ kind: "rendering", samples });
-          },
-          onLost: () => {
-            if (!cancelled)
-              setStatus({
-                kind: "failed",
-                message: "The GPU stopped this snapshot. Try Retake, or the smaller size.",
-              });
-          },
-        }),
-      )
-      .then((next) => {
-        started = next;
-        if (cancelled) return next.dispose();
-        job.current = next;
-        void next.done.then(() => {
-          if (cancelled) return;
-          setStatus((current) =>
-            current.kind === "failed"
-              ? current
-              : {
-                  kind: "done",
-                  samples: current.kind === "rendering" ? current.samples : SAMPLES,
-                  stopped: current.kind === "rendering" && current.samples < SAMPLES,
-                },
-          );
-        });
-      })
-      .catch((error: unknown) => {
-        if (!cancelled)
-          setStatus({
-            kind: "failed",
-            message: error instanceof Error ? error.message : "The snapshot could not render.",
-          });
-      });
+    const started = startCadSnapshot({
+      source,
+      canvas,
+      width: size.width,
+      height: size.height,
+      samples: SAMPLES,
+      onSamples: (samples) => setStatus({ kind: "rendering", samples }),
+      onDone: () =>
+        setStatus((current) =>
+          current.kind === "rendering"
+            ? { kind: "done", samples: current.samples, stopped: current.samples < SAMPLES }
+            : current,
+        ),
+      onFailed: (message) => setStatus({ kind: "failed", message }),
+    });
+    job.current = started;
     return () => {
-      cancelled = true;
-      started?.dispose();
+      started.dispose();
       job.current = null;
     };
   }, [renderer, size, take]);

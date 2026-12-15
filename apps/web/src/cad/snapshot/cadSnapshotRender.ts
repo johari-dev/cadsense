@@ -1,36 +1,45 @@
-import type { CadPartMetadata } from "@cadsense/contracts";
 import * as THREE from "three/webgpu";
 import { WebGPUPathTracer } from "three-gpu-pathtracer/webgpu";
 import { GenerateMeshBVHWorker } from "three-mesh-bvh/worker";
-import type { CadSnapshotSource } from "../CadSceneRenderer";
-import { resolveCadFinish } from "./cadSnapshotFinish";
+import type { CadSnapshotScene } from "./cadSnapshotScene";
 import {
   createStudioBackdrop,
   createStudioEnvironment,
   studioBackground,
 } from "./cadSnapshotStudio";
 
-/** Paths traced per dispatch before the tracer measures the GPU (its own default is 250,000). */
-const CAD_SNAPSHOT_FIRST_BUDGET = 8192;
+/**
+ * The path tracer behind a snapshot. Runs in the snapshot worker (see CadSnapshot.worker.ts):
+ * building the tracer's scene takes seconds of CPU on a full robot, which froze the app when it
+ * ran on the main thread.
+ */
 
 /** Cadsense CAD is Z up; three.js environments and the sweep are Y up. */
 const Z_UP_TO_Y_UP = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
 
-export class CadSnapshotUnavailable extends Error {
-  constructor() {
-    super("Snapshots need WebGPU, which this device does not offer.");
-  }
-}
+/** A snapshot failure with a message written for the person taking the snapshot. */
+export class CadSnapshotError extends Error {}
+const unavailable = () =>
+  new CadSnapshotError("Snapshots need WebGPU, which this device does not offer.");
+/** The GPU dropped the device: a driver reset, or a GPU too slow for its watchdog. */
+const lost = () =>
+  new CadSnapshotError("The GPU stopped this snapshot. Try Retake, or the smaller size.");
+/**
+ * The GPU refused part of the work, such as geometry larger than one buffer may be on this GPU.
+ * The tracer would otherwise keep submitting work that never draws.
+ */
+const rejected = () =>
+  new CadSnapshotError(
+    "This GPU cannot render a snapshot of this model. The model may be too large for it.",
+  );
 
-export interface CadSnapshotJob {
+export interface CadSnapshotRender {
   /** Resolves once the image reaches its sample count, or when stopped. */
   readonly done: Promise<void>;
   /** Stops adding samples and keeps the image as it is. */
   readonly stop: () => void;
-  /** The current image as a PNG, at the job's full size. */
+  /** The current image as a PNG, at full size. */
   readonly toPng: () => Promise<Blob>;
-  /** Frees the GPU device, the copied geometry, and the scene. Stops first if still running. */
-  readonly dispose: () => void;
 }
 
 /** How much of the output frame the shown part of the model fills, across its longer side. */
@@ -46,19 +55,25 @@ const OUTLINE_SAMPLES = 2000;
  * model does not carry over, and a close-up stays a close-up.
  */
 const snapshotCamera = (
-  source: CadSnapshotSource,
+  view: CadSnapshotScene,
   scene: THREE.Scene,
   aspect: number,
   bounds: THREE.Box3,
 ) => {
   const size = bounds.isEmpty() ? 1 : bounds.getSize(new THREE.Vector3()).length();
-  const camera = source.camera.clone();
-  camera.clearViewOffset();
-  camera.updateMatrixWorld(true);
+  const camera =
+    view.camera.kind === "perspective"
+      ? new THREE.PerspectiveCamera(view.camera.fov)
+      : new THREE.OrthographicCamera(
+          view.camera.left,
+          view.camera.right,
+          view.camera.top,
+          view.camera.bottom,
+        );
+  camera.zoom = view.camera.zoom;
   new THREE.Matrix4()
-    .multiplyMatrices(Z_UP_TO_Y_UP, camera.matrixWorld)
+    .multiplyMatrices(Z_UP_TO_Y_UP, new THREE.Matrix4().fromArray(view.camera.matrixWorld))
     .decompose(camera.position, camera.quaternion, camera.scale);
-  camera.up.set(0, 1, 0);
   camera.updateMatrixWorld(true);
   const perspective = camera instanceof THREE.PerspectiveCamera;
   // The viewer's frame on the image plane: tangents of the view angle for a perspective camera,
@@ -66,7 +81,7 @@ const snapshotCamera = (
   const frame = (() => {
     if (camera instanceof THREE.PerspectiveCamera) {
       const halfHeight = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / camera.zoom;
-      return { x: 0, y: 0, halfWidth: halfHeight * source.aspect, halfHeight };
+      return { x: 0, y: 0, halfWidth: halfHeight * view.aspect, halfHeight };
     }
     return {
       x: (camera.left + camera.right) / 2,
@@ -137,111 +152,99 @@ const snapshotCamera = (
   return camera;
 };
 
-/** Copies the source into a Y-up scene with snapshot materials. Returns what to dispose. */
-const buildScene = (source: CadSnapshotSource) => {
+/** The scene's meshes in Y-up space with their snapshot materials. */
+const buildScene = (view: CadSnapshotScene) => {
   const scene = new THREE.Scene();
-  const geometries = new Map<THREE.BufferGeometry, THREE.BufferGeometry>();
-  const materials = new Map<
-    THREE.Material,
-    Map<CadPartMetadata | null, THREE.MeshPhysicalMaterial>
-  >();
-  const finish = (material: THREE.Material, metadata: CadPartMetadata | null) => {
-    const variants =
-      materials.get(material) ?? new Map<CadPartMetadata | null, THREE.MeshPhysicalMaterial>();
-    materials.set(material, variants);
-    const existing = variants.get(metadata);
-    if (existing) return existing;
-    const color =
-      "color" in material && material.color instanceof THREE.Color
-        ? material.color
-        : new THREE.Color(0xb0b0b0);
-    const resolved = resolveCadFinish(metadata, color);
-    const physical = new THREE.MeshPhysicalMaterial({
-      color: resolved.color,
-      metalness: resolved.metalness,
-      roughness: resolved.roughness,
-      clearcoat: resolved.clearcoat,
-      clearcoatRoughness: 0.35,
-      transmission: resolved.transmission,
-      ior: resolved.kind === "clear" ? 1.58 : 1.5,
-      side: THREE.DoubleSide,
-    });
-    variants.set(metadata, physical);
-    return physical;
-  };
-  for (const part of source.parts)
-    for (const mesh of part.meshes) {
-      // The path tracer adds an index, tangents, and a BVH to what it renders, so it gets copies.
-      const geometry = geometries.get(mesh.geometry) ?? mesh.geometry.clone();
-      geometries.set(mesh.geometry, geometry);
-      const copy = new THREE.Mesh(
-        geometry,
-        Array.isArray(mesh.material)
-          ? mesh.material.map((material) => finish(material, part.metadata))
-          : finish(mesh.material, part.metadata),
-      );
-      copy.matrixAutoUpdate = false;
-      copy.matrix.multiplyMatrices(Z_UP_TO_Y_UP, mesh.matrixWorld);
-      scene.add(copy);
-    }
+  const geometries = view.geometries.map(({ position, normal, index, groups }) => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
+    if (normal) geometry.setAttribute("normal", new THREE.BufferAttribute(normal, 3));
+    if (index) geometry.setIndex(new THREE.BufferAttribute(index, 1));
+    for (const group of groups) geometry.addGroup(group.start, group.count, group.materialIndex);
+    return geometry;
+  });
+  const materials = view.finishes.map(
+    (finish) =>
+      new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color(...finish.color),
+        metalness: finish.metalness,
+        roughness: finish.roughness,
+        clearcoat: finish.clearcoat,
+        clearcoatRoughness: 0.35,
+        transmission: finish.transmission,
+        ior: finish.kind === "clear" ? 1.58 : 1.5,
+        side: THREE.DoubleSide,
+      }),
+  );
+  for (const placed of view.meshes) {
+    const slots = placed.finishes.map((finish) => materials[finish]!);
+    const mesh = new THREE.Mesh(geometries[placed.geometry]!, slots.length > 1 ? slots : slots[0]!);
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.multiplyMatrices(Z_UP_TO_Y_UP, new THREE.Matrix4().fromArray(placed.matrixWorld));
+    scene.add(mesh);
+  }
   scene.updateMatrixWorld(true);
-  const dispose = () => {
-    for (const geometry of geometries.values()) geometry.dispose();
-    for (const variants of materials.values())
-      for (const material of variants.values()) material.dispose();
-  };
-  return { scene, dispose };
+  return scene;
 };
 
 /**
- * Path traces `source` with Studio lighting into `canvas` at `width` x `height` device pixels.
+ * Path traces `view` with Studio lighting into `canvas` at `width` x `height` device pixels.
  * The image refines in place; `onSamples` reports the average samples per pixel as it does.
+ * Resolves once the scene is built and the first samples are on their way, and rejects with a
+ * `CadSnapshotError` when setup fails. Nothing here frees GPU resources: the worker this runs in
+ * is terminated instead, which also ends a scene build that cannot be cancelled.
  */
-export const startCadSnapshot = async ({
-  source,
+export const renderCadSnapshot = async ({
+  view,
   canvas,
   width,
   height,
   samples,
   onSamples,
-  onLost,
+  onFailed,
 }: {
-  source: CadSnapshotSource;
-  canvas: HTMLCanvasElement;
+  view: CadSnapshotScene;
+  canvas: OffscreenCanvas;
   width: number;
   height: number;
   /** Samples per pixel at which the image is final. */
   samples: number;
   onSamples: (samples: number) => void;
-  /** The GPU dropped the device mid-render (a driver reset, or a GPU too slow for its watchdog). */
-  onLost: () => void;
-}): Promise<CadSnapshotJob> => {
-  if (!("gpu" in navigator) || !navigator.gpu) throw new CadSnapshotUnavailable();
-  const { scene, dispose: disposeScene } = buildScene(source);
+  /** The GPU dropped the device or refused work after rendering started. The image is gone. */
+  onFailed: (error: CadSnapshotError) => void;
+}): Promise<CadSnapshotRender> => {
+  // Read first, so the device three.js creates can ask for this GPU's real buffer limits.
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) throw unavailable();
+  const scene = buildScene(view);
   const bounds = new THREE.Box3().setFromObject(scene);
   const size = bounds.isEmpty() ? 1 : bounds.getSize(new THREE.Vector3()).length();
-  const camera = snapshotCamera(source, scene, width / height, bounds);
+  const camera = snapshotCamera(view, scene, width / height, bounds);
   // Lights and the sweep turn with the camera, so the preset lights whatever side is in view.
   const back = new THREE.Vector3(0, 0, 1).applyQuaternion(camera.quaternion);
   const azimuth = Math.atan2(back.x, back.z);
-  const environment = createStudioEnvironment(azimuth);
-  scene.environment = environment;
+  scene.environment = createStudioEnvironment(azimuth);
   scene.background = studioBackground();
   const center = bounds.getCenter(new THREE.Vector3());
-  const backdrop = createStudioBackdrop(
-    size,
-    new THREE.Vector3(center.x, bounds.min.y, center.z),
-    azimuth,
+  scene.add(
+    createStudioBackdrop(size, new THREE.Vector3(center.x, bounds.min.y, center.z), azimuth),
   );
-  scene.add(backdrop);
 
-  const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, trackTimestamp: true });
+  const renderer = new THREE.WebGPURenderer({
+    canvas,
+    antialias: false,
+    trackTimestamp: true,
+    // The tracer keeps all geometry in a few storage buffers. A full robot's are about 200 MB
+    // each, past WebGPU's default limits of 128 MB per binding and 256 MB per buffer.
+    requiredLimits: {
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      maxBufferSize: adapter.limits.maxBufferSize,
+    },
+  });
   try {
     await renderer.init();
   } catch {
-    renderer.dispose();
-    disposeScene();
-    throw new CadSnapshotUnavailable();
+    throw unavailable();
   }
   renderer.setPixelRatio(1);
   renderer.setSize(width, height, false);
@@ -253,14 +256,9 @@ export const startCadSnapshot = async ({
   tracer.renderDelay = 0;
   tracer.fadeDuration = 0;
   tracer.dynamicLowRes = false;
-  // Start with small dispatches. The tracer grows the budget toward 16 ms of GPU time where it
-  // can measure; one huge first dispatch on a slow GPU can trip the driver's watchdog, which
-  // resets the device and takes the viewer's WebGL context down with it.
-  tracer.frameBudget = CAD_SNAPSHOT_FIRST_BUDGET;
   tracer.synchronizeRenderSize = false;
   tracer.setSize(width, height);
-  // Builds each mesh's BVH in workers. On the main thread a 440-part assembly froze the app for
-  // about 2 s before the first sample.
+  // Each mesh's BVH builds in its own worker, several at a time.
   tracer.setBVHWorker(GenerateMeshBVHWorker);
 
   let frame = 0;
@@ -276,24 +274,38 @@ export const startCadSnapshot = async ({
   tracer.addEventListener("progress", (event) => {
     if (event.stage === "rendering" && event.samples) onSamples(event.samples.avg);
   });
-  renderer.onDeviceLost = () => {
-    if (finished) return;
-    finish();
-    onLost();
-  };
   tracer.addEventListener("complete", () => {
     onSamples(samples);
     finish();
   });
-  await tracer.setScene(scene, camera);
+  let fail: (error: CadSnapshotError) => void = () => {};
+  const reportLoss = renderer.onDeviceLost;
+  renderer.onDeviceLost = (info) => {
+    reportLoss.call(renderer, info);
+    fail(lost());
+  };
+  // A validation error leaves the device alive but the work undrawn, every frame.
+  const reportError = renderer.onError;
+  renderer.onError = (info) => {
+    reportError.call(renderer, info);
+    fail(rejected());
+  };
+  // A scene build on a lost device may never settle, so a failure ends the wait.
+  await new Promise<void>((resolve, reject) => {
+    fail = reject;
+    tracer.setScene(scene, camera).then(resolve, reject);
+  });
+  fail = (error) => {
+    tracer.pause = true;
+    finish();
+    onFailed(error);
+  };
   const step = () => {
     if (finished) return;
     tracer.renderSample();
     frame = requestAnimationFrame(step);
   };
   step();
-
-  let disposed = false;
   return {
     done,
     stop: () => {
@@ -304,25 +316,7 @@ export const startCadSnapshot = async ({
       // A WebGPU canvas keeps its image only until it is presented, so draw the accumulated
       // image again and read it in the same task.
       tracer.renderSample();
-      return new Promise<Blob>((resolve, reject) =>
-        canvas.toBlob(
-          (blob) =>
-            blob ? resolve(blob) : reject(new Error("The snapshot could not be encoded.")),
-          "image/png",
-        ),
-      );
-    },
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      tracer.pause = true;
-      finish();
-      tracer.dispose();
-      renderer.dispose();
-      environment.dispose();
-      backdrop.geometry.dispose();
-      backdrop.material.dispose();
-      disposeScene();
+      return canvas.convertToBlob({ type: "image/png" });
     },
   };
 };
