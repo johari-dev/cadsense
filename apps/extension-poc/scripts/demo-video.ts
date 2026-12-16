@@ -2,29 +2,18 @@
  * PROTOTYPE. Records a demo video of the extension in headless Chromium, with a drawn cursor so a
  * viewer can follow each click. Edit `SCENES` for each new visual change.
  *
- *   pnpm build && node scripts/demo-video.ts --label 3d-view --scenes sidebar,popout3d \
+ *   pnpm build && node scripts/demo-video.ts --label desktop --scenes intro,desktop,outro \
  *     [--home .cadsense/home]
  *
  * Scenes, recorded in the order given: `intro` and `outro` (cards on the move to one server and
- * one UI), `today` (the Onshape sidebar, captioned), `desktop` (the toolbar tab: the desktop app on
- * the real server, adding a STEP file and running a review, captioned), `sidebar` (the Cadsense button, the sidebar sliding in
- * over its loading shell, its start view, dragging its edge to resize it, and with `--picker` the
- * model picker), `live` (a real run on `--file` in the sidebar: the work log and live status, a
- * steer while the agent works, the folded turn, and New thread), `nav` (the pop-out's model list
- * collapsing to the icon rail and opening again), `popout3d` (a
- * small review and the robot in 3D), `saved` (an earlier review's saved conversation in the
- * pop-out, from a `--home` whose newest review was saved), `parity` (the pop-out's chat rows and
- * comments card next to the desktop app's, from the same kind of `--home`).
+ * one UI) and `desktop` (the toolbar tab: the desktop app on the real server, adding a STEP file
+ * and running a review, captioned).
  *
  * Writes `.cadsense/demos/<label>/demo.mp4` and `demo.mov`, at 2880 x 1800: Chrome's own
  * screencast at two device pixels per CSS pixel, encoded once. The browser loads the built
- * extension with a host on `--home`, the `cadsense mcp` data directory whose reviews the pop-out
- * lists. Onshape scenes open a public document signed out, so no review runs in them. Timing is
- * real: no part of the recording is sped up, but each scene's video starts where it calls
- * `start`, after its page has loaded.
- *
- * Headless Chromium renders 3D in software, at several seconds a frame for a large model, so large
- * models are shown loading and framing a comment with reduced motion, not orbited.
+ * extension with a host on `--home`, the host's data directory. Timing is real: no part of the
+ * recording is sped up, but each scene's video starts where it calls `start`, after its page has
+ * loaded.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -41,21 +30,13 @@ const { values } = NodeUtil.parseArgs({
   options: {
     label: { type: "string", default: "demo" },
     home: { type: "string", default: ".cadsense/home" },
-    scenes: { type: "string", default: "sidebar,popout3d" },
-    picker: { type: "boolean", default: false },
-    /** The CAD file the `live` scene reviews. */
-    file: {
-      type: "string",
-      default: "../server/src/localCad/testFixtures/dm1-id-214.stp",
-    },
+    scenes: { type: "string", default: "desktop" },
   },
 });
 const outDir = NodePath.join(packageDir, ".cadsense", "demos", values.label);
 const SIZE = { width: 1440, height: 900 };
 /** Device pixels per CSS pixel in the video: text gets twice the pixels of a 1x capture. */
 const SCALE = 2;
-const KRAKEN =
-  "https://cad.onshape.com/documents/2cad51ee956f732494213c6e/v/711fcc0deca72ba0961f4d40/e/64a06775f2e4cd5bca8709c3";
 
 /** The newest Chromium that Playwright has downloaded, whatever version this package pins. */
 function chromiumPath() {
@@ -134,39 +115,6 @@ async function clickOn(page: Page, target: Locator, pause = 600, steps = 18) {
   await page.waitForTimeout(pause);
 }
 
-/** Glides onto an element and rests there, for what shows on hover. */
-async function hoverOn(page: Page, target: Locator, pause = 1_200) {
-  await target.waitFor({ state: "visible" });
-  const box = await target.boundingBox();
-  if (!box) throw new Error("Nothing to hover.");
-  await glide(page, box.x + box.width * 0.6, box.y + box.height / 2);
-  await page.waitForTimeout(pause);
-}
-
-/** Drags across the 3D view, which orbits the camera. */
-async function orbit(page: Page, from: { x: number; y: number }, by: { x: number; y: number }) {
-  await glide(page, from.x, from.y);
-  await page.mouse.down();
-  await placeCursor(page, from.x, from.y, true);
-  for (let step = 1; step <= 30; step++) {
-    const x = from.x + (by.x * step) / 30;
-    const y = from.y + (by.y * step) / 30;
-    await page.mouse.move(x, y);
-    await placeCursor(page, x, y, true);
-  }
-  await page.mouse.up();
-  pointer.set(page, { x: from.x + by.x, y: from.y + by.y });
-  await placeCursor(page, from.x + by.x, from.y + by.y);
-}
-
-/** Scrolls the wheel over the pointer, which zooms the 3D view. */
-async function zoom(page: Page, notches: number) {
-  for (let step = 0; step < Math.abs(notches); step++) {
-    await page.mouse.wheel(0, notches < 0 ? -120 : 120);
-    await page.waitForTimeout(90);
-  }
-}
-
 /**
  * A caption across the bottom of the page, above everything but the cursor. Each call replaces
  * the text; an empty text hides it.
@@ -205,270 +153,6 @@ async function card(page: Page, start: Start, lines: ReadonlyArray<string>, seco
 /** Marks where a scene's video starts. Everything before it is cut. */
 type Start = () => void;
 
-/**
- * The Onshape page: the Cadsense button, the page squeezing beside the sidebar, its start view,
- * and with `--picker` the model picker.
- */
-async function onshapeScene(page: Page, start: Start) {
-  const pickerShown = values.picker;
-  await page.goto(KRAKEN, { waitUntil: "domcontentloaded" });
-  const button = page.locator("#cadsense-poc-button");
-  await button.waitFor({ state: "visible", timeout: 60_000 });
-  // Onshape draws the model for a while after the page loads.
-  await page.waitForTimeout(9_000);
-  // Onshape redraws constantly, which makes every cursor step slow: start beside the button.
-  const near = await button.boundingBox();
-  if (near) await glide(page, near.x - 140, near.y + 90, 4);
-  start();
-  await page.waitForTimeout(1_500);
-  await clickOn(page, button, 2_500, 5);
-  const panel = page.frameLocator("#cadsense-poc-panel iframe");
-  await panel.locator('body[data-host="ready"]').waitFor({ timeout: 30_000 });
-  await page.waitForTimeout(1_500);
-  // The start view: one list of starting tasks above the composer. Each row shows its arrow on
-  // hover. Clicking one would start a review, which needs a signed-in tab.
-  for (const row of await panel.locator(".suggestion").all()) {
-    const box = await row.boundingBox();
-    if (box) await glide(page, box.x + box.width * 0.6, box.y + box.height / 2);
-    await page.waitForTimeout(900);
-  }
-  await dragEdge(page, -220);
-  await dragEdge(page, 120);
-  if (!pickerShown) return clickOn(page, panel.locator("#close"), 2_500);
-  await clickOn(page, panel.locator(".picker-trigger"), 1_200);
-  await clickOn(page, panel.locator(".picker-row.more"), 1_000);
-  await clickOn(page, panel.locator(".trait-row", { hasText: "Reasoning level" }), 1_600);
-  await clickOn(page, panel.locator(".picker-option").getByText("High", { exact: true }), 1_000);
-  await panel.locator(".picker-search input").press("Escape");
-  await page.waitForTimeout(1_200);
-  await clickOn(page, panel.locator("#close"), 2_500);
-}
-
-/** Drags the sidebar's left edge by `by` pixels: negative widens it. */
-async function dragEdge(page: Page, by: number) {
-  const handle = await page.locator("#cadsense-poc-panel .cadsense-handle").boundingBox();
-  if (!handle) throw new Error("No sidebar edge.");
-  const x = handle.x + handle.width / 2;
-  const y = handle.y + 420;
-  await glide(page, x, y, 6);
-  await page.waitForTimeout(500);
-  await page.mouse.down();
-  await placeCursor(page, x, y, true);
-  for (let step = 1; step <= 14; step++) {
-    await page.mouse.move(x + (by * step) / 14, y);
-    await placeCursor(page, x + (by * step) / 14, y, true);
-  }
-  await page.mouse.up();
-  pointer.set(page, { x: x + by, y });
-  await placeCursor(page, x + by, y);
-  await page.waitForTimeout(1_800);
-}
-
-/**
- * The sidebar on a local file, with a real run: the empty composer that cannot send, a prompt,
- * the work log and live status with the claw, a steer typed while the agent works (the button
- * turns from Stop into Steer), the finished turn, and New thread. The sidebar is shown at 1.5x in
- * the middle of the frame, since on its own it is a narrow column.
- */
-async function liveScene(page: Page, start: Start) {
-  const file = NodePath.resolve(packageDir, values.file);
-  await page.goto(
-    `chrome-extension://${extensionId}/panel.html?source=${encodeURIComponent(file)}`,
-  );
-  await page.addStyleTag({
-    content:
-      "html{background:#0e0e10}body{zoom:1.5;margin:0 auto!important;border-inline:1px solid #2a2a2e}",
-  });
-  await page.waitForSelector('body[data-host="ready"][data-subject="ready"]', { timeout: 60_000 });
-  await page.waitForTimeout(800);
-  // Opus 5.5, picked before the scene starts, as the default model can be rate limited.
-  await page.click(".picker-trigger");
-  await page.locator(".picker-tab", { hasText: "Claude" }).click();
-  await page.locator(".picker-row-name", { hasText: "Opus 5.5" }).first().click();
-  const box = page.locator("#prompt");
-  const at = await box.boundingBox();
-  if (at) await placeCursor(page, at.x + at.width / 2, at.y - 120);
-  start();
-  await page.waitForTimeout(1_200);
-  // Empty, the button is disabled: no hidden default prompt.
-  await hoverOn(page, page.locator("#send"), 1_400);
-  await clickOn(page, box, 400);
-  await box.pressSequentially(
-    "Give this a quick review. Look at it from two angles, then publish exactly one comment.",
-    { delay: 18 },
-  );
-  await page.waitForTimeout(500);
-  await clickOn(page, page.locator("#send"), 600);
-  // The agent's first tool call, then a steer while it works.
-  await page.waitForSelector(".tool-stack", { timeout: 120_000 });
-  await page.waitForTimeout(3_500);
-  await hoverOn(page, page.locator("#send"), 1_200);
-  await clickOn(page, box, 300);
-  await box.pressSequentially("Also tell me how many bolts you counted.", { delay: 22 });
-  await hoverOn(page, page.locator("#send"), 1_000);
-  await clickOn(page, page.locator("#send"), 800);
-  await page.waitForSelector('body[data-run="idle"]', { timeout: 600_000 });
-  await page.waitForTimeout(1_200);
-  // The finished turn folds behind "Worked for", with the answer's hover row under it.
-  await hoverOn(page, page.locator("#stream .agent-row").last(), 1_800);
-  await clickOn(page, page.locator(".turn-fold").first(), 2_000);
-  // A tool stack's chevron, shown on hover, lists every call under its latest one.
-  const stack = page.locator(".tool-stack:has(.tool-toggle)").first();
-  if ((await stack.count()) > 0) {
-    await hoverOn(page, stack, 900);
-    await clickOn(page, stack.locator(".tool-toggle"), 2_200);
-    await clickOn(page, stack.locator(".tool-toggle"), 1_000);
-  }
-  await clickOn(page, page.locator(".turn-fold").first(), 1_200);
-  await clickOn(page, page.locator("#new-thread"), 2_500);
-}
-
-/**
- * The pop-out with the comments card open: the model list's toggle collapses it to the desktop's
- * icon rail and opens it again.
- */
-async function navScene(page: Page, start: Start) {
-  await page.goto(`chrome-extension://${extensionId}/app.html`);
-  // An earlier review with a comment: after `live` ends on New thread, the live one has none.
-  await page.locator(".thread-row").nth(1).click();
-  await page.waitForSelector(".stage-comments", { timeout: 120_000 });
-  await page.waitForSelector('.scene[data-scene="ready"]', { timeout: 120_000 });
-  await page.waitForTimeout(800);
-  await placeCursor(page, 700, 450);
-  start();
-  await page.waitForTimeout(1_000);
-  await clickOn(page, page.locator(".stage-comments"), 1_800);
-  await clickOn(page, page.locator("#nav-hide"), 1_600);
-  await clickOn(page, page.locator("#nav-hide"), 1_600);
-  await clickOn(page, page.locator(".dock-close"), 1_600);
-}
-
-/**
- * The pop-out tab: a small review to turn in 3D, with its comment, pin, Fit and pictures, then the
- * robot's review loading and framing its comments.
- */
-async function popoutScene(page: Page, start: Start) {
-  await page.goto(`chrome-extension://${extensionId}/app.html`);
-  await page.waitForSelector('body[data-host="ready"]', { timeout: 60_000 });
-  // The tab opens on the newest review, a scratch copy of the Kraken motor assembly.
-  await page.waitForSelector('.scene[data-scene="ready"]', { timeout: 120_000 });
-  await page.waitForTimeout(1_000);
-  const stage = await page.locator(".scene").boundingBox();
-  if (!stage) throw new Error("No 3D view.");
-  const center = { x: stage.x + stage.width / 2, y: stage.y + stage.height / 2 };
-  await placeCursor(page, center.x, center.y);
-  start();
-  await page.waitForTimeout(1_200);
-  await orbit(page, center, { x: 260, y: 30 });
-  await page.waitForTimeout(600);
-  await orbit(page, { x: center.x + 260, y: center.y + 30 }, { x: -200, y: -70 });
-  await page.waitForTimeout(600);
-  await glide(page, center.x, center.y);
-  await zoom(page, -5);
-  await page.waitForTimeout(1_000);
-  await clickOn(page, page.locator(".scene-toolbar button", { hasText: "Fit" }), 1_500);
-  await clickOn(page, page.locator("#comments [data-comment]").first(), 2_500);
-  await clickOn(page, page.locator('.scene-pin[style*="visible"]').first(), 2_800);
-  await clickOn(page, page.locator(".scene-toolbar button", { hasText: "Fit" }), 1_800);
-  await clickOn(page, page.locator("#film button").first(), 2_000);
-  await clickOn(page, page.locator(".stage-picture .scene-toolbar button"), 1_800);
-
-  // The robot: 1,273 parts. The second review under Epsilon has comments.
-  await clickOn(
-    page,
-    page.locator(".model", { hasText: "Epsilon" }).locator(".thread-row").nth(1),
-    500,
-  );
-  await page.waitForSelector('.scene[data-scene="ready"]', { timeout: 300_000 });
-  await page.waitForTimeout(2_500);
-  // One jump per framing: easing would draw dozens of slow software frames.
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await clickOn(page, page.locator("#comments [data-comment]").first(), 4_000);
-  await clickOn(page, page.locator('.scene-pin[style*="visible"]').first(), 4_000);
-  // A whole-robot frame takes several seconds to draw in software.
-  await clickOn(page, page.locator(".scene-toolbar button", { hasText: "Fit" }), 9_000);
-}
-
-/**
- * The pop-out on an earlier review: the saved conversation from its prompt to its result, then
- * its model in 3D with the comment's pins.
- */
-async function savedScene(page: Page, start: Start) {
-  await page.goto(`chrome-extension://${extensionId}/app.html`);
-  await page.waitForSelector("#stream .user", { timeout: 60_000 });
-  await page.waitForSelector('.scene[data-scene="ready"]', { timeout: 120_000 });
-  await page.waitForTimeout(800);
-  const stream = await page.locator("#stream").boundingBox();
-  if (!stream) throw new Error("No conversation.");
-  await placeCursor(page, stream.x + stream.width / 2, stream.y + stream.height / 2);
-  start();
-  await page.waitForTimeout(1_500);
-  // From the top: the prompt, the agent's work and pictures, its comment, its answer.
-  await glide(page, stream.x + stream.width / 2, stream.y + stream.height / 2);
-  for (let notch = 0; notch < 14; notch++) {
-    await page.mouse.wheel(0, -240);
-    await page.waitForTimeout(40);
-  }
-  await page.waitForTimeout(2_000);
-  for (let notch = 0; notch < 22; notch++) {
-    await page.mouse.wheel(0, 90);
-    await page.waitForTimeout(160);
-  }
-  await page.waitForTimeout(1_500);
-  await clickOn(page, page.locator("#comments [data-comment]").first(), 2_500);
-  await clickOn(page, page.locator('.scene-pin[style*="visible"]').first(), 3_000);
-  await clickOn(page, page.locator(".scene-toolbar button", { hasText: "Fit" }), 2_500);
-}
-
-/**
- * The pop-out on a finished review, laid out as the desktop app: each message's hover row, a
- * rating, the turn's folded steps and a picture from them, the review comments card opening the
- * docked comments card, its locations and tabs, a pin, and the comments button.
- */
-async function parityScene(page: Page, start: Start) {
-  await page.goto(`chrome-extension://${extensionId}/app.html`);
-  await page.waitForSelector("#stream .user", { timeout: 60_000 });
-  await page.waitForSelector('.scene[data-scene="ready"]', { timeout: 120_000 });
-  await page.waitForTimeout(800);
-  const stream = page.locator("#stream");
-  await stream.evaluate((element) => (element.scrollTop = 0));
-  const box = await stream.boundingBox();
-  if (!box) throw new Error("No conversation.");
-  await placeCursor(page, box.x + box.width / 2, box.y + box.height - 80);
-  start();
-  await page.waitForTimeout(1_200);
-  // The prompt's time and Copy.
-  await hoverOn(page, page.locator("#stream .user").first(), 1_600);
-  // The turn's steps and pictures, folded behind "Worked for".
-  await clickOn(page, page.locator(".turn-fold").first(), 1_400);
-  await clickOn(page, page.locator(".film-tile").first(), 1_400);
-  await clickOn(page, page.locator(".lightbox-next"), 1_200);
-  await clickOn(page, page.locator(".lightbox-close"), 800);
-  await clickOn(page, page.locator(".turn-fold").first(), 1_000);
-  // The answer's row: Copy, thumbs, time. Then a thumbs up.
-  await stream.evaluate((element) =>
-    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" }),
-  );
-  await page.waitForTimeout(900);
-  await hoverOn(page, page.locator("#stream .agent-row").last(), 1_400);
-  await clickOn(
-    page,
-    page.locator('#stream .agent-row [aria-label="Good response"]').last(),
-    1_200,
-  );
-  // The review comments card opens the comments card at that comment.
-  await stream.evaluate((element) => (element.scrollTop = 0));
-  await page.waitForTimeout(400);
-  await clickOn(page, page.locator(".review-card-row").first(), 2_200);
-  await clickOn(page, page.locator(".location-chip").nth(1), 2_000);
-  await clickOn(page, page.locator(".location-chip").first(), 2_000);
-  await clickOn(page, page.locator('.scene-pin[style*="visible"]').last(), 2_200);
-  await clickOn(page, page.locator(".dock-tab", { hasText: "Reviewed" }), 1_000);
-  await clickOn(page, page.locator(".dock-tab", { hasText: "Open" }), 1_000);
-  await clickOn(page, page.locator(".dock-close"), 1_400);
-  await clickOn(page, page.locator(".stage-comments"), 1_800);
-}
-
 /** What changed, before the screens show it. */
 const introScene = (page: Page, start: Start) =>
   card(
@@ -478,20 +162,10 @@ const introScene = (page: Page, start: Start) =>
       "The extension now uses the desktop app's code",
       "Before: the extension had its own copy of the chat, and its own way to run Claude.",
       "Now: the extension starts the same Cadsense server as the desktop app, and shows the desktop's web app.",
-      "This video shows the Onshape sidebar as it is today, then the new tab.",
+      "This video shows the new tab.",
     ],
     9,
   );
-
-/** The Onshape sidebar today, with captions: it still runs on the old copy. */
-const todayScene = (page: Page, start: Start) =>
-  onshapeScene(page, () => {
-    start();
-    void caption(
-      page,
-      "Today: the Onshape sidebar. It still uses the extension's old copy of the chat.",
-    );
-  });
 
 /**
  * The toolbar tab: `desktop.html` asks the native host for the real Cadsense server, and shows the
@@ -584,15 +258,8 @@ const outroScene = (page: Page, start: Start) =>
 
 const SCENES = {
   intro: introScene,
-  today: todayScene,
   desktop: desktopScene,
   outro: outroScene,
-  sidebar: onshapeScene,
-  popout3d: popoutScene,
-  saved: savedScene,
-  parity: parityScene,
-  live: liveScene,
-  nav: navScene,
 };
 const isScene = (name: string): name is keyof typeof SCENES => name in SCENES;
 

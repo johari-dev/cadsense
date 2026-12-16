@@ -9,14 +9,7 @@ export default defineConfig({
     target: "esnext",
     modulePreload: { polyfill: false },
     rollupOptions: {
-      input: [
-        "panel.html",
-        "app.html",
-        "desktop.html",
-        "viewer.html",
-        "sandbox.html",
-        "src/background.ts",
-      ],
+      input: ["desktop.html", "src/background.ts"],
       output: {
         // The manifest names the service worker, so it needs a fixed path.
         entryFileNames: (chunk) =>
