@@ -7,7 +7,10 @@ import { Button } from "@cadsense/ui/button";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
-/** Opens a path from an environment in the file manager, or reveals it with `reveal`. */
+/**
+ * Opens a path from an environment in the file manager, or reveals it with `reveal`. Renders
+ * nothing on a host that cannot open paths, such as a browser tab.
+ */
 export const OpenInExplorerButton = memo(function OpenInExplorerButton({
   environmentId,
   path,
@@ -28,6 +31,7 @@ export const OpenInExplorerButton = memo(function OpenInExplorerButton({
     }
   }, [environmentId, path, reveal]);
 
+  if (!platform.shell.canOpenPaths) return null;
   return (
     <Tooltip>
       <TooltipTrigger

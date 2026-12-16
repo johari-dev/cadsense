@@ -22,6 +22,7 @@ export function createElectronPlatform(
         }
       },
       openExternalNeedsUserGesture: false,
+      canOpenPaths: true,
       // The desktop's own shell goes first. The environment's server is the fallback for paths
       // only it can reach, such as a WSL backend's.
       openPath: async (input) => {

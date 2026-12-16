@@ -28,6 +28,9 @@ export function createBrowserPlatform(dependencies: {
         opened.opener = null;
       },
       openExternalNeedsUserGesture: true,
+      canOpenPaths: false,
+      // Kept for callers that do not check `canOpenPaths` yet. It works only when the server has a
+      // desktop, and then the window appears on the server's machine.
       openPath: (input) => dependencies.openPathOnServer(input),
     },
     contextMenu: {

@@ -134,6 +134,10 @@ describe("browser platform", () => {
     ).resolves.toBe(false);
   });
 
+  it("offers no path opening, because a tab cannot tell if the server shares its machine", async () => {
+    expect((await browserPlatform()).shell.canOpenPaths).toBe(false);
+  });
+
   it("opens a path through the environment's server", async () => {
     openPathOnServer.mockResolvedValue(true);
     const platform = await browserPlatform();
@@ -229,6 +233,10 @@ describe("electron platform", () => {
       "Unable to open link.",
     );
     expect(windowOpen).not.toHaveBeenCalled();
+  });
+
+  it("offers path opening", async () => {
+    expect((await electronPlatform({})).shell.canOpenPaths).toBe(true);
   });
 
   it("opens a primary path natively and skips the server", async () => {

@@ -51,6 +51,12 @@ export interface Platform {
      */
     readonly openExternalNeedsUserGesture: boolean;
     /**
+     * True when this host has a file manager that `openPath` can show to the user. Hide actions
+     * that open a path when it is false. A browser tab has none: its server may be headless or on
+     * another machine, and the tab cannot tell.
+     */
+    readonly canOpenPaths: boolean;
+    /**
      * Opens a folder in the file manager or a file in its default app, on the machine that owns the
      * environment. Resolves false when nothing could open it.
      */
