@@ -9,8 +9,14 @@
  *   node scripts/e2e-desktop.ts [--out <dir>] [--file <cad file>] [--prompt <text>]
  *                               [--onshape-url <public Onshape tab url>]
  *
+ * Before that it checks what the page shows with no server (no native host registered, and a host
+ * whose server cannot start), and that the host's Onshape relay refuses calls it must not pass
+ * on. Those are sent straight to the relay's socket, as the server sends its calls.
+ *
  * Keeps under --out (default `.cadsense/e2e-desktop/<timestamp>`):
  *
+ *   missing-host.png   the page in a browser with no native host registered
+ *   server-failed.png  the page when the host starts and its server does not
  *   started.png    the app as it first appears
  *   model.png      after the model is added
  *   answer.png     after the agent answered
@@ -81,34 +87,85 @@ const modelDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-des
 const modelFile = NodePath.join(modelDir, NodePath.basename(values.file));
 NodeFS.copyFileSync(NodePath.resolve(packageDir, values.file), modelFile);
 
-const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-profile-"));
-installForUserDataDir(profile, NodePath.join(out, "home"));
 const dist = NodePath.join(packageDir, "dist");
-const context = await chromium.launchPersistentContext(profile, {
-  executablePath: findChromium(),
-  headless: true,
-  viewport: { width: 1280, height: 800 },
-  args: [
-    `--disable-extensions-except=${dist}`,
-    `--load-extension=${dist}`,
-    "--enable-unsafe-swiftshader",
-  ],
-});
+/**
+ * A headless Chromium with the built extension, on a new profile. With `home`, the native host is
+ * registered for that profile and keeps its data there. Without, no host is registered.
+ */
+const launch = (home: string | null) => {
+  const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-profile-"));
+  if (home !== null) installForUserDataDir(profile, home);
+  return chromium.launchPersistentContext(profile, {
+    executablePath: findChromium(),
+    headless: true,
+    viewport: { width: 1280, height: 800 },
+    args: [
+      `--disable-extensions-except=${dist}`,
+      `--load-extension=${dist}`,
+      "--enable-unsafe-swiftshader",
+    ],
+  });
+};
 
 /**
- * Sends one Onshape call to a host's session relay, as the server does, and gives the status the
- * relay answers with. 502 means the host or the tab refused the call, or it failed.
+ * What `desktop.html` shows in a browser that gets no server: one with no host registered
+ * (`home` null), or one whose host keeps its data in `home`. `settled` is false when the page
+ * was still showing its loading mark after 30 seconds.
+ */
+async function pageWithoutServer(home: string | null, picture: string) {
+  const browser = await launch(home);
+  try {
+    const page = browser.pages()[0] ?? (await browser.newPage());
+    await page.goto(`chrome-extension://${extensionId}/desktop.html`);
+    const settled = await page.waitForSelector("body[data-backend]", { timeout: 30_000 }).then(
+      () => true,
+      () => false,
+    );
+    await page.screenshot({ path: NodePath.join(out, picture) });
+    return {
+      settled,
+      state: await page.getAttribute("body", "data-backend"),
+      reason: await page.getAttribute("body", "data-backend-reason"),
+      title: (await page.locator("#status .card h1").allInnerTexts()).join(""),
+      text: (await page.locator("#status").innerText()).trim(),
+      link: await page
+        .locator("#status .card a")
+        .getAttribute("href", { timeout: 1_000 })
+        .catch(() => null),
+      loadingMarks: await page.locator("#status .loading-mark").count(),
+    };
+  } finally {
+    await browser.close();
+  }
+}
+
+// The host's data folder as an older host left it, open to other users. The host closes it.
+const home = NodePath.join(out, "home");
+const openMode = 0o755;
+for (const folder of [home, NodePath.join(home, "app")]) {
+  NodeFS.mkdirSync(folder, { recursive: true });
+  NodeFS.chmodSync(folder, openMode);
+}
+const context = await launch(home);
+
+/**
+ * Sends one Onshape call to a host's session relay, as the server does. `status` is what the
+ * relay answers with: 502 when the call was refused or no tab could make it. `refused` is true
+ * when the host itself refused the call, and so sent it nowhere.
  */
 const relayCall = (socketPath: string, method: string, url: string) =>
-  new Promise<number>((resolve) => {
+  new Promise<{ readonly status: number; readonly refused: boolean }>((resolve) => {
     const request = NodeHttp.request(
       { socketPath, method, path: `/?url=${encodeURIComponent(url)}`, timeout: 30_000 },
       (response) => {
         response.resume();
-        resolve(response.statusCode ?? 0);
+        resolve({
+          status: response.statusCode ?? 0,
+          refused: response.headers["x-cadsense-relay"] === "refused",
+        });
       },
     );
-    request.on("error", () => resolve(0));
+    request.on("error", () => resolve({ status: 0, refused: false }));
     request.on("timeout", () => request.destroy());
     request.end();
   });
@@ -140,11 +197,34 @@ let onshapeAnswer = "";
 let onshapeCalls = 0;
 let onshapeSignedOut = false;
 let relayRefusals: string[] = [];
+let withoutServer: Record<string, Awaited<ReturnType<typeof pageWithoutServer>>> = {};
+let homeModes: Record<string, string> = {};
 let followedTo = "";
 let onshapeRoute = "";
 let fullTab = { opened: "", sidebarRoute: "", route: "" };
-const startedAt = Date.now();
+// The host writes its log into its data folder.
+const hostLog = NodePath.join(home, "host.log");
 try {
+  // No native host registered: the page says so. It must not wait on a host that never answers.
+  const missing = await pageWithoutServer(null, "missing-host.png");
+  checks["with no native host, the page shows the not-installed card, not a spinner"] =
+    missing.settled &&
+    missing.reason === "not_installed" &&
+    missing.title === "Cadsense desktop isn't installed" &&
+    missing.link !== null &&
+    missing.loadingMarks === 0;
+  // The host starts, and its server cannot: its data folder `app` is a file.
+  const brokenHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-broken-"));
+  NodeFS.writeFileSync(NodePath.join(brokenHome, "app"), "");
+  const failed = await pageWithoutServer(brokenHome, "server-failed.png");
+  checks["when the host starts and its server does not, the page says that, with the reason"] =
+    failed.settled &&
+    failed.reason === "server_failed" &&
+    failed.title !== missing.title &&
+    failed.text.includes("EEXIST") &&
+    failed.loadingMarks === 0;
+  withoutServer = { missing, failed };
+
   const page = context.pages()[0] ?? (await context.newPage());
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("response", (response) => {
@@ -165,6 +245,70 @@ try {
   checks["the desktop app loads in the tab"] = true;
   checks["the token is not left in the app's address"] = !frameUrl.includes("cadsense-token");
   await page.screenshot({ path: NodePath.join(out, "started.png") });
+
+  // The data folder made open above is now closed to other users, and so is the lock, which
+  // holds the server's token.
+  const mode = (path: string) => (NodeFS.statSync(path).mode & 0o777).toString(8);
+  homeModes = {
+    home: mode(home),
+    app: mode(NodePath.join(home, "app")),
+    lock: mode(NodePath.join(home, "app", "extension-host.lock")),
+    log: mode(hostLog),
+  };
+  checks["the host closes an existing data folder to other users"] =
+    homeModes.home === "700" &&
+    homeModes.app === "700" &&
+    homeModes.lock === "600" &&
+    homeModes.log === "600";
+
+  // What the host's relay will not pass on, whoever asks. Each call goes in where the server's
+  // do, at the relay's socket, which the host names in its log. No Onshape tab is open, so a
+  // call the host lets through also ends in 502: `refused` is what tells the two apart.
+  const socket = /relay at (.+)$/m.exec(NodeFS.readFileSync(hostLog, "utf8"))?.[1] ?? "";
+  const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
+  const mustRefuse = [
+    ["GET", "https://cad.onshape.com/api/../signout"],
+    ["GET", "https://cad.onshape.com/api/%2e%2e/signout"],
+    ["GET", "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout"],
+    ["GET", "https://cad.onshape.com/api/v17/../../signout"],
+    ["GET", "https://cad.onshape.com/api/users/sessioninfo"],
+    ["GET", "https://cad.onshape.com.example/api/v17/users/sessioninfo"],
+    ["GET", "https://example.com/api/v17/users/sessioninfo"],
+    ["DELETE", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
+    ["PUT", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
+    ["POST", `https://cad.onshape.com/api/v17/partstudios/${documentPath}/features`],
+    ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/export/gltf/../../x`],
+  ] as const;
+  const logBefore = NodeFS.readFileSync(hostLog, "utf8");
+  const answers: Array<Awaited<ReturnType<typeof relayCall>>> = [];
+  for (const [method, url] of mustRefuse) answers.push(await relayCall(socket, method, url));
+  // Calls the host must let through. With no tab to make them, they end in 502, not refused.
+  const mayPass = [
+    ["GET", `https://cad.onshape.com/api/v17/documents/${documentPath}/elements`],
+    ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/translations`],
+  ] as const;
+  const passed: typeof answers = [];
+  for (const [method, url] of mayPass) passed.push(await relayCall(socket, method, url));
+  relayRefusals = [
+    ...mustRefuse.map(
+      ([method, url], index) =>
+        `${answers[index]?.status} ${answers[index]?.refused ? "refused" : "passed on"} ${method} ${url}`,
+    ),
+    ...mayPass.map(
+      ([method, url], index) =>
+        `${passed[index]?.status} ${passed[index]?.refused ? "refused" : "passed on"} ${method} ${url}`,
+    ),
+  ];
+  // The host logs `onshape call <id>: …` for each call it sends on, and `refused onshape call`
+  // for each it does not.
+  const logged = NodeFS.readFileSync(hostLog, "utf8").slice(logBefore.length);
+  checks["the host's relay refuses a traversal address, DELETE, and POST outside the exports"] =
+    socket !== "" &&
+    answers.every((answer) => answer.status === 502 && answer.refused) &&
+    (logged.match(/refused onshape call/g) ?? []).length === mustRefuse.length;
+  checks["the host's relay passes on a read and an export"] =
+    passed.every((answer) => answer.status === 502 && !answer.refused) &&
+    (logged.match(/onshape call \d+: /g) ?? []).length === mayPass.length;
 
   // Add the CAD file as a model through the setup screen, as a person would.
   await frame.getByText("File on this computer").click();
@@ -302,8 +446,6 @@ try {
 
   if (values["onshape-url"]) {
     // The real placement: the sidebar inside an Onshape page, bound to its document.
-    // The host writes its log into its data folder, the `home` given to `installForUserDataDir`.
-    const hostLog = NodePath.join(out, "home", "host.log");
     const logStart = NodeFS.existsSync(hostLog) ? NodeFS.statSync(hostLog).size : 0;
     const tab = await context.newPage();
     await tab.setViewportSize({ width: 1440, height: 900 });
@@ -312,52 +454,24 @@ try {
     // the model after the tab.
     await tab.waitForFunction(() => document.title.includes(" | "), null, { timeout: 120_000 });
     // The tab relays Onshape calls from the moment it shows a document, before its Cadsense
-    // button is pressed: the desktop app in the toolbar's tab reads Onshape through it too. And
-    // what the tab will not do with the user's Onshape session. Each call goes in where the
-    // server's do, at the host's relay socket, and the tab's own requests show what it fetched.
+    // button is pressed: the desktop app in the toolbar's tab reads Onshape through it too. The
+    // call goes in where the server's do, at the host's relay socket, and the tab's own requests
+    // show that it fetched it.
     const tabRequests: string[] = [];
     tab.on("request", (request) => {
       if (request.url().startsWith("https://cad.onshape.com/"))
         tabRequests.push(`${request.method()} ${request.url()}`);
     });
-    // This run's host is the one whose call shows up in this tab. Other runs may have hosts too.
-    let socket: string | null = null;
     const mark = `cadsense-e2e-${Date.now()}`;
-    for (const name of NodeFS.readdirSync(NodeOS.tmpdir())) {
-      const path = NodePath.join(NodeOS.tmpdir(), name, "onshape-session.sock");
-      if (!name.startsWith("cadsense-extension-poc-") || !NodeFS.existsSync(path)) continue;
-      if (NodeFS.statSync(path).mtimeMs < startedAt) continue;
-      const status = await relayCall(
-        path,
-        "GET",
-        `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
-      );
-      if (status >= 200 && status < 300 && tabRequests.some((request) => request.includes(mark)))
-        socket = path;
-    }
+    const read = await relayCall(
+      socket,
+      "GET",
+      `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
+    );
     checks["an Onshape read goes through the tab before its Cadsense button is pressed"] =
-      socket !== null;
-    if (socket) {
-      const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
-      const refused = [
-        ["GET", "https://cad.onshape.com/api/../signout"],
-        ["GET", "https://cad.onshape.com/api/%2e%2e/signout"],
-        ["GET", "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout"],
-        ["GET", "https://cad.onshape.com/api/v17/../../signout"],
-        ["DELETE", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
-        ["POST", `https://cad.onshape.com/api/v17/partstudios/${documentPath}/features`],
-        ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/export/gltf/../../x`],
-      ] as const;
-      const statuses: number[] = [];
-      for (const [method, url] of refused) statuses.push(await relayCall(socket, method, url));
-      // A refusal reaches the server as 502, and the tab made no request for any of them.
-      relayRefusals = refused.map(([method, url], index) => `${statuses[index]} ${method} ${url}`);
-      const fetched = tabRequests.filter(
-        (request) => request.includes("signout") || request.includes("a".repeat(24)),
-      );
-      checks["the tab refuses a traversal address, DELETE, and POST outside the exports"] =
-        statuses.every((status) => status === 502) && fetched.length === 0;
-    }
+      read.status >= 200 &&
+      read.status < 300 &&
+      tabRequests.some((request) => request.includes(mark));
     await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
     // The page shows its own loading mark until the sidebar has drawn, then the frame.
     await tab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
@@ -501,6 +615,8 @@ const summary = {
   onshapeCalls,
   onshapeSignedOut,
   relayRefusals,
+  withoutServer,
+  homeModes,
   followedTo,
   onshapeRoute,
   fullTab,
