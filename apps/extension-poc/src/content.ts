@@ -27,6 +27,8 @@
  * behind it. It then takes its button and sidebar away and stops (`extensionGone`).
  */
 import type { TabMessage, TabRequest } from "./session-state.ts";
+import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
+
 import { followStep, type FollowState } from "./tab-follow.ts";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
@@ -40,9 +42,6 @@ const loadingMarkCss = desktopLoadingMarkCss.replaceAll(
 );
 
 const extensionOrigin = new URL(chrome.runtime.getURL("")).origin;
-const TAB_URL =
-  /^https:\/\/cad\.onshape\.com\/documents\/[0-9a-f]{24}\/[wvm]\/[0-9a-f]{24}\/e\/[0-9a-f]{24}/i;
-const ONSHAPE_ORIGIN = "https://cad.onshape.com";
 /**
  * The only calls that change anything at Onshape: starting an export of an assembly or part
  * studio. The same two endpoints the server allows (`readJson` in
@@ -99,8 +98,11 @@ const squeeze = document.createElement("style");
 squeeze.id = "cadsense-poc-squeeze";
 squeeze.textContent = SQUEEZE_CSS;
 
-/** The document, workspace and tab ids in this page's address: what the sidebar is bound to. */
-const boundTo = () => TAB_URL.exec(location.href)?.[0] ?? "";
+/**
+ * The document, workspace and tab ids in this page's address: what the sidebar is bound to.
+ * Empty off a document's tab.
+ */
+const boundTo = () => onshapeTabKey(location.href) ?? "";
 /**
  * The sidebar's page: `desktop.html`, which frames the desktop's web app from the real Cadsense
  * server in its one-column layout, bound to this tab's document. An Onshape title is
@@ -170,7 +172,7 @@ const toBackground = (message: TabMessage) => background?.postMessage(message);
 const panelOpen = () => open;
 
 const report = () => {
-  const onTab = TAB_URL.test(location.href);
+  const onTab = boundTo() !== "";
   // The open sidebar has its own close button, so the Cadsense button hides while it is open.
   button.style.display = onTab && !panelOpen() ? "flex" : "none";
   toBackground({
@@ -197,7 +199,7 @@ const toBase64 = (bytes: Uint8Array) => {
 function allowedCall(method: string, raw: string): string | null {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
-  if (url.origin !== ONSHAPE_ORIGIN || url.username || url.password) return null;
+  if (url.origin !== ONSHAPE_PUBLIC_STACK_ORIGIN || url.username || url.password) return null;
   if (!/^\/api\/v\d+\//.test(url.pathname)) return null;
   // An encoded slash hides a `..` from the parser. Onshape's server may still decode it.
   const hidden = url.pathname.split("/").some((segment) => {
@@ -269,7 +271,7 @@ function connect() {
   // Asked once per page load, not on every reconnect after the background's worker stopped:
   // signing in or out of Onshape loads the page again.
   if (signedIn !== null) return;
-  void fetch(`${ONSHAPE_ORIGIN}/api/v17/users/sessioninfo`).then((response) => {
+  void fetch(`${ONSHAPE_PUBLIC_STACK_ORIGIN}/api/v17/users/sessioninfo`).then((response) => {
     signedIn = response.status === 200;
     report();
   });
@@ -451,12 +453,12 @@ const poll = setInterval(() => {
   }
   // Also after the page moved from Onshape's document list to a document, and after the
   // background's worker stopped and dropped the port.
-  if (!background && TAB_URL.test(location.href)) connect();
+  if (!background && boundTo() !== "") connect();
   follow(false);
   const current = `${location.href}\n${document.title}`;
   if (current === shown) return;
   shown = current;
   report();
 }, 1000);
-if (TAB_URL.test(location.href)) connect();
+if (boundTo() !== "") connect();
 else report();

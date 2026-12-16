@@ -14,6 +14,7 @@
  * - From the app to the background: open the app in a full tab (`cadsenseOpenTab`). The new tab
  *   is this page again, at `?path=<the app's route>`, so the token is passed again.
  */
+import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import type { OpenTabRequest } from "./background.ts";
@@ -25,10 +26,6 @@ declare const __CADSENSE_THEME_TOKENS__: string;
 
 /** Where to get Cadsense desktop. TODO: the real download address. */
 const DESKTOP_DOWNLOAD_URL = "https://cadsense.app/";
-
-const ONSHAPE_ORIGIN = "https://cad.onshape.com";
-const ONSHAPE_TAB =
-  /^https:\/\/cad\.onshape\.com\/documents\/[0-9a-f]{24}\/[wvm]\/[0-9a-f]{24}\/e\/[0-9a-f]{24}/i;
 
 /**
  * A route of the app: a path on its own server, with no query, fragment or other host. The
@@ -131,7 +128,7 @@ if (answer.ok) {
   let loaded = false;
   /** To the Onshape page this sidebar sits in, if it sits in one. */
   const toPage = (message: PanelMessage) => {
-    if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_ORIGIN);
+    if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_PUBLIC_STACK_ORIGIN);
   };
   app.addEventListener("load", () => {
     loaded = true;
@@ -173,10 +170,11 @@ if (answer.ok) {
         loaded &&
         window.parent !== window &&
         event.source === window.parent &&
-        event.origin === ONSHAPE_ORIGIN &&
+        event.origin === ONSHAPE_PUBLIC_STACK_ORIGIN &&
         typeof tab?.url === "string" &&
         typeof tab.title === "string" &&
-        ONSHAPE_TAB.test(tab.url)
+        tab.url.startsWith(`${ONSHAPE_PUBLIC_STACK_ORIGIN}/`) &&
+        onshapeTabKey(tab.url) !== null
       )
         app.contentWindow?.postMessage(
           { cadsenseTab: { url: tab.url, title: tab.title } } satisfies TabBindingMessage,

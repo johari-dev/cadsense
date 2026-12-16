@@ -9,16 +9,16 @@ import {
   onshapeStackOrigin,
   OnshapeWorkspaceId,
   type OnshapeConnectionSummary,
-  OnshapeWorkspaceType,
+  parseOnshapeTabUrl,
 } from "@cadsense/contracts";
 import * as Effect from "effect/Effect";
 
-const ONSHAPE_PROJECT_PATH =
-  /^\/documents\/([0-9a-f]{24})\/(w|v|m)\/([0-9a-f]{24})(?:\/e\/([0-9a-f]{24}))?\/?$/i;
-
 export type OnshapeSourceUrlError = OnshapeProjectInvalidUrlError | OnshapeProjectHostMismatchError;
 
-/** Parse only the URL shape needed to identify one document context or element. */
+/**
+ * Parse only the URL shape needed to identify one document context or element. The ids are
+ * `parseOnshapeTabUrl`'s, in lower case; the stack must be the connection's.
+ */
 export const parse = Effect.fn("OnshapeSourceUrl.parse")(function* (input: {
   readonly url: string;
   readonly connection: Pick<OnshapeConnectionSummary, "connectionId" | "host">;
@@ -44,14 +44,8 @@ export const parse = Effect.fn("OnshapeSourceUrl.parse")(function* (input: {
     return yield* new OnshapeProjectHostMismatchError();
   }
 
-  const match = ONSHAPE_PROJECT_PATH.exec(parsed.pathname);
-  if (match === null) {
-    return yield* new OnshapeProjectInvalidUrlError();
-  }
-  const documentId = match[1];
-  const workspaceType = match[2];
-  const workspaceId = match[3];
-  if (documentId === undefined || workspaceType === undefined || workspaceId === undefined) {
+  const ids = parseOnshapeTabUrl(input.url);
+  if (ids === null) {
     return yield* new OnshapeProjectInvalidUrlError();
   }
 
@@ -62,16 +56,13 @@ export const parse = Effect.fn("OnshapeSourceUrl.parse")(function* (input: {
   ) {
     return yield* new OnshapeProjectInvalidUrlError();
   }
-  const elementId = match[4];
   return {
     connectionId: input.connection.connectionId,
     host: OnshapeConnectionHost.make(connectionUrl.origin),
-    documentId: OnshapeDocumentId.make(documentId.toLowerCase()),
-    workspaceType: OnshapeWorkspaceType.make(workspaceType.toLowerCase() as "w" | "v" | "m"),
-    workspaceId: OnshapeWorkspaceId.make(workspaceId.toLowerCase()),
-    ...(elementId === undefined
-      ? {}
-      : { elementId: OnshapeElementId.make(elementId.toLowerCase()) }),
+    documentId: OnshapeDocumentId.make(ids.documentId),
+    workspaceType: ids.workspaceType,
+    workspaceId: OnshapeWorkspaceId.make(ids.workspaceId),
+    ...(ids.elementId === undefined ? {} : { elementId: OnshapeElementId.make(ids.elementId) }),
     configuration: configurations[0] ?? "",
   };
 });

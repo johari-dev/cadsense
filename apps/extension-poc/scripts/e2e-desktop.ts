@@ -39,6 +39,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
 import { chromium, type Frame, type FrameLocator, type Page } from "playwright-core";
 
 import { extensionId, installForUserDataDir } from "./install-host.ts";
@@ -189,14 +190,6 @@ async function openFullTab(sidebar: FrameLocator): Promise<Page> {
   await full.waitForSelector('body[data-backend="ready"]', { timeout: 120_000 });
   return full;
 }
-
-/** The document, workspace and tab ids of an Onshape tab's address, as the sidebar names a tab. */
-const onshapeTabKey = (url: string) =>
-  /\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})\/e\/([0-9a-f]{24})/i
-    .exec(url)
-    ?.slice(1)
-    .join("/")
-    .toLowerCase() ?? "";
 
 /** Whether the desktop's models column shows in a sidebar, which has tabs in its place. */
 const modelsColumnShows = async (sidebar: FrameLocator) =>
@@ -597,7 +590,7 @@ try {
     await inTab.locator("[data-embed-shell][data-embed-project]").waitFor({ timeout: 120_000 });
     onshapeProjects.first = (await shell.getAttribute("data-embed-project")) ?? "";
     checks["the Onshape sidebar opens on the tab's document, with no API key"] =
-      (await shell.getAttribute("data-embed-onshape-tab")) === onshapeTabKey(tab.url()) &&
+      (await shell.getAttribute("data-embed-onshape-tab")) === (onshapeTabKey(tab.url()) ?? "") &&
       onshapeProjects.first.length > 0;
     // The document imports first. A signed-in tab ends at the composer. A signed-out one, such
     // as this script's fresh profile, ends at the import step asking the user to sign in.
@@ -756,7 +749,7 @@ try {
     });
     await other.click();
     await tab.waitForURL((url) => url.pathname.endsWith(`/e/${otherId}`), { timeout: 60_000 });
-    const otherKey = onshapeTabKey(tab.url());
+    const otherKey = onshapeTabKey(tab.url()) ?? "";
     await inTab
       .locator(`[data-embed-shell][data-embed-onshape-tab="${otherKey}"]`)
       .waitFor({ timeout: 30_000 });

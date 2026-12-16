@@ -9,9 +9,10 @@
  * same rule as `allowedCall` and applies it again in the page. This file imports nothing at
  * runtime, so the content script can import it in place of its copy.
  */
+import { ONSHAPE_PUBLIC_STACK_ORIGIN, parseOnshapeTabUrl } from "@cadsense/contracts/onshapeUrls";
+
 import type { TabInfo } from "./protocol.ts";
 
-const ONSHAPE_ORIGIN = "https://cad.onshape.com";
 /**
  * The only calls that change anything at Onshape: starting an export of an assembly or part
  * studio. The same two endpoints the server allows (`readJson` in
@@ -35,7 +36,7 @@ export interface AllowedOnshapeCall {
 export function allowedOnshapeCall(method: string, raw: string): AllowedOnshapeCall | null {
   if (!URL.canParse(raw)) return null;
   const url = new URL(raw);
-  if (url.origin !== ONSHAPE_ORIGIN || url.username || url.password) return null;
+  if (url.origin !== ONSHAPE_PUBLIC_STACK_ORIGIN || url.username || url.password) return null;
   if (!/^\/api\/v\d+\//.test(url.pathname)) return null;
   // An encoded slash hides a `..` from the parser. Onshape's server may still decode it.
   const hidden = url.pathname.split("/").some((segment) => {
@@ -60,9 +61,7 @@ const calledDocument = (url: string) =>
 
 /** The document an Onshape tab shows, from its address. */
 const shownDocument = (url: string | null) =>
-  url !== null && URL.canParse(url)
-    ? /^\/documents\/([0-9a-f]{24})(?:\/|$)/i.exec(new URL(url).pathname)?.[1]?.toLowerCase()
-    : undefined;
+  url === null ? undefined : parseOnshapeTabUrl(url)?.documentId;
 
 /**
  * The tab whose session makes the Onshape call to `url`, out of the connected `tabs`, or null

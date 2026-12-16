@@ -48,7 +48,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import {
   closeSidebar,
-  onshapeTabKey,
+  tabKey,
   onshapeTabName,
   openInFullTab,
   reportSidebarReady,
@@ -152,14 +152,13 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
         if (!next) return;
         // The same tab again only brings a new name for it: Onshape named it late, or the user
         // renamed it.
-        const same = boundTab !== null && onshapeTabKey(next) === onshapeTabKey(boundTab);
+        const same = boundTab !== null && tabKey(next) === tabKey(boundTab);
         if (same || !running) setBoundTab(next);
         if (!same && !running) setTab("chat");
       }),
     [running, boundTab],
   );
-  const elsewhere =
-    shownTab && boundTab && onshapeTabKey(shownTab) !== onshapeTabKey(boundTab) ? shownTab : null;
+  const elsewhere = shownTab && boundTab && tabKey(shownTab) !== tabKey(boundTab) ? shownTab : null;
 
   // "Open in a full tab" opens a thread, the open one or from a draft the project's latest, or
   // the app's index while a document is set up.
@@ -180,7 +179,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     <div
       data-embed-shell
       // The Onshape tab the shell is on and the project it uses for it, for the end-to-end run.
-      data-embed-onshape-tab={boundTab ? onshapeTabKey(boundTab) : undefined}
+      data-embed-onshape-tab={boundTab ? tabKey(boundTab) : undefined}
       data-embed-project={projectRef?.projectId}
       className="flex h-dvh min-h-0 w-full flex-col bg-background"
     >
@@ -296,7 +295,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 panel, mounted under the other tabs, so it keeps working while they show. */}
             {boundTab && primaryEnvironmentId ? (
               <OnshapeTabBinding
-                key={onshapeTabKey(boundTab)}
+                key={tabKey(boundTab)}
                 environmentId={primaryEnvironmentId}
                 tab={boundTab}
               />

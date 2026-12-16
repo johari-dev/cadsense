@@ -10,7 +10,11 @@
  * Renders the import's progress, the reason the document could not be added with a way to try
  * again, or nothing. The shell puts it in its Chat tab, where it takes the chat's place.
  */
-import { BROWSER_SESSION_ONSHAPE_CONNECTION_ID, type EnvironmentId } from "@cadsense/contracts";
+import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+  type EnvironmentId,
+  parseOnshapeTabUrl,
+} from "@cadsense/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@cadsense/client-runtime/environment";
 import { Button } from "@cadsense/ui/button";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -34,13 +38,7 @@ import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { OnshapeTab } from "./embedMode";
-import { bindingError, shouldOpenThread } from "./sidebarEmbed.logic";
-
-/**
- * The document, workspace and tab ids in an Onshape document address. The tab's id is optional,
- * as it is for the server (`OnshapeSourceUrl.ts`): a link to a document names no tab.
- */
-const ONSHAPE_TAB = /\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})(?:\/e\/([0-9a-f]{24}))?/i;
+import { bindingError, findOnshapeTabProject, shouldOpenThread } from "./sidebarEmbed.logic";
 
 /**
  * The project of an Onshape tab's document, once it has one. The one answer to "which project is
@@ -49,18 +47,7 @@ const ONSHAPE_TAB = /\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})(?:\/e\/(
 export function useOnshapeTabProject(tab: OnshapeTab | null) {
   const projects = useProjects();
   const url = tab?.url;
-  const ids = useMemo(() => (url ? ONSHAPE_TAB.exec(url) : null), [url]);
-  return ids
-    ? projects.find((candidate) => {
-        const source = candidate.onshapeSource;
-        return (
-          source !== undefined &&
-          source.documentId === ids[1] &&
-          source.workspaceId === ids[2] &&
-          source.elementId === ids[3]
-        );
-      })
-    : undefined;
+  return useMemo(() => (url ? findOnshapeTabProject(projects, url) : undefined), [projects, url]);
 }
 
 export function OnshapeTabBinding(props: {
@@ -77,7 +64,7 @@ export function OnshapeTabBinding(props: {
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const createProject = useAtomCommand(onshapeProjectEnvironment.create, { reportFailure: false });
   const startThread = useNewThreadHandler();
-  const ids = useMemo(() => ONSHAPE_TAB.exec(tab.url), [tab.url]);
+  const isDocument = useMemo(() => parseOnshapeTabUrl(tab.url) !== null, [tab.url]);
   // What stopped the binding at each of its two steps, and how many times the user has asked to
   // try again.
   const [createError, setCreateError] = useState<string | null>(null);
@@ -95,7 +82,7 @@ export function OnshapeTabBinding(props: {
   const created = useRef(-1);
   const { url, title } = tab;
   useEffect(() => {
-    if (!ids || !ready || project || title === null || created.current === attempt) return;
+    if (!isDocument || !ready || project || title === null || created.current === attempt) return;
     created.current = attempt;
     void createProject({
       environmentId,
@@ -115,7 +102,7 @@ export function OnshapeTabBinding(props: {
           : "Cadsense could not add this Onshape document.",
       );
     });
-  }, [ids, ready, environmentId, project, createProject, providers, url, title, attempt]);
+  }, [isDocument, ready, environmentId, project, createProject, providers, url, title, attempt]);
 
   // A new project imports its CAD first, with the desktop's own import step, which starts the
   // import, shows its progress, and offers a retry when it fails.
@@ -170,7 +157,7 @@ export function OnshapeTabBinding(props: {
   }, [projectRef, imported, ready, threads, navigate, startThread, attempt, atIndex, openError]);
 
   const error = bindingError({
-    isDocument: ids !== null,
+    isDocument,
     hasProject: project !== undefined,
     createError,
     openError,
@@ -183,7 +170,7 @@ export function OnshapeTabBinding(props: {
         className="flex shrink-0 items-center gap-2 px-3 py-2 text-[12.5px] text-destructive"
       >
         <p className="min-w-0 flex-1">{error}</p>
-        {ids ? (
+        {isDocument ? (
           <Button
             size="xs"
             variant="outline"

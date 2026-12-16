@@ -7,6 +7,8 @@
  * In this mode the app shows `SidebarEmbedShell`: tabs for the chat, the CAD comments and the
  * threads, in place of the desktop's three columns.
  */
+import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "@cadsense/contracts";
+
 const STORAGE_KEY = "cadsense:embed";
 
 function readSidebarEmbed(): boolean {
@@ -40,7 +42,7 @@ const hostOrigin = (() => {
 
 /** Whether the extension has put this sidebar inside an Onshape page, which can show and hide it. */
 const inOnshapePage =
-  hostOrigin !== null && window.location.ancestorOrigins?.[1] === "https://cad.onshape.com";
+  hostOrigin !== null && window.location.ancestorOrigins?.[1] === ONSHAPE_PUBLIC_STACK_ORIGIN;
 
 /**
  * Tells the Onshape page about its sidebar, through the extension page between them: "ready" once
@@ -79,13 +81,8 @@ export interface OnshapeTab {
 /** A tab's name to show, with a stand-in until Onshape has named it. */
 export const onshapeTabName = (tab: OnshapeTab) => tab.title ?? "Onshape document";
 
-/** The document, workspace and tab ids in an Onshape tab's address. */
-const ONSHAPE_TAB =
-  /^https:\/\/cad\.onshape\.com\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})\/e\/([0-9a-f]{24})/i;
-
 /** Names a tab of a document: the same for two addresses of it, whatever else they hold. */
-export const onshapeTabKey = (tab: OnshapeTab) =>
-  ONSHAPE_TAB.exec(tab.url)?.slice(1).join("/").toLowerCase() ?? tab.url;
+export const tabKey = (tab: OnshapeTab) => onshapeTabKey(tab.url) ?? tab.url;
 
 const TAB_KEY = "cadsense:embed-onshape-tab";
 
@@ -145,7 +142,8 @@ if (isSidebarEmbed && hostOrigin)
       tab === null ||
       !("url" in tab) ||
       typeof tab.url !== "string" ||
-      !ONSHAPE_TAB.test(tab.url) ||
+      !tab.url.startsWith(`${ONSHAPE_PUBLIC_STACK_ORIGIN}/`) ||
+      onshapeTabKey(tab.url) === null ||
       !("title" in tab) ||
       typeof tab.title !== "string"
     )

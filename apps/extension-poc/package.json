@@ -12,6 +12,7 @@
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {
+    "@cadsense/contracts": "workspace:*",
     "@cadsense/shared": "workspace:*",
     "effect": "catalog:"
   },

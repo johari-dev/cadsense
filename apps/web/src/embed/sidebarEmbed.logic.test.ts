@@ -28,12 +28,19 @@
  * - A comment asked for before the comments loaded never switched the filter.
  * - A reviewed comment must show under Reviewed, an open one under Open.
  * - An id that is in neither list yet must wait, not pick a list.
+ *
+ * The tab's project (`findOnshapeTabProject`)
+ * - An Onshape address in upper case never found its project: the server saves ids in lower case,
+ *   and the address's own case was compared.
+ * - Another tab or workspace of the same document must not count as this tab's project.
+ * - A link that names no tab must find the project of the document's workspace, not one of a tab.
  */
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   bindingError,
   filterForAsked,
+  findOnshapeTabProject,
   fullTabTarget,
   shouldOpenThread,
 } from "./sidebarEmbed.logic";
@@ -150,5 +157,38 @@ describe("filterForAsked", () => {
     expect(filterForAsked("a", comments)).toBe("open");
     expect(filterForAsked("b", comments)).toBe("reviewed");
     expect(filterForAsked("c", comments)).toBe("reviewed");
+  });
+});
+
+describe("findOnshapeTabProject", () => {
+  const D = "a1".repeat(12);
+  const W = "b2".repeat(12);
+  const E = "c3".repeat(12);
+  const project = (id: string, elementId?: string) => ({
+    id,
+    onshapeSource: { documentId: D, workspaceId: W, ...(elementId ? { elementId } : {}) },
+  });
+  const projects = [
+    { id: "local", onshapeSource: undefined },
+    project("workspace"),
+    project("tab", E),
+  ];
+
+  it("finds the project of an upper-case address", () => {
+    const upper = `https://cad.onshape.com/documents/${D.toUpperCase()}/W/${W.toUpperCase()}/e/${E.toUpperCase()}`;
+    expect(findOnshapeTabProject(projects, upper)?.id).toBe("tab");
+  });
+
+  it("does not take another tab or workspace of the document", () => {
+    const base = `https://cad.onshape.com/documents/${D}`;
+    expect(findOnshapeTabProject(projects, `${base}/w/${W}/e/${"d4".repeat(12)}`)).toBeUndefined();
+    expect(findOnshapeTabProject(projects, `${base}/w/${"e5".repeat(12)}/e/${E}`)).toBeUndefined();
+  });
+
+  it("finds the workspace's project for a link with no tab", () => {
+    expect(
+      findOnshapeTabProject(projects, `https://cad.onshape.com/documents/${D}/w/${W}`)?.id,
+    ).toBe("workspace");
+    expect(findOnshapeTabProject(projects, "https://example.com/")).toBeUndefined();
   });
 });

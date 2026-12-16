@@ -135,6 +135,9 @@ importers:
 
   apps/extension-poc:
     dependencies:
+      '@cadsense/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@cadsense/shared':
         specifier: workspace:*
         version: link:../../packages/shared

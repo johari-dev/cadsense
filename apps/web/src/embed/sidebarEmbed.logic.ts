@@ -2,6 +2,30 @@
  * The sidebar embed's decisions that need no React: used by `SidebarEmbedShell` and
  * `OnshapeTabBinding`, and tested on their own in `sidebarEmbed.logic.test.ts`.
  */
+import { parseOnshapeTabUrl } from "@cadsense/contracts";
+
+/**
+ * The project of the Onshape tab at `url`: the one whose source is that document, workspace and
+ * tab. The server saves the ids in lower case, and `parseOnshapeTabUrl` reads them so, so an
+ * address in another case still finds its project.
+ */
+export function findOnshapeTabProject<
+  Project extends {
+    readonly onshapeSource?:
+      | { readonly documentId: string; readonly workspaceId: string; readonly elementId?: string }
+      | undefined;
+  },
+>(projects: ReadonlyArray<Project>, url: string): Project | undefined {
+  const ids = parseOnshapeTabUrl(url);
+  if (!ids) return undefined;
+  return projects.find(
+    ({ onshapeSource: source }) =>
+      source !== undefined &&
+      source.documentId === ids.documentId &&
+      source.workspaceId === ids.workspaceId &&
+      source.elementId === ids.elementId,
+  );
+}
 
 /**
  * Where "Open in a full tab" goes: the open thread, or from a draft the project's latest

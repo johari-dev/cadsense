@@ -11,6 +11,10 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./onshapeUrls": {
+      "types": "./src/onshapeUrls.ts",
+      "import": "./src/onshapeUrls.ts"
+    },
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
