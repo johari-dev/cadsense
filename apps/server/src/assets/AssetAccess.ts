@@ -117,6 +117,9 @@ export type ResolvedAsset = {
   readonly download?: boolean;
   readonly fileName?: string;
   readonly mimeType?: string;
+  /** A file under an HTML or PDF preview's directory token. The page runs in an opaque origin
+      (see `assetResponseHeaders`), so its modules, fonts, and fetch() read these cross-origin. */
+  readonly corsReadable?: boolean;
 };
 
 function decodeClaims(encodedPayload: string): AssetClaims | null {
@@ -545,5 +548,7 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     workspaceRoot: claims.workspaceRoot,
     relativePath: joinedRelativePath,
   });
-  return workspaceFile ? ({ kind: "file", path: workspaceFile } satisfies ResolvedAsset) : null;
+  return workspaceFile
+    ? ({ kind: "file", path: workspaceFile, corsReadable: true } satisfies ResolvedAsset)
+    : null;
 });
