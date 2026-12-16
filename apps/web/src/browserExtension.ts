@@ -1,0 +1,14 @@
+/**
+ * The Cadsense browser extension, as the web app offers it: one install link, used by settings
+ * and by onboarding's Onshape step.
+ */
+import { platform } from "./platform";
+
+// TODO(extension): replace with the Chrome Web Store listing. It does not exist yet, so this
+// placeholder is a page that is not there.
+export const BROWSER_EXTENSION_INSTALL_URL = "https://cadsense.app/extension";
+
+/** Opens the extension's install page outside the app. Call it from a click handler. */
+export function openBrowserExtensionInstallPage(): void {
+  void platform.shell.openExternal(BROWSER_EXTENSION_INSTALL_URL);
+}

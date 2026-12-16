@@ -48,6 +48,7 @@ export function createElectronPlatform(
       app: bridge,
       updates: bridge,
       wsl: bridge,
+      browserExtension: bridge,
       window: bridge,
       preview: bridge.preview ?? null,
     },

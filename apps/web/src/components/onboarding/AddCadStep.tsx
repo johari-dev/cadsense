@@ -16,6 +16,7 @@ import {
   EyeSlashIcon,
   FileIcon,
 } from "@cadsense/ui/icons";
+import { openBrowserExtensionInstallPage } from "../../browserExtension";
 import { newProjectId } from "../../lib/utils";
 import { platform } from "../../platform";
 import { resolveDefaultProviderModelSelection } from "../../providerInstances";
@@ -47,7 +48,8 @@ const createFailure = (result: Parameters<typeof squashAtomCommandFailure>[0]) =
  * An Onshape link needs an API key once per Onshape stack; when this environment has no
  * connection on the link's stack (cad.onshape.com, or an Enterprise domain like
  * 1678.onshape.com), Continue opens the key step, and connecting creates the project in the same
- * click. A created project ends the step: onboarding moves on to its import, so the form stays
+ * click. The key step also offers the browser extension, which reads Onshape with the user's own
+ * sign-in and needs no key. A created project ends the step: onboarding moves on to its import, so the form stays
  * busy instead of resetting.
  */
 export function AddCadStep({
@@ -170,6 +172,15 @@ export function AddCadStep({
             Onshape account you use there.
           </p>
         ) : null}
+        <Button
+          size="compact"
+          variant="ghost-muted"
+          className="-ml-2 mt-1"
+          onClick={openBrowserExtensionInstallPage}
+        >
+          <ArrowSquareOutIcon aria-hidden />
+          Use your Onshape sign-in through the browser extension
+        </Button>
         <ol className="mt-3 space-y-2.5 text-sm">
           <KeyStep n={1}>
             <span className="flex-1">Open Onshape's API keys page and sign in.</span>

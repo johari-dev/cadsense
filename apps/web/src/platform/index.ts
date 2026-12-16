@@ -98,6 +98,8 @@ export interface DesktopPlatform {
     DesktopBridge,
     "getWslState" | "setWslBackendEnabled" | "setWslDistro" | "setWslOnly"
   >;
+  /** The browser extension's link to this app. The method is missing on older shells. */
+  readonly browserExtension: Pick<DesktopBridge, "getBrowserExtensionState">;
   readonly window: Pick<
     DesktopBridge,
     "getWindowFullscreenState" | "onWindowFullscreenStateChange" | "onMenuAction" | "onQuitShortcut"
