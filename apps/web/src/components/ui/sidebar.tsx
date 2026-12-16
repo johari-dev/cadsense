@@ -14,6 +14,7 @@ import { Separator } from "@cadsense/ui/separator";
 import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "@cadsense/ui/sheet";
 import { Skeleton } from "@cadsense/ui/skeleton";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { isSidebarEmbed } from "~/embed/embedMode";
 import { useIsMobile } from "~/hooks/useMediaQuery";
 import { getLocalStorageItem, setLocalStorageItem } from "~/hooks/useLocalStorage";
 import { resolveSidebarState, type ResponsiveSidebarState } from "./sidebarState";
@@ -124,13 +125,19 @@ function SidebarProvider({
         _setOpen(openState);
       }
 
-      // This sets the cookie to keep the sidebar state.
-      await cookieStore.set({
-        expires: Date.now() + SIDEBAR_COOKIE_MAX_AGE * 1000,
-        name: SIDEBAR_COOKIE_NAME,
-        path: "/",
-        value: String(openState),
-      });
+      // This sets the cookie to keep the sidebar state. The sidebar embed is a frame inside
+      // another site's page, where the browser can refuse the write. Nothing there depends on
+      // the cookie, so the refusal stays quiet.
+      try {
+        await cookieStore.set({
+          expires: Date.now() + SIDEBAR_COOKIE_MAX_AGE * 1000,
+          name: SIDEBAR_COOKIE_NAME,
+          path: "/",
+          value: String(openState),
+        });
+      } catch (error) {
+        if (!isSidebarEmbed) throw error;
+      }
     },
     [setOpenProp, open],
   );
