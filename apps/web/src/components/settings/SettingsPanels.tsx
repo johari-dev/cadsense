@@ -113,12 +113,12 @@ function AboutVersionSection() {
   const [isChangingUpdateChannel, setIsChangingUpdateChannel] = useState(false);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
 
-  const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
+  const hasDesktopBridge = platform.desktop !== null;
   const selectedUpdateChannel = updateState?.channel ?? "latest";
 
   const handleUpdateChannelChange = useCallback(
     (channel: DesktopUpdateChannel) => {
-      const bridge = window.desktopBridge;
+      const bridge = platform.desktop?.updates;
       if (
         !bridge ||
         typeof bridge.setUpdateChannel !== "function" ||
@@ -147,7 +147,7 @@ function AboutVersionSection() {
   );
 
   const handleButtonClick = useCallback(async () => {
-    const bridge = window.desktopBridge;
+    const bridge = platform.desktop?.updates;
     if (!bridge) return;
 
     const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";

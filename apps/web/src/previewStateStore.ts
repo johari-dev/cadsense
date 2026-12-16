@@ -19,6 +19,7 @@ import { Atom } from "effect/unstable/reactivity";
 
 import { PREVIEW_RECENT_URL_LIMIT } from "./components/preview/previewConstants";
 import { appAtomRegistry } from "./rpc/atomRegistry";
+import { platform } from "./platform";
 
 export interface DesktopPreviewOverlay {
   hasWebContents: boolean;
@@ -480,8 +481,7 @@ export function removePreviewThread(ref: ScopedThreadRef): void {
 }
 
 export function isPreviewSupportedInRuntime(): boolean {
-  if (typeof window === "undefined") return false;
-  return Boolean(window.desktopBridge?.preview);
+  return platform.desktop?.preview != null;
 }
 
 export function resetPreviewStateForTests(): void {

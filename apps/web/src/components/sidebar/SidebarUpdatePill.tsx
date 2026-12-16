@@ -127,7 +127,7 @@ function SidebarUpdateControl() {
   const isInteractionDisabled = isDesktopUpdateButtonDisabled(state) || isActionPending;
 
   const handleAction = useCallback(async () => {
-    const bridge = window.desktopBridge;
+    const bridge = platform.desktop?.updates;
     if (!bridge || !state || action === "none") return;
     if (isInteractionDisabled) return;
 
@@ -138,7 +138,7 @@ function SidebarUpdateControl() {
         .downloadUpdate()
         .then((result) => {
           if (result.completed) {
-            showDesktopUpdateDownloadedToast(bridge, result.state);
+            showDesktopUpdateDownloadedToast(platform.shell, result.state);
           }
           if (!shouldToastDesktopUpdateActionResult(result)) return;
           const actionError = getDesktopUpdateActionError(result);

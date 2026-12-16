@@ -3034,7 +3034,7 @@ export default function ThreadSidebar() {
       ? getArm64IntelBuildWarningDescription(desktopUpdateState)
       : null;
   const handleDesktopUpdateButtonClick = useCallback(async () => {
-    const bridge = window.desktopBridge;
+    const bridge = platform.desktop?.updates;
     if (!bridge || !desktopUpdateState) return;
     if (
       desktopUpdateButtonDisabled ||
@@ -3051,7 +3051,7 @@ export default function ThreadSidebar() {
         .downloadUpdate()
         .then((result) => {
           if (result.completed) {
-            showDesktopUpdateDownloadedToast(bridge, result.state);
+            showDesktopUpdateDownloadedToast(platform.shell, result.state);
           }
           if (!shouldToastDesktopUpdateActionResult(result)) return;
           const actionError = getDesktopUpdateActionError(result);

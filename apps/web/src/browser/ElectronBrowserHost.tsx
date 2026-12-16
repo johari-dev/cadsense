@@ -37,7 +37,7 @@ export function ElectronBrowserHost() {
   );
 
   useEffect(() => {
-    const preview = window.desktopBridge?.preview;
+    const preview = platform.desktop?.preview;
     if (!preview) return;
 
     let lastSerializedTheme = "";
@@ -70,7 +70,7 @@ export function ElectronBrowserHost() {
   }, []);
 
   useEffect(() => {
-    const preview = window.desktopBridge?.preview;
+    const preview = platform.desktop?.preview;
     if (!preview) return;
     return preview.onPointerEvent((event) => {
       useBrowserPointerStore.getState().apply(event);

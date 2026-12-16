@@ -39,7 +39,7 @@ export function useProviderSetup(environmentId: EnvironmentId) {
     // on the browser reaching a callback on the server's loopback interface.
     const local =
       environmentId === primary &&
-      (Boolean(window.desktopBridge) || isLoopbackHostname(window.location.hostname));
+      (platform.kind === "desktop" || isLoopbackHostname(window.location.hostname));
     const name = storageKey(environmentId, input.instanceId);
     const key = randomUUID();
     const signIn = { local, key };

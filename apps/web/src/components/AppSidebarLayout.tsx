@@ -174,7 +174,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
     [],
   );
   const [isWindowFullscreen, setIsWindowFullscreen] = useState(() => {
-    const getWindowFullscreenState = window.desktopBridge?.getWindowFullscreenState;
+    const getWindowFullscreenState = platform.desktop?.window.getWindowFullscreenState;
     return isMacosDesktop && typeof getWindowFullscreenState === "function"
       ? getWindowFullscreenState()
       : false;
@@ -188,9 +188,9 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!isMacosDesktop) return;
-    const bridge = window.desktopBridge;
-    if (!bridge) return;
-    const { getWindowFullscreenState, onWindowFullscreenStateChange } = bridge;
+    const desktopWindow = platform.desktop?.window;
+    if (!desktopWindow) return;
+    const { getWindowFullscreenState, onWindowFullscreenStateChange } = desktopWindow;
     if (
       typeof getWindowFullscreenState !== "function" ||
       typeof onWindowFullscreenStateChange !== "function"
@@ -204,7 +204,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   }, [isMacosDesktop]);
 
   useEffect(() => {
-    const onMenuAction = window.desktopBridge?.onMenuAction;
+    const onMenuAction = platform.desktop?.window.onMenuAction;
     if (typeof onMenuAction !== "function") {
       return;
     }

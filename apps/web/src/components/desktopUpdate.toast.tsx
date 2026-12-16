@@ -1,13 +1,14 @@
-import type { DesktopBridge, DesktopUpdateState } from "@cadsense/contracts";
+import type { DesktopUpdateState } from "@cadsense/contracts";
 import { ArrowRightIcon } from "@cadsense/ui/icons";
 
 import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateReleaseUrl,
 } from "./desktopUpdate.logic";
+import type { Platform } from "../platform";
 import { toastManager } from "./ui/toast";
 
-type DesktopUpdateShell = Pick<DesktopBridge, "openExternal">;
+type DesktopUpdateShell = Pick<Platform["shell"], "openExternal">;
 
 function ReleaseNotesLink({
   shell,
@@ -22,11 +23,10 @@ function ReleaseNotesLink({
       onClick={() => {
         void (async () => {
           try {
-            if (await shell.openExternal(releaseUrl)) return;
+            await shell.openExternal(releaseUrl);
           } catch {
-            // Surface rejected IPC calls through the same user-visible fallback.
+            toastManager.add({ type: "error", title: "Unable to open release notes" });
           }
-          toastManager.add({ type: "error", title: "Unable to open release notes" });
         })();
       }}
       type="button"
