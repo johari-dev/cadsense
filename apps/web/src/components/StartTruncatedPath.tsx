@@ -1,5 +1,5 @@
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { cn } from "~/lib/utils";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
 
 export function StartTruncatedPath({ path, className }: { path: string; className?: string }) {
   return (

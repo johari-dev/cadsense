@@ -1,17 +1,11 @@
 import type { ReactNode } from "react";
-import { ArrowSquareOutIcon, CaretDownIcon as ChevronDown } from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { ArrowSquareOutIcon, CaretDownIcon as ChevronDown } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { readLocalApi } from "../localApi";
 import { toastManager } from "../components/ui/toast";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
 
 export function CadScenePicker({
   scenes,

@@ -3,7 +3,7 @@ import {
   CheckIcon,
   CaretDownIcon as ChevronDownIcon,
   MagnifyingGlassIcon as SearchIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isMonospaceFamily, queryInstalledFontFamilies } from "../../appearanceFonts";
 import {
@@ -14,7 +14,7 @@ import {
   ComboboxListVirtualized,
   ComboboxPopup,
   ComboboxTrigger,
-} from "../ui/combobox";
+} from "@cadsense/ui/combobox";
 
 const DEFAULT_FONT_VALUE = "__default__";
 

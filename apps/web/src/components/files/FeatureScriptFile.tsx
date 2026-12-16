@@ -3,12 +3,12 @@ import {
   WarningCircleIcon as CircleAlertIcon,
   CodeIcon as Code2Icon,
   ArrowCounterClockwiseIcon as RotateCcwIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { Button } from "~/components/ui/button";
-import { cn } from "~/lib/utils";
+import { Button } from "@cadsense/ui/button";
+import { cn } from "@cadsense/ui/cn";
 import {
   FeatureScriptModeToggle,
   FeatureScriptPreview,

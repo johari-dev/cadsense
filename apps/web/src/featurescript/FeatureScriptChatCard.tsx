@@ -3,12 +3,12 @@ import type {
   CadFeatureScriptPreviewCard,
   ScopedThreadRef,
 } from "@cadsense/contracts";
-import { WarningCircleIcon as CircleAlertIcon } from "~/lib/icons";
+import { WarningCircleIcon as CircleAlertIcon } from "@cadsense/ui/icons";
 import { useMemo } from "react";
 
 import { useAssetUrls } from "../assets/assetUrls";
 import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePreview";
-import { cn } from "../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore } from "../rightPanelStore";
 import { failureLocationLabel, formatVolumeChange, NOTICE_TONES } from "./FeatureScriptPreview";
 import {

@@ -1,5 +1,5 @@
 import type { DesktopBridge, DesktopUpdateState } from "@cadsense/contracts";
-import { ArrowRightIcon } from "~/lib/icons";
+import { ArrowRightIcon } from "@cadsense/ui/icons";
 
 import {
   getDesktopUpdateDownloadedVersion,

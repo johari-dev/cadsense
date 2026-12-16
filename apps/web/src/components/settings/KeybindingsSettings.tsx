@@ -8,7 +8,7 @@ import {
   MagnifyingGlassIcon as SearchIcon,
   WarningIcon as TriangleAlertIcon,
   XIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -34,7 +34,7 @@ import {
 
 import { isElectron } from "../../env";
 import { formatShortcutLabel } from "../../keybindings";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import {
   primaryServerKeybindingsAtom,
   primaryServerKeybindingsConfigPathAtom,
@@ -42,14 +42,14 @@ import {
 } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import { usePrimaryEnvironment } from "../../state/environments";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Kbd, KbdGroup } from "../ui/kbd";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
-import { Toggle } from "../ui/toggle";
+import { Badge } from "@cadsense/ui/badge";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { Kbd, KbdGroup } from "@cadsense/ui/kbd";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@cadsense/ui/popover";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@cadsense/ui/select";
+import { Toggle } from "@cadsense/ui/toggle";
 import { toastManager } from "../ui/toast";
 import {
   buildKeybindingRows,
@@ -69,7 +69,7 @@ import {
 } from "./KeybindingsSettings.logic";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 function KeybindingPill({ value }: { value: string }) {

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { XIcon } from "~/lib/icons";
-import { cn } from "~/lib/utils";
+import { XIcon } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
 
 export type StepMarkKind = "done" | "failed" | "waiting" | "pending";
 

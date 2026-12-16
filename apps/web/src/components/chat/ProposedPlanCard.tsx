@@ -13,12 +13,12 @@ import {
   stripDisplayedPlanMarkdown,
 } from "../../proposedPlan";
 import ChatMarkdown from "../ChatMarkdown";
-import { DotsThreeIcon as EllipsisIcon } from "~/lib/icons";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { cn } from "~/lib/utils";
-import { Badge } from "../ui/badge";
+import { DotsThreeIcon as EllipsisIcon } from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { cn } from "@cadsense/ui/cn";
+import { Badge } from "@cadsense/ui/badge";
 import {
   Dialog,
   DialogDescription,
@@ -27,7 +27,7 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
-} from "../ui/dialog";
+} from "@cadsense/ui/dialog";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { projectEnvironment } from "~/state/projects";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";

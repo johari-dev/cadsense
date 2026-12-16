@@ -5,7 +5,7 @@ import {
   CopyIcon,
   GlobeIcon,
   WarningIcon as TriangleAlertIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import type { EnvironmentId, ScopedThreadRef, ServerProviderSkill } from "@cadsense/contracts";
 import {
   isAtomCommandInterrupted,
@@ -51,11 +51,11 @@ import {
   showExternalLinkContextMenu,
 } from "./chat/externalLinkContextMenu";
 import { hasSpecificPierreIconForFileName, syntheticFileNameForLanguageId } from "../pierre-icons";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
-import { Button } from "./ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
-import { ScrollArea } from "./ui/scroll-area";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@cadsense/ui/collapsible";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { recordVisitForThread } from "../browserHistoryStore";
 import {
@@ -76,7 +76,7 @@ import {
 } from "../markdown-links";
 import { readLocalApi } from "../localApi";
 import { useAssetUrlState } from "../assets/assetUrls";
-import { cn } from "../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore } from "../rightPanelStore";
 import { serverEnvironment } from "../state/server";
 import { shellEnvironment } from "../state/shell";

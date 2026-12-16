@@ -1,10 +1,10 @@
 import { scopeProjectRef } from "@cadsense/client-runtime/environment";
 import { createFileRoute } from "@tanstack/react-router";
-import { ArrowCounterClockwiseIcon as RotateCcwIcon } from "~/lib/icons";
+import { ArrowCounterClockwiseIcon as RotateCcwIcon } from "@cadsense/ui/icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { Button } from "../components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
+import { Button } from "@cadsense/ui/button";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@cadsense/ui/empty";
 import { needsOnboarding } from "../components/onboarding/importCad.logic";
 import { Onboarding } from "../components/onboarding/Onboarding";
 import { SidebarInset } from "../components/ui/sidebar";

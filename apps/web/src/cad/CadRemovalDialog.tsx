@@ -7,15 +7,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   AlertDialogFooter,
-} from "../components/ui/alert-dialog";
-import { Button } from "../components/ui/button";
-import {
-  DialogLocation,
-  DialogRow,
-  DialogRowStatus,
-  DialogRows,
-} from "../components/ui/dialog-rows";
-import { Switch } from "../components/ui/switch";
+} from "@cadsense/ui/alert-dialog";
+import { Button } from "@cadsense/ui/button";
+import { DialogLocation, DialogRow, DialogRowStatus, DialogRows } from "@cadsense/ui/dialog-rows";
+import { Switch } from "@cadsense/ui/switch";
 type Choices = { deleteCad: boolean; deleteWorkspace: boolean };
 type Request = {
   id: string;

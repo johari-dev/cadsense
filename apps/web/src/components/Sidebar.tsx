@@ -10,7 +10,7 @@ import {
   GearSixIcon as SettingsIcon,
   NotePencilIcon as SquarePenIcon,
   WarningIcon as TriangleAlertIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { ThreadStatusDot, ThreadStatusLabel } from "./ThreadStatusIndicators";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { onshapeProjectUrl } from "../lib/onshapeProjects";
@@ -114,8 +114,8 @@ import {
   shouldToastDesktopUpdateActionResult,
 } from "./desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "./desktopUpdate.toast";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
-import { Button } from "./ui/button";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@cadsense/ui/alert";
+import { Button } from "@cadsense/ui/button";
 import {
   Dialog,
   DialogDescription,
@@ -124,17 +124,24 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
-} from "./ui/dialog";
-import { Input } from "./ui/input";
-import { Menu, MenuGroup, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "./ui/menu";
+} from "@cadsense/ui/dialog";
+import { Input } from "@cadsense/ui/input";
+import {
+  Menu,
+  MenuGroup,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuTrigger,
+} from "@cadsense/ui/menu";
 import {
   NumberField,
   NumberFieldDecrement,
   NumberFieldGroup,
   NumberFieldIncrement,
   NumberFieldInput,
-} from "./ui/number-field";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+} from "@cadsense/ui/number-field";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   SidebarContent,
   SidebarGroup,

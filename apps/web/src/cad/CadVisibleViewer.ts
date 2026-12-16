@@ -3,7 +3,7 @@ import {
   createCadSceneRenderer,
   type CadSceneRenderer,
   type CadSceneRendererOptions,
-} from "./CadSceneRenderer";
+} from "@cadsense/cad-viewer/CadSceneRenderer";
 import { cadDiagnostics } from "./CadDiagnostics";
 import { isCadMemoryConstrained } from "./CadMemoryPolicy";
 

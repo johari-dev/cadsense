@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { CubeIcon as BoxIcon } from "~/lib/icons";
+import { CubeIcon as BoxIcon } from "@cadsense/ui/icons";
 import { cadDiagnostics } from "../../cad/CadDiagnostics";
 import { SettingsSection } from "./settingsLayout";
 

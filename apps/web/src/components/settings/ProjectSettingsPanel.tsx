@@ -21,7 +21,11 @@ import {
 } from "@cadsense/contracts";
 import { createModelSelection } from "@cadsense/shared/model";
 import { useCanGoBack, useNavigate } from "@tanstack/react-router";
-import { FolderOpenIcon, GearSixIcon as SettingsIcon, TrashIcon as Trash2Icon } from "~/lib/icons";
+import {
+  FolderOpenIcon,
+  GearSixIcon as SettingsIcon,
+  TrashIcon as Trash2Icon,
+} from "@cadsense/ui/icons";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -46,8 +50,8 @@ import type { Project } from "../../types";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { DesignBriefSettings } from "../designBrief/DesignBriefEntry";
 import { TraitsPicker } from "../chat/TraitsPicker";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
 import { SidebarInset } from "../ui/sidebar";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {

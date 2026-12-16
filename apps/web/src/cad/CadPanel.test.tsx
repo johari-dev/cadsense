@@ -18,7 +18,7 @@ import {
 } from "react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { reactHookHarness as hooks } from "../test/reactHookHarness";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
 import type { Project } from "../types";
 
 const boundary = vi.hoisted(() => ({
@@ -74,7 +74,7 @@ vi.mock("../state/environments", () => ({ useEnvironmentHttpBaseUrl: () => "http
 vi.mock("../state/entities", () => ({ useThreadShells: () => boundary.threads }));
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 vi.mock("./CadVisibleViewer", () => ({ cadVisibleViewer: boundary }));
-vi.mock("./CadAppearance", () => ({ observeCadAppearance: () => () => {} }));
+vi.mock("@cadsense/cad-viewer/CadAppearance", () => ({ observeCadAppearance: () => () => {} }));
 vi.mock("./CadCommentsCard", () => ({
   CadCommentsCard: (props: { manifest: unknown }) => {
     boundary.commentsManifest = props.manifest;

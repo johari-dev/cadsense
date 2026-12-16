@@ -136,8 +136,8 @@ import {
   foldSubagentActivities,
 } from "@cadsense/client-runtime/state/subagentRuntime";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import { ArrowDownIcon, PaperclipIcon, WifiSlashIcon as WifiOffIcon } from "~/lib/icons";
-import { cn } from "~/lib/utils";
+import { ArrowDownIcon, PaperclipIcon, WifiSlashIcon as WifiOffIcon } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { useBrowserHistoryStore } from "~/browserHistoryStore";
@@ -260,8 +260,8 @@ import { assetEnvironment } from "../state/assets";
 import { readPreparedConnection } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
-import { Button } from "./ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { resolveAssetUrl, useAssetUrls } from "../assets/assetUrls";
 
 const ATTACHMENT_ONLY_BOOTSTRAP_PROMPT =

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 const HIDE_AFTER_MS = 1500;
 const ZOOM_EPSILON = 0.001;

@@ -4,22 +4,16 @@ import { cva, type VariantProps } from "class-variance-authority";
 import {
   SidebarSimpleIcon as PanelLeftCloseIcon,
   SidebarSimpleIcon as PanelLeftIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import * as React from "react";
-import { cn } from "~/lib/utils";
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { ScrollArea } from "~/components/ui/scroll-area";
-import { Separator } from "~/components/ui/separator";
-import {
-  Sheet,
-  SheetDescription,
-  SheetHeader,
-  SheetPopup,
-  SheetTitle,
-} from "~/components/ui/sheet";
-import { Skeleton } from "~/components/ui/skeleton";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Separator } from "@cadsense/ui/separator";
+import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "@cadsense/ui/sheet";
+import { Skeleton } from "@cadsense/ui/skeleton";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { useIsMobile } from "~/hooks/useMediaQuery";
 import { getLocalStorageItem, setLocalStorageItem } from "~/hooks/useLocalStorage";
 import { resolveSidebarState, type ResponsiveSidebarState } from "./sidebarState";

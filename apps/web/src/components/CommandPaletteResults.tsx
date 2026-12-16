@@ -1,5 +1,5 @@
 import { type ResolvedKeybindingsConfig } from "@cadsense/contracts";
-import { CaretRightIcon as ChevronRightIcon } from "~/lib/icons";
+import { CaretRightIcon as ChevronRightIcon } from "@cadsense/ui/icons";
 import { shortcutLabelForCommand } from "../keybindings";
 import {
   type CommandPaletteActionItem,
@@ -13,8 +13,8 @@ import {
   CommandItem,
   CommandList,
   CommandShortcut,
-} from "./ui/command";
-import { cn } from "~/lib/utils";
+} from "@cadsense/ui/command";
+import { cn } from "@cadsense/ui/cn";
 
 function foldAsciiCase(value: string): string {
   return value.replace(/[A-Z]/g, (character) => character.toLowerCase());

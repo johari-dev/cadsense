@@ -11,6 +11,7 @@
  * --file is relative to --folder. A SolidWorks file needs SolidWorks on this machine or its
  * Windows host.
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
@@ -70,6 +71,11 @@ const run = {
   parts: manifest.parts.length,
   assets: manifest.assets.length,
   assetBytes: manifest.assets.reduce((total, asset) => total + asset.byteLength, 0),
+  // Same digest, same part geometry: compares the output of runs before and after a change.
+  assetDigest: NodeCrypto.createHash("sha256")
+    .update(manifest.assets.map((asset) => `${asset.geometryKey}:${asset.sha256}`).join("\n"))
+    .digest("hex")
+    .slice(0, 16),
 };
 NodeFS.mkdirSync(values.out, { recursive: true });
 NodeFS.appendFileSync(NodePath.join(values.out, "timings.jsonl"), `${JSON.stringify(run)}\n`);

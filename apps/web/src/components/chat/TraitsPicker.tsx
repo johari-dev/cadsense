@@ -17,8 +17,8 @@ import {
 } from "@cadsense/shared/model";
 import { memo, useCallback, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
-import { LightningIcon as ZapIcon } from "~/lib/icons";
-import { buttonVariants } from "../ui/button";
+import { LightningIcon as ZapIcon } from "@cadsense/ui/icons";
+import { buttonVariants } from "@cadsense/ui/button";
 import {
   Menu,
   MenuGroup,
@@ -31,11 +31,11 @@ import {
   MenuSubPopup,
   MenuSubTrigger,
   MenuTrigger,
-} from "../ui/menu";
+} from "@cadsense/ui/menu";
 import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { getProviderModelCapabilities, withoutHiddenProviderOptions } from "../../providerModels";
-import { cn } from "~/lib/utils";
-import { Badge } from "../ui/badge";
+import { cn } from "@cadsense/ui/cn";
+import { Badge } from "@cadsense/ui/badge";
 import { ComposerControl, ComposerControlChevron, ComposerControlIcon } from "./ComposerControl";
 
 type ProviderOptions = ReadonlyArray<ProviderOptionSelection>;

@@ -7,12 +7,12 @@ import {
   type PreviewViewportSetting,
 } from "@cadsense/contracts";
 import { PREVIEW_VIEWPORT_PRESETS, resolvePreviewViewport } from "@cadsense/shared/previewViewport";
-import { LinkIcon as Link2, LinkBreakIcon as Unlink2, XIcon as X } from "~/lib/icons";
+import { LinkIcon as Link2, LinkBreakIcon as Unlink2, XIcon as X } from "@cadsense/ui/icons";
 import { useState } from "react";
 
-import { Button } from "~/components/ui/button";
-import { Input } from "~/components/ui/input";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   Select,
   SelectGroup,
@@ -21,8 +21,8 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
-} from "~/components/ui/select";
-import { cn } from "~/lib/utils";
+} from "@cadsense/ui/select";
+import { cn } from "@cadsense/ui/cn";
 
 import { BROWSER_DEVICE_TOOLBAR_HEIGHT, resizeFreeformViewport } from "./browserViewportLayout";
 import { commitViewportAndAspectRatio } from "./browserDeviceToolbarState";

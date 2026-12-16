@@ -6,7 +6,7 @@ import {
   FolderOpenIcon,
   InfoIcon,
   ArrowsClockwiseIcon as RefreshCwIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -22,7 +22,7 @@ import { clip } from "@cadsense/shared/String";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { ensureLocalApi } from "../../localApi";
 import { formatRelativeTimeLabel, getRelativeTimeState } from "../../timestampFormat";
 import { useEnvironmentQuery } from "../../state/query";
@@ -30,9 +30,9 @@ import { primaryServerObservabilityAtom, serverEnvironment } from "../../state/s
 import { shellEnvironment } from "../../state/shell";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { Button } from "../ui/button";
-import { ScrollArea } from "../ui/scroll-area";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { ResourceTelemetryDiagnostics } from "./ResourceTelemetryDiagnostics";
 import { SettingsPageContainer, SettingsSection, useRelativeTimeTick } from "./settingsLayout";

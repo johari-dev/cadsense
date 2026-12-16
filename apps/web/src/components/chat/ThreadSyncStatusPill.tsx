@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { CircleNotchIcon as LoaderCircleIcon } from "~/lib/icons";
+import { CircleNotchIcon as LoaderCircleIcon } from "@cadsense/ui/icons";
 
 import { threadSyncLabel, type ThreadSyncPhase } from "../../threadSync";
 

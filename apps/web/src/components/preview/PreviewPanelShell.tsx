@@ -9,7 +9,7 @@ import {
 
 import { isElectron } from "~/env";
 import { useResizableWidth } from "~/hooks/useResizableWidth";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle";
 

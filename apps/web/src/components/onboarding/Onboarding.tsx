@@ -5,7 +5,7 @@ import type { EnvironmentId, ServerProvider, ServerProviderSetupAction } from "@
 import { useEffect, useState } from "react";
 
 import { ProviderSignIn, useProviderSetup } from "../ProviderSignIn";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { singleCadModelName } from "../../cad/cadModelName";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -15,7 +15,7 @@ import type { Project } from "../../types";
 import { ClaudeAI, OpenAI } from "../Icons";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { describeProjectSource } from "../Sidebar.logic";
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import { SidebarInset } from "../ui/sidebar";
 import { AddCadStep } from "./AddCadStep";
 import { ChecklistProgress, ChecklistRow, StepRow, type ChecklistRowStatus } from "./Checklist";

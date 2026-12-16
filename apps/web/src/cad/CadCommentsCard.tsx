@@ -35,26 +35,26 @@ import {
   WarningIcon,
   WarningOctagonIcon,
   type Icon,
-} from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+} from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   COMMENT_FOCUS_AGENT_VIEW,
   COMMENT_FOCUS_FAILURES,
   COMMENT_FOCUS_UNAVAILABLE,
-} from "./cadCommentFocus";
+} from "@cadsense/cad-viewer/cadCommentFocus";
 import { cadPanelEnvironment } from "../state/cadPanel";
 import { useAtomCommand } from "../state/use-atom-command";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
 import type { CadCommentLocation } from "./cadCommentReviewStore";
 import {
   CAD_COMMENT_CLUSTER_SIZE,
   CAD_COMMENT_PIN_SIZE,
   groupOverlappingCommentPins,
   type CadCommentScreenPin,
-} from "./CadCommentGeometry";
+} from "@cadsense/cad-viewer/CadCommentGeometry";
 import { CommentBadge, SEVERITY_FILL } from "./CadCommentBadge";
 import { useDiscussCadComment } from "./useDiscussCadComment";
 

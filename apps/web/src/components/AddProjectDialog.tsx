@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@cadsense/client-runtime/environment";
 import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime";
 import type { ProjectId } from "@cadsense/contracts";
-import { CaretRightIcon, CubeIcon, FolderIcon } from "~/lib/icons";
+import { CaretRightIcon, CubeIcon, FolderIcon } from "@cadsense/ui/icons";
 import { CAD_FILE_FILTERS } from "../cad/CadFilePrompt";
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
@@ -27,8 +27,8 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { OnshapeProjectCreateForm } from "./OnshapeProjectCreateForm";
 import { LocalCadProjectCreateForm } from "./LocalCadProjectCreateForm";
-import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "./ui/dialog";
-import { DialogRows } from "./ui/dialog-rows";
+import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "@cadsense/ui/dialog";
+import { DialogRows } from "@cadsense/ui/dialog-rows";
 
 /** Native folder and file pickers browse the desktop app's local backend, so they need it. */
 function canPickNativelyOn(environment: EnvironmentPresentation | undefined) {

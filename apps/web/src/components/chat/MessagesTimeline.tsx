@@ -79,8 +79,8 @@ import {
   WrenchIcon,
   XIcon,
   LightningIcon as ZapIcon,
-} from "~/lib/icons";
-import { Button } from "../ui/button";
+} from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
 import { buildExpandedImagePreview, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import {
@@ -121,7 +121,7 @@ import {
   TIMELINE_MINIMAP_MIN_ITEMS,
   type TimelineLatestTurn,
 } from "./MessagesTimeline.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   extractTrailingElementContexts,
   type ParsedElementContextEntry,
@@ -130,7 +130,7 @@ import {
   extractTrailingPreviewAnnotation,
   type ParsedPreviewAnnotation,
 } from "~/lib/previewAnnotation";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";

@@ -5,10 +5,10 @@
 import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
 import { indexCadSnapshot, revealCadOccurrences } from "@cadsense/shared/cadScene";
 import { useEffect, useMemo, useState } from "react";
-import { cn } from "~/lib/utils";
-import { ArrowUUpLeftIcon, ListTreeIcon, XIcon } from "~/lib/icons";
-import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
+import { ArrowUUpLeftIcon, ListTreeIcon, XIcon } from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { CadHierarchyTree } from "./CadHierarchyTree";
 
 type CadIndex = ReturnType<typeof indexCadSnapshot>;

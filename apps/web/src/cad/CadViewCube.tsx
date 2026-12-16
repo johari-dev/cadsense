@@ -4,10 +4,10 @@
 // context nor the browser's 3D compositing (which sorted shared-edge planes unreliably).
 import type { CadViewState } from "@cadsense/contracts";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { HouseIcon } from "~/lib/icons";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
-import { CAD_VIEW_DIRECTIONS, cadPresetUp } from "./CadSceneModel";
+import { HouseIcon } from "@cadsense/ui/icons";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
+import { CAD_VIEW_DIRECTIONS, cadPresetUp } from "@cadsense/cad-viewer/CadSceneModel";
 
 type Vec = readonly [number, number, number];
 type Preset = Extract<CadViewState["camera"], { kind: "preset" }>["preset"];

@@ -10,17 +10,17 @@ import {
   type ProjectId,
   type ScopedThreadRef,
 } from "@cadsense/contracts";
-import { CaretLeftIcon, CaretRightIcon, PrinterIcon } from "~/lib/icons";
+import { CaretLeftIcon, CaretRightIcon, PrinterIcon } from "@cadsense/ui/icons";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Button } from "../../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import {
   useClientSettings,
   useClientSettingsHydrated,
   useUpdateClientSettings,
 } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import type { RightPanelDrawing } from "../../rightPanelStore";
 import { cadPanelEnvironment } from "../../state/cadPanel";
 import { useEnvironmentHttpBaseUrl } from "../../state/environments";

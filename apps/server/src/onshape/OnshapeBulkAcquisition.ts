@@ -21,7 +21,7 @@ import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
 import { batchOnshapeGeometry } from "./OnshapeGeometryBatching.ts";
 import { CadSnapshotStore } from "../cad/CadSnapshotStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
+import { ONSHAPE_API_BASE_PATH, ONSHAPE_CALLS_METERED } from "./OnshapeApiPolicy.ts";
 import {
   OnshapeConnections,
   type OnshapeReadRequest,
@@ -38,8 +38,29 @@ import {
 import { acquireSnapshotMetadata, onshapeDefinitionQuery } from "./OnshapeSnapshotMetadata.ts";
 import { OnshapeSyncState } from "./OnshapeSyncState.ts";
 
-export const ONSHAPE_BULK_TESSELLATION_PROFILE =
-  "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5";
+/**
+ * How part geometry is read from Part Studios, which differs by whether calls are metered.
+ *
+ * Metered, as with an API key: one 3MF export supplies most parts for four calls, and only parts
+ * the archive cannot identify are read from their studios. The export is the slow step. Measured
+ * November 2026, Onshape took 25 seconds to export a 153-part assembly and 65 for a 467-part one.
+ *
+ * Unmetered: every studio is read directly and the export is skipped. That costs one call per
+ * studio batch, 85 and 114 calls for those two assemblies, and opened them in 15 to 23 seconds
+ * and 20 to 38 seconds, against 43 and 144 with the export.
+ * Direct reads use coarser tolerances than the metered fallback so the scene is no heavier than an
+ * export: at these values each part has 0.9 to 1.2 times the triangles of its 3MF export.
+ *
+ * `concurrency` is the number of studio batches in flight. Each is one request that mostly waits
+ * on Onshape's tessellation. It also bounds memory to that many responses.
+ */
+const SOURCE_GEOMETRY = ONSHAPE_CALLS_METERED
+  ? { skipExport: false, concurrency: 4, angleTolerance: "0.1", chordTolerance: "0.0005" }
+  : { skipExport: true, concurrency: 16, angleTolerance: "0.2", chordTolerance: "0.001" };
+/** Names the tessellation in every geometry key, so assets of the two modes never mix. */
+export const ONSHAPE_BULK_TESSELLATION_PROFILE = ONSHAPE_CALLS_METERED
+  ? "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5"
+  : "onshape-source-angle-0.2-chord-1mm-meters-z-up-opacity-v1";
 export const ONSHAPE_TRANSLATION_MAX_POLLS = 24;
 const Id = Schema.String.check(Schema.isPattern(/^[a-f0-9]{24}$/));
 const Translation = Schema.Struct({
@@ -157,8 +178,8 @@ const MAX_BATCH_QUERY = 6000;
 const sourceQuery = (draft: CadSnapshotDraft, part: DraftPart) => {
   const query = new URLSearchParams({
     configuration: part.source.fullConfiguration || part.source.configuration || "default",
-    angleTolerance: "0.1",
-    chordTolerance: "0.0005",
+    angleTolerance: SOURCE_GEOMETRY.angleTolerance,
+    chordTolerance: SOURCE_GEOMETRY.chordTolerance,
     rollbackBarIndex: "-1",
     outputSeparateFaceNodes: "false",
     outputFaceAppearances: "true",
@@ -292,6 +313,28 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     });
     return { ...(yield* store.putAsset(bytes)), geometryKey: part.geometryKey, complexity };
   });
+  /**
+   * Fetches and stores the source geometry of `batches`, several at a time. `onAsset` receives
+   * each stored part in no fixed order. `beforeBatch` runs as each batch starts, for progress.
+   */
+  const fetchAndStore = <E, R>(
+    source: OnshapeProjectSource,
+    draft: CadSnapshotDraft,
+    batches: readonly (readonly DraftPart[])[],
+    beforeBatch: Effect.Effect<void>,
+    onAsset: (asset: Effect.Success<ReturnType<typeof storeAsset>>) => Effect.Effect<void, E, R>,
+  ) =>
+    Effect.forEach(
+      batches,
+      (batch) =>
+        Effect.gen(function* () {
+          yield* beforeBatch;
+          const geometry = yield* fetchSourceGeometry(source, draft, batch);
+          for (const part of batch)
+            yield* onAsset(yield* storeAsset(part, geometry.get(part.geometryKey)!));
+        }),
+      { concurrency: SOURCE_GEOMETRY.concurrency, discard: true },
+    );
   /** `definition` is the root assembly definition the caller already read at this revision. */
   return Effect.fn("OnshapeBulkAcquisition.acquire")(function* (
     context: CadSnapshotContext,
@@ -450,8 +493,12 @@ export const makeBulkAcquisition = Effect.gen(function* () {
           );
           const batches = sourceGeometryBatches(draft, missing);
           // An export costs a submission, a status poll, the download, and for a workspace a
-          // revision check, plus fallbacks. Fetch missing sources directly when that costs no more.
-          if (batches.length <= (root.originalRevision.kind === "w" ? 4 : 3)) {
+          // revision check, plus fallbacks. Fetch missing sources directly when that costs no
+          // more, and always when calls are unmetered, because the export is the slow step.
+          if (
+            SOURCE_GEOMETRY.skipExport ||
+            batches.length <= (root.originalRevision.kind === "w" ? 4 : 3)
+          ) {
             const assets: CadGeometryAsset[] = [];
             for (const part of draft.parts) {
               const asset = reusable.get(part.geometryKey);
@@ -462,18 +509,22 @@ export const makeBulkAcquisition = Effect.gen(function* () {
               });
               assets.push(asset);
             }
-            for (const batch of batches) {
-              yield* progress.step("downloading", { done: assets.length, total: required.length });
-              const geometry = yield* fetchSourceGeometry(source, draft, batch);
-              for (const part of batch) {
-                const asset = yield* storeAsset(part, geometry.get(part.geometryKey)!);
-                yield* Effect.try({
-                  try: () => budget.add(asset, asset.complexity),
+            yield* fetchAndStore(
+              source,
+              draft,
+              batches,
+              Effect.suspend(() =>
+                progress.step("downloading", { done: assets.length, total: required.length }),
+              ),
+              (asset) =>
+                Effect.try({
+                  try: () => {
+                    budget.add(asset, asset.complexity);
+                    assets.push(asset);
+                  },
                   catch: geometryFailure,
-                });
-                assets.push(asset);
-              }
-            }
+                }),
+            );
             return yield* complete(draft, assets);
           }
           yield* progress.step("exporting");
@@ -647,14 +698,15 @@ export const makeBulkAcquisition = Effect.gen(function* () {
           if (reused) yield* add(reused);
           else missing.push(part);
         }
-        // Bulk exports can omit bodies. Fetch only absent source geometry, one batch in memory
-        // at a time, pinned to its inspected revision; never publish an incomplete scene.
-        for (const batch of sourceGeometryBatches(draft, missing)) {
-          yield* progress.step("building", { done: assets.length, total: required });
-          const fetched = yield* fetchSourceGeometry(source, draft, batch);
-          for (const part of batch)
-            yield* add(yield* storeAsset(part, fetched.get(part.geometryKey)!));
-        }
+        // Bulk exports can omit bodies. Fetch only absent source geometry, a few batches in
+        // memory at a time, pinned to its inspected revision; never publish an incomplete scene.
+        yield* fetchAndStore(
+          source,
+          draft,
+          sourceGeometryBatches(draft, missing),
+          Effect.suspend(() => progress.step("building", { done: assets.length, total: required })),
+          add,
+        );
         return yield* complete(draft, assets);
       }),
     );

@@ -4,8 +4,8 @@ import {
   CaretRightIcon as ChevronRightIcon,
   DownloadIcon,
   XIcon,
-} from "~/lib/icons";
-import { Button } from "../ui/button";
+} from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
 import { downloadVideoPreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
 
 interface ExpandedImageDialogProps {

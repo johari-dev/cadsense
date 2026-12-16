@@ -111,6 +111,38 @@ to WASM, LGPL-2.1, loaded unmodified from its own package) with Onshape's part t
 chord, 0.1 rad angle, meters. It runs in a worker thread so a large file does not stall the server,
 and cancelling terminates the worker.
 
+### Large STEP files
+
+occt-import-js has a hard 2 GiB heap and reads a file on one thread. A 47 MB Onshape assembly fills
+that heap and then meshes nothing: OpenCascade drops every face it cannot allocate, so the import
+saw the whole part tree with zero triangles after about 85 s, and failed as `no-geometry`.
+
+A STEP file over 8 MiB is therefore split by body (`StepShards.ts`) and tessellated in parallel:
+
+1. Bodies are packed into shards of about 4 MiB by size. Each shard keeps the whole file's structure
+   (products, placements, colors, names) and the geometry of its own bodies.
+2. Every other body in a shard becomes a 1 cm marker tetrahedron of the same kind, a solid for a
+   solid and a shell for a surface. An empty solid would be simpler, but occt drops empty solids and
+   lists them after real ones, which reorders a part's meshes, and a mesh index is its part ID.
+3. Each shard runs in its own worker. `mergeShardModels` takes every mesh from the shard where its
+   body is real (`isStubMesh` tells a marker from a body by its edge-length ratios, which a placement
+   keeps) and checks that all shards have the same tree and mesh names.
+4. While later shards still mesh, the import builds, checks, and measures the GLB of every part that
+   is real in a finished shard (`tessellateLocalCad`'s `onShard`). The part loop reuses that GLB
+   only for the same mesh object and part name, so a merge that falls back to the whole file
+   builds everything again.
+
+The shard count depends on the file size only, so the result is the same on every machine. A file the
+split cannot read (no length unit, mixed units, no bodies, text it does not expect) and shards that do
+not merge both fall back to the whole file. The 38 MB and 47 MB exports of one robot took 99.7 s and
+failed after 85 s as a whole file, and take 28 s and 34.5 s end to end now, with 8 workers.
+
+Memory follows the shards that mesh at once. Each worker holds its shard's occt heap (300 to 820 MB
+for a 4 MiB shard) and the JS arrays occt returns. The 47 MB file peaks at about 5.2 GB of RSS with
+8 workers. Smaller shards or fewer workers cut that to about 4 GB but cost 6 to 8 s, because every
+shard also reads the whole assembly structure (about 2.7 s for this robot) and real meshing time
+follows triangles, not bytes, so equal-size shards still finish at very different times.
+
 ## Failure modes
 
 | Failure                                               | Result                                                       |
@@ -121,6 +153,8 @@ and cancelling terminates the worker.
 | Extension other than STEP or IGES                     | `unsupported-file`, and the file is never listed             |
 | Corrupt file or occt parse failure                    | Sync fails; nothing is published                             |
 | File parses to no triangles (wireframe only)          | Sync fails with a no-solid-geometry reason                   |
+| STEP file over 8 MiB                                  | Split by body and tessellated in parallel shards             |
+| Shards do not merge                                   | Warning logged; the whole file tessellates as before         |
 | File over 512 MiB                                     | Sync fails before reading it                                 |
 | Cancel during import                                  | Worker terminated, outcome `cancelled`, nothing published    |
 | Unchanged file synced again                           | Latest snapshot reused; occt does not run                    |
@@ -323,7 +357,11 @@ material or mass rather than failing the conversion.
   (Fusion, Inventor) are not supported. Export STEP.
 - A large assembly takes minutes the first time: the 312-component robot above exports 87 parts
   and tessellates 6.8 million triangles. Later syncs reuse every unchanged part.
-- occt runs at most two workers at once, across all imports. A worker's memory grows with its part:
+- A STEP file over 8 MiB splits into shards, which run at most `SHARD_WORKERS` at once (one fewer
+  than the CPU count, between 2 and 8). A few large parts can mesh slightly finer in a shard than in
+  the whole file, because occt's mesher reads the bounding box of everything it is given. Each
+  shard stays under 1 GiB of occt heap, and a 47 MB file peaks near 5 GB in total across its workers.
+- Outside the split, occt runs at most two workers at once, across all imports. A worker's memory grows with its part:
   that robot's 62 MB power distribution hub export peaks at 2.7 GB on its own, and a whole import
   of it, holding every file and export, passes 3 GB even with one worker.
 

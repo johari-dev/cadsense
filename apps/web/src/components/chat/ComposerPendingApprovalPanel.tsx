@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { type PendingApproval } from "../../session-logic";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;

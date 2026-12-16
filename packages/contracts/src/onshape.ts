@@ -32,6 +32,15 @@ export const OnshapeConnectionId = TrimmedNonEmptyString.check(
 ).pipe(Schema.brand("OnshapeConnectionId"));
 export type OnshapeConnectionId = typeof OnshapeConnectionId.Type;
 
+/**
+ * The built-in connection of a server that reads Onshape through a browser tab's signed-in session
+ * (the browser extension starts its server this way). It has no API key: the tab's cookies
+ * authenticate each call. The server creates it at startup, so a client finds it by this id.
+ */
+export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
+  "00000000-0000-4000-8000-000000000001",
+);
+
 export const OnshapeDocumentId = TrimmedNonEmptyString.check(
   Schema.isPattern(ONSHAPE_ENTITY_ID_PATTERN),
 ).pipe(Schema.brand("OnshapeDocumentId"));

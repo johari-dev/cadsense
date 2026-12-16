@@ -12,10 +12,10 @@ import { createPortal } from "react-dom";
 
 import type { EnvironmentId } from "@cadsense/contracts";
 
-import { MagnifyingGlassIcon as SearchIcon, XIcon } from "~/lib/icons";
-import { cn } from "../../lib/utils";
-import { Button } from "../ui/button";
-import { Kbd } from "../ui/kbd";
+import { MagnifyingGlassIcon as SearchIcon, XIcon } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Kbd } from "@cadsense/ui/kbd";
 import { DiagnosticsSettingsPanel } from "./DiagnosticsSettings";
 import { IntegrationsSettingsPanel } from "./IntegrationsSettings";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";

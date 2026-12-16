@@ -12,6 +12,7 @@ import {
   type ProjectId,
 } from "@cadsense/contracts";
 import { clip } from "@cadsense/shared/String";
+import { ONSHAPE_BROWSER_SESSION } from "../onshape/OnshapeApiPolicy.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -176,7 +177,11 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
         detail = "Onshape is limiting requests. No automatic retry will occur.";
         break;
       case "OnshapeInvalidCredentialsError":
-        detail = "Check this connection's credentials in Settings.";
+        // Through a browser session there is no key to check: the tab is signed out, or its
+        // account cannot open the document.
+        detail = ONSHAPE_BROWSER_SESSION
+          ? "Sign in to Onshape in this browser tab, with an account that can open this document."
+          : "Check this connection's credentials in Settings.";
         break;
       case "OnshapeInsufficientPermissionsError":
         detail = "This Onshape connection does not have the required read access.";

@@ -1,7 +1,7 @@
 import { CadCommentRenderWork, CadCommentRenderHit } from "@cadsense/contracts";
 import { CadCameraPose, CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
 import * as Schema from "effect/Schema";
-import { CadAppearance } from "./CadAppearance";
+import { CadAppearance } from "@cadsense/cad-viewer/CadAppearance";
 
 export const CadWorkerInput = Schema.Union([
   Schema.Struct({ type: Schema.Literal("initialize"), canvas: Schema.Unknown }),

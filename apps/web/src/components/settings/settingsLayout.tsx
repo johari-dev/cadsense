@@ -1,4 +1,4 @@
-import { InfoIcon, ArrowUUpLeftIcon as Undo2Icon } from "~/lib/icons";
+import { InfoIcon, ArrowUUpLeftIcon as Undo2Icon } from "@cadsense/ui/icons";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   createContext,
@@ -11,9 +11,9 @@ import {
   useState,
 } from "react";
 
-import { cn } from "../../lib/utils";
-import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 interface SettingsSearchTargetContextValue {
   readonly targetId: string | null;

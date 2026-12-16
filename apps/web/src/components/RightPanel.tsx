@@ -1,11 +1,11 @@
-import { ArrowLeftIcon, XIcon as X } from "~/lib/icons";
+import { ArrowLeftIcon, XIcon as X } from "@cadsense/ui/icons";
 import { useEffect, type ReactNode } from "react";
 
 import { isElectron } from "~/env";
 import type { RightPanelSection } from "~/rightPanelStore";
-import { cn } from "~/lib/utils";
-import { Button } from "~/components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { RIGHT_PANEL_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";

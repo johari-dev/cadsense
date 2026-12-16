@@ -19,7 +19,7 @@ import { parseSettingsSearch } from "../components/settings/settingsLocation";
 import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { ChunkLoadBoundary, lazyChunk } from "../components/ChunkLoadBoundary";
 import { SlowRpcRequestToastCoordinator } from "../components/SlowRpcRequestToastCoordinator";
-import { Button } from "../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import {
   AnchoredToastProvider,
   stackedThreadToast,
@@ -49,6 +49,8 @@ import {
 const SettingsOverlay = lazyChunk(() =>
   import("../components/settings/SettingsModal").then((module) => module.SettingsOverlay),
 );
+import { isSidebarEmbed } from "../embed/embedMode";
+import { SidebarEmbedShell } from "../embed/SidebarEmbedShell";
 
 export const Route = createRootRoute({
   beforeLoad: async () => {
@@ -68,7 +70,13 @@ function RootRouteView() {
     <CommandPalette>
       <AddProjectDialog />
       <AppSidebarLayout>
-        <Outlet />
+        {isSidebarEmbed ? (
+          <SidebarEmbedShell>
+            <Outlet />
+          </SidebarEmbedShell>
+        ) : (
+          <Outlet />
+        )}
       </AppSidebarLayout>
       <LazySettingsOverlay />
     </CommandPalette>

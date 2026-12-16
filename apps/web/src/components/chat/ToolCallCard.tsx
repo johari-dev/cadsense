@@ -19,9 +19,9 @@ import {
   TerminalWindowIcon,
   WarningCircleIcon,
   WrenchIcon,
-} from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../ui/button";
+} from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
 import type { ToolCallCard, ToolCallKind, ToolCallRow } from "./ToolCallCard.logic";
 
 /** Long cards show their latest calls; the rest sit behind "Show N earlier calls". */

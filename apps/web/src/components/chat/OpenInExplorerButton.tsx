@@ -1,12 +1,12 @@
 import { PRIMARY_LOCAL_ENVIRONMENT_ID, type EnvironmentId } from "@cadsense/contracts";
-import { FolderOpenIcon } from "~/lib/icons";
+import { FolderOpenIcon } from "@cadsense/ui/icons";
 import { memo, useCallback } from "react";
 
 import { shellEnvironment } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 /**
  * Opens a path from an environment, or reveals it with `reveal`. A folder opens in the file manager

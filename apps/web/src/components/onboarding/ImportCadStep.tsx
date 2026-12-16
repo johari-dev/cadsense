@@ -15,7 +15,7 @@ import { refusedDescription } from "../../cad/CadSyncButton";
 import { onshapeProjectEnvironment } from "../../state/onshapeProjects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Project } from "../../types";
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import { StepRow, type StepMarkKind } from "./Checklist";
 import { firstImportPlan, importCadStage } from "./importCad.logic";
 

@@ -6,11 +6,11 @@ import {
   CursorClickIcon,
   SquareHalfIcon,
   ZoomScanIcon,
-} from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
+} from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
 import { CadViewCube } from "./CadViewCube";
 
 /** One 32px toolbar button with a 16px icon. Pressed (an applied section, exploded) is

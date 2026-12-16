@@ -15,15 +15,15 @@ import {
   AlertDialogHeader,
   AlertDialogPopup,
   AlertDialogTitle,
-} from "./ui/alert-dialog";
-import { Button } from "./ui/button";
+} from "@cadsense/ui/alert-dialog";
+import { Button } from "@cadsense/ui/button";
 import {
   DialogLocation,
   DialogRow,
   DialogRowStatus,
   DialogRows,
   DialogWarning,
-} from "./ui/dialog-rows";
+} from "@cadsense/ui/dialog-rows";
 
 /** Mounted once in the root layout. Shows each `requestConfirmDialog` request in turn. */
 export function ConfirmDialogHost() {

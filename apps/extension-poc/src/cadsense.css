@@ -1,0 +1,2412 @@
+/*
+ * PROTOTYPE. The look of the sidebar (panel.html) and the pop-out tab (app.html): the desktop
+ * app's dark theme. The color values are copied from the `--app-theme-*` tokens in
+ * apps/web/src/index.css, so a change there needs the same change here. The fonts are the two the
+ * desktop app loads. Sizes were matched against the desktop app's screenshot at 1440 x 900 with
+ * `scripts/ui-shot.ts`.
+ */
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+:root {
+  --canvas: oklch(0.19168 0.001992 286.21);
+  --surface: oklch(0.247759 0 0);
+  --overlay: oklch(0.226859 0.001909 286.247);
+  --border: oklch(0.269009 0.001828 286.276);
+  --input: oklch(0.321465 0.001748 286.301);
+  --text: oklch(0.970151 0 0);
+  --muted: oklch(0.650041 0 0);
+  --tertiary: oklch(0.56 0 0);
+  --label: oklch(0.731595 0 0);
+  --row: oklch(0.278038 0.005457 286.039);
+  --row-hover: oklch(0.25277 0.003721 286.13);
+  --selection: #7dbbff;
+  --error: oklch(0.753514 0.147879 23.657);
+  --warning: oklch(0.829615 0.104495 49.171);
+  --pin: #ffe58a;
+  --pin-text: #2c2500;
+  --sans:
+    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono Variable", "JetBrains Mono", "SF Mono", Consolas, Menlo, monospace;
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+}
+/* Rules below set display, which would otherwise show elements marked hidden. */
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font: 14px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--input);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: content-box;
+}
+
+/* Icons are filled glyphs that take the text color. The Claude mark keeps its own. */
+svg.icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: currentColor;
+}
+svg.icon.small {
+  width: 14px;
+  height: 14px;
+}
+svg.icon[fill="none"] {
+  fill: none;
+}
+.onshape-mark {
+  display: inline-block;
+  width: 12px;
+  height: 14px;
+  flex: none;
+  background: url("/onshape.svg") center / contain no-repeat;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.grow {
+  flex: 1;
+  min-height: 0;
+}
+.icon-button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.icon-button:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+/* --- Top bars --------------------------------------------------------------------------------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  height: 52px;
+  padding: 0 16px 0 28px;
+  border-bottom: 1px solid var(--border);
+}
+.topbar .title,
+.topbar .titles b {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar .title {
+  flex: 0 1 auto;
+}
+.topbar .spacer {
+  flex: 1;
+}
+.topbar .titles {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.topbar .sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.topbar .sub span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source-link {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: none;
+}
+.source-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-link:hover {
+  color: var(--text);
+}
+.notice {
+  flex: none;
+  padding: 8px 28px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.notice.error {
+  color: var(--error);
+}
+
+/* --- Pop-out layout: models, conversation, views ---------------------------------------------- */
+.app {
+  display: grid;
+  grid-template-columns: 240px 440px minmax(0, 1fr);
+  height: 100%;
+  transition: grid-template-columns 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+/* Each column keeps its place, so a hidden or folded list never pulls the others into its slot. */
+.nav {
+  grid-column: 1;
+  overflow: hidden;
+}
+.chat {
+  grid-column: 2;
+}
+.views {
+  grid-column: 3;
+}
+/* Collapsed, the model list is the desktop's 48px icon rail. */
+body[data-nav="rail"] .app {
+  grid-template-columns: 48px 440px minmax(0, 1fr);
+}
+.nav,
+.chat {
+  border-right: 1px solid var(--border);
+}
+/* The color behind the model in the agent's pictures, so a picture has no visible edge. */
+.views {
+  background: rgb(33 33 33);
+}
+.views .topbar {
+  background: var(--canvas);
+}
+.views-bar {
+  gap: 11.25px;
+  padding: 0 16px;
+}
+.views-bar .title {
+  font-size: 14px;
+}
+.views-bar .source-link {
+  gap: 4px;
+  font-size: 11.25px;
+}
+.views-bar svg.icon.tiny {
+  width: 12px;
+  height: 12px;
+}
+.views-body {
+  display: flex;
+}
+.views-body .stage {
+  flex: 1;
+  min-width: 0;
+}
+
+/* --- Model list ------------------------------------------------------------------------------- */
+.nav {
+  color: oklch(0.95514 0 0);
+}
+/* The toggle sits 9px in from the left in both states, so it never moves: centered on the rail. */
+.nav-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  height: 52px;
+  padding: 0 12px 0 9px;
+}
+.nav-rule {
+  display: none;
+  flex: none;
+  width: 20px;
+  height: 1px;
+  margin: 4px auto 8px;
+  background: var(--border);
+}
+.nav-label {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 26px;
+  margin: 0 8px 3.75px;
+  padding: 0 5.625px 0 7.5px;
+  color: oklch(0.633429 0 0 / 80%);
+  font-size: 11.25px;
+  font-weight: 500;
+  line-height: 15px;
+}
+.list {
+  overflow-y: auto;
+  padding: 0 8px;
+}
+.model {
+  margin-bottom: 7.5px;
+}
+.model-head {
+  display: flex;
+  align-items: center;
+  gap: 7.5px;
+  width: 100%;
+  padding: 5.625px 7.5px 5.625px 9.375px;
+  border-radius: 9.375px;
+  text-align: left;
+}
+.model-head:hover {
+  background: var(--row-hover);
+}
+.model.folded .model-head > svg.icon {
+  rotate: -90deg;
+}
+.model-thumb {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border: 1px solid var(--overlay);
+  border-radius: 7.5px;
+  background: var(--overlay);
+  color: var(--muted);
+  overflow: hidden;
+}
+.model-thumb svg.icon {
+  width: 14px;
+  height: 14px;
+}
+.model-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.model-names {
+  flex: 1;
+  min-width: 0;
+}
+.model-names b {
+  display: block;
+  font-size: 13.125px;
+  font-weight: 600;
+  line-height: 18.75px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-sub {
+  display: flex;
+  align-items: center;
+  gap: 3.75px;
+  color: var(--tertiary);
+  font-size: 11.25px;
+  font-weight: 500;
+  line-height: 15px;
+}
+.model-sub .onshape-mark {
+  width: 9px;
+  height: 11px;
+}
+.model-sub span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-head > svg.icon {
+  width: 13px;
+  height: 13px;
+  color: oklch(0.45 0 0);
+}
+.thread-row {
+  display: grid;
+  gap: 1.875px 7.5px;
+  width: 100%;
+  padding: 5.625px 7.5px 5.625px 43.125px;
+  border-radius: 7.5px;
+  text-align: left;
+}
+.thread-row:hover {
+  background: var(--row-hover);
+}
+.thread-row.selected {
+  background: var(--row);
+}
+.thread-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.thread-title {
+  flex: 1;
+  min-width: 0;
+  color: oklch(0.95514 0 0 / 80%);
+  font-size: 13px;
+  line-height: 18.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.thread-row.selected .thread-title {
+  color: oklch(0.95514 0 0);
+}
+.thread-row .when {
+  color: var(--tertiary);
+  font-size: 11.25px;
+  line-height: 15px;
+}
+.thread-meta {
+  display: flex;
+  align-items: center;
+  gap: 3.75px;
+  color: var(--muted);
+  font-size: 11.25px;
+  line-height: 15px;
+}
+.thread-meta svg.icon {
+  width: 11.25px;
+  height: 11.25px;
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--selection);
+}
+.nav-foot {
+  flex: none;
+  padding: 12px;
+}
+.brand {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+/* The rail, as the desktop's: the toggle and New thread stacked, a short rule, then one 32px
+   square per model, the active one filled. */
+body[data-nav="rail"] .nav-top {
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 4px;
+  height: auto;
+  padding: 11px 0 0 9px;
+  align-items: flex-start;
+}
+body[data-nav="rail"] .nav-rule {
+  display: block;
+  margin-left: 14px;
+}
+body[data-nav="rail"] .nav-label,
+body[data-nav="rail"] .model-names,
+body[data-nav="rail"] .model-head > svg.icon,
+body[data-nav="rail"] .thread-row {
+  display: none;
+}
+body[data-nav="rail"] .list {
+  padding: 0 0 0 8px;
+}
+body[data-nav="rail"] .model-head {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-bottom: 4px;
+  padding: 0;
+  border-radius: 6px;
+}
+body[data-nav="rail"] .model:has(.thread-row.selected) .model-head {
+  background: var(--row);
+}
+body[data-nav="rail"] .model-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+/* --- Conversation ----------------------------------------------------------------------------- */
+.stream {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  padding: 32px 24px 20px 25px;
+  overflow-y: auto;
+}
+.stream > * {
+  flex: none;
+}
+.empty {
+  max-width: 280px;
+  color: var(--muted);
+  text-align: center;
+  margin: auto;
+  font-size: 13px;
+}
+.hero {
+  text-align: center;
+  width: 100%;
+  margin: auto;
+}
+.hero-preview {
+  border: 1px solid var(--border);
+  width: 176px;
+  height: 132px;
+  color: var(--muted);
+  background: #212121;
+  border-radius: 12px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin: 0 auto 24px;
+  padding: 0 12px;
+  font-size: 12px;
+  display: flex;
+}
+.hero-preview svg.icon {
+  width: 32px;
+  height: 32px;
+  color: var(--tertiary);
+}
+.hero-preview span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  overflow: hidden;
+}
+.hero h1 {
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 32px;
+}
+.hero p {
+  color: var(--muted);
+  margin: 12px 0 0;
+}
+.hero-tasks {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 24px;
+  display: flex;
+}
+.hero-tasks button {
+  border: 1px solid var(--input);
+  border-radius: 9px;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px 0 11px;
+  font-size: 13.5px;
+  font-weight: 500;
+  display: inline-flex;
+}
+.hero-tasks button:hover {
+  background: var(--row-hover);
+}
+.hero-tasks button.primary {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--canvas);
+}
+.hero-tasks button.primary:hover {
+  background: color-mix(in oklab, var(--text) 88%, var(--canvas));
+}
+.suggestions {
+  margin: auto -17px 0;
+}
+.suggestions-label {
+  color: var(--tertiary);
+  margin: 0 4px 8px;
+  font-size: 12px;
+}
+.suggestions-list {
+  border: 1px solid var(--border);
+  background: var(--overlay);
+  border-radius: 12px;
+  flex-direction: column;
+  padding: 4px;
+  display: flex;
+}
+.suggestion {
+  text-align: left;
+  border-radius: 9px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 10px;
+  display: flex;
+}
+.suggestion + .suggestion {
+  margin-top: 2px;
+}
+.suggestion:hover,
+.suggestion:focus-visible {
+  background: var(--row-hover);
+  outline: none;
+}
+.suggestion-icon {
+  background: var(--surface);
+  width: 32px;
+  height: 32px;
+  color: var(--label);
+  border-radius: 8px;
+  flex: none;
+  place-items: center;
+  display: grid;
+}
+.suggestion-text {
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  display: flex;
+}
+.suggestion-text b {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.suggestion-text small {
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  overflow: hidden;
+}
+.suggestion-go {
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.suggestion:hover .suggestion-go,
+.suggestion:focus-visible .suggestion-go {
+  opacity: 1;
+}
+
+/* A message and, on hover, its row of time and actions: the desktop chat's timeline rows. */
+.user-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3.75px;
+}
+.user {
+  max-width: 80%;
+  padding: 9.375px 13.125px;
+  border-radius: 16.875px;
+  background: var(--surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-row {
+  min-width: 0;
+  padding: 1.875px 3.75px;
+}
+.message-meta {
+  display: flex;
+  align-items: center;
+  gap: 7.5px;
+  opacity: 0;
+  transition: opacity 200ms;
+  font-variant-numeric: tabular-nums;
+}
+.user-meta {
+  justify-content: flex-end;
+  width: 100%;
+  max-width: 80%;
+  padding-right: 3.75px;
+}
+.agent-meta {
+  margin-top: 5.625px;
+}
+.user-row:hover .message-meta,
+.agent-row:hover .message-meta,
+.message-meta:focus-within,
+.message-meta.held {
+  opacity: 1;
+}
+.message-time {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.25px;
+  line-height: 15px;
+}
+.meta-button {
+  display: grid;
+  place-items: center;
+  width: 22.5px;
+  height: 22.5px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 9.375px;
+  color: var(--muted);
+}
+.meta-button:hover:not(:disabled) {
+  background: var(--row);
+  color: var(--text);
+}
+.meta-button svg.icon {
+  width: 11.25px;
+  height: 11.25px;
+}
+.meta-button svg.icon.active,
+.meta-button svg.icon.copied {
+  color: var(--text);
+}
+.meta-button[aria-expanded="true"] {
+  color: var(--text);
+}
+.agent p,
+.agent ul,
+.agent ol {
+  margin: 0 0 12px;
+}
+.agent > :last-child {
+  margin-bottom: 0;
+}
+.agent ul,
+.agent ol {
+  padding-left: 20px;
+}
+.agent li {
+  margin-bottom: 6px;
+}
+.agent strong {
+  font-weight: 600;
+}
+code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--surface);
+  font: 12.5px var(--mono);
+}
+.stream-error {
+  padding: 9px 12px;
+  border: 1px solid color-mix(in oklab, var(--error) 35%, transparent);
+  border-radius: 8px;
+  color: var(--error);
+  font-size: 13px;
+}
+
+/* A finished turn's folded steps: "Worked for 40s ›". */
+.turn-fold-row {
+  /* The same box as the live "Working for" header it replaces, so the turn does not shift. */
+  margin-bottom: -7.5px;
+  padding: 3.75px 0 7.5px;
+  border-bottom: 1px solid transparent;
+  animation: fade-in 200ms ease-out both;
+}
+.turn-fold {
+  display: flex;
+  align-items: center;
+  /* As tall as the live header's row, which this replaces. */
+  min-height: 27.75px;
+  gap: 3.75px;
+  padding: 0 3.75px;
+  border-radius: 7.5px;
+  color: var(--muted);
+  font-size: 13.125px;
+  line-height: 1.625;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.turn-fold:hover {
+  color: var(--text);
+}
+.turn-fold svg.icon {
+  width: 13.125px;
+  height: 13.125px;
+}
+/* The desktop work log: rows of a 24px icon slot and a label (PlainWorkEntryRow). */
+.work {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 -3.75px;
+}
+.work-row {
+  display: flex;
+  align-items: center;
+  gap: 5.625px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 1.875px;
+  border-radius: 7.5px;
+  color: var(--label);
+  font-size: 13.125px;
+  line-height: 1.625;
+  text-align: left;
+}
+.work-icon {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  color: var(--muted);
+}
+.work-icon svg.icon {
+  width: 16px;
+  height: 16px;
+  opacity: 0.7;
+}
+.work-label {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  /* Clipped, not hidden, so descenders can paint past the trimmed box below. */
+  overflow: clip;
+  overflow-clip-margin: 0.35em;
+  text-overflow: ellipsis;
+  text-box: trim-both cap alphabetic;
+}
+.work-row.error .work-label,
+.work-row.error .work-icon {
+  color: var(--error);
+}
+.work .filmstrip {
+  margin: 3.75px 0 2px 3.75px;
+}
+
+/* The live status. The header sits under the turn's prompt, where the "Worked for" fold goes
+   once the turn ends, and the activity row stays in its own slot at the end of the stream. */
+/* The live header: what the agent is doing, and on the right how long the turn has run. Its box
+   matches the "Worked for" fold that replaces it, so the turn does not shift when it ends. */
+.working-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: -7.5px;
+  /* No left padding: its icon lines up with the tool rows under it. */
+  padding: 3.75px 3.75px 7.5px 0;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  color: var(--muted);
+  font-size: 13.125px;
+  line-height: 1.625;
+  font-variant-numeric: tabular-nums;
+}
+.live-row.swap {
+  animation: tool-enter 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+/* "Working for 1m 5s" turning into "Worked for 1m 5s", in the place the header had. */
+.fold-labels {
+  display: inline-grid;
+}
+.fold-labels > .fold-label {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+  text-box: trim-both cap alphabetic;
+}
+.fold-label.fold-in {
+  animation: tool-enter 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.fold-label.fold-out {
+  animation: tool-exit 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.live-row {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  margin: 0 -1.875px;
+  overflow: hidden;
+  border-radius: 7.5px;
+  font-size: 13.125px;
+  line-height: 1.625;
+}
+.live-content {
+  display: flex;
+  align-items: center;
+  gap: 5.625px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 1.875px;
+  color: var(--label);
+}
+/* The base text gets its own layer like the sliding bright copy, so both round the trimmed label's
+   fractional offset the same way and the copy sits exactly on it. */
+.live-row > .live-content {
+  will-change: transform;
+}
+.live-content.highlighted {
+  color: var(--text);
+}
+.live-label {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  /* Clipped, not hidden, so descenders can paint past the trimmed box below. */
+  overflow: clip;
+  overflow-clip-margin: 0.35em;
+  text-overflow: ellipsis;
+  text-box: trim-both cap alphabetic;
+}
+/* The desktop's highlight sweep: a masked bright copy slides across, and its inner copy slides
+   back by the same amount so the text stays put. Transforms only, so nothing repaints. */
+.live-focus {
+  --focus-width: 67.5px;
+  position: absolute;
+  inset: 0 auto 0 calc(-1 * var(--focus-width));
+  width: calc(100% + 2 * var(--focus-width));
+  pointer-events: none;
+  user-select: none;
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    rgb(0 0 0 / 12%) 10px,
+    rgb(0 0 0 / 55%) 23.6px,
+    black 33.75px,
+    rgb(0 0 0 / 55%) 43.9px,
+    rgb(0 0 0 / 12%) 57.4px,
+    transparent var(--focus-width),
+    transparent 100%
+  );
+  mask-repeat: no-repeat;
+  animation: live-focus 2.2s linear infinite;
+  will-change: transform;
+}
+.live-focus-counter {
+  width: 100%;
+  animation: live-focus-counter 2.2s linear infinite;
+  will-change: transform;
+}
+.live-focus-aligned {
+  width: calc(100% - 2 * var(--focus-width));
+  margin-left: var(--focus-width);
+}
+@keyframes live-focus {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes live-focus-counter {
+  to {
+    transform: translateX(-100%);
+  }
+}
+/* Entrances, played once when a row first appears (the desktop's tool-call-enter and the
+   streaming fade of a new answer). */
+.enter {
+  animation: rise-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.agent-row.enter {
+  animation: fade-in 420ms ease-out both;
+}
+.film-tile.enter {
+  animation: pop-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.85);
+  }
+}
+
+/* The agent's pictures, as the desktop chat's filmstrip. */
+.filmstrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3.75px;
+  padding-left: 30px;
+}
+.film-tile {
+  width: 60px;
+  height: 45px;
+  border-radius: 3.75px;
+  background: var(--surface);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.film-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Redo with feedback: the desktop's RedoFeedbackForm under the newest answer. */
+.redo-form {
+  margin-top: 7.5px;
+  padding: 7.5px;
+  border: 1px solid var(--border);
+  border-radius: 11.25px;
+  background: color-mix(in oklab, var(--surface) 70%, transparent);
+}
+.redo-form:focus-within {
+  border-color: color-mix(in oklab, var(--text) 30%, var(--border));
+}
+.redo-form textarea {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  max-height: 150px;
+  field-sizing: content;
+  resize: none;
+  padding: 3.75px 5.625px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: 13.125px/1.5 var(--sans);
+}
+.redo-form textarea::placeholder {
+  color: var(--muted);
+}
+.redo-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3.75px;
+  margin-top: 3.75px;
+}
+.redo-chips,
+.redo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3.75px;
+}
+.redo-actions {
+  margin-left: auto;
+}
+.redo-chip,
+.redo-cancel,
+.redo-submit {
+  height: 22.5px;
+  padding: 0 7.5px;
+  border-radius: 7.5px;
+  font-size: 11.25px;
+  font-weight: 500;
+}
+.redo-chip {
+  border: 1px solid var(--input);
+  border-radius: 999px;
+}
+.redo-chip:hover,
+.redo-cancel:hover {
+  background: var(--row);
+}
+.redo-submit {
+  background: var(--text);
+  color: var(--canvas);
+}
+.redo-submit:disabled {
+  opacity: 0.5;
+}
+
+/* The picture preview over the page. */
+.lightbox {
+  animation: fade-in 180ms ease-out both;
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 80%);
+}
+.lightbox img {
+  animation: pop-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  max-width: 88vw;
+  max-height: 84vh;
+  border-radius: 8px;
+  background: rgb(33 33 33);
+}
+.lightbox-button {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: var(--overlay);
+  color: var(--text);
+}
+.lightbox-button:hover {
+  background: var(--row);
+}
+.lightbox-close {
+  top: 16px;
+  right: 16px;
+}
+.lightbox-previous {
+  left: 16px;
+  top: 50%;
+  translate: 0 -50%;
+}
+.lightbox-next {
+  right: 16px;
+  top: 50%;
+  translate: 0 -50%;
+}
+.lightbox-count {
+  position: absolute;
+  bottom: 18px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* A comment's number on its severity's color: the desktop's CommentBadge and SEVERITY_FILL. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 3.75px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+.severity-blocker {
+  background: oklch(0.808 0.114 19.571);
+  color: oklch(0.145 0 0);
+}
+.severity-concern {
+  background: oklch(0.924 0.12 95.746);
+  color: oklch(0.145 0 0);
+}
+.severity-question {
+  background: oklch(0.811 0.111 293.571);
+  color: oklch(0.145 0 0);
+}
+.severity-nit {
+  border-color: #d4d4d4;
+  background: #262626;
+  color: #ededed;
+}
+
+/* The desktop chat's "N review comments" card: CadPublishedComments. */
+.review-card {
+  padding: 7.5px 11.25px 11.25px;
+  border: 1px solid var(--border);
+  border-radius: 13.125px;
+  background: var(--surface);
+  font-size: 14px;
+}
+.review-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5.625px;
+  min-height: 30px;
+  padding: 0 3.75px;
+}
+.review-card-head > span {
+  display: grid;
+  place-items: center;
+  width: 22.5px;
+  height: 22.5px;
+  flex: none;
+  color: color-mix(in oklab, var(--text) 70%, transparent);
+}
+.review-card-head svg.icon {
+  width: 15px;
+  height: 15px;
+}
+.review-card h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-card-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1.875px;
+  margin-top: 1.875px;
+}
+.review-card-row {
+  display: grid;
+  grid-template-columns: 22.5px minmax(0, 1fr);
+  column-gap: 5.625px;
+  width: 100%;
+  padding: 5.625px 3.75px;
+  border-radius: 9.375px;
+  text-align: left;
+  transition: background-color 150ms;
+}
+.review-card-row:hover {
+  background: color-mix(in oklab, var(--text) 4%, transparent);
+}
+.review-card-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 18.75px;
+}
+.review-card-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 18.75px;
+}
+.review-card-detail {
+  grid-column-start: 2;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18.75px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.review-card-more {
+  margin: 0;
+  padding: 1.875px 0 0 31.875px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.review-card-open {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7.5px;
+  width: 100%;
+  height: 32px;
+  margin-top: 11.25px;
+  padding: 0 10.25px;
+  border: 1px solid var(--input);
+  border-radius: 9.375px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.review-card-open:hover {
+  background: color-mix(in oklab, var(--row) 50%, transparent);
+}
+.review-card-open svg.icon {
+  width: 15px;
+  height: 15px;
+  margin: 0 -1.875px;
+  color: var(--muted);
+}
+
+/* --- Activity log and composer ---------------------------------------------------------------- */
+.activity {
+  border-top: 1px solid var(--border);
+  max-height: 180px;
+  color: var(--muted);
+  font: 11.5px/1.6 var(--mono);
+  flex: none;
+  padding: 8px 28px;
+  overflow-y: auto;
+}
+.activity [data-entry="error"] {
+  color: var(--error);
+}
+/* The composer, measured from the desktop's: a 16px radius, text inset 16px, and the bottom row's
+   controls centered 25px in from the right and bottom edges. No border: its fill alone sets it off
+   from the page. */
+.composer {
+  flex: none;
+  margin: 0 11px 18px;
+  border-radius: 16px;
+  background: oklch(0.214 0.001 286);
+}
+.composer textarea {
+  display: block;
+  width: 100%;
+  height: 58px;
+  padding: 15px 16px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: none;
+  color: var(--text);
+  font: 15px/1.5 var(--sans);
+}
+.composer textarea::placeholder {
+  color: oklch(0.52 0 0);
+}
+.composer .row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  /* No gap: the picker's own padding and the button's inset already leave the desktop's ~18px
+     between the model's name and the action's mark. */
+  gap: 0;
+  padding: 6px 10px 10px 16px;
+}
+svg.claude-mark {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+svg.claude-mark.small {
+  width: 14px;
+  height: 14px;
+}
+.picker {
+  min-width: 0;
+  position: relative;
+}
+.picker-trigger {
+  max-width: 256px;
+  height: 30px;
+  color: color-mix(in oklab, var(--text) 90%, transparent);
+  border-radius: 10px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: 13.3px;
+  display: flex;
+}
+.picker-trigger:hover,
+.picker-trigger[aria-expanded="true"] {
+  background: color-mix(in oklab, var(--text) 8%, transparent);
+  color: var(--text);
+}
+.picker-trigger:disabled {
+  opacity: 0.6;
+}
+.picker-label {
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  display: flex;
+}
+.picker-name {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  overflow: hidden;
+}
+.picker-trait {
+  color: var(--label);
+  flex: none;
+}
+.picker-panel,
+.picker-submenu {
+  z-index: 10;
+  border: 1px solid var(--input);
+  background: color-mix(in oklab, var(--overlay) 96%, transparent);
+  backdrop-filter: blur(24px);
+  border-radius: 14px;
+  position: absolute;
+  overflow: hidden;
+  box-shadow: 0 12px 32px #00000080;
+}
+.picker-panel {
+  flex-direction: column;
+  width: min(320px, 92vw);
+  display: flex;
+  bottom: calc(100% + 8px);
+  right: 0;
+}
+.picker-tabs {
+  border-bottom: 1px solid var(--border);
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px 7px;
+  display: flex;
+}
+.picker-tab {
+  min-width: 30px;
+  height: 30px;
+  color: var(--muted);
+  border-radius: 8px;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  font-size: 13.9px;
+  display: flex;
+}
+.picker-tab:hover {
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+  color: var(--text);
+}
+.picker-tab.active {
+  background: color-mix(in oklab, var(--text) 10%, transparent);
+  color: var(--text);
+  padding: 0 8px;
+}
+.picker-search {
+  border-bottom: 1px solid var(--border);
+  color: color-mix(in oklab, var(--muted) 60%, transparent);
+  align-items: center;
+  gap: 8px;
+  padding: 0 12.8px;
+  display: flex;
+}
+.picker-search input {
+  min-width: 0;
+  height: 34px;
+  color: var(--text);
+  font: inherit;
+  background: 0 0;
+  border: 0;
+  outline: 0;
+  flex: 1;
+  font-size: 13.9px;
+}
+.picker-search input::placeholder {
+  color: color-mix(in oklab, var(--muted) 55%, transparent);
+}
+.picker-rows {
+  overscroll-behavior: contain;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 80px;
+  max-height: min(243.4px, 40vh);
+  padding: 4px;
+  display: flex;
+  overflow-y: auto;
+}
+.picker-traits {
+  border-top: 1px solid var(--border);
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  display: flex;
+}
+.picker-row {
+  text-align: left;
+  border-radius: 10px;
+  outline: none;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38.4px;
+  padding: 0 8.8px;
+  font-size: 13.9px;
+  display: flex;
+}
+.picker-row:hover,
+.picker-row:focus-visible {
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+}
+.picker-row.selected {
+  background: color-mix(in oklab, var(--text) 12%, transparent);
+}
+.picker-row.more {
+  color: var(--muted);
+}
+.picker-check {
+  flex: none;
+  justify-content: center;
+  width: 14px;
+  display: flex;
+}
+.picker-row-name {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.picker-count,
+.picker-trait-value {
+  color: var(--muted);
+  flex: none;
+}
+.picker-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 12.8px;
+}
+.trait-row > svg.icon {
+  color: var(--muted);
+  opacity: 0.5;
+}
+.picker-star {
+  color: var(--muted);
+  opacity: 0;
+  border-radius: 6px;
+  place-items: center;
+  margin-right: -2px;
+  padding: 4px;
+  display: grid;
+}
+.picker-star.starred,
+.picker-row:hover .picker-star,
+.picker-row:focus-visible .picker-star {
+  opacity: 1;
+}
+.picker-star:hover {
+  color: var(--text);
+}
+.picker-empty {
+  color: var(--muted);
+  padding: 12px 8px;
+  font-size: 13.9px;
+  line-height: 1.6;
+}
+.picker-submenu {
+  min-width: 160px;
+  padding: 4px;
+}
+.picker-option {
+  text-align: left;
+  border-radius: 10px;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 8px;
+  font-size: 12px;
+  display: flex;
+}
+.picker-option:hover {
+  background: color-mix(in oklab, var(--text) 6%, transparent);
+}
+.picker-option .picker-check {
+  padding-top: 1px;
+}
+.picker-option-text {
+  flex-direction: column;
+  min-width: 0;
+  display: flex;
+}
+.picker-option-text small {
+  max-width: 224px;
+  color: color-mix(in oklab, var(--muted) 80%, transparent);
+  font-size: 12px;
+}
+/* The composer's one action button: Send, Stop while the agent runs, Steer once text is typed.
+   Its three icons share one spot and cross-fade with a scale, so it reads as one control changing.
+   All three are quiet outline marks, as on the desktop: the button never fills. */
+.composer-action {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 9.375px;
+  color: oklch(0.5 0 0);
+  transition:
+    background-color 150ms,
+    color 150ms;
+}
+.composer-action:hover:not(:disabled) {
+  background: color-mix(in oklab, var(--text) 8%, transparent);
+  color: var(--text);
+}
+.composer-action:disabled {
+  color: oklch(0.38 0 0);
+}
+.composer-action svg.icon {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  opacity: 0;
+  transform: scale(0.5);
+  transition:
+    opacity 180ms ease,
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.composer-action[data-action="send"] .action-send,
+.composer-action[data-action="stop"] .action-stop,
+.composer-action[data-action="steer"] .action-steer {
+  opacity: 1;
+  transform: none;
+}
+.composer-action[data-action="steer"] {
+  color: oklch(0.62 0 0);
+}
+/* The desktop's PIN_CLASS: a round severity-colored pin with a near-black rim and halo. */
+/* The pop-out's 3D view: the scene, or a picture of the agent's, fills the stage. Its pins,
+   chips and toolbar are placed over it. */
+.stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.stage .empty {
+  max-width: 280px;
+}
+.scene,
+.stage-picture {
+  position: absolute;
+  inset: 0;
+}
+.scene canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  touch-action: none;
+}
+.stage-picture {
+  display: grid;
+  place-items: center;
+  background: #212121;
+}
+.stage-picture img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.scene-pins {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.scene-pin {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  padding: 0 6px;
+  border: 1.5px solid #0b0b0b;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 55%),
+    0 1px 3px rgb(0 0 0 / 45%);
+  pointer-events: auto;
+  visibility: hidden;
+}
+.scene-pin.severity-nit {
+  border-color: #d4d4d4;
+}
+.scene-pin:hover {
+  filter: brightness(1.08);
+}
+/* The chips along the top of the 3D view: the parts count, the status, and the comments button. */
+.pill,
+.stage-comments {
+  position: absolute;
+  top: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5.625px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--overlay);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 45%);
+}
+.pill svg.icon,
+.stage-comments svg.icon {
+  width: 15px;
+  height: 15px;
+}
+.scene-parts {
+  left: 12px;
+}
+.stage-comments {
+  right: 13px;
+  z-index: 1;
+}
+.stage-comments:hover {
+  background: var(--row);
+}
+.scene-status {
+  left: 50%;
+  translate: -50% 0;
+  max-width: calc(100% - 300px);
+  color: var(--label);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scene[data-scene="error"] .scene-status {
+  color: var(--error);
+}
+/* The desktop's camera toolbar group. The extension has its Fit only. */
+.scene-toolbar {
+  position: absolute;
+  bottom: 15px;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  gap: 1.875px;
+  padding: 1.875px;
+  border: 1px solid var(--input);
+  border-radius: 9.375px;
+  background: var(--overlay);
+}
+.scene-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5.625px;
+  height: 30px;
+  padding: 0 7.5px;
+  border-radius: 7.5px;
+  color: color-mix(in oklab, var(--text) 75%, transparent);
+  font-size: 13px;
+}
+.scene-toolbar button:hover {
+  background: var(--row);
+  color: var(--text);
+}
+.scene-toolbar svg.icon {
+  width: 15px;
+  height: 15px;
+}
+.scene:not([data-scene="ready"]) .scene-toolbar {
+  display: none;
+}
+
+/* --- Comments card, docked beside the 3D view: the desktop's CadCommentsCard ------------------ */
+.comments-dock {
+  animation: dock-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  width: 320px;
+  flex: none;
+  border-left: 1px solid var(--input);
+  background: var(--overlay);
+}
+.dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 1.875px;
+  flex: none;
+  padding: 5.625px 5.625px 7px;
+  border-bottom: 1px solid var(--border);
+}
+.dock-tab-group {
+  display: flex;
+  align-items: center;
+  gap: 1.875px;
+}
+.dock-tabs .spacer {
+  flex: 1;
+}
+.dock-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5.625px;
+  height: 26.25px;
+  padding: 0 7.5px;
+  border-radius: 7.5px;
+  color: var(--muted);
+  font-size: 11.25px;
+  line-height: 15px;
+}
+.dock-tab:hover,
+.dock-tab[aria-pressed="true"] {
+  color: var(--text);
+}
+.dock-tab[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 7.5px;
+  right: 7.5px;
+  bottom: -7px;
+  height: 1.875px;
+  border-radius: 999px;
+  background: var(--text);
+}
+.dock-tab .count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.dock-tab .count.none {
+  color: color-mix(in oklab, var(--muted) 50%, transparent);
+}
+.dock-close {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 9.375px;
+  color: var(--muted);
+}
+.dock-close:hover {
+  background: var(--row);
+  color: var(--text);
+}
+.dock-close svg.icon {
+  width: 15px;
+  height: 15px;
+}
+.dock-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 3.75px;
+  flex: none;
+  padding: 3.75px 9.375px;
+  border-bottom: 1px solid var(--border);
+}
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 5.625px;
+  height: 22.5px;
+  padding: 0 5.625px;
+  border-radius: 7.5px;
+  color: var(--muted);
+  font-size: 11.25px;
+}
+.legend-item:hover {
+  background: var(--row);
+  color: var(--text);
+}
+.legend-item .count {
+  color: color-mix(in oklab, var(--text) 80%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.legend-item.off {
+  color: color-mix(in oklab, var(--muted) 50%, transparent);
+  text-decoration: line-through;
+}
+.legend-item.off .count {
+  color: inherit;
+}
+.legend-dot {
+  width: 9.375px;
+  height: 9.375px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+.legend-item.off .legend-dot {
+  opacity: 0.3;
+}
+.dock-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 3.75px;
+}
+.dock-empty {
+  margin: 0;
+  padding: 14px 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.dock-row {
+  border-left: 2px solid transparent;
+  font-size: 14px;
+  line-height: 20px;
+}
+.dock-row:not(.expanded):hover {
+  background: color-mix(in oklab, var(--text) 4%, transparent);
+}
+.dock-row.expanded {
+  border-left-color: var(--selection);
+  background: color-mix(in oklab, var(--selection) 10%, transparent);
+}
+.dock-row-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9.375px;
+  width: 100%;
+  padding: 10px 15px 10px 14px;
+  text-align: left;
+}
+.dock-row.expanded .dock-row-head {
+  padding: 15px 15px 11.25px 14px;
+}
+.dock-badge {
+  display: flex;
+  width: 18.75px;
+  flex: none;
+  padding-top: 1px;
+}
+.dock-row-text {
+  flex: 1;
+  min-width: 0;
+}
+.dock-row-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-weight: 500;
+}
+.dock-row.expanded .dock-row-title {
+  display: block;
+  font-weight: 600;
+}
+.dock-row-sub {
+  display: block;
+  margin-top: 1.875px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dock-row.expanded .dock-row-sub {
+  color: color-mix(in oklab, var(--text) 70%, transparent);
+  white-space: normal;
+}
+.dock-row-body {
+  animation: rise-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 15px 15px 44px;
+}
+.dock-row-explanation {
+  margin: 0;
+  color: var(--label);
+  font-size: 14px;
+  line-height: 21px;
+  white-space: pre-wrap;
+}
+.location-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5.625px;
+}
+.location-chip,
+.dock-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5.625px;
+  max-width: 100%;
+  min-width: 0;
+  height: 26.25px;
+  padding: 0 6.5px;
+  border: 1px solid transparent;
+  border-radius: 7.5px;
+  font-size: 13.125px;
+  line-height: 18.75px;
+}
+.location-chip {
+  border-color: var(--input);
+  background: color-mix(in oklab, var(--input) 30%, transparent);
+}
+.location-chip:hover {
+  background: color-mix(in oklab, var(--input) 60%, transparent);
+}
+.location-chip.selected {
+  border-color: color-mix(in oklab, var(--text) 30%, transparent);
+  background: var(--row);
+}
+.location-chip span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.location-chip svg.icon {
+  width: 13.125px;
+  height: 13.125px;
+  color: var(--muted);
+}
+.dock-actions {
+  display: flex;
+  align-items: center;
+  gap: 3.75px;
+}
+.dock-action {
+  color: var(--muted);
+  font-weight: 500;
+}
+.dock-action.emphasis {
+  border-color: var(--input);
+  background: color-mix(in oklab, var(--input) 30%, transparent);
+  color: var(--text);
+}
+.dock-action:hover:not(:disabled) {
+  background: var(--row);
+  color: var(--text);
+}
+.dock-action:disabled {
+  opacity: 0.64;
+}
+.dock-action svg.icon {
+  width: 15px;
+  height: 15px;
+  color: var(--muted);
+}
+
+@keyframes dock-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+.picker-panel,
+.picker-submenu {
+  animation: menu-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  transform-origin: bottom right;
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+.dock-row,
+.thread-row,
+.model-head,
+.review-card-row,
+.location-chip,
+.dock-action,
+.icon-button,
+.turn-fold,
+.meta-button,
+.scene-toolbar button,
+.stage-comments {
+  transition:
+    background-color 150ms,
+    color 150ms,
+    border-color 150ms;
+}
+.model-head > svg.icon,
+.turn-fold svg.icon {
+  transition: rotate 200ms;
+}
+.nav .list,
+.nav-label,
+.model-names {
+  transition: opacity 160ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+/* The live row's marks (activity-glyphs.ts): one part in the selection blue does the moving. */
+.glyph-slot {
+  display: grid;
+  place-items: center;
+  animation: pop-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.work-icon svg.glyph {
+  width: 18px;
+  height: 18px;
+  opacity: 1;
+  overflow: visible;
+}
+.glyph .frame {
+  opacity: 0.75;
+}
+.glyph .accent {
+  stroke: var(--selection);
+}
+.glyph circle.accent,
+.glyph ellipse.accent:not(.ripple) {
+  fill: var(--selection);
+  stroke: none;
+}
+.glyph * {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.live-content.highlighted .glyph {
+  visibility: hidden;
+}
+/* Thinking: a point orbiting the model, as a camera circles it. */
+.glyph-think .orbit {
+  transform-box: view-box;
+  transform-origin: 12px 12px;
+  animation: spin 2.4s linear infinite;
+}
+/* Opening: the cube's faces light up in turn. */
+.glyph-open .face {
+  fill: var(--selection);
+  stroke: none;
+  opacity: 0;
+  animation: face 1.8s ease-in-out infinite;
+}
+.glyph-open .face-left {
+  animation-delay: 0.3s;
+}
+.glyph-open .face-right {
+  animation-delay: 0.6s;
+}
+@keyframes face {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  30%,
+  55% {
+    opacity: 0.45;
+  }
+}
+/* Looking: the viewfinder closes in, then the shutter blinks. */
+.glyph-look .corners {
+  animation: focus-in 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+.glyph-look .shutter {
+  animation: shutter 1.8s ease-in-out infinite;
+}
+@keyframes focus-in {
+  0%,
+  100% {
+    transform: scale(1.12);
+  }
+  45%,
+  70% {
+    transform: scale(0.88);
+  }
+}
+@keyframes shutter {
+  0%,
+  40% {
+    opacity: 0.25;
+    transform: scale(0.6);
+  }
+  52% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+  75%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.6);
+  }
+}
+/* Checks: a scan line passes over the part. */
+.glyph-check .scan {
+  animation: scan 1.6s ease-in-out infinite alternate;
+}
+@keyframes scan {
+  from {
+    transform: translateY(-6px);
+  }
+  to {
+    transform: translateY(6px);
+  }
+}
+/* Exploring the tree: its nodes light up one after another. */
+.glyph-explore .node {
+  fill: var(--text);
+  stroke: none;
+  opacity: 0.35;
+  animation: node 1.5s ease-in-out infinite;
+}
+.glyph-explore .n2 {
+  animation-delay: 0.25s;
+}
+.glyph-explore .n3 {
+  animation-delay: 0.5s;
+}
+@keyframes node {
+  0%,
+  100% {
+    opacity: 0.35;
+    fill: var(--text);
+  }
+  30% {
+    opacity: 1;
+    fill: var(--selection);
+  }
+}
+/* Finding parts: the lens searches in a small loop. */
+.glyph-find .lens,
+.glyph-find .spark {
+  animation: search 2s ease-in-out infinite;
+}
+@keyframes search {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  25% {
+    transform: translate(2.5px, -1.5px);
+  }
+  50% {
+    transform: translate(3px, 1.5px);
+  }
+  75% {
+    transform: translate(-0.5px, 2px);
+  }
+}
+/* Measuring: the dimension stretches between its extension lines. */
+.glyph-measure .dimension {
+  animation: stretch 1.6s ease-in-out infinite alternate;
+}
+@keyframes stretch {
+  from {
+    transform: scaleX(0.55);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+/* Placing a comment: the pin drops and the ground ripples. */
+.glyph-pin .drop {
+  animation: drop 1.6s cubic-bezier(0.3, 0, 0.3, 1) infinite;
+}
+.glyph-pin .ripple {
+  fill: none;
+  animation: ripple 1.6s ease-out infinite;
+}
+@keyframes drop {
+  0% {
+    transform: translateY(-5px);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  45% {
+    transform: translateY(0);
+  }
+  55% {
+    transform: translateY(-1.2px);
+  }
+  65%,
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@keyframes ripple {
+  0%,
+  42% {
+    transform: scale(0.3);
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+}
+/* Writing comments: dots appear in the bubble as it is written. */
+.glyph-publish .dot {
+  opacity: 0.2;
+  animation: type-dot 1.2s ease-in-out infinite;
+}
+.glyph-publish .d2 {
+  animation-delay: 0.2s;
+}
+.glyph-publish .d3 {
+  animation-delay: 0.4s;
+}
+@keyframes type-dot {
+  0%,
+  100% {
+    opacity: 0.2;
+    transform: translateY(0);
+  }
+  35% {
+    opacity: 1;
+    transform: translateY(-1px);
+  }
+}
+/* Comparing revisions: the newer outline slides onto the older one. */
+.glyph-compare .front {
+  fill: none;
+  animation: register 1.8s ease-in-out infinite alternate;
+}
+@keyframes register {
+  from {
+    transform: translate(0, 0);
+  }
+  to {
+    transform: translate(-3.5px, 2.5px);
+  }
+}
+/* Drive options: the gear turns. */
+.glyph-drive .gear {
+  animation: spin 3s linear infinite;
+}
+@keyframes spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+/* A block's tool calls, as T3 Code's tool stack (ToolCallStack in its MessagesTimeline.tsx): one
+   row with the latest tool. A different tool morphs in, the old row lifting out with a blur as the
+   new one rises in. A chevron over the icon appears on hover and unfolds every earlier call. */
+.tool-stack {
+  position: relative;
+  margin: 0 -3.75px;
+  padding: 1.875px 3.75px;
+}
+.tool-viewport {
+  position: relative;
+  min-height: 24px;
+  overflow: clip;
+  isolation: isolate;
+}
+.tool-enter {
+  animation: tool-enter 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity, filter;
+}
+.tool-exit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  animation: tool-exit 650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity, filter;
+}
+@keyframes tool-enter {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateY(70%) scale(0.985);
+  }
+}
+@keyframes tool-exit {
+  to {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateY(-60%) scale(0.985);
+  }
+}
+.tool-toggle {
+  position: absolute;
+  top: 3.75px;
+  left: 3.75px;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid color-mix(in oklab, var(--border) 40%, transparent);
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--canvas) 90%, transparent);
+  color: var(--muted);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+  backdrop-filter: blur(4px);
+  opacity: 0;
+  transition:
+    opacity 200ms,
+    background-color 200ms,
+    color 200ms;
+}
+.tool-stack:hover .tool-toggle,
+.tool-stack:focus-within .tool-toggle,
+.tool-toggle.open {
+  opacity: 1;
+}
+.tool-toggle:hover {
+  background: var(--row);
+  color: var(--text);
+}
+.tool-toggle svg.icon {
+  width: 13px;
+  height: 13px;
+  transition: rotate 200ms;
+}
+.tool-toggle.open svg.icon {
+  rotate: 180deg;
+}
+.tool-history {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 3.75px;
+  transform-origin: top;
+  animation: disclose 180ms ease-out both;
+}
+@keyframes disclose {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+@media (hover: none), (pointer: coarse) {
+  .tool-toggle {
+    opacity: 1;
+  }
+}
+
+/* The end of a turn: its steps and the live row fold away instead of vanishing. Each ends with a
+   negative margin as large as the stream's gap, so the gap it leaves goes with it and nothing
+   moves when the folded rows are finally taken out. */
+.folding-away {
+  interpolate-size: allow-keywords;
+  overflow: hidden;
+  animation: fold-away 320ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+/* The live row floats, so at the end it only fades: the row it covered folds with its turn. */
+@keyframes fold-away {
+  from {
+    height: auto;
+    opacity: 1;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+    margin-bottom: -15px;
+  }
+}
+
+.working-row .live-row {
+  flex: 1 1 auto;
+  /* Its icon in the same column as the tool rows' icons. */
+  margin: 0 0 0 -4px;
+}
+.working-timer {
+  flex: none;
+  color: var(--tertiary);
+}

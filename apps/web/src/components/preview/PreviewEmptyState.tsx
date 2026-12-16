@@ -3,10 +3,10 @@ import {
   GlobeIcon as Globe,
   ClockCounterClockwiseIcon as History,
   BroadcastIcon as RadioTower,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 
 import type { BrowserHistoryEntry } from "~/browserHistoryStore";
-import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "~/components/ui/empty";
+import { Empty, EmptyDescription, EmptyMedia, EmptyTitle } from "@cadsense/ui/empty";
 
 import { PreviewLocalServerCard } from "./PreviewLocalServerCard";
 import { PreviewRecentUrlCard } from "./PreviewRecentUrlCard";

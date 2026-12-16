@@ -16,7 +16,9 @@ import {
   type OnshapeConnectionReplaceCredentialsInput,
   type OnshapeConnectionSetApiLimitInput,
   type OnshapeApiUsage,
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
+  MAX_ONSHAPE_YEARLY_API_LIMIT,
   OnshapeConnectionSummary,
   OnshapeInsufficientPermissionsError,
   OnshapeInvalidCredentialsError,
@@ -40,7 +42,11 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
-import { MAX_ONSHAPE_DOWNLOAD_REDIRECTS, ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
+import {
+  MAX_ONSHAPE_DOWNLOAD_REDIRECTS,
+  ONSHAPE_API_BASE_PATH,
+  ONSHAPE_BROWSER_SESSION,
+} from "./OnshapeApiPolicy.ts";
 import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
 import * as OnshapeTransport from "./OnshapeTransport.ts";
 
@@ -706,6 +712,38 @@ export const make = Effect.gen(function* () {
     Effect.catch(() => Effect.logWarning("Failed to sweep unused Onshape credentials.")),
   );
 
+  /**
+   * The built-in keyless connection of a server that reads Onshape through a browser session.
+   * Its stored key is a placeholder: the relay drops the signature, and the tab's cookies
+   * authenticate each call. It is not verified here, because a signed-out tab fails each call
+   * anyway, and its calls do not count against a yearly API allowance.
+   */
+  const ensureBrowserSessionConnection = Effect.fn(
+    "OnshapeConnections.ensureBrowserSessionConnection",
+  )(function* () {
+    const existing = yield* getRow(BROWSER_SESSION_ONSHAPE_CONNECTION_ID, "create");
+    if (Option.isSome(existing)) return;
+    const credentialRevision = yield* crypto.randomUUIDv4.pipe(
+      Effect.map((uuid) => uuid.replaceAll("-", "")),
+      Effect.mapError(() => persistenceError("create")),
+    );
+    const createdAt = DateTime.formatIso(yield* DateTime.now);
+    yield* storeConnection(
+      {
+        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+        name: "Browser session",
+        host: "https://cad.onshape.com",
+        credentialRevision,
+        verifiedAt: createdAt,
+        createdAt,
+        updatedAt: yield* nextUpdatedAt(yield* getCatalogUpdatedAt("create")),
+        apiCallsYear: yield* currentYear,
+        apiCallsUsed: 0,
+        apiCallLimit: MAX_ONSHAPE_YEARLY_API_LIMIT,
+      },
+      { version: CREDENTIAL_VERSION, accessKeyId: "browser-session", secretKey: "browser-session" },
+    );
+  });
   const list: OnshapeConnectionsShape["list"] = Effect.fn("OnshapeConnections.list")(function* () {
     return yield* sql
       .withTransaction(
@@ -717,6 +755,46 @@ export const make = Effect.gen(function* () {
         }),
       )
       .pipe(Effect.mapError(() => persistenceError("list")));
+  });
+
+  /** Saves a new connection: its credentials in the secret store, then its row. */
+  const storeConnection = Effect.fn("OnshapeConnections.storeConnection")(function* (
+    row: ConnectionRow,
+    credentials: StoredCredentials,
+  ) {
+    const { connectionId, credentialRevision } = row;
+    const blob = { connectionId, credentialRevision };
+    let committed = false;
+    yield* Effect.gen(function* () {
+      yield* trackCredential(blob, "cleanup_pending", "create");
+      yield* secretStore
+        .create(secretName(connectionId, credentialRevision), encodeCredentials(credentials))
+        .pipe(Effect.mapError(() => persistenceError("create")));
+
+      yield* Effect.uninterruptible(
+        sql
+          .withTransaction(
+            insertConnection(row, "create").pipe(
+              Effect.andThen(trackCredential(blob, "active", "create")),
+              Effect.andThen(setCatalogUpdatedAt(row.updatedAt, "create")),
+            ),
+          )
+          .pipe(
+            Effect.mapError(() => persistenceError("create")),
+            Effect.tap(() => Effect.sync(() => (committed = true))),
+          ),
+      );
+    }).pipe(
+      Effect.onExit((exit) =>
+        Exit.isFailure(exit) && !committed
+          ? scheduleCleanupRetry(blob, "create").pipe(
+              Effect.andThen(cleanupTrackedCredential(blob, "create")),
+              Effect.ignore,
+              Effect.uninterruptible,
+            )
+          : Effect.void,
+      ),
+    );
   });
 
   const create: OnshapeConnectionsShape["create"] = Effect.fn("OnshapeConnections.create")(
@@ -756,38 +834,7 @@ export const make = Effect.gen(function* () {
             apiCallsUsed: 1,
             apiCallLimit: DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
           };
-          const blob = { connectionId, credentialRevision };
-          let committed = false;
-          yield* Effect.gen(function* () {
-            yield* trackCredential(blob, "cleanup_pending", "create");
-            yield* secretStore
-              .create(secretName(connectionId, credentialRevision), encodeCredentials(credentials))
-              .pipe(Effect.mapError(() => persistenceError("create")));
-
-            yield* Effect.uninterruptible(
-              sql
-                .withTransaction(
-                  insertConnection(row, "create").pipe(
-                    Effect.andThen(trackCredential(blob, "active", "create")),
-                    Effect.andThen(setCatalogUpdatedAt(updatedAt, "create")),
-                  ),
-                )
-                .pipe(
-                  Effect.mapError(() => persistenceError("create")),
-                  Effect.tap(() => Effect.sync(() => (committed = true))),
-                ),
-            );
-          }).pipe(
-            Effect.onExit((exit) =>
-              Exit.isFailure(exit) && !committed
-                ? scheduleCleanupRetry(blob, "create").pipe(
-                    Effect.andThen(cleanupTrackedCredential(blob, "create")),
-                    Effect.ignore,
-                    Effect.uninterruptible,
-                  )
-                : Effect.void,
-            ),
-          );
+          yield* storeConnection(row, credentials);
           return yield* decodeSummary(row, "create");
         }),
       );
@@ -1017,6 +1064,14 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  // After every helper above exists: this runs while the service is being built.
+  if (ONSHAPE_BROWSER_SESSION)
+    yield* mutationLock
+      .withPermits(1)(ensureBrowserSessionConnection())
+      .pipe(
+        Effect.catch(() => Effect.logWarning("Failed to create the browser session connection.")),
+      );
+
   return OnshapeConnections.of({
     list,
     create,
@@ -1035,5 +1090,5 @@ export const layer = Layer.effect(OnshapeConnections, make);
 
 export const layerLive = layer.pipe(
   Layer.provide(OnshapeRequestSigner.layer),
-  Layer.provide(OnshapeTransport.layer),
+  Layer.provide(OnshapeTransport.layerFromEnvironment),
 );

@@ -11,14 +11,14 @@ import {
   hasUnsavedProjectFileEdit,
   setProjectFileQueryData,
 } from "~/components/files/projectFilesQueryState";
-import { CheckIcon, FileIcon } from "~/lib/icons";
-import { cn } from "~/lib/utils";
+import { CheckIcon, FileIcon } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { cadPanelEnvironment } from "~/state/cadPanel";
 import { useProject, useThreadShell } from "~/state/entities";
 import { useAtomCommand } from "~/state/use-atom-command";
 
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 
 /** Longest a save waits for the editor's own autosave of the brief (500 ms debounce) to land. */
 const UNSAVED_EDIT_WAIT_MS = 3000;

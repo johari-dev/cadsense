@@ -7,14 +7,14 @@ import type {
 import { useEffect, useState } from "react";
 import { isLoopbackHostname } from "../environments/primary";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
-import { ArrowSquareOutIcon, CheckIcon, CopyIcon } from "../lib/icons";
+import { ArrowSquareOutIcon, CheckIcon, CopyIcon } from "@cadsense/ui/icons";
 import { randomUUID } from "../lib/utils";
 import { ensureLocalApi } from "../localApi";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
 
 // Keep only an opaque attempt key across reloads. Neither a link nor a code goes into storage.
 const pending = new Map<string, NonNullable<ServerProviderSetupInput["signIn"]>>();

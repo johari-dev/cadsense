@@ -4,7 +4,7 @@ import {
   ArchiveIcon as ArchiveX,
   ArrowUUpLeftIcon as Undo2Icon,
   SpinnerIcon as LoaderIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
@@ -57,8 +57,8 @@ import { primaryServerObservabilityAtom, primaryServerProvidersAtom } from "../.
 import { useProjects } from "../../state/entities";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
 import {
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_SANS_FONT_STACK,
@@ -67,10 +67,10 @@ import {
   resolveDefaultFamilyLabel,
 } from "../../appearanceFonts";
 import { discoverInstalledFonts, FontFamilyPicker, useFontEnumeration } from "./FontFamilyPicker";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Switch } from "../ui/switch";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
+import { Switch } from "@cadsense/ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   formatDiagnosticsDescription,
   getChangedTypographySettingLabels,

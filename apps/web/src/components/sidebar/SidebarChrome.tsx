@@ -1,11 +1,11 @@
 import { settingsLocation } from "../settings/settingsLocation";
-import { ArrowLeftIcon } from "~/lib/icons";
+import { ArrowLeftIcon } from "@cadsense/ui/icons";
 import type { ReactNode } from "react";
 import { memo, useCallback } from "react";
 import { useCanGoBack, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import {
   resolveEnvironmentIdentificationPillLabel,
   resolveSidebarStageBackdropVariant,
@@ -13,7 +13,7 @@ import {
   SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
-import { Badge } from "../ui/badge";
+import { Badge } from "@cadsense/ui/badge";
 import {
   SidebarFooter,
   SidebarHeader,
@@ -23,7 +23,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "../ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({

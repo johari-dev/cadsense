@@ -24,7 +24,7 @@ import {
   ArrowsClockwiseIcon as RefreshCwIcon,
   TrashIcon as Trash2Icon,
   WarningIcon as TriangleAlertIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import {
   type FormEvent,
   type ReactNode,
@@ -36,7 +36,7 @@ import {
   useState,
 } from "react";
 
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import {
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -47,8 +47,8 @@ import {
   connectionPhaseDotClassName,
   connectionPhasePingClassName,
 } from "../ConnectionStatusDot";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
-import { Button } from "../ui/button";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@cadsense/ui/alert";
+import { Button } from "@cadsense/ui/button";
 import {
   Empty,
   EmptyContent,
@@ -56,12 +56,12 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "../ui/empty";
-import { Field, FieldDescription, FieldLabel } from "../ui/field";
-import { Input } from "../ui/input";
-import { ScrollArea } from "../ui/scroll-area";
-import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+} from "@cadsense/ui/empty";
+import { Field, FieldDescription, FieldLabel } from "@cadsense/ui/field";
+import { Input } from "@cadsense/ui/input";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Spinner } from "@cadsense/ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   DEFAULT_ONSHAPE_HOST,
   onshapeHostsDiffer,

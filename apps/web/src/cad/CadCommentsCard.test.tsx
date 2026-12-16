@@ -8,7 +8,7 @@ import { cadCommentModelDescriptor } from "@cadsense/shared/cadCommentIdentity";
 import { isValidElement, type ReactNode, type RefObject } from "react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { reactHookHarness as hooks } from "../test/reactHookHarness";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
 
 vi.mock("react", async (original) => {
   const actual = await original<typeof import("react")>();

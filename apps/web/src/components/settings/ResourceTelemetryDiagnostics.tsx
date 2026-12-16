@@ -11,7 +11,7 @@ import {
   MemoryIcon as MemoryStickIcon,
   ArrowsClockwiseIcon as RefreshCwIcon,
   ArrowCounterClockwiseIcon as RotateCcwIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import type {
   BackgroundBooleanState,
   ResourceAttributionEntry,
@@ -37,15 +37,15 @@ import {
   useResourceTelemetry,
   useResourceTelemetryHistory,
 } from "../../lib/resourceTelemetryState";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { ensureLocalApi } from "../../localApi";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTime } from "../../timestampFormat";
-import { Button } from "../ui/button";
-import { ScrollArea } from "../ui/scroll-area";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { toastManager } from "../ui/toast";
 import {
   resourceHistoryBarHeight,

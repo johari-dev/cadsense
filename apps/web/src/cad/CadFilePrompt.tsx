@@ -8,11 +8,11 @@ import {
   isSolidWorksFile,
   type LocalCadFileEntry,
 } from "@cadsense/contracts";
-import { CubeIcon } from "~/lib/icons";
+import { CubeIcon } from "@cadsense/ui/icons";
 import { useState } from "react";
 
-import { Button } from "../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
+import { Button } from "@cadsense/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { isElectron } from "../env";
 import { inferProjectTitleFromPath } from "../lib/projectPaths";

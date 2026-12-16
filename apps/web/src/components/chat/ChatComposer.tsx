@@ -12,6 +12,7 @@ import type {
   ThreadId,
   TurnId,
 } from "@cadsense/contracts";
+import { isSidebarEmbed } from "../../embed/embedMode";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -129,8 +130,9 @@ import {
   type ExpandedImagePreview,
 } from "./ExpandedImagePreview";
 import { basenameOfPath } from "../../pierre-icons";
-import { cn, randomUUID } from "~/lib/utils";
-import { Separator } from "../ui/separator";
+import { cn } from "@cadsense/ui/cn";
+import { randomUUID } from "~/lib/utils";
+import { Separator } from "@cadsense/ui/separator";
 import {
   getComposerPromptLengthValidationMessage,
   getComposerSubmissionValidationMessage,
@@ -258,9 +260,9 @@ function ComposerCommandMenuLayer(props: { anchor: HTMLElement | null; children:
     document.body,
   );
 }
-import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectValue } from "../ui/select";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Select, SelectItem, SelectPopup, SelectValue } from "@cadsense/ui/select";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { toastManager } from "../ui/toast";
 import {
   WarningCircleIcon as CircleAlertIcon,
@@ -274,7 +276,7 @@ import {
   ArrowCounterClockwiseIcon as RotateCcwIcon,
   SparkleIcon as SparklesIcon,
   XIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { proposedPlanTitle } from "../../proposedPlan";
 import {
   applyProviderInstanceSettings,
@@ -1106,7 +1108,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [tasksDrawerThreadId, setTasksDrawerThreadId] = useState<ThreadId | null>(null);
   const [dismissedTasksTurnId, setDismissedTasksTurnId] = useState<TurnId | null>(null);
   const isMobileViewport = useMediaQuery("max-sm");
-  const isComposerCollapsedMobile = isMobileViewport && !isComposerFocused;
+  // A phone collapses the idle composer to one line, to leave room above its keyboard. The
+  // sidebar embed is as narrow but sits on a desktop, so it keeps the full composer.
+  const isComposerCollapsedMobile = isMobileViewport && !isComposerFocused && !isSidebarEmbed;
 
   // ------------------------------------------------------------------
   // Refs

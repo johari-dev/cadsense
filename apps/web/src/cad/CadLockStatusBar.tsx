@@ -1,4 +1,4 @@
-import { CameraIcon } from "~/lib/icons";
+import { CameraIcon } from "@cadsense/ui/icons";
 import type { Project } from "../types";
 import { toolbarShell } from "./CadCameraToolbar";
 import {

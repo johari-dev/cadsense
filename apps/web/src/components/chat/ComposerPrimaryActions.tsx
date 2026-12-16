@@ -4,12 +4,12 @@ import {
   CaretDownIcon as ChevronDownIcon,
   CaretLeftIcon as ChevronLeftIcon,
   StopIcon,
-} from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+} from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { Spinner } from "@cadsense/ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 interface PendingActionState {
   questionIndex: number;

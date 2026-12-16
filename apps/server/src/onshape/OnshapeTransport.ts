@@ -1,3 +1,4 @@
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -6,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
 import { MAX_ASSEMBLY_EXPORT_BYTES } from "../cad/CadGeometry.ts";
+import { relayFetch } from "./OnshapeSessionRelay.ts";
 
 export interface OnshapeTransportRequest<E = never, R = never> {
   readonly method: "GET" | "POST";
@@ -186,4 +188,32 @@ export const layer = Layer.effect(
     );
     return OnshapeTransport.of({ execute });
   }),
+);
+
+/**
+ * The transport through a browser's signed-in Onshape session instead of an API key: the same
+ * limits, timeouts and metrics as `layer`, with each request relayed to `socketPath`.
+ */
+export const layerBrowserSession = (socketPath: string) =>
+  Layer.effect(
+    OnshapeTransport,
+    Effect.gen(function* () {
+      const direct = yield* OnshapeTransport;
+      const fetch = relayFetch(socketPath);
+      return OnshapeTransport.of({
+        execute: (request) =>
+          direct.execute(request).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+      });
+    }),
+  ).pipe(Layer.provide(layer));
+
+/**
+ * The transport this process uses: through the browser session relay when
+ * CADSENSE_ONSHAPE_SESSION_SOCKET names one, which the browser extension's host sets, and
+ * otherwise straight to Onshape.
+ */
+export const layerFromEnvironment = Layer.unwrap(
+  Effect.map(Config.string("CADSENSE_ONSHAPE_SESSION_SOCKET").pipe(Config.option), (socket) =>
+    Option.isSome(socket) ? layerBrowserSession(socket.value) : layer,
+  ),
 );

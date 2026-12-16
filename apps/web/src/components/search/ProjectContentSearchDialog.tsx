@@ -1,17 +1,17 @@
 import type { ProjectContentMatch } from "@cadsense/contracts";
-import { CircleNotchIcon as LoaderCircle } from "~/lib/icons";
+import { CircleNotchIcon as LoaderCircle } from "@cadsense/ui/icons";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { useActiveProjectTarget, type ActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useProjectContentSearch } from "~/state/queries";
 
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { CommandPaletteContent } from "../CommandPaletteContent";
-import { ScrollArea } from "../ui/scroll-area";
-import { Toggle } from "../ui/toggle";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Toggle } from "@cadsense/ui/toggle";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { HighlightedSearchLine } from "./HighlightedSearchLine";
 
 interface ProjectContentSearchDialogProps {

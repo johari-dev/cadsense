@@ -5,9 +5,9 @@ import {
   derivePendingUserInputProgress,
   type PendingUserInputDraftAnswer,
 } from "../../pendingUserInput";
-import { CheckIcon, CaretDownIcon as ChevronDownIcon } from "~/lib/icons";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
-import { cn } from "~/lib/utils";
+import { CheckIcon, CaretDownIcon as ChevronDownIcon } from "@cadsense/ui/icons";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@cadsense/ui/collapsible";
+import { cn } from "@cadsense/ui/cn";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];

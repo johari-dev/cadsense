@@ -9,7 +9,13 @@ import {
 } from "@cadsense/contracts";
 import { useState, type ReactNode } from "react";
 
-import { ArrowLeftIcon, ArrowSquareOutIcon, EyeIcon, EyeSlashIcon, FileIcon } from "~/lib/icons";
+import {
+  ArrowLeftIcon,
+  ArrowSquareOutIcon,
+  EyeIcon,
+  EyeSlashIcon,
+  FileIcon,
+} from "@cadsense/ui/icons";
 import { newProjectId } from "../../lib/utils";
 import { readLocalApi } from "../../localApi";
 import { resolveDefaultProviderModelSelection } from "../../providerInstances";
@@ -22,9 +28,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { nativeCadFilePicker } from "../AddProjectDialog";
 import { LocalCadProjectCreateForm } from "../LocalCadProjectCreateForm";
 import { safeOnshapeConnectionErrorMessage } from "../settings/OnshapeConnectionsSettings.logic";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { Toggle, ToggleGroup } from "@cadsense/ui/toggle-group";
 
 // Onshape's API keys page, relative to a stack origin (cad.onshape.com or an
 // Enterprise domain).

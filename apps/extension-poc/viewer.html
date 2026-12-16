@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cadsense extension PoC</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        height: 100vh;
+        display: flex;
+        background: #000;
+        color: #fff;
+        font:
+          13px/1.45 system-ui,
+          sans-serif;
+      }
+      #stage {
+        position: relative;
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+      }
+      #stage canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .marker {
+        position: absolute;
+        translate: -50% -50%;
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        background: #ff7a00;
+        color: #000;
+        font-weight: 700;
+        text-align: center;
+        line-height: 22px;
+        pointer-events: none;
+      }
+      aside {
+        width: 400px;
+        display: flex;
+        flex-direction: column;
+        border-left: 1px solid #333;
+      }
+      header,
+      section,
+      form {
+        padding: 10px 12px;
+        border-bottom: 1px solid #333;
+      }
+      header {
+        color: #aaa;
+      }
+      header b {
+        color: #fff;
+      }
+      h2 {
+        margin: 0 0 6px;
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        color: #888;
+      }
+      #log {
+        flex: 1;
+        overflow-y: auto;
+      }
+      #log > div {
+        margin-bottom: 8px;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      #log [data-entry="user"] {
+        color: #8ab4ff;
+      }
+      #log [data-entry="tool"],
+      #log [data-entry="status"] {
+        color: #999;
+        font:
+          12px ui-monospace,
+          monospace;
+      }
+      #log [data-entry="error"] {
+        color: #ff6b6b;
+      }
+      #log img {
+        display: block;
+        width: 100%;
+        margin-top: 4px;
+        border: 1px solid #333;
+      }
+      #comments {
+        margin: 0;
+        padding-left: 18px;
+      }
+      pre {
+        margin: 0;
+        max-height: 130px;
+        overflow: auto;
+        color: #aaa;
+        font:
+          11px ui-monospace,
+          monospace;
+      }
+      form {
+        display: flex;
+        gap: 8px;
+        border-bottom: 0;
+      }
+      textarea {
+        flex: 1;
+        height: 62px;
+        resize: none;
+        background: #111;
+        color: #fff;
+        border: 1px solid #444;
+        border-radius: 6px;
+        padding: 6px 8px;
+        font: inherit;
+      }
+      button {
+        background: #fff;
+        color: #000;
+        border: 0;
+        border-radius: 6px;
+        padding: 0 14px;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+    </style>
+  </head>
+  <body data-host="connecting" data-subject="loading" data-run="idle">
+    <div id="stage"></div>
+    <aside>
+      <header>
+        <div><b>Prototype.</b> Local Claude Code drives this viewer.</div>
+        <div id="host-status">Connecting to the native host…</div>
+        <div id="model-status">Loading the sample STEP file…</div>
+        <label>Open another STEP file <input id="file" type="file" accept=".step,.stp" /></label>
+      </header>
+      <section id="log"></section>
+      <section>
+        <h2>Comments</h2>
+        <ol id="comments"></ol>
+      </section>
+      <section>
+        <h2>Viewer state</h2>
+        <pre id="state"></pre>
+      </section>
+      <form id="form">
+        <textarea id="prompt" placeholder="Ask the agent to look at the model"></textarea>
+        <button id="send" disabled>Send</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </form>
+    </aside>
+    <script type="module" src="/src/viewer.ts"></script>
+  </body>
+</html>

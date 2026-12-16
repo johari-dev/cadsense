@@ -4,19 +4,19 @@ import {
   type MessageRating,
   type ScopedThreadRef,
 } from "@cadsense/contracts";
-import { ThumbsDownIcon, ThumbsUpIcon, type Icon as AppIcon } from "~/lib/icons";
+import { ThumbsDownIcon, ThumbsUpIcon, type Icon as AppIcon } from "@cadsense/ui/icons";
 import { memo, useRef, useState, type Ref } from "react";
 
 import { usePrimarySettings } from "~/hooks/useSettings";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { Button } from "../ui/button";
-import { Checkbox } from "../ui/checkbox";
-import { Input } from "../ui/input";
-import { Popover, PopoverDescription, PopoverPopup, PopoverTitle } from "../ui/popover";
-import { Toggle } from "../ui/toggle";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Checkbox } from "@cadsense/ui/checkbox";
+import { Input } from "@cadsense/ui/input";
+import { Popover, PopoverDescription, PopoverPopup, PopoverTitle } from "@cadsense/ui/popover";
+import { Toggle } from "@cadsense/ui/toggle";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 const REASON_LABELS = {
   incorrect: "Incorrect",

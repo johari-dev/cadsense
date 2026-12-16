@@ -5,17 +5,17 @@ import type {
 import type { EnvironmentId, ProjectEntry } from "@cadsense/contracts";
 import { FileTree, useFileTree, useFileTreeSearch } from "@pierre/trees/react";
 import { serializeComposerFileLink } from "@cadsense/shared/composerTrigger";
-import { ArrowClockwiseIcon as RotateCw } from "~/lib/icons";
+import { ArrowClockwiseIcon as RotateCw } from "@cadsense/ui/icons";
 import { useEffect, useMemo, useRef } from "react";
 
-import { Button } from "~/components/ui/button";
-import { InputGroup, InputGroupInput } from "~/components/ui/input-group";
+import { Button } from "@cadsense/ui/button";
+import { InputGroup, InputGroupInput } from "@cadsense/ui/input-group";
 import { toastManager } from "~/components/ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { useComposerHandleContext } from "~/composerHandleContext";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useWorkspaceMutationRefresh } from "~/hooks/useWorkspaceMutationRefresh";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { readLocalApi } from "~/localApi";
 import { CADSENSE_PIERRE_ICONS } from "~/pierre-icons";
 

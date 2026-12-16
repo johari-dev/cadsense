@@ -1,7 +1,7 @@
-import { WarningIcon as TriangleAlertIcon } from "~/lib/icons";
+import { WarningIcon as TriangleAlertIcon } from "@cadsense/ui/icons";
 import { useCallback, useState } from "react";
 import { isElectron } from "../../env";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { ensureLocalApi } from "../../localApi";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { readRunningDesktopChatCount } from "../../state/runningChats";
@@ -18,10 +18,10 @@ import {
   shouldToastDesktopUpdateActionResult,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
-import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
-import { Separator } from "../ui/separator";
+import { Alert, AlertDescription, AlertTitle } from "@cadsense/ui/alert";
+import { Separator } from "@cadsense/ui/separator";
 import { SidebarMenuItem } from "../ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { DesktopUpdateStatusIcon } from "./DesktopUpdateStatusIcon";
 
 function keyReleaseNoteItems(items: ReadonlyArray<string>) {
