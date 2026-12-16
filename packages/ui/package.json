@@ -151,6 +151,10 @@
       "types": "./src/table.tsx",
       "import": "./src/table.tsx"
     },
+    "./tabs": {
+      "types": "./src/tabs.tsx",
+      "import": "./src/tabs.tsx"
+    },
     "./textarea": {
       "types": "./src/textarea.tsx",
       "import": "./src/textarea.tsx"
