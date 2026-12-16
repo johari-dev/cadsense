@@ -1,8 +1,12 @@
 /**
- * The app's layout as a sidebar inside another page (see `embedMode.ts`): one column with three
- * tabs. Chat is the routed chat view, unchanged. Comments lists the active thread's CAD comments
- * with the agent's picture of each, to resolve, dismiss or discuss beside the model. Threads lists
- * the project's threads.
+ * The app's layout as a sidebar inside another page (see `embedMode.ts`): a header as tall as the
+ * desktop's top bar, then one column with a tab for each entry of `TABS`. Chat is the routed chat
+ * view, unchanged. Comments lists the active thread's CAD comments with the agent's picture of
+ * each, to resolve, dismiss or discuss beside the model. Threads lists the project's threads.
+ *
+ * In an Onshape tab the project is that tab's document's (`useOnshapeTabProject`), from the first
+ * render: the Threads tab and New thread never fall back to another project while the document
+ * is added and imported. That setup shows in the Chat tab, in the chat's place.
  *
  * The chat stays mounted under the other tabs, so its scroll position and draft survive a switch.
  */
@@ -15,20 +19,24 @@ import {
 } from "@cadsense/client-runtime/environment";
 import { Button } from "@cadsense/ui/button";
 import { cn } from "@cadsense/ui/cn";
+import { Tabs, TabsList, TabsPanel, TabsTab } from "@cadsense/ui/tabs";
 import {
   ArrowSquareOutIcon,
   ChatCircleIcon,
   CheckIcon,
+  GearSixIcon,
   NotePencilIcon,
   XIcon,
 } from "@cadsense/ui/icons";
-import { useNavigate } from "@tanstack/react-router";
+import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { useAssetUrls } from "../assets/assetUrls";
 import { SeverityBadge } from "../cad/CadCommentsCard";
 import { useCadCommentReviewStore } from "../cad/cadCommentReviewStore";
+import { importCadStage } from "../components/onboarding/importCad.logic";
+import { settingsLocation } from "../components/settings/settingsLocation";
 import { useDiscussCadComment } from "../cad/useDiscussCadComment";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { newCommandId } from "../lib/utils";
@@ -41,29 +49,55 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import {
   closeSidebar,
   onshapeTabKey,
+  onshapeTabName,
   openInFullTab,
   reportSidebarReady,
   readShownOnshapeTab,
   subscribeShownOnshapeTab,
 } from "./embedMode";
-import { OnshapeTabBinding } from "./OnshapeTabBinding";
+import { OnshapeTabBinding, useOnshapeTabProject } from "./OnshapeTabBinding";
+import { filterForAsked, fullTabTarget } from "./sidebarEmbed.logic";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 
-type Tab = "chat" | "comments" | "threads";
+/**
+ * The shell's tabs, in the order they show. A new tab is an entry here, a panel for it in
+ * `SidebarEmbedShell`, and a count in `counts` there if it has one.
+ */
+const TABS = [
+  { value: "chat", label: "Chat" },
+  { value: "comments", label: "Comments" },
+  { value: "threads", label: "Threads" },
+] as const;
+type Tab = (typeof TABS)[number]["value"];
 
 export function SidebarEmbedShell({ children }: { readonly children: ReactNode }) {
   const [tab, setTab] = useState<Tab>("chat");
   // The Onshape page shows its loading mark until now.
   useEffect(reportSidebarReady, []);
+  const navigate = useNavigate();
   const { activeThread, activeDraftThread, defaultProjectRef, handleNewThread, routeThreadRef } =
     useHandleNewThread();
-  const environmentId =
+
+  // The Onshape tab the sidebar is on (`boundTab`) follows the tab the page shows (`shownTab`).
+  // While the agent works on the open thread it stays, and the user is asked instead.
+  const shownTab = useSyncExternalStore(subscribeShownOnshapeTab, readShownOnshapeTab);
+  const [boundTab, setBoundTab] = useState(shownTab);
+  const boundProject = useOnshapeTabProject(boundTab);
+
+  // In an Onshape tab the sidebar is about that tab's document only, and has no project until
+  // the document has one. Elsewhere it is about the open thread's project.
+  const routeEnvironmentId =
     routeThreadRef?.environmentId ??
     activeDraftThread?.environmentId ??
     defaultProjectRef?.environmentId;
-  const projectId =
+  const routeProjectId =
     activeThread?.projectId ?? activeDraftThread?.projectId ?? defaultProjectRef?.projectId;
+  const environmentId = boundTab ? boundProject?.environmentId : routeEnvironmentId;
+  const projectId = boundTab ? boundProject?.id : routeProjectId;
   const projectRef = environmentId && projectId ? scopeProjectRef(environmentId, projectId) : null;
+  // A thread on a document whose CAD is not in yet would be an empty draft with nothing to review.
+  const newThreadProjectRef =
+    boundTab && (!boundProject || importCadStage(boundProject).kind !== "done") ? null : projectRef;
 
   const shells = useThreadShells();
   const threads = useMemo(
@@ -94,10 +128,11 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   const request = useCadCommentReviewStore((state) =>
     threadKey !== null && threadKey in state.pending ? (state.pending[threadKey]?.id ?? "") : null,
   );
-  const [askedComment, setAskedComment] = useState<string | null>(null);
+  // Each ask counts, so asking for the same comment again shows it again.
+  const [asked, setAsked] = useState<AskedComment>({ id: null, ask: 0 });
   useEffect(() => {
     if (request === null || !routeThreadRef) return;
-    setAskedComment(request || null);
+    setAsked((last) => ({ id: request || null, ask: last.ask + 1 }));
     setTab("comments");
     useCadCommentReviewStore.getState().consume(routeThreadRef);
   }, [request, routeThreadRef]);
@@ -108,10 +143,6 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   const activeShell = useThreadShell(routeThreadRef);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
 
-  // The Onshape tab the sidebar is on (`boundTab`) follows the tab the page shows (`shownTab`).
-  // While the agent works on the open thread it stays, and the user is asked instead.
-  const shownTab = useSyncExternalStore(subscribeShownOnshapeTab, readShownOnshapeTab);
-  const [boundTab, setBoundTab] = useState(shownTab);
   const running =
     activeShell?.session?.status === "running" || activeShell?.session?.status === "starting";
   useEffect(
@@ -119,7 +150,8 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
       subscribeShownOnshapeTab(() => {
         const next = readShownOnshapeTab();
         if (!next) return;
-        // The same tab again only brings a new name for it.
+        // The same tab again only brings a new name for it: Onshape named it late, or the user
+        // renamed it.
         const same = boundTab !== null && onshapeTabKey(next) === onshapeTabKey(boundTab);
         if (same || !running) setBoundTab(next);
         if (!same && !running) setTab("chat");
@@ -129,37 +161,37 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   const elsewhere =
     shownTab && boundTab && onshapeTabKey(shownTab) !== onshapeTabKey(boundTab) ? shownTab : null;
 
-  const tabButton = (value: Tab, label: string, count?: number) => (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={tab === value}
-      data-embed-tab={value}
-      className={cn(
-        "-mb-px flex cursor-pointer items-center gap-1.5 border-b-2 px-2.5 pt-1.5 pb-2 text-[12.5px] outline-none focus-visible:text-foreground",
-        tab === value
-          ? "border-foreground font-semibold text-foreground"
-          : "border-transparent text-muted-foreground hover:text-foreground",
-      )}
-      onClick={() => setTab(value)}
-    >
-      {label}
-      {count ? (
-        <span className="rounded-full bg-muted px-1.5 text-[11px] leading-4 font-normal text-muted-foreground tabular-nums">
-          {count}
-        </span>
-      ) : null}
-    </button>
-  );
+  // "Open in a full tab" opens a thread, the open one or from a draft the project's latest, or
+  // the app's index while a document is set up.
+  const router = useRouter();
+  const atIndex = useLocation({ select: (location) => location.pathname === "/" });
+  const fullTab = fullTabTarget({
+    routeThread: routeThreadRef,
+    atIndex,
+    projectThreads: threads.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+  });
+
+  const counts: Partial<Record<Tab, ReactNode>> = {
+    comments: routeThreadRef ? <OpenCommentsCount threadRef={routeThreadRef} /> : null,
+    threads: <TabCount count={threads.length} />,
+  };
 
   return (
-    <div data-embed-shell className="flex h-dvh min-h-0 w-full flex-col bg-background">
-      <header className="flex shrink-0 items-center gap-2 py-2 pr-2 pl-3">
+    <div
+      data-embed-shell
+      // The Onshape tab the shell is on and the project it uses for it, for the end-to-end run.
+      data-embed-onshape-tab={boundTab ? onshapeTabKey(boundTab) : undefined}
+      data-embed-project={projectRef?.projectId}
+      className="flex h-dvh min-h-0 w-full flex-col bg-background"
+    >
+      <header className="flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pr-2 pl-3">
         <img src="/app-icon.png" alt="" className="size-5.5 shrink-0 rounded-md" />
         <div className="min-w-0 flex-1 leading-tight">
-          <div className="truncate text-[13px] font-semibold">
+          <div className="truncate text-sm font-medium text-foreground">
             {/* In an Onshape tab the sidebar is about that tab's document, also while it imports. */}
-            {boundTab?.title ?? project?.title ?? "Cadsense"}
+            {boundTab
+              ? (boundTab.title ?? project?.title ?? onshapeTabName(boundTab))
+              : (project?.title ?? "Cadsense")}
           </div>
           {activeShell ? (
             <div className="truncate text-[11px] text-muted-foreground">{activeShell.title}</div>
@@ -169,11 +201,11 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
           size="icon-xs"
           variant="ghost"
           aria-label="New thread"
-          disabled={!projectRef}
+          disabled={!newThreadProjectRef}
           onClick={() => {
-            if (!projectRef) return;
+            if (!newThreadProjectRef) return;
             setTab("chat");
-            void handleNewThread(projectRef);
+            void handleNewThread(newThreadProjectRef);
           }}
         >
           <NotePencilIcon className="size-4" />
@@ -181,8 +213,29 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
         <Button
           size="icon-xs"
           variant="ghost"
+          aria-label="Settings"
+          onClick={() => void navigate(settingsLocation("general"))}
+        >
+          <GearSixIcon className="size-4" />
+        </Button>
+        <Button
+          size="icon-xs"
+          variant="ghost"
           aria-label="Open in a full tab"
-          onClick={openInFullTab}
+          // A draft is in this frame's storage only. A full tab has nothing to open until the
+          // project has a thread.
+          disabled={!fullTab}
+          onClick={() => {
+            if (!fullTab) return;
+            openInFullTab(
+              fullTab === "index"
+                ? "/"
+                : router.buildLocation({
+                    to: "/$environmentId/$threadId",
+                    params: buildThreadRouteParams(fullTab),
+                  }).pathname,
+            );
+          }}
         >
           <ArrowSquareOutIcon className="size-4" />
         </Button>
@@ -192,70 +245,91 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
           </Button>
         ) : null}
       </header>
-      <div
-        role="tablist"
-        aria-label="Cadsense"
-        className="flex shrink-0 items-center gap-0.5 border-b border-border pr-1.5 pl-2"
+      <Tabs
+        className="flex-1"
+        value={tab}
+        onValueChange={(value: unknown) => {
+          const next = TABS.find((candidate) => candidate.value === value);
+          if (next) setTab(next.value);
+        }}
       >
-        {tabButton("chat", "Chat")}
-        {routeThreadRef ? (
-          <CommentsTabButton threadRef={routeThreadRef} render={tabButton} />
-        ) : (
-          tabButton("comments", "Comments")
-        )}
-        {tabButton("threads", "Threads", threads.length)}
-      </div>
-      {elsewhere && boundTab ? (
-        <div
-          role="status"
-          data-embed-switch
-          className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-2 pl-3 text-[12.5px] text-muted-foreground"
-        >
-          <p className="min-w-0 flex-1">
-            This sidebar is on <span className="text-foreground">{boundTab.title}</span>. Switch to{" "}
-            <span className="text-foreground">{elsewhere.title}</span>?
-          </p>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              setBoundTab(elsewhere);
-              setTab("chat");
-            }}
+        <TabsList aria-label="Cadsense" className="pr-1.5 pl-2">
+          {TABS.map(({ value, label }) => (
+            <TabsTab key={value} value={value} data-embed-tab={value}>
+              {label}
+              {counts[value]}
+            </TabsTab>
+          ))}
+        </TabsList>
+        {elsewhere && boundTab ? (
+          <div
+            role="status"
+            data-embed-switch
+            className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-2 pl-3 text-[12.5px] text-muted-foreground"
           >
-            Switch
-          </Button>
-        </div>
-      ) : null}
-      {/* In an Onshape tab, the sidebar follows that tab's document. A new tab starts the binding
-          again: its project, its import, its thread. */}
-      {boundTab && primaryEnvironmentId ? (
-        <OnshapeTabBinding
-          key={onshapeTabKey(boundTab)}
-          environmentId={primaryEnvironmentId}
-          tab={boundTab}
-        />
-      ) : null}
-      <div className="relative min-h-0 flex-1">
-        <div data-embed-panel="chat" className="absolute inset-0 flex" hidden={tab !== "chat"}>
-          {children}
-        </div>
-        {tab === "comments" ? (
-          <div data-embed-panel="comments" className="absolute inset-0 overflow-y-auto">
+            <p className="min-w-0 flex-1">
+              This sidebar is on <span className="text-foreground">{onshapeTabName(boundTab)}</span>
+              . Switch to <span className="text-foreground">{onshapeTabName(elsewhere)}</span>?
+            </p>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                setBoundTab(elsewhere);
+                setTab("chat");
+              }}
+            >
+              Switch
+            </Button>
+          </div>
+        ) : null}
+        <div className="relative min-h-0 flex-1">
+          <TabsPanel
+            value="chat"
+            keepMounted
+            data-embed-panel="chat"
+            className="absolute inset-0 flex flex-col"
+          >
+            {/* In an Onshape tab, the sidebar follows that tab's document. A new tab starts the
+                binding again: its project, its import, its thread. Until that thread is open its
+                setup takes the chat's place (see "Sidebar embed" in index.css). It lives in this
+                panel, mounted under the other tabs, so it keeps working while they show. */}
+            {boundTab && primaryEnvironmentId ? (
+              <OnshapeTabBinding
+                key={onshapeTabKey(boundTab)}
+                environmentId={primaryEnvironmentId}
+                tab={boundTab}
+              />
+            ) : null}
+            <div data-embed-chat className="flex min-h-0 flex-1">
+              {children}
+            </div>
+          </TabsPanel>
+          <TabsPanel
+            value="comments"
+            data-embed-panel="comments"
+            className="absolute inset-0 overflow-y-auto"
+          >
             {routeThreadRef ? (
               <CommentsList
                 threadRef={routeThreadRef}
-                asked={askedComment}
+                asked={asked}
                 onDiscuss={() => setTab("chat")}
               />
             ) : (
               <EmptyNote>Comments appear here once a review publishes them.</EmptyNote>
             )}
-          </div>
-        ) : null}
-        {tab === "threads" ? (
-          <div data-embed-panel="threads" className="absolute inset-0 overflow-y-auto p-2">
-            {threads.length === 0 ? <EmptyNote>No threads yet.</EmptyNote> : null}
+          </TabsPanel>
+          <TabsPanel
+            value="threads"
+            data-embed-panel="threads"
+            className="absolute inset-0 overflow-y-auto p-2"
+          >
+            {threads.length === 0 ? (
+              <EmptyNote>
+                {projectRef ? "No threads yet." : "Threads appear here once this document is open."}
+              </EmptyNote>
+            ) : null}
             {threads.map((thread) => (
               <ThreadRow
                 key={thread.id}
@@ -269,11 +343,25 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 onOpen={() => setTab("chat")}
               />
             ))}
-          </div>
-        ) : null}
-      </div>
+          </TabsPanel>
+        </div>
+      </Tabs>
     </div>
   );
+}
+
+/** The number beside a tab's name. Nothing for zero. */
+const TabCount = ({ count }: { readonly count: number }) =>
+  count ? (
+    <span className="rounded-full bg-muted px-1.5 text-[11px] leading-4 font-normal text-muted-foreground tabular-nums">
+      {count}
+    </span>
+  ) : null;
+
+/** The comment the chat asked to see, and which ask this is. */
+interface AskedComment {
+  readonly id: string | null;
+  readonly ask: number;
 }
 
 const EmptyNote = ({ children }: { readonly children: ReactNode }) => (
@@ -300,22 +388,20 @@ function useThreadComments(threadRef: ScopedThreadRef): ReadonlyArray<CadComment
   );
 }
 
-/** The Comments tab, with its count of open comments. */
-function CommentsTabButton(props: {
-  readonly threadRef: ScopedThreadRef;
-  readonly render: (value: Tab, label: string, count?: number) => ReactNode;
-}) {
-  const open = useThreadComments(props.threadRef).filter((comment) => comment.state === "open");
-  return props.render("comments", "Comments", open.length);
+/** The Comments tab's count: the thread's open comments. */
+function OpenCommentsCount({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const open = useThreadComments(threadRef).filter((comment) => comment.state === "open");
+  return <TabCount count={open.length} />;
 }
 
 function CommentsList(props: {
   readonly threadRef: ScopedThreadRef;
   /** The comment the chat asked to see, which gets a highlight. */
-  readonly asked: string | null;
+  readonly asked: AskedComment;
   readonly onDiscuss: () => void;
 }) {
-  const { threadRef, asked } = props;
+  const { threadRef } = props;
+  const { id: asked, ask } = props.asked;
   const comments = useThreadComments(threadRef);
   const [filter, setFilter] = useState<"open" | "reviewed">("open");
   const lists = {
@@ -324,13 +410,16 @@ function CommentsList(props: {
       .toSorted((a, b) => a.number - b.number),
     reviewed: comments.filter((comment) => comment.state !== "open"),
   };
-  // Shows the asked comment's list once, when it is asked for. The user's own choice of filter
-  // stays after that, so this must not run again when the comments change.
-  const reviewed = useRef(lists.reviewed);
-  reviewed.current = lists.reviewed;
+  // Shows the asked comment's list once for each ask, as soon as that comment has loaded. The
+  // user's own choice of filter stays after that: later changes to the comments move nothing.
+  const shownAsk = useRef(0);
   useEffect(() => {
-    if (asked && reviewed.current.some((comment) => comment.id === asked)) setFilter("reviewed");
-  }, [asked]);
+    if (!asked || shownAsk.current === ask) return;
+    const list = filterForAsked(asked, comments);
+    if (list === null) return;
+    shownAsk.current = ask;
+    setFilter(list);
+  }, [asked, ask, comments]);
 
   // One picture per comment: the view the agent captured for its first point location.
   const shown = lists[filter];

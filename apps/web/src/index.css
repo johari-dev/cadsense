@@ -1730,10 +1730,11 @@ html[data-embed="sidebar"] [data-workspace-titlebar-controls],
 html[data-embed="sidebar"] [data-chat-header] {
   display: none;
 }
-html[data-embed="sidebar"] [data-embed-panel="chat"] > * {
+html[data-embed="sidebar"] [data-embed-chat] > * {
   height: 100%;
 }
-/* While the bound Onshape document imports, its import card takes the place of the chat. */
-html[data-embed="sidebar"] [data-embed-shell]:has([data-embed-import]) [data-embed-panel="chat"] {
+/* While the bound Onshape document imports, its import card takes the place of the chat, inside
+   the Chat tab's panel. The other tabs show without it. */
+html[data-embed="sidebar"] [data-embed-panel="chat"]:has([data-embed-import]) [data-embed-chat] {
   display: none;
 }

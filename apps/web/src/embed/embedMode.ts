@@ -38,11 +38,6 @@ const hostOrigin = (() => {
   return origin?.startsWith("chrome-extension://") ? origin : null;
 })();
 
-/**
- * Opens the app's current route in a tab of its own. Framed by the extension, it asks that page
- * to open the tab, which passes the server's token again: a tab opened from here would not get
- * this frame's session storage, which the browser partitions under the page around it.
- */
 /** Whether the extension has put this sidebar inside an Onshape page, which can show and hide it. */
 const inOnshapePage =
   hostOrigin !== null && window.location.ancestorOrigins?.[1] === "https://cad.onshape.com";
@@ -60,16 +55,29 @@ export const reportSidebarReady = () => tellOnshapePage("ready");
 /** Hides the sidebar. Null where nothing can: the sidebar layout in a tab of its own. */
 export const closeSidebar = inOnshapePage ? () => tellOnshapePage("close") : null;
 
-export function openInFullTab() {
-  if (hostOrigin)
-    window.parent.postMessage({ cadsenseOpenTab: window.location.pathname }, hostOrigin);
-  else window.open(`${window.location.pathname}?embed=off`, "_blank");
+/**
+ * Opens a route of the app in a tab of its own. Framed by the extension, it asks that page to
+ * open the tab, which passes the server's token again: a tab opened from here would not get this
+ * frame's session storage, which the browser partitions under the page around it. For the same
+ * reason `path` must be a route the server knows, a thread and not a draft: drafts live in this
+ * frame's storage (`fullTabTarget` in `sidebarEmbed.logic.ts` picks it).
+ */
+export function openInFullTab(path: string) {
+  if (hostOrigin) window.parent.postMessage({ cadsenseOpenTab: path }, hostOrigin);
+  else window.open(`${path}?embed=off`, "_blank");
 }
 
 export interface OnshapeTab {
   readonly url: string;
-  readonly title: string;
+  /**
+   * The tab's name. Null while Onshape has not named it: the page moved to the tab and its title
+   * is still the previous tab's. The name follows in a second message for the same tab.
+   */
+  readonly title: string | null;
 }
+
+/** A tab's name to show, with a stand-in until Onshape has named it. */
+export const onshapeTabName = (tab: OnshapeTab) => tab.title ?? "Onshape document";
 
 /** The document, workspace and tab ids in an Onshape tab's address. */
 const ONSHAPE_TAB =
@@ -101,7 +109,7 @@ function readOnshapeTab(): OnshapeTab | null {
       "url" in kept &&
       typeof kept.url === "string" &&
       "title" in kept &&
-      typeof kept.title === "string"
+      (typeof kept.title === "string" || kept.title === null)
       ? { url: kept.url, title: kept.title }
       : null;
   } catch {
@@ -112,7 +120,8 @@ function readOnshapeTab(): OnshapeTab | null {
 /**
  * The tab the Onshape page shows now. Onshape is a single-page app, so the user moves between
  * tabs and documents with no page load. The extension then sends the new tab here
- * (`cadsenseTab`), and `SidebarEmbedShell` decides when the sidebar follows.
+ * (`cadsenseTab`), and `SidebarEmbedShell` decides when the sidebar follows. It sends the same
+ * tab again when its name changes, and with an empty name when Onshape has not named it yet.
  */
 let shownOnshapeTab = readOnshapeTab();
 const tabListeners = new Set<() => void>();
@@ -141,7 +150,7 @@ if (isSidebarEmbed && hostOrigin)
       typeof tab.title !== "string"
     )
       return;
-    shownOnshapeTab = { url: tab.url, title: tab.title || "Onshape document" };
+    shownOnshapeTab = { url: tab.url, title: tab.title || null };
     try {
       window.sessionStorage.setItem(TAB_KEY, JSON.stringify(shownOnshapeTab));
     } catch {

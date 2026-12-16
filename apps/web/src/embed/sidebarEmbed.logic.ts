@@ -1,0 +1,70 @@
+/**
+ * The sidebar embed's decisions that need no React: used by `SidebarEmbedShell` and
+ * `OnshapeTabBinding`, and tested on their own in `sidebarEmbed.logic.test.ts`.
+ */
+
+/**
+ * Where "Open in a full tab" goes: the open thread, or from a draft the project's latest
+ * (`projectThreads` is newest first). A draft lives in this frame's storage only, so a full tab
+ * asked for one would land on the most recent model's chat. With no thread to open it is the
+ * app's index from the index, where a document is still being set up, and null from a draft: the
+ * button is then off.
+ */
+export function fullTabTarget<Thread>(input: {
+  readonly routeThread: Thread | null;
+  readonly atIndex: boolean;
+  readonly projectThreads: ReadonlyArray<Thread>;
+}): Thread | "index" | null {
+  return input.routeThread ?? input.projectThreads[0] ?? (input.atIndex ? "index" : null);
+}
+
+/**
+ * What the binding shows as its error, or null. A failure to add the document counts only while
+ * the document has no project: the same tab bound twice in quick succession gets a refusal for
+ * the second add, and the first one's project then arrives.
+ */
+export function bindingError(input: {
+  readonly isDocument: boolean;
+  readonly hasProject: boolean;
+  readonly createError: string | null;
+  readonly openError: string | null;
+}): string | null {
+  if (!input.isDocument) return "This page is not an Onshape document.";
+  return input.hasProject ? input.openError : input.createError;
+}
+
+/**
+ * Whether the binding opens the document's thread now: once per attempt, and again whenever the
+ * route is back on the index, which shows nothing in a bound sidebar. Never while an open is on
+ * its way, and never by itself after one failed.
+ */
+export function shouldOpenThread(input: {
+  readonly hasProject: boolean;
+  readonly imported: boolean;
+  readonly ready: boolean;
+  /** An open is on its way. */
+  readonly opening: boolean;
+  /** The last open failed, and the user has not asked to try again. */
+  readonly failed: boolean;
+  /** The attempt the last open was for, or -1. */
+  readonly openedAttempt: number;
+  readonly attempt: number;
+  readonly atIndex: boolean;
+}): boolean {
+  if (!input.hasProject || !input.imported || !input.ready) return false;
+  if (input.opening || input.failed) return false;
+  return input.openedAttempt !== input.attempt || input.atIndex;
+}
+
+/**
+ * The Comments tab's filter that shows the comment the chat asked for, or null while that
+ * comment has not loaded.
+ */
+export function filterForAsked(
+  asked: string,
+  comments: ReadonlyArray<{ readonly id: string; readonly state: string }>,
+): "open" | "reviewed" | null {
+  const comment = comments.find((candidate) => candidate.id === asked);
+  if (!comment) return null;
+  return comment.state === "open" ? "open" : "reviewed";
+}
