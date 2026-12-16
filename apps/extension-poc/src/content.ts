@@ -4,15 +4,16 @@
  * Cadsense logo button, which opens the extension's sidebar (`panel.html`) docked at the right edge
  * of the Onshape page. The sidebar slides in at once with a loading shell, and its page fades in
  * over the shell when it has drawn. Its left edge drags to resize it, and the width is kept. While
- * it is open it follows the page to other tabs and documents (`follow`). From the first press of
- * that button it also keeps a port to the background, and does the two things only a script in
- * the Onshape page can:
+ * it is open it follows the page to other tabs and documents (`follow`). On a document tab it
+ * also keeps a port to the background, and does the two things only a script in the Onshape page
+ * can:
  *
  * - It reports which Onshape tab is open and whether the user is signed in.
  * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
  *   user's Onshape session, and no API key is needed. `allowedCall` decides which calls.
  *
- * Nothing connects before the button is pressed: most Onshape pages are never reviewed.
+ * It connects as soon as the page shows a document tab, not at the first press of the button: the
+ * desktop app in the toolbar's tab reads Onshape through this page too, with no sidebar open.
  *
  * While the sidebar is open, the Onshape page is squeezed into the space beside it rather than
  * covered: see `SQUEEZE_CSS`. The sidebar and the button sit on `<html>`, outside that space.
@@ -117,27 +118,29 @@ void chrome.storage.local.get(WIDTH_KEY).then((stored) => {
 
 /** Styles for the button and the sidebar, kept on `<html>` with them. The colors are the desktop
  * app's theme tokens, set on these two elements only, so the shell matches the page that fades in
- * over it and Onshape's own styles see none of them. */
+ * over it and Onshape's own styles see none of them. The loading mark has the size and place of
+ * the app's own, so the two read as one mark if both show. */
 const pageStyles = document.createElement("style");
 pageStyles.textContent = `${loadingMarkCss}
 
 #cadsense-poc-button,#cadsense-poc-panel{${__CADSENSE_THEME_TOKENS__}}
-#cadsense-poc-button{position:fixed;top:48px;right:16px;z-index:2147483647;display:flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:1px solid var(--app-theme-input);border-radius:10px;background:var(--app-theme-surface-overlay);cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform 150ms ease,background-color 150ms ease}
+#cadsense-poc-button{position:fixed;top:48px;right:16px;z-index:2147483647;display:flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:1px solid var(--app-theme-border);border-radius:10px;background:var(--app-theme-canvas);cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform 150ms ease,background-color 150ms ease}
 #cadsense-poc-button:hover{background:var(--app-theme-toolbar-control-hover);transform:translateY(-1px)}
 #cadsense-poc-button:active{transform:scale(.94)}
+#cadsense-poc-button:focus-visible{outline:2px solid var(--app-theme-focus);outline-offset:2px}
 #cadsense-poc-button img{width:22px;height:22px;border-radius:6px;display:block}
 #cadsense-poc-panel{position:fixed;top:0;right:0;width:var(--cadsense-panel-width,${PANEL_WIDTH}px);height:100vh;z-index:2147483646;background:var(--app-theme-canvas);border-left:1px solid var(--app-theme-border);transform:translateX(100%);transition:transform ${SLIDE_MS}ms cubic-bezier(.2,.8,.2,1);box-shadow:-12px 0 32px rgba(0,0,0,.25)}
 #cadsense-poc-panel[data-open]{transform:none}
 #cadsense-poc-panel iframe{position:absolute;inset:0;width:100%;height:100%;border:0;opacity:0;transition:opacity 160ms ease}
 #cadsense-poc-panel[data-ready] iframe{opacity:1}
 #cadsense-poc-panel .cadsense-shell{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--app-theme-text-muted);font:500 12px Inter,system-ui,sans-serif}
-#cadsense-poc-panel .loading-mark{width:48px;height:48px}
+#cadsense-poc-panel .loading-mark{width:64px;height:64px}
 #cadsense-poc-panel .cadsense-handle{position:absolute;top:0;bottom:0;left:-4px;width:8px;z-index:1;cursor:col-resize}
-#cadsense-poc-panel .cadsense-handle::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:var(--app-theme-selection);opacity:0;transition:opacity 150ms ease}
+#cadsense-poc-panel .cadsense-handle::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:var(--app-theme-focus);opacity:0;transition:opacity 150ms ease}
 #cadsense-poc-panel .cadsense-handle:hover::after,html[data-cadsense-resizing] .cadsense-handle::after{opacity:.8}
 html[data-cadsense-resizing],html[data-cadsense-resizing] *{cursor:col-resize!important;user-select:none!important}
 html[data-cadsense-resizing] #cadsense-poc-panel{transition:none}
-@media (prefers-reduced-motion:reduce){#cadsense-poc-panel,#cadsense-poc-panel iframe{transition:none}#cadsense-poc-panel .cadsense-dots i{animation:none}}
+@media (prefers-reduced-motion:reduce){#cadsense-poc-panel,#cadsense-poc-panel iframe{transition:none}}
 `;
 document.documentElement.append(pageStyles);
 
@@ -298,6 +301,8 @@ function createPanel() {
   bound = boundTo();
   boundTitle = document.title;
   frame.title = "Cadsense";
+  // The app's copy buttons. A frame of another origin gets no clipboard unless its parent allows it.
+  frame.allow = "clipboard-write";
   const handle = document.createElement("div");
   handle.className = "cadsense-handle";
   handle.title = "Drag to resize";
@@ -373,10 +378,7 @@ function setPanelOpen(next: boolean) {
   report();
 }
 
-button.addEventListener("click", () => {
-  if (!background) connect();
-  setPanelOpen(!panelOpen());
-});
+button.addEventListener("click", () => setPanelOpen(!panelOpen()));
 document.documentElement.append(button);
 
 window.addEventListener("message", (event: MessageEvent<Partial<PanelMessage>>) => {
@@ -397,10 +399,14 @@ window.addEventListener("resize", () => {
 // Onshape is a single-page app: switching tabs or documents changes the URL with no page load.
 let shown = `${location.href}\n${document.title}`;
 setInterval(() => {
+  // Also after the page moved from Onshape's document list to a document, and after the
+  // background's worker stopped and dropped the port.
+  if (!background && TAB_URL.test(location.href)) connect();
   follow(false);
   const current = `${location.href}\n${document.title}`;
   if (current === shown) return;
   shown = current;
   report();
 }, 1000);
-report();
+if (TAB_URL.test(location.href)) connect();
+else report();

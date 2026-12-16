@@ -5,16 +5,18 @@
  * `desktopAuth.ts` takes it. Until the server answers it shows the desktop's loading mark.
  *
  * It is also the Onshape sidebar's page (`?embed=sidebar`), framed by `content.ts`. The app runs
- * in the server's origin and has no extension APIs, so this page carries two messages for it:
+ * in the server's origin and has no extension APIs, so this page carries its messages:
  *
  * - From the Onshape page to the app: the tab the page shows now (`cadsenseTab`).
+ * - From the app to the Onshape page: the sidebar has drawn, or asks to be closed
+ *   (`cadsensePanel`).
  * - From the app to the background: open the app in a full tab (`cadsenseOpenTab`). The new tab
  *   is this page again, at `?path=<the app's route>`, so the token is passed again.
  */
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import type { OpenTabRequest } from "./background.ts";
-import type { TabBindingMessage } from "./content.ts";
+import type { PanelMessage, TabBindingMessage } from "./content.ts";
 import type { BackendAnswer } from "./protocol.ts";
 
 /** The desktop app's color tokens, from `packages/ui/src/theme.css` (see `vite.config.ts`). */
@@ -36,6 +38,7 @@ style.textContent = `${desktopLoadingMarkCss}
 :root{${__CADSENSE_THEME_TOKENS__}}
 html,body{margin:0;height:100%;background:var(--app-theme-canvas);color:var(--app-theme-text-muted);font:13px Inter,system-ui,sans-serif}
 #status{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px}
+/* The size and place of the app's own loading mark, which shows next. */
 #status .loading-mark{width:64px;height:64px}
 #app{position:fixed;inset:0;width:100%;height:100%;border:0}`;
 document.head.append(style);
@@ -78,22 +81,35 @@ if (answer.ok) {
   start.hash = `cadsense-token=${encodeURIComponent(answer.token)}`;
   app.src = start.href;
   let loaded = false;
+  /** To the Onshape page this sidebar sits in, if it sits in one. */
+  const toPage = (message: PanelMessage) => {
+    if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_ORIGIN);
+  };
   app.addEventListener("load", () => {
     loaded = true;
     status.hidden = true;
     app.hidden = false;
     document.body.dataset.backend = "ready";
-    // As the Onshape sidebar, tell the page the app has loaded, so its frame fades in.
-    if (window.parent !== window)
-      window.parent.postMessage({ cadsensePanel: "ready" }, ONSHAPE_ORIGIN);
+    // The Onshape page shows its own loading mark until the sidebar has drawn, which the app
+    // reports. This is for an app that never does: the frame shows anyway, with what it has.
+    setTimeout(() => toPage({ cadsensePanel: "ready" }), 10_000);
   });
 
   window.addEventListener(
     "message",
-    (event: MessageEvent<Partial<TabBindingMessage> & { readonly cadsenseOpenTab?: unknown }>) => {
+    (
+      event: MessageEvent<
+        Partial<TabBindingMessage> & {
+          readonly cadsenseOpenTab?: unknown;
+          readonly cadsensePanel?: unknown;
+        }
+      >,
+    ) => {
       if (typeof event.data !== "object" || event.data === null) return;
       // From the app in the frame, and only from the server this page loaded it from.
       if (event.source === app.contentWindow && event.origin === server.origin) {
+        const panel = event.data.cadsensePanel;
+        if (panel === "ready" || panel === "close") toPage({ cadsensePanel: panel });
         const asked = event.data.cadsenseOpenTab;
         if (isAppPath(asked))
           void chrome.runtime.sendMessage({

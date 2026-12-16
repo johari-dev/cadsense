@@ -43,6 +43,23 @@ const hostOrigin = (() => {
  * to open the tab, which passes the server's token again: a tab opened from here would not get
  * this frame's session storage, which the browser partitions under the page around it.
  */
+/** Whether the extension has put this sidebar inside an Onshape page, which can show and hide it. */
+const inOnshapePage =
+  hostOrigin !== null && window.location.ancestorOrigins?.[1] === "https://cad.onshape.com";
+
+/**
+ * Tells the Onshape page about its sidebar, through the extension page between them: "ready" once
+ * the sidebar has drawn, so the page swaps its loading mark for this frame, and "close" to hide
+ * the sidebar, which only that page can do.
+ */
+function tellOnshapePage(message: "ready" | "close") {
+  if (inOnshapePage && hostOrigin)
+    window.parent.postMessage({ cadsensePanel: message }, hostOrigin);
+}
+export const reportSidebarReady = () => tellOnshapePage("ready");
+/** Hides the sidebar. Null where nothing can: the sidebar layout in a tab of its own. */
+export const closeSidebar = inOnshapePage ? () => tellOnshapePage("close") : null;
+
 export function openInFullTab() {
   if (hostOrigin)
     window.parent.postMessage({ cadsenseOpenTab: window.location.pathname }, hostOrigin);

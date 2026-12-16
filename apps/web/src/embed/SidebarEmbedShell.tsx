@@ -15,10 +15,16 @@ import {
 } from "@cadsense/client-runtime/environment";
 import { Button } from "@cadsense/ui/button";
 import { cn } from "@cadsense/ui/cn";
-import { ArrowSquareOutIcon, ChatCircleIcon, CheckIcon, NotePencilIcon } from "@cadsense/ui/icons";
+import {
+  ArrowSquareOutIcon,
+  ChatCircleIcon,
+  CheckIcon,
+  NotePencilIcon,
+  XIcon,
+} from "@cadsense/ui/icons";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { useAssetUrls } from "../assets/assetUrls";
 import { SeverityBadge } from "../cad/CadCommentsCard";
@@ -33,8 +39,10 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import {
+  closeSidebar,
   onshapeTabKey,
   openInFullTab,
+  reportSidebarReady,
   readShownOnshapeTab,
   subscribeShownOnshapeTab,
 } from "./embedMode";
@@ -45,6 +53,8 @@ type Tab = "chat" | "comments" | "threads";
 
 export function SidebarEmbedShell({ children }: { readonly children: ReactNode }) {
   const [tab, setTab] = useState<Tab>("chat");
+  // The Onshape page shows its loading mark until now.
+  useEffect(reportSidebarReady, []);
   const { activeThread, activeDraftThread, defaultProjectRef, handleNewThread, routeThreadRef } =
     useHandleNewThread();
   const environmentId =
@@ -176,6 +186,11 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
         >
           <ArrowSquareOutIcon className="size-4" />
         </Button>
+        {closeSidebar ? (
+          <Button size="icon-xs" variant="ghost" aria-label="Close Cadsense" onClick={closeSidebar}>
+            <XIcon className="size-4" />
+          </Button>
+        ) : null}
       </header>
       <div
         role="tablist"
@@ -309,9 +324,13 @@ function CommentsList(props: {
       .toSorted((a, b) => a.number - b.number),
     reviewed: comments.filter((comment) => comment.state !== "open"),
   };
+  // Shows the asked comment's list once, when it is asked for. The user's own choice of filter
+  // stays after that, so this must not run again when the comments change.
+  const reviewed = useRef(lists.reviewed);
+  reviewed.current = lists.reviewed;
   useEffect(() => {
-    if (asked && lists.reviewed.some((comment) => comment.id === asked)) setFilter("reviewed");
-  }, [asked, lists.reviewed]);
+    if (asked && reviewed.current.some((comment) => comment.id === asked)) setFilter("reviewed");
+  }, [asked]);
 
   // One picture per comment: the view the agent captured for its first point location.
   const shown = lists[filter];
