@@ -47,9 +47,9 @@ import { CadFilePrompt } from "./CadFilePrompt";
 import { scopedThreadKey } from "@cadsense/client-runtime/environment";
 import { useCadActivityIndicator } from "./useCadActivityIndicator";
 import { onshapeProjectUrl } from "../lib/onshapeProjects";
-import { useOpenInFileManager } from "../components/chat/OpenInExplorerButton";
 import { toastManager } from "../components/ui/toast";
 import { resolvePathLinkTarget } from "../path-links";
+import { platform } from "../platform";
 import "./CadPanel.css";
 import { useRightPanelStore } from "../rightPanelStore";
 import { partName } from "./drawing/drawingModel";
@@ -696,7 +696,6 @@ export function CadPanel({
     ? commentState.value.captureViews
     : EMPTY_CAPTURE_VIEWS;
   const renderer = useRef<CadSceneRenderer | null>(null);
-  const openPath = useOpenInFileManager();
   const reviewKey = scopedThreadKey(threadRef);
   const { commentsOpen, selection, historicalView, savedCurrent, localFraming, localView } =
     useCadCommentReviewStore((state) => state.sessions[reviewKey] ?? EMPTY_CAD_PANEL_REVIEW);
@@ -903,18 +902,19 @@ export function CadPanel({
                 // Its default app is SolidWorks wherever Cadsense can convert the file.
                 action: isSolidWorksFile(shownFile) ? "Open in SolidWorks" : "Open file",
                 onOpen: () =>
-                  void openPath(
-                    project.environmentId,
-                    resolvePathLinkTarget(shownFile, project.workspaceRoot),
-                    false,
-                  ).then((opened) => {
-                    if (!opened)
-                      toastManager.add({
-                        type: "error",
-                        title: `Could not open ${shownFile}`,
-                        description: "Check that the file is still in the project folder.",
-                      });
-                  }),
+                  void platform.shell
+                    .openPath({
+                      environmentId: project.environmentId,
+                      path: resolvePathLinkTarget(shownFile, project.workspaceRoot),
+                    })
+                    .then((opened) => {
+                      if (!opened)
+                        toastManager.add({
+                          type: "error",
+                          title: `Could not open ${shownFile}`,
+                          description: "Check that the file is still in the project folder.",
+                        });
+                    }),
               }
             : undefined
         }
