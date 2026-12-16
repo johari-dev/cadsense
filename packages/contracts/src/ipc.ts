@@ -1035,39 +1035,6 @@ export interface ConfirmDialogRequest {
 }
 
 /**
- * APIs bound to the local app shell, not to any particular backend environment.
- *
- * These capabilities describe the desktop/browser host that the user is
- * currently running: dialogs, external-link opening, context menus, and
- * app-level settings/config access. They must not be used as a proxy for
- * "whatever environment the user is targeting", because in a multi-environment
- * world the local shell and a selected backend environment are distinct
- * concepts.
- */
-export interface LocalApi {
-  dialogs: {
-    pickFolder: (options?: PickFolderOptions) => Promise<string | null>;
-    /** Resolves null when cancelled, or when this host has no native file picker. */
-    pickFile: (options?: PickFileOptions) => Promise<string | null>;
-    confirm: (request: ConfirmDialogRequest) => Promise<boolean>;
-  };
-  shell: {
-    openExternal: (url: string) => Promise<void>;
-  };
-  contextMenu: {
-    show: <T extends string>(
-      items: readonly ContextMenuItem<T>[],
-      position?: { x: number; y: number },
-    ) => Promise<T | null>;
-    close: () => Promise<void>;
-  };
-  persistence: {
-    getClientSettings: () => Promise<ClientSettings | null>;
-    setClientSettings: (settings: ClientSettings) => Promise<void>;
-  };
-}
-
-/**
  * APIs bound to a specific backend environment connection.
  *
  * These operations must always be routed with explicit environment context.
