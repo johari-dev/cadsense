@@ -1,6 +1,10 @@
+import { BROWSER_SESSION_ONSHAPE_CONNECTION_ID, OnshapeConnectionId } from "@cadsense/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  BROWSER_SESSION_CONNECTION_NOTE,
+  missingOnshapeProjectConnectionMessage,
+  onshapeConnectionRow,
   onshapeHostsDiffer,
   resolveOnshapeEnvironmentSelection,
   safeOnshapeConnectionErrorMessage,
@@ -101,5 +105,50 @@ describe("Onshape connection form logic", () => {
   it("distinguishes a stack change from equivalent host formatting", () => {
     expect(onshapeHostsDiffer("https://cad.onshape.com", "cad.onshape.com/")).toBe(false);
     expect(onshapeHostsDiffer("https://cad.onshape.com", "team.onshape.com")).toBe(true);
+  });
+
+  it("names the built-in connection failure without the generic retry advice", () => {
+    expect(safeOnshapeConnectionErrorMessage({ _tag: "OnshapeBuiltInConnectionError" })).toBe(
+      "The browser session connection is built in. It cannot be changed or removed.",
+    );
+  });
+});
+
+describe("Onshape connection rows", () => {
+  const saved = OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111");
+
+  it("offers every change on a saved API-key connection and no note", () => {
+    expect(onshapeConnectionRow(saved)).toEqual({
+      actions: ["rename", "limit", "replace", "remove"],
+      note: null,
+    });
+  });
+
+  it("offers no change on the built-in browser session connection and says how it signs in", () => {
+    expect(onshapeConnectionRow(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).toEqual({
+      actions: [],
+      note: "Uses your Onshape sign-in through the browser extension.",
+    });
+    expect(BROWSER_SESSION_CONNECTION_NOTE).toBe(
+      onshapeConnectionRow(BROWSER_SESSION_ONSHAPE_CONNECTION_ID).note,
+    );
+  });
+
+  it("does not treat the all-zero fixture id as the built-in connection", () => {
+    expect(
+      onshapeConnectionRow(OnshapeConnectionId.make("00000000-0000-4000-8000-000000000001")).note,
+    ).toBeNull();
+  });
+
+  it("tells a project whose saved API-key connection is gone to choose another", () => {
+    expect(missingOnshapeProjectConnectionMessage(saved)).toBe(
+      "This project's saved connection is unavailable for its Onshape host. Existing CAD stays available offline. Choose a compatible connection before a future sync.",
+    );
+  });
+
+  it("tells a browser session project opened without the extension how to sync again", () => {
+    expect(missingOnshapeProjectConnectionMessage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).toBe(
+      "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. Open the project from the extension to sync, or choose a saved connection.",
+    );
   });
 });

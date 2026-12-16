@@ -69,6 +69,7 @@ import {
   type OnshapeConnectionDraftErrors,
   type OnshapeConnectionDraftField,
   type OnshapeCredentialDraft,
+  onshapeConnectionRow,
   resolveOnshapeEnvironmentSelection,
   validateOnshapeConnectionDraft,
   validateOnshapeConnectionName,
@@ -643,6 +644,7 @@ function ConnectionCard({
   const isRemoving = pendingKey === `remove:${connection.connectionId}`;
   const renameFormId = useId();
   const replaceFormId = useId();
+  const { actions, note } = onshapeConnectionRow(connection.connectionId);
 
   return (
     <article className="overflow-hidden rounded-2xl border border-border/70 bg-card shadow-xs/5">
@@ -654,57 +656,75 @@ function ConnectionCard({
           <div className="min-w-0 space-y-1">
             <h3 className="truncate text-sm font-semibold text-foreground">{connection.name}</h3>
             <p className="truncate font-mono text-xs text-muted-foreground">{connection.host}</p>
-            <VerifiedAt value={connection.verifiedAt} />
-            <ApiUsage usage={connection.apiUsage} />
+            {note ? (
+              <p className="text-xs text-muted-foreground">{note}</p>
+            ) : (
+              <>
+                <VerifiedAt value={connection.verifiedAt} />
+                <ApiUsage usage={connection.apiUsage} />
+              </>
+            )}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1 sm:justify-end">
-          <Button
-            data-onshape-focus-key={`rename:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            aria-expanded={isRenaming}
-            aria-controls={renameFormId}
-            onClick={() => onEdit({ kind: "rename", connectionId: connection.connectionId })}
-          >
-            <PencilIcon aria-hidden />
-            Rename
-          </Button>
-          <Button
-            data-onshape-focus-key={`limit:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            aria-expanded={isLimiting}
-            aria-controls={limitFormId}
-            onClick={() => onEdit({ kind: "limit", connectionId: connection.connectionId })}
-          >
-            <GaugeIcon aria-hidden />
-            API limit
-          </Button>
-          <Button
-            data-onshape-focus-key={`replace:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            aria-expanded={isReplacing}
-            aria-controls={replaceFormId}
-            onClick={() => onEdit({ kind: "replace", connectionId: connection.connectionId })}
-          >
-            <KeyRoundIcon aria-hidden />
-            Replace credentials
-          </Button>
-          <Button
-            data-onshape-focus-key={`remove:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            onClick={() => onRemove(connection)}
-          >
-            {isRemoving ? <Spinner className="size-3.5" aria-hidden /> : <Trash2Icon aria-hidden />}
-            Remove
-          </Button>
+          {actions.includes("rename") ? (
+            <Button
+              data-onshape-focus-key={`rename:${connection.connectionId}`}
+              size="sm"
+              variant="ghost-muted"
+              disabled={interactionsDisabled}
+              aria-expanded={isRenaming}
+              aria-controls={renameFormId}
+              onClick={() => onEdit({ kind: "rename", connectionId: connection.connectionId })}
+            >
+              <PencilIcon aria-hidden />
+              Rename
+            </Button>
+          ) : null}
+          {actions.includes("limit") ? (
+            <Button
+              data-onshape-focus-key={`limit:${connection.connectionId}`}
+              size="sm"
+              variant="ghost-muted"
+              disabled={interactionsDisabled}
+              aria-expanded={isLimiting}
+              aria-controls={limitFormId}
+              onClick={() => onEdit({ kind: "limit", connectionId: connection.connectionId })}
+            >
+              <GaugeIcon aria-hidden />
+              API limit
+            </Button>
+          ) : null}
+          {actions.includes("replace") ? (
+            <Button
+              data-onshape-focus-key={`replace:${connection.connectionId}`}
+              size="sm"
+              variant="ghost-muted"
+              disabled={interactionsDisabled}
+              aria-expanded={isReplacing}
+              aria-controls={replaceFormId}
+              onClick={() => onEdit({ kind: "replace", connectionId: connection.connectionId })}
+            >
+              <KeyRoundIcon aria-hidden />
+              Replace credentials
+            </Button>
+          ) : null}
+          {actions.includes("remove") ? (
+            <Button
+              data-onshape-focus-key={`remove:${connection.connectionId}`}
+              size="sm"
+              variant="ghost-muted"
+              disabled={interactionsDisabled}
+              onClick={() => onRemove(connection)}
+            >
+              {isRemoving ? (
+                <Spinner className="size-3.5" aria-hidden />
+              ) : (
+                <Trash2Icon aria-hidden />
+              )}
+              Remove
+            </Button>
+          ) : null}
         </div>
       </div>
       {isRenaming ? (
