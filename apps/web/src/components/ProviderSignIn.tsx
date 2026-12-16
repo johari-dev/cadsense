@@ -95,9 +95,12 @@ export function ProviderSignIn({
       if (!current) return;
       const next = result._tag === "Success" ? result.value : null;
       setPrompt(next);
-      // Claude's helper captured the browser launch. Codex already opened its own.
+      // Claude's helper captured the browser launch. Codex already opened its own. A browser tab
+      // cannot open a page from here: its popup blocker only allows a click, so the button and
+      // the copyable link below are the way in.
       const attempt = pending.get(name);
       if (
+        !platform.shell.openExternalNeedsUserGesture &&
         attempt?.local &&
         attempt.key === key &&
         next?.kind === "browser" &&
@@ -158,6 +161,8 @@ export function ProviderSignIn({
       </div>
     );
   const browser = prompt.kind === "browser";
+  // Where the page already opened itself, the button is a retry and the link is a fallback.
+  const openedAutomatically = browser && !platform.shell.openExternalNeedsUserGesture;
   return (
     <div className="max-w-sm text-sm">
       <p>
@@ -180,7 +185,7 @@ export function ProviderSignIn({
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button
           size="sm"
-          variant={browser ? "outline" : "default"}
+          variant={openedAutomatically ? "outline" : "default"}
           onClick={() => {
             void platform.shell
               .openExternal(prompt.url)
@@ -190,7 +195,7 @@ export function ProviderSignIn({
           <ArrowSquareOutIcon className="size-3.5" aria-hidden />
           {browser ? "Open sign-in page" : `Open ${account}`}
         </Button>
-        {!browser || error ? <CopyButton value={prompt.url} label="Copy link" /> : null}
+        {!openedAutomatically || error ? <CopyButton value={prompt.url} label="Copy link" /> : null}
         {cancel}
       </div>
       {prompt.kind === "pasteCode" ? (
