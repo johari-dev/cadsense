@@ -1,11 +1,21 @@
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import { HttpRouter } from "effect/unstable/http";
 import { describe } from "vite-plus/test";
+
+import * as ServerConfig from "./config.ts";
 
 import {
   assetResponseHeaders,
   downloadContentDisposition,
   isLoopbackHostname,
   resolveDevRedirectUrl,
+  staticAndDevRouteLayer,
 } from "./http.ts";
 
 describe("http dev routing", () => {
@@ -160,4 +170,85 @@ describe("downloadContentDisposition", () => {
       `attachment; filename="bad_name.pdf"; filename*=UTF-8''bad%EF%BF%BDname.pdf`,
     );
   });
+});
+
+describe("static file route", () => {
+  /** A static dir holding the app shell, with a file beside it that must stay unreachable. */
+  const withStaticApp = <A, E>(
+    use: (get: (pathname: string) => Effect.Effect<Response>) => Effect.Effect<A, E>,
+  ) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cadsense-static-" });
+      const staticDir = path.join(root, "client");
+      yield* fileSystem.makeDirectory(path.join(staticDir, "assets"), { recursive: true });
+      yield* fileSystem.writeFileString(path.join(staticDir, "index.html"), "<p>shell</p>");
+      yield* fileSystem.writeFileString(path.join(staticDir, "assets", "app.js"), "app()");
+      yield* fileSystem.writeFileString(path.join(staticDir, "release notes.txt"), "notes");
+      yield* fileSystem.writeFileString(path.join(root, "secret.txt"), "secret");
+      const config = { ...(yield* ServerConfig.ServerConfig), staticDir };
+      const app = HttpRouter.toWebHandler(
+        staticAndDevRouteLayer.pipe(
+          Layer.provideMerge(ServerConfig.layer(config)),
+          Layer.provideMerge(NodeHttpPlatform.layer.pipe(Layer.provide(NodeServices.layer))),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+        { disableLogger: true },
+      );
+      return yield* use((pathname) =>
+        Effect.promise(() => app.handler(new Request(`http://app.test${pathname}`))),
+      ).pipe(Effect.ensuring(Effect.promise(() => app.dispose())));
+    }).pipe(
+      Effect.provide(
+        ServerConfig.layerTest(process.cwd(), { prefix: "cadsense-static-route-test-" }).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+      Effect.scoped,
+    );
+  const text = (response: Response) => Effect.promise(() => response.text());
+
+  it.effect("serves files and falls back to the app shell for client routes", () =>
+    withStaticApp((get) =>
+      Effect.gen(function* () {
+        const script = yield* get("/assets/app.js");
+        expect(script.headers.get("content-type")).toContain("javascript");
+        expect(yield* text(script)).toBe("app()");
+        expect(yield* text(yield* get("/"))).toBe("<p>shell</p>");
+        expect(yield* text(yield* get("/projects/42"))).toBe("<p>shell</p>");
+      }),
+    ),
+  );
+
+  it.effect("serves a file whose name is percent-encoded in the URL", () =>
+    withStaticApp((get) =>
+      Effect.gen(function* () {
+        const response = yield* get("/release%20notes.txt");
+        expect(response.status).toBe(200);
+        expect(yield* text(response)).toBe("notes");
+      }),
+    ),
+  );
+
+  it.effect("rejects encoded traversal instead of resolving it", () =>
+    withStaticApp((get) =>
+      Effect.gen(function* () {
+        for (const pathname of [
+          "/%2e%2e%2fsecret.txt",
+          "/assets/%2e%2e%2f%2e%2e%2fsecret.txt",
+          "/..%5c..%5csecret.txt",
+          "/assets/%00.js",
+        ]) {
+          const response = yield* get(pathname);
+          expect(yield* text(response), pathname).not.toBe("secret");
+          expect(response.status, pathname).toBe(400);
+        }
+        // The router refuses a malformed escape before the route runs.
+        const malformed = yield* get("/assets/%E0%A4%A.js");
+        expect(malformed.status).toBeGreaterThanOrEqual(400);
+        expect(malformed.status).toBeLessThan(500);
+      }),
+    ),
+  );
 });

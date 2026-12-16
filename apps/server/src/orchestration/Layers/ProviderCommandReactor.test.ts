@@ -3061,4 +3061,68 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.providerInstanceId).toBe(ProviderInstanceId.make("codex_work"));
     expect(thread?.session?.activeTurnId).toBeNull();
   });
+
+  it("settles the running turn's admission when the session is stopped mid-turn", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const threadId = ThreadId.make("thread-1");
+    const readThread = async () =>
+      (await harness.readModel()).threads.find((entry) => entry.id === threadId);
+
+    await harness.runEffect(
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("cmd-turn-start-before-stop"),
+        threadId,
+        message: {
+          messageId: asMessageId("user-message-before-stop"),
+          role: "user",
+          text: "run until stopped",
+          attachments: [],
+        },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt: now,
+      }),
+    );
+    await waitFor(
+      async () => (await readThread())?.turnAdmission?.pending[0]?.turnId === asTurnId("turn-1"),
+    );
+    // Runtime ingestion writes this when the provider reports turn.started.
+    await harness.runEffect(
+      harness.engine.dispatch({
+        type: "thread.session.set",
+        commandId: CommandId.make("cmd-session-running-before-stop"),
+        threadId,
+        session: {
+          threadId,
+          status: "running",
+          providerName: "codex",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          runtimeMode: "approval-required",
+          activeTurnId: asTurnId("turn-1"),
+          lastError: null,
+          updatedAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+
+    // The stop clears the active turn before any provider event can name it,
+    // so no later runtime event settles the admission.
+    await harness.runEffect(
+      harness.engine.dispatch({
+        type: "thread.session.stop",
+        commandId: CommandId.make("cmd-session-stop-mid-turn"),
+        threadId,
+        createdAt: now,
+      }),
+    );
+    await waitFor(async () => (await readThread())?.session?.status === "stopped");
+    await harness.drain();
+
+    const thread = await readThread();
+    expect(thread?.session?.activeTurnId).toBeNull();
+    expect(thread?.turnAdmission?.pending ?? []).toEqual([]);
+  });
 });

@@ -1257,12 +1257,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
 
     case "thread.session.set": {
-      yield* requireThread({
+      const thread = yield* requireThread({
         readModel,
         command,
         threadId: command.threadId,
       });
-      return {
+      const sessionSetEvent: PlannedOrchestrationEvent = {
         ...(yield* withEventBase({
           aggregateKind: "thread",
           aggregateId: command.threadId,
@@ -1276,6 +1276,34 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           session: command.session,
         },
       };
+      // A turn that stops being the session's active turn is over, whoever writes the session.
+      // Settling its admission here covers writers that clear the active turn without a provider
+      // event naming it: a session stop, a failed interrupt, a session restart.
+      const endedTurnId = thread.session?.activeTurnId ?? null;
+      if (
+        endedTurnId === null ||
+        endedTurnId === command.session.activeTurnId ||
+        (thread.turnAdmission?.pending.length ?? 0) === 0
+      )
+        return sessionSetEvent;
+      return [
+        sessionSetEvent,
+        {
+          ...(yield* withEventBase({
+            aggregateKind: "thread",
+            aggregateId: command.threadId,
+            occurredAt: command.createdAt,
+            commandId: command.commandId,
+          })),
+          causationEventId: sessionSetEvent.eventId,
+          type: "thread.turn-lifecycle-settled",
+          payload: {
+            threadId: command.threadId,
+            turnId: endedTurnId,
+            updatedAt: command.createdAt,
+          },
+        },
+      ];
     }
 
     case "thread.message.assistant.delta": {

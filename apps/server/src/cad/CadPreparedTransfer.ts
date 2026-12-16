@@ -319,12 +319,15 @@ export const makePreparedCadTransferCache = (options?: {
   const prepare = async (range: CadBundleRange, readAsset: ReadAsset) => {
     if (activePreparations >= maxConcurrentPreparations)
       await new Promise<void>((resolve) => preparationWaiters.push(resolve));
-    activePreparations++;
+    else activePreparations++;
     try {
       return await encode(await readRange(range, readAsset));
     } finally {
-      activePreparations--;
-      preparationWaiters.shift()?.();
+      // A waiter inherits this slot. Freeing it first would let a request that arrives before
+      // the waiter resumes take it too, and run one preparation over the limit.
+      const next = preparationWaiters.shift();
+      if (next) next();
+      else activePreparations--;
     }
   };
   const getRetained = (

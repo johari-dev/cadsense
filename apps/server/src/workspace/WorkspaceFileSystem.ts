@@ -115,8 +115,9 @@ export class WorkspaceFileSystem extends Context.Service<
      * Write a file relative to the workspace root.
      *
      * Creates parent directories as needed and rejects paths that escape the
-     * workspace root. With `createOnly`, an existing file is left untouched and the
-     * result says `created: false`; the existence check and the write are one step.
+     * workspace root, including through a symlink. With `createOnly`, an existing
+     * file is left untouched and the result says `created: false`; the existence
+     * check and the write are one step.
      */
     readonly writeFile: (
       input: ProjectWriteFileInput,
@@ -132,6 +133,40 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+
+  const isOutsideRealRoot = (realWorkspaceRoot: string, realPath: string) => {
+    const relativeRealPath = path.relative(realWorkspaceRoot, realPath);
+    return (
+      relativeRealPath.startsWith(`..${path.sep}`) ||
+      relativeRealPath === ".." ||
+      path.isAbsolute(relativeRealPath)
+    );
+  };
+
+  /**
+   * Real path of the deepest part of `absolutePath` that exists, which is where a
+   * write below it lands. A dangling symlink exists but has no real path, and a
+   * write would create its target, so it reports `dangling` instead.
+   */
+  const realPathOfExistingAncestor = async (
+    absolutePath: string,
+  ): Promise<{ readonly realPath: string } | { readonly dangling: string }> => {
+    for (let candidate = absolutePath; ; candidate = path.dirname(candidate)) {
+      try {
+        return { realPath: await NodeFSP.realpath(candidate) };
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
+        if ((code !== "ENOENT" && code !== "ENOTDIR") || path.dirname(candidate) === candidate) {
+          throw error;
+        }
+        const isDanglingLink = await NodeFSP.lstat(candidate).then(
+          (stat) => stat.isSymbolicLink(),
+          () => false,
+        );
+        if (isDanglingLink) return { dangling: candidate };
+      }
+    }
+  };
 
   const readFile: WorkspaceFileSystem["Service"]["readFile"] = Effect.fn(
     "WorkspaceFileSystem.readFile",
@@ -165,12 +200,7 @@ export const make = Effect.gen(function* () {
           cause,
         }),
     });
-    const relativeRealPath = path.relative(realWorkspaceRoot, realTargetPath);
-    if (
-      relativeRealPath.startsWith(`..${path.sep}`) ||
-      relativeRealPath === ".." ||
-      path.isAbsolute(relativeRealPath)
-    ) {
+    if (isOutsideRealRoot(realWorkspaceRoot, realTargetPath)) {
       return yield* new WorkspaceFilePathEscapeError({
         workspaceRoot: input.cwd,
         relativePath: input.relativePath,
@@ -267,6 +297,43 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+
+    // `resolveRelativePathWithinRoot` only compares path text; a symlink in the
+    // workspace can still point the write at a file outside it.
+    const realPathFor = (
+      absolutePath: string,
+      operation: "realpath-workspace-root" | "realpath-target",
+    ) =>
+      Effect.tryPromise({
+        try: () => realPathOfExistingAncestor(absolutePath),
+        catch: (cause) =>
+          new WorkspaceFileSystemOperationError({
+            workspaceRoot: input.cwd,
+            relativePath: input.relativePath,
+            resolvedPath: target.absolutePath,
+            operationPath: absolutePath,
+            operation,
+            cause,
+          }),
+      });
+    const realWorkspaceRoot = yield* realPathFor(
+      path.resolve(input.cwd),
+      "realpath-workspace-root",
+    );
+    const realTarget = yield* realPathFor(target.absolutePath, "realpath-target");
+    if (
+      "dangling" in realWorkspaceRoot ||
+      "dangling" in realTarget ||
+      isOutsideRealRoot(realWorkspaceRoot.realPath, realTarget.realPath)
+    ) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot:
+          "dangling" in realWorkspaceRoot ? realWorkspaceRoot.dangling : realWorkspaceRoot.realPath,
+        resolvedPath: "dangling" in realTarget ? realTarget.dangling : realTarget.realPath,
+      });
+    }
 
     yield* fileSystem.makeDirectory(path.dirname(target.absolutePath), { recursive: true }).pipe(
       Effect.mapError(

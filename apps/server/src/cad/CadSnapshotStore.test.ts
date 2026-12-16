@@ -554,6 +554,66 @@ describe("CadSnapshotStore", () => {
       }),
     ),
   );
+  it.effect("finishes a stopped removal that nothing asks for again", () =>
+    harness((store, dir) =>
+      Effect.gen(function* () {
+        const manifest = yield* fixture(store);
+        yield* store.publish(manifest);
+        const assetPath = NodePath.join(dir, "assets", manifest.assets[0]!.relativePath);
+        yield* Effect.promise(async () => {
+          await NodeFSP.unlink(assetPath);
+          await NodeFSP.mkdir(assetPath);
+        });
+        // The removal unpublishes the snapshot, then stops at its geometry.
+        assert.strictEqual((yield* Effect.flip(store.remove([firstId], []))).reason, "corrupt");
+        yield* Effect.promise(async () => {
+          await NodeFSP.rmdir(assetPath);
+          await NodeFSP.writeFile(assetPath, bytes);
+        });
+        // Retention removes only snapshots the store lists, so it never names this one again.
+        assert.deepStrictEqual(yield* store.list(), []);
+        yield* store.withAcquisition(Effect.void);
+        assert.deepStrictEqual(
+          yield* Effect.promise(() => NodeFSP.readdir(NodePath.join(dir, "retired"))),
+          [],
+        );
+        assert.deepStrictEqual(
+          yield* Effect.promise(() => NodeFSP.readdir(NodePath.join(dir, "assets"))),
+          [],
+        );
+      }),
+    ),
+  );
+  it.effect("finishing a stopped removal keeps geometry a published snapshot shares", () =>
+    harness((store, dir) =>
+      Effect.gen(function* () {
+        yield* store.publish(yield* fixture(store));
+        const second = yield* fixture(store, secondId);
+        yield* store.publish(second);
+        const secondPath = NodePath.join(dir, "manifests", `${secondId}.json`);
+        const original = yield* Effect.promise(() => NodeFSP.readFile(secondPath));
+        yield* Effect.promise(() => NodeFSP.writeFile(secondPath, "broken"));
+        assert.strictEqual((yield* Effect.flip(store.remove([firstId], []))).reason, "corrupt");
+        // While a manifest cannot be read, nothing is finished or collected.
+        yield* store.withAcquisition(Effect.void);
+        assert.deepStrictEqual(
+          yield* Effect.promise(() => NodeFSP.readdir(NodePath.join(dir, "retired"))),
+          [`${firstId}.json`],
+        );
+        yield* Effect.promise(() => NodeFSP.writeFile(secondPath, original));
+        yield* store.withAcquisition(Effect.void);
+        assert.deepStrictEqual(
+          yield* Effect.promise(() => NodeFSP.readdir(NodePath.join(dir, "retired"))),
+          [],
+        );
+        assert.deepStrictEqual(
+          yield* Effect.promise(() => NodeFSP.readdir(NodePath.join(dir, "assets"))),
+          [second.assets[0]!.relativePath],
+        );
+        yield* store.load(secondId);
+      }),
+    ),
+  );
   it.effect("rejects traversal IDs and directory junction escapes", () =>
     harness((store, dir) =>
       Effect.gen(function* () {

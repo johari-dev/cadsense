@@ -153,7 +153,9 @@ const readImport = ({ root, maxModuleBytes }: PreviewJob["workspace"], relative:
   try {
     const real = NodeFS.realpathSync(NodePath.resolve(root, relative));
     const inside = NodePath.relative(root, real);
-    if (inside.startsWith("..") || NodePath.isAbsolute(inside)) return undefined;
+    // Only a ".." segment leaves the workspace; a name may start with two dots ("..drafts").
+    if (inside === ".." || inside.startsWith(`..${NodePath.sep}`) || NodePath.isAbsolute(inside))
+      return undefined;
     const info = NodeFS.statSync(real);
     if (!info.isFile() || info.size > maxModuleBytes) return undefined;
     return NodeFS.readFileSync(real, "utf8");

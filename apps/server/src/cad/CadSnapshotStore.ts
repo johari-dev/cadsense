@@ -288,10 +288,16 @@ export const make = Effect.gen(function* () {
     );
   // Run only at startup or under the mutex when every acquisition has settled.
   // Pinned snapshots retain their manifests, so the reference scan protects their geometry.
+  // A ledger in `retired` whose manifest is gone is a removal that stopped after unpublishing its
+  // snapshot. `list` no longer names that snapshot, so retention never asks for it again: it is
+  // finished here, once every manifest and ledger reads, by dropping the ledger and letting the
+  // sweep below take the geometry only it referenced.
   const collectOrphans = Effect.fn("CadSnapshotStore.collectOrphans")(function* () {
     if (acquisitions > 0) return;
     yield* io(assertDirectories);
     const references = new Set<string>();
+    const published = new Set<string>();
+    const stopped: string[] = [];
     for (const directory of [manifests, retired]) {
       for (const name of yield* io(() => NodeFSP.readdir(directory))) {
         if (!name.endsWith(".json")) return yield* failure("corrupt");
@@ -300,9 +306,17 @@ export const make = Effect.gen(function* () {
           "corrupt",
         ).pipe(Effect.flatMap(validateManifest), Effect.option);
         if (manifest._tag === "None") return yield* failure("corrupt");
+        if (directory === manifests) published.add(name);
+        else if (!published.has(name)) {
+          stopped.push(name);
+          continue;
+        }
         for (const asset of manifest.value.assets) references.add(asset.relativePath);
       }
     }
+    yield* io(async () => {
+      for (const name of stopped) await unlinkFile(NodePath.join(retired, name));
+    });
     yield* io(async () => {
       for (const name of new Set([...pendingOrphans, ...(await NodeFSP.readdir(assets))])) {
         if (!/^[a-f0-9]{64}\.glb$/.test(name) || references.has(name)) {

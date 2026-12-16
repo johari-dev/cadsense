@@ -1,7 +1,18 @@
-import { CADSENSE_DESIGN_BRIEF_TEMPLATE, CadBriefProposalId } from "@cadsense/contracts";
+import {
+  CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY,
+  CAD_BRIEF_PROPOSED_ACTIVITY,
+  CADSENSE_DESIGN_BRIEF_TEMPLATE,
+  CadBriefProposalId,
+  TurnId,
+} from "@cadsense/contracts";
 import { stripDesignBriefComments } from "@cadsense/shared/designBrief";
 import { describe, expect, it } from "vite-plus/test";
-import { applyBriefProposal, checkBriefProposal, mergeBriefProposals } from "./CadBriefProposal.ts";
+import {
+  applyBriefProposal,
+  briefProposalsOf,
+  checkBriefProposal,
+  mergeBriefProposals,
+} from "./CadBriefProposal.ts";
 
 // Ways the rules can fail (CadDesignBriefSpec.md, "Ways proposals can fail"): an addition the
 // student never said is accepted; a quote of one or two common words, or a piece of a longer word,
@@ -606,5 +617,90 @@ describe("mergeBriefProposals", () => {
         dismissed: new Set(),
       }),
     ).toMatch(/at most 5/i);
+  });
+});
+
+// Ways reading a chat's proposals can fail: a second decision on a card overrides the first, so
+// a double click saves a dismissed card; a decided card is still the open one, so a new proposal
+// folds into it; a card folded into a newer one counts as dismissed, so its lines can never be
+// proposed again; an activity with a broken payload hides every proposal after it.
+describe("briefProposalsOf", () => {
+  const turn = TurnId.make("brief-turn");
+  const proposed = (id: string, payload: object, turnId: TurnId | null = turn) => ({
+    kind: CAD_BRIEF_PROPOSED_ACTIVITY,
+    turnId,
+    payload: { proposalId: id, path: "DESIGN.md", add: [], remove: [], replace: [], ...payload },
+  });
+  const resolved = (id: string, outcome: string, applied?: number) => ({
+    kind: CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY,
+    turnId: turn,
+    payload: { proposalId: id, outcome, ...(applied === undefined ? {} : { applied }) },
+  });
+  const a = CadBriefProposalId.make("a");
+  const b = CadBriefProposalId.make("b");
+  const c = CadBriefProposalId.make("c");
+
+  it("keeps the first decision on a card and the count its save applied", () => {
+    const proposals = briefProposalsOf([
+      proposed(a, { add: [{ text: "The arm pivots.", quote: "q" }] }),
+      resolved(a, "saved", 1),
+      resolved(a, "dismissed"),
+      resolved(a, "saved", 7),
+    ]);
+    expect(proposals.outcomes.get(a)).toBe("saved");
+    expect(proposals.applied.get(a)).toBe(1);
+    expect(proposals.dismissed.size).toBe(0);
+    expect(proposals.open).toBeNull();
+  });
+
+  it("names the newest undecided card as the open one", () => {
+    const proposals = briefProposalsOf([
+      proposed(a, {}),
+      proposed(b, {}, null),
+      resolved(a, "superseded"),
+      proposed(c, {}),
+      resolved(c, "dismissed"),
+    ]);
+    expect(proposals.open?.proposalId).toBe(b);
+    expect(proposals.turnIds.get(a)).toBe(turn);
+    expect(proposals.turnIds.get(b)).toBeNull();
+  });
+
+  it("remembers what a dismissed card would have written, folded, and nothing else", () => {
+    const proposals = briefProposalsOf([
+      proposed(a, {
+        add: [{ text: "The **Arm** pivots.", quote: "q" }],
+        remove: [{ text: "It uses 2 inch rollers.", reason: "r" }],
+        replace: [{ from: "pivots freely", to: "Pivots on a 1/2 in. shaft", quote: "q" }],
+      }),
+      resolved(a, "dismissed"),
+      proposed(b, { add: [{ text: "Folded into a newer card.", quote: "q" }] }),
+      resolved(b, "superseded"),
+      proposed(c, { add: [{ text: "Saved line.", quote: "q" }] }),
+      resolved(c, "saved", 1),
+    ]);
+    expect([...proposals.dismissed].sort()).toEqual([
+      "it uses 2 inch rollers",
+      "pivots on a 1/2 in. shaft",
+      "the arm pivots",
+    ]);
+  });
+
+  it("skips activities it cannot read, and reads a card recorded before replacements", () => {
+    const proposals = briefProposalsOf([
+      { kind: CAD_BRIEF_PROPOSED_ACTIVITY, turnId: turn, payload: { proposalId: "" } },
+      { kind: CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY, turnId: turn, payload: "broken" },
+      { kind: "cad.comments.published", turnId: turn, payload: { proposalId: b } },
+      resolved(a, "accepted"),
+      {
+        kind: CAD_BRIEF_PROPOSED_ACTIVITY,
+        turnId: turn,
+        payload: { proposalId: a, path: "DESIGN.md", add: [], remove: [] },
+      },
+    ]);
+    expect([...proposals.cards.keys()]).toEqual([a]);
+    expect(proposals.cards.get(a)?.replace).toEqual([]);
+    expect(proposals.outcomes.size).toBe(0);
+    expect(proposals.open?.proposalId).toBe(a);
   });
 });

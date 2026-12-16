@@ -365,7 +365,15 @@ export const staticAndDevRouteLayer = HttpRouter.add(
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const staticRoot = path.resolve(staticDir);
-    const staticRequestPath = url.value.pathname === "/" ? "/index.html" : url.value.pathname;
+    // URL pathnames stay percent-encoded; file names on disk are not. Decode before
+    // the traversal checks below so an encoded `..` is judged like a literal one.
+    const decodedPathname = yield* Effect.try(() => decodeURIComponent(url.value.pathname)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (decodedPathname === null) {
+      return HttpServerResponse.text("Invalid static file path", { status: 400 });
+    }
+    const staticRequestPath = decodedPathname === "/" ? "/index.html" : decodedPathname;
     const rawStaticRelativePath = staticRequestPath.replace(/^[/\\]+/, "");
     const hasRawLeadingParentSegment = rawStaticRelativePath.startsWith("..");
     const staticRelativePath = path.normalize(rawStaticRelativePath).replace(/^[/\\]+/, "");
