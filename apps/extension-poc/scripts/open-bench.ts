@@ -257,9 +257,6 @@ async function bench(options: {
   const child = NodeChildProcess.spawn(process.execPath, [cadsenseBin, "mcp", "--base-dir", home], {
     env: {
       ...process.env,
-      // What the host sets for a browser session. `--env CADSENSE_ONSHAPE_CALLS=metered` runs
-      // the importer the way it runs with an API key.
-      CADSENSE_ONSHAPE_CALLS: "unmetered",
       ...options.env,
       ONSHAPE_ACCESS_KEY: "browser-session",
       ONSHAPE_SECRET_KEY: "browser-session",

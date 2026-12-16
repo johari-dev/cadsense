@@ -4,14 +4,12 @@
  *
  *   node scripts/mesh-compare.ts --url <tab url> --home <dir> --name session \
  *     --part "92L #25 Chain" --part "NEO Vortex Brushless Motor"
- *   node scripts/mesh-compare.ts ... --name api-key --metered
  *
  * It opens the model with `cadsense mcp` in `--home`, which is kept, so a second run does not
  * download again. For each part it isolates the first occurrence with that exact name, frames it
  * in the isometric view, and saves two pictures to `.cadsense/mesh-compare/`: the whole part, and
- * the same view at `--zoom` times the size (default 4). `--metered` reads the model the way an API
- * key does. Without it the model is read the way the browser session reads it. `--checks` also
- * saves every finding of the automatic checks to `checks-<name>.json`.
+ * the same view at `--zoom` times the size (default 4). `--checks` also saves every finding of the
+ * automatic checks to `checks-<name>.json`.
  *
  * Like `open-bench.ts`, it reaches Onshape through a host that a browser already started.
  */
@@ -33,7 +31,6 @@ const { values } = NodeUtil.parseArgs({
     name: { type: "string" },
     part: { type: "string", multiple: true, default: [] },
     zoom: { type: "string", default: "4" },
-    metered: { type: "boolean", default: false },
     checks: { type: "boolean", default: false },
   },
 });
@@ -53,7 +50,6 @@ const child = NodeChildProcess.spawn(
   {
     env: {
       ...process.env,
-      CADSENSE_ONSHAPE_CALLS: values.metered ? "metered" : "unmetered",
       ONSHAPE_ACCESS_KEY: "browser-session",
       ONSHAPE_SECRET_KEY: "browser-session",
       CADSENSE_ONSHAPE_SESSION_SOCKET: await relaySocket(),
