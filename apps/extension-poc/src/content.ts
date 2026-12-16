@@ -3,12 +3,14 @@
  * PROTOTYPE. The content script for cad.onshape.com. On an assembly or part studio tab it adds a
  * Cadsense logo button, which opens the extension's sidebar (`panel.html`) docked at the right edge
  * of the Onshape page. The sidebar slides in at once with a loading shell, and its page fades in
- * over the shell when it has drawn. Its left edge drags to resize it, and the width is kept. From the first press of that button it also keeps a port to the background,
- * and does the two things only a script in the Onshape page can:
+ * over the shell when it has drawn. Its left edge drags to resize it, and the width is kept. While
+ * it is open it follows the page to other tabs and documents (`follow`). From the first press of
+ * that button it also keeps a port to the background, and does the two things only a script in
+ * the Onshape page can:
  *
  * - It reports which Onshape tab is open and whether the user is signed in.
  * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
- *   user's Onshape session, and no API key is needed.
+ *   user's Onshape session, and no API key is needed. `allowedCall` decides which calls.
  *
  * Nothing connects before the button is pressed: most Onshape pages are never reviewed.
  *
@@ -30,9 +32,23 @@ const loadingMarkCss = desktopLoadingMarkCss.replaceAll(
   "$1#cadsense-poc-panel .loading-",
 );
 
+const extensionOrigin = new URL(chrome.runtime.getURL("")).origin;
 const TAB_URL =
   /^https:\/\/cad\.onshape\.com\/documents\/[0-9a-f]{24}\/[wvm]\/[0-9a-f]{24}\/e\/[0-9a-f]{24}/i;
-const API_PREFIX = "https://cad.onshape.com/api/";
+const ONSHAPE_ORIGIN = "https://cad.onshape.com";
+/**
+ * The only calls that change anything at Onshape: starting an export of an assembly or part
+ * studio. The same two endpoints the server allows (`readJson` in
+ * `apps/server/src/onshape/OnshapeConnections.ts`).
+ */
+const EXPORT_PATH =
+  /^\/api\/v\d+\/(?:assemblies|partstudios)\/d\/[0-9a-f]{24}\/[wv]\/[0-9a-f]{24}\/e\/[0-9a-f]{24}\/(?:export\/gltf|translations)$/;
+/**
+ * The desktop app's color tokens, taken from `packages/ui/src/theme.css` when this script is built
+ * (see `themeTokens` in `vite.config.ts`). A content script cannot load that stylesheet: it needs
+ * Tailwind, and it would style the Onshape page.
+ */
+declare const __CADSENSE_THEME_TOKENS__: string;
 const CHUNK_BYTES = 3 * 1024 * 1024;
 /** The sidebar's docked width in pixels at first, and the range a drag may set. */
 const PANEL_WIDTH = 480;
@@ -51,6 +67,14 @@ const WIDTH_KEY = "panelWidth";
  */
 export interface PanelMessage {
   readonly cadsensePanel: "close" | "ready";
+}
+
+/**
+ * To the sidebar: the Onshape tab this page shows now. Sent when the user moves to another tab or
+ * document while the sidebar is open, so the sidebar follows without a reload.
+ */
+export interface TabBindingMessage {
+  readonly cadsenseTab: { readonly url: string; readonly title: string };
 }
 
 /**
@@ -73,13 +97,14 @@ const boundTo = () => TAB_URL.exec(location.href)?.[0] ?? "";
  * server in its one-column layout, bound to this tab's document. An Onshape title is
  * "Document | Tab"; the tab's name becomes the model's.
  */
-const panelUrl = () => {
+const tabTitle = () => {
   const at = document.title.indexOf(" | ");
-  const title = at < 0 ? document.title : document.title.slice(at + 3);
-  return chrome.runtime.getURL(
-    `desktop.html?embed=sidebar&onshape=${encodeURIComponent(location.href)}&title=${encodeURIComponent(title)}`,
-  );
+  return at < 0 ? document.title : document.title.slice(at + 3);
 };
+const panelUrl = () =>
+  chrome.runtime.getURL(
+    `desktop.html?embed=sidebar&onshape=${encodeURIComponent(location.href)}&title=${encodeURIComponent(tabTitle())}`,
+  );
 /** The sidebar: its drag handle, the loading shell, and the frame with the sidebar's page. */
 let panel: { readonly box: HTMLDivElement; readonly frame: HTMLIFrameElement } | null = null;
 let open = false;
@@ -90,23 +115,25 @@ void chrome.storage.local.get(WIDTH_KEY).then((stored) => {
   if (typeof stored[WIDTH_KEY] === "number") setWidth(stored[WIDTH_KEY]);
 });
 
-/** Styles for the button and the sidebar, kept on `<html>` with them. The sidebar's colors are
- * the desktop app's canvas and border, so the shell matches the page that fades in over it. */
+/** Styles for the button and the sidebar, kept on `<html>` with them. The colors are the desktop
+ * app's theme tokens, set on these two elements only, so the shell matches the page that fades in
+ * over it and Onshape's own styles see none of them. */
 const pageStyles = document.createElement("style");
 pageStyles.textContent = `${loadingMarkCss}
 
-#cadsense-poc-button{position:fixed;top:48px;right:16px;z-index:2147483647;display:flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:1px solid #3a3a3d;border-radius:10px;background:#1c1c1f;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform 150ms ease,background-color 150ms ease}
-#cadsense-poc-button:hover{background:#26262a;transform:translateY(-1px)}
+#cadsense-poc-button,#cadsense-poc-panel{${__CADSENSE_THEME_TOKENS__}}
+#cadsense-poc-button{position:fixed;top:48px;right:16px;z-index:2147483647;display:flex;align-items:center;justify-content:center;width:36px;height:36px;padding:0;border:1px solid var(--app-theme-input);border-radius:10px;background:var(--app-theme-surface-overlay);cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35);transition:transform 150ms ease,background-color 150ms ease}
+#cadsense-poc-button:hover{background:var(--app-theme-toolbar-control-hover);transform:translateY(-1px)}
 #cadsense-poc-button:active{transform:scale(.94)}
 #cadsense-poc-button img{width:22px;height:22px;border-radius:6px;display:block}
-#cadsense-poc-panel{position:fixed;top:0;right:0;width:var(--cadsense-panel-width,${PANEL_WIDTH}px);height:100vh;z-index:2147483646;background:#18181a;border-left:1px solid #2a2a2e;transform:translateX(100%);transition:transform ${SLIDE_MS}ms cubic-bezier(.2,.8,.2,1);box-shadow:-12px 0 32px rgba(0,0,0,.25)}
+#cadsense-poc-panel{position:fixed;top:0;right:0;width:var(--cadsense-panel-width,${PANEL_WIDTH}px);height:100vh;z-index:2147483646;background:var(--app-theme-canvas);border-left:1px solid var(--app-theme-border);transform:translateX(100%);transition:transform ${SLIDE_MS}ms cubic-bezier(.2,.8,.2,1);box-shadow:-12px 0 32px rgba(0,0,0,.25)}
 #cadsense-poc-panel[data-open]{transform:none}
 #cadsense-poc-panel iframe{position:absolute;inset:0;width:100%;height:100%;border:0;opacity:0;transition:opacity 160ms ease}
 #cadsense-poc-panel[data-ready] iframe{opacity:1}
-#cadsense-poc-panel .cadsense-shell{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:#8c8c90;font:500 12px Inter,system-ui,sans-serif}
+#cadsense-poc-panel .cadsense-shell{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;color:var(--app-theme-text-muted);font:500 12px Inter,system-ui,sans-serif}
 #cadsense-poc-panel .loading-mark{width:48px;height:48px}
 #cadsense-poc-panel .cadsense-handle{position:absolute;top:0;bottom:0;left:-4px;width:8px;z-index:1;cursor:col-resize}
-#cadsense-poc-panel .cadsense-handle::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:#7dbbff;opacity:0;transition:opacity 150ms ease}
+#cadsense-poc-panel .cadsense-handle::after{content:"";position:absolute;top:0;bottom:0;left:3px;width:2px;background:var(--app-theme-selection);opacity:0;transition:opacity 150ms ease}
 #cadsense-poc-panel .cadsense-handle:hover::after,html[data-cadsense-resizing] .cadsense-handle::after{opacity:.8}
 html[data-cadsense-resizing],html[data-cadsense-resizing] *{cursor:col-resize!important;user-select:none!important}
 html[data-cadsense-resizing] #cadsense-poc-panel{transition:none}
@@ -147,6 +174,33 @@ const toBase64 = (bytes: Uint8Array) => {
   return btoa(binary);
 };
 
+/**
+ * The address to fetch for a call the host asked for, or null when this page must refuse it. The
+ * call runs with the user's Onshape session, so this is the check that counts: only Onshape's
+ * versioned API, only reads, and the two export endpoints for POST. The address is parsed first,
+ * so `/api/../signout` and `/api/%2e%2e/signout` are judged as `/signout`, which is refused. The
+ * parsed address is the one fetched.
+ */
+function allowedCall(method: string, raw: string): string | null {
+  if (!URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.origin !== ONSHAPE_ORIGIN || url.username || url.password) return null;
+  if (!/^\/api\/v\d+\//.test(url.pathname)) return null;
+  // An encoded slash hides a `..` from the parser. Onshape's server may still decode it.
+  const hidden = url.pathname.split("/").some((segment) => {
+    try {
+      return decodeURIComponent(segment)
+        .split(/[\\/]/)
+        .some((part) => part === "." || part === "..");
+    } catch {
+      return true;
+    }
+  });
+  if (hidden) return null;
+  if (method === "GET") return url.href;
+  return method === "POST" && EXPORT_PATH.test(url.pathname) ? url.href : null;
+}
+
 /** Makes one Onshape API call with this page's session and sends the answer back in pieces. */
 async function relay({ request }: TabRequest) {
   const failed = () =>
@@ -157,12 +211,12 @@ async function relay({ request }: TabRequest) {
       contentType: null,
       retryAfter: null,
     });
-  // Only Onshape's API, so the extension cannot use this page's session for anything else.
-  if (!request.url.startsWith(API_PREFIX)) return failed();
+  const url = allowedCall(request.method, request.url);
+  if (!url) return failed();
   try {
     // Onshape's own client echoes this cookie in a header on requests that change something.
     const xsrf = /(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)?.[1];
-    const response = await fetch(request.url, {
+    const response = await fetch(url, {
       method: request.method,
       headers: {
         Accept: request.accept,
@@ -199,7 +253,7 @@ function connect() {
   });
   report();
   // A signed-in session gets its user here. A visitor on a public link gets 204 and no body.
-  void fetch(`${API_PREFIX}v17/users/sessioninfo`).then((response) => {
+  void fetch(`${ONSHAPE_ORIGIN}/api/v17/users/sessioninfo`).then((response) => {
     signedIn = response.status === 200;
     report();
   });
@@ -242,6 +296,7 @@ function createPanel() {
   const frame = document.createElement("iframe");
   frame.src = panelUrl();
   bound = boundTo();
+  boundTitle = document.title;
   frame.title = "Cadsense";
   const handle = document.createElement("div");
   handle.className = "cadsense-handle";
@@ -270,8 +325,33 @@ function createPanel() {
   return { box, frame };
 }
 
-/** What the sidebar's frame was last loaded for. */
+/** The Onshape tab the sidebar was last told about, and the page's title at that moment. */
 let bound = "";
+let boundTitle = "";
+/** Seconds the page's address has been ahead of the sidebar, waiting for its new title. */
+let waited = 0;
+
+/**
+ * Tells the open sidebar which Onshape tab this page shows now, when that changed. The sidebar
+ * decides what to do: it switches at once, or asks first while its agent is working.
+ * Onshape sets a tab's title a moment after its address, so `settled: false` waits for the title
+ * to change, two seconds at most. The frame takes messages only once its app has loaded.
+ */
+function follow(settled: boolean) {
+  const next = boundTo();
+  if (!panel || !open || !next || next === bound || !("ready" in panel.box.dataset)) {
+    waited = 0;
+    return;
+  }
+  if (!settled && document.title === boundTitle && ++waited < 3) return;
+  waited = 0;
+  bound = next;
+  boundTitle = document.title;
+  panel.frame.contentWindow?.postMessage(
+    { cadsenseTab: { url: location.href, title: tabTitle() } } satisfies TabBindingMessage,
+    extensionOrigin,
+  );
+}
 
 /** Shows or hides the sidebar, and squeezes the Onshape page beside it while it shows. */
 function setPanelOpen(next: boolean) {
@@ -280,11 +360,7 @@ function setPanelOpen(next: boolean) {
     panel ??= createPanel();
     const { box } = panel;
     // Opened again on another document or tab of it: the sidebar follows.
-    if (bound !== boundTo()) {
-      delete box.dataset.ready;
-      panel.frame.src = panelUrl();
-      bound = boundTo();
-    }
+    follow(true);
     // One frame with the box in place off screen, so the slide in plays.
     requestAnimationFrame(() => (box.dataset.open = ""));
     document.documentElement.append(squeeze);
@@ -304,13 +380,13 @@ button.addEventListener("click", () => {
 document.documentElement.append(button);
 
 window.addEventListener("message", (event: MessageEvent<Partial<PanelMessage>>) => {
-  if (
-    !panel ||
-    event.source !== panel.frame.contentWindow ||
-    event.origin !== new URL(chrome.runtime.getURL("")).origin
-  )
+  if (!panel || event.source !== panel.frame.contentWindow || event.origin !== extensionOrigin)
     return;
-  if (event.data.cadsensePanel === "ready") panel.box.dataset.ready = "";
+  if (event.data.cadsensePanel === "ready") {
+    panel.box.dataset.ready = "";
+    // The page may have moved on while the frame loaded.
+    follow(true);
+  }
   if (event.data.cadsensePanel === "close") setPanelOpen(false);
 });
 
@@ -321,6 +397,7 @@ window.addEventListener("resize", () => {
 // Onshape is a single-page app: switching tabs or documents changes the URL with no page load.
 let shown = `${location.href}\n${document.title}`;
 setInterval(() => {
+  follow(false);
   const current = `${location.href}\n${document.title}`;
   if (current === shown) return;
   shown = current;
