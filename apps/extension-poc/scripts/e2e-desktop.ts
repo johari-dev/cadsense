@@ -253,8 +253,8 @@ try {
   await sidebar
     .locator('[data-message-role="assistant"]')
     .last()
-    .locator("xpath=ancestor-or-self::*[.//button[@aria-label='Copy link']][1]")
-    .getByRole("button", { name: "Copy link" })
+    .locator("xpath=ancestor-or-self::*[.//button[@aria-label='Copy message']][1]")
+    .getByRole("button", { name: "Copy message" })
     .last()
     .click({ force: true });
   checks["a copy button in the sidebar copies"] = await sidebar
