@@ -1,7 +1,10 @@
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 
@@ -59,6 +62,39 @@ export const makeSqlitePersistenceLive = Effect.fn("makeSqlitePersistenceLive")(
     }),
   );
 }, Layer.unwrap);
+
+export class ServerStoreLockedError extends Schema.TaggedErrorClass<ServerStoreLockedError>()(
+  "ServerStoreLockedError",
+  { stateDir: Schema.String },
+) {
+  override get message(): string {
+    return `Another Cadsense server is already running on ${this.stateDir}. Two servers on one data folder corrupt it. Stop the other server, or start this one with a different --base-dir.`;
+  }
+}
+
+/**
+ * Makes the calling server the only one on the store at `dbPath`, until its scope closes. A second
+ * server fails with `ServerStoreLockedError` instead of interleaving event streams in one database.
+ *
+ * The lock is an open write transaction on a lock database beside the store, so the operating
+ * system holds it and releases it when the process ends, however it ends. It briefly waits for a
+ * server that is still shutting down. Other processes that only open the store, such as
+ * `cadsense mcp`, neither take the lock nor wait for it.
+ */
+export const acquireServerStoreLock = Effect.fn("acquireServerStoreLock")(function* (
+  dbPath: string,
+) {
+  const path = yield* Path.Path;
+  const locked = new ServerStoreLockedError({ stateDir: path.dirname(dbPath) });
+  const context = yield* Layer.build(
+    makeRuntimeSqliteLayer({ filename: `${dbPath}.server-lock` }),
+  ).pipe(Effect.mapError(() => locked));
+  const sql = Context.get(context, SqlClient.SqlClient);
+  yield* sql`BEGIN EXCLUSIVE`.pipe(
+    Effect.retry({ times: 8, schedule: Schedule.spaced("250 millis") }),
+    Effect.mapError(() => locked),
+  );
+});
 
 export const SqlitePersistenceMemory = Layer.provideMerge(
   setup,
