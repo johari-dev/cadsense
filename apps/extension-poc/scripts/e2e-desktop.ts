@@ -20,10 +20,12 @@
  *   started.png    the app as it first appears
  *   model.png      after the model is added
  *   answer.png     after the agent answered
- *   sidebar-*.png  the same thread in the sidebar layout: its chat, its Comments tab, and after
- *                  Resolve
+ *   sidebar-*.png  the same thread in the sidebar layout: its chat, its Comments tab, after
+ *                  Resolve, its settings, and its chat at 360, 420, 640 and 900 px wide
  *   full-tab.png   the tab that "Open in a full tab" in the sidebar opened, on the same thread
  *   onshape-sidebar.png  with --onshape-url: the sidebar in the Onshape page after the agent answered
+ *   onshape-threads.png  with --onshape-url: the sidebar's Threads tab on that document
+ *   onshape-<width>.png  with --onshape-url: the sidebar dragged to 360, 420, 640 and 900 px
  *   onshape-followed.png with --onshape-url: the sidebar after Onshape moved to another tab
  *   onshape-full-tab.png with --onshape-url: the full tab opened from the sidebar in the Onshape page
  *   failed-N.png   each open tab, when the run stopped early
@@ -188,6 +190,22 @@ async function openFullTab(sidebar: FrameLocator): Promise<Page> {
   return full;
 }
 
+/** The document, workspace and tab ids of an Onshape tab's address, as the sidebar names a tab. */
+const onshapeTabKey = (url: string) =>
+  /\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})\/e\/([0-9a-f]{24})/i
+    .exec(url)
+    ?.slice(1)
+    .join("/")
+    .toLowerCase() ?? "";
+
+/** Whether the desktop's models column shows in a sidebar, which has tabs in its place. */
+const modelsColumnShows = async (sidebar: FrameLocator) =>
+  (await sidebar
+    .locator('[data-slot="sidebar"]:visible, [data-slot="sidebar-container"]:visible')
+    .count()) > 0;
+
+const SIDEBAR_WIDTHS = [360, 420, 640, 900] as const;
+
 const checks: Record<string, boolean> = {};
 const pageErrors: string[] = [];
 const serverCalls: string[] = [];
@@ -204,6 +222,12 @@ let onshapeRoute = "";
 let fullTab = { opened: "", sidebarRoute: "", route: "" };
 // The host writes its log into its data folder.
 const hostLog = NodePath.join(home, "host.log");
+let draftFullTab = { draftRoute: "", route: "" };
+let headerHeight = 0;
+let draggedWidths: Record<string, number> = {};
+let slowTitle = { stayedOld: false, headerWhileUnnamed: "" };
+let onshapeProjects = { first: "", followed: "" };
+const reloadErrors: string[] = [];
 try {
   // No native host registered: the page says so. It must not wait on a host that never answers.
   const missing = await pageWithoutServer(null, "missing-host.png");
@@ -364,6 +388,62 @@ try {
   await sidebar.locator('[data-message-role="assistant"]').first().waitFor({ timeout: 60_000 });
   checks["the sidebar layout opens the thread from its Threads tab"] = true;
   await side.screenshot({ path: NodePath.join(out, "sidebar-chat.png") });
+
+  // The shell's frame: a header as tall as the desktop's top bar, and real tabs.
+  headerHeight = await sidebar
+    .locator("[data-embed-shell] > header")
+    .evaluate((header) => header.getBoundingClientRect().height);
+  checks["the sidebar's header is 52 px tall, like the desktop's top bar"] = headerHeight === 52;
+  const tablist = sidebar.getByRole("tablist", { name: "Cadsense" });
+  checks["the sidebar's tabs have the tab roles, with one panel showing"] =
+    (await tablist.getByRole("tab").count()) === 3 &&
+    (await tablist.getByRole("tab", { selected: true }).getAttribute("data-embed-tab")) ===
+      "chat" &&
+    (await sidebar.locator('[data-embed-shell] [role="tabpanel"]:visible').count()) === 1;
+  // The arrow keys move focus along the tabs, and Enter opens the focused one.
+  const focusedTab = () =>
+    sidebar
+      .locator("body")
+      .evaluate(() => document.activeElement?.getAttribute("data-embed-tab") ?? "");
+  await sidebar.locator('[data-embed-tab="chat"]').focus();
+  const walked: string[] = [];
+  for (const key of ["ArrowRight", "ArrowRight", "ArrowLeft"]) {
+    await side.keyboard.press(key);
+    walked.push(await focusedTab());
+  }
+  checks["the arrow keys move focus along the sidebar's tabs"] =
+    walked.join(",") === "comments,threads,comments";
+  checks["the focused tab shows a focus ring"] = await sidebar
+    .locator('[data-embed-tab="comments"]')
+    .evaluate((tab) => tab.matches(":focus-visible") && getComputedStyle(tab).boxShadow !== "none");
+  await side.keyboard.press("Enter");
+  checks["Enter opens the focused tab"] =
+    (await tablist.getByRole("tab", { selected: true }).getAttribute("data-embed-tab")) ===
+    "comments";
+  await sidebar.locator('[data-embed-tab="chat"]').click();
+
+  // The gear opens the desktop's settings over the sidebar, inside its 420 px.
+  await sidebar.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = sidebar.getByRole("dialog", { name: "Settings" });
+  await settings.waitFor({ timeout: 30_000 });
+  const settingsBox = await settings.boundingBox();
+  checks["the gear opens settings, inside the sidebar's width"] =
+    settingsBox !== null && settingsBox.x >= 0 && settingsBox.x + settingsBox.width <= 420;
+  await side.screenshot({ path: NodePath.join(out, "sidebar-settings.png") });
+  await sidebar.getByRole("button", { name: "Close settings" }).click();
+  await settings.waitFor({ state: "detached", timeout: 10_000 });
+
+  // The one-column layout holds at every width the Onshape page can drag the sidebar to. Past
+  // 768 px the desktop's models column used to show beside the chat.
+  const columnAt: number[] = [];
+  for (const width of SIDEBAR_WIDTHS) {
+    await side.setViewportSize({ width, height: 900 });
+    await side.waitForTimeout(400);
+    if (await modelsColumnShows(sidebar)) columnAt.push(width);
+    await side.screenshot({ path: NodePath.join(out, `sidebar-${width}.png`) });
+  }
+  checks["the sidebar has no models column at 360, 420, 640 or 900 px"] = columnAt.length === 0;
+  await side.setViewportSize({ width: 420, height: 900 });
   await sidebar.locator('[data-embed-tab="comments"]').click();
   const comment = sidebar.locator("[data-embed-comment]").first();
   await comment.waitFor({ timeout: 60_000 });
@@ -444,10 +524,34 @@ try {
   await full.screenshot({ path: NodePath.join(out, "full-tab.png") });
   await full.close();
 
+  // From a draft, which lives in the sidebar's own storage, the full tab opens the model's
+  // latest thread. Asked for the draft it would land on whichever model was used last.
+  await sidebar.getByRole("button", { name: "New thread" }).click();
+  const routeOf = (app: FrameLocator) => app.locator("body").evaluate(() => location.pathname);
+  for (let tries = 0; tries < 100 && !(await routeOf(sidebar)).startsWith("/draft/"); tries++)
+    await side.waitForTimeout(100);
+  const draftRoute = await routeOf(sidebar);
+  const fromDraft = await openFullTab(sidebar);
+  await fromDraft
+    .frameLocator("#app")
+    .locator('[data-message-role="assistant"]')
+    .first()
+    .waitFor({ timeout: 60_000 })
+    .catch(() => undefined);
+  const fromDraftRoute = await routeOf(fromDraft.frameLocator("#app"));
+  draftFullTab = { draftRoute, route: fromDraftRoute };
+  checks["Open in a full tab from a draft lands on that model's latest thread"] =
+    draftRoute.startsWith("/draft/") && fromDraftRoute === sideRoute;
+  await fromDraft.close();
+
   if (values["onshape-url"]) {
     // The real placement: the sidebar inside an Onshape page, bound to its document.
     const logStart = NodeFS.existsSync(hostLog) ? NodeFS.statSync(hostLog).size : 0;
     const tab = await context.newPage();
+    // Errors from this extension's script in the Onshape page. Onshape's own are not this run's.
+    tab.on("pageerror", (error) => {
+      if (/extension context invalidated/i.test(error.message)) reloadErrors.push(error.message);
+    });
     await tab.setViewportSize({ width: 1440, height: 900 });
     await tab.goto(values["onshape-url"], { waitUntil: "domcontentloaded" });
     // Onshape sets the title, "Document | Tab", a moment after the page loads. The sidebar names
@@ -487,7 +591,14 @@ try {
       .locator("[data-embed-shell] header")
       .getByText(tabName)
       .waitFor({ timeout: 120_000 });
-    checks["the Onshape sidebar opens on the tab's document, with no API key"] = true;
+    // The shell says which Onshape tab it is on and which model that is: the one its Threads tab
+    // and New thread use. The header alone would also pass under another model's threads.
+    const shell = inTab.locator("[data-embed-shell]");
+    await inTab.locator("[data-embed-shell][data-embed-project]").waitFor({ timeout: 120_000 });
+    onshapeProjects.first = (await shell.getAttribute("data-embed-project")) ?? "";
+    checks["the Onshape sidebar opens on the tab's document, with no API key"] =
+      (await shell.getAttribute("data-embed-onshape-tab")) === onshapeTabKey(tab.url()) &&
+      onshapeProjects.first.length > 0;
     // The document imports first. A signed-in tab ends at the composer. A signed-out one, such
     // as this script's fresh profile, ends at the import step asking the user to sign in.
     const tabComposer = inTab.locator(
@@ -511,6 +622,26 @@ try {
           ).featurePolicy?.allowsFeature("clipboard-write") === true,
       );
     if (onshapeSignedOut) {
+      // The document has a model but no CAD yet. A new thread would be an empty draft, the
+      // Threads tab lists this document's threads (none), not the local model's from earlier,
+      // and the import step belongs to the Chat tab.
+      checks["New thread is off until the document's CAD is in"] = await inTab
+        .getByRole("button", { name: "New thread" })
+        .isDisabled();
+      await inTab.locator('[data-embed-tab="threads"]').click();
+      await inTab.locator('[data-embed-panel="threads"]').waitFor({ timeout: 10_000 });
+      checks["the Threads tab lists only the document's threads while it is set up"] =
+        (await inTab.locator("[data-embed-thread]").count()) === 0;
+      const importShows = () => inTab.locator("[data-embed-import]").isVisible();
+      const onThreads = await importShows();
+      await tab
+        .screenshot({ path: NodePath.join(out, "onshape-threads.png"), timeout: 60_000 })
+        .catch(() => undefined);
+      await inTab.locator('[data-embed-tab="comments"]').click();
+      const onComments = await importShows();
+      await inTab.locator('[data-embed-tab="chat"]').click();
+      checks["the import step shows in the Chat tab only"] =
+        !onThreads && !onComments && (await importShows());
       checks["a signed-out tab is told to sign in to Onshape"] = true;
       // Signed out, the document never imports, so its chat never opens: the route stays put.
       checks["the sidebar does not open the most recent model's chat in place of the tab's"] =
@@ -544,21 +675,121 @@ try {
       .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
       .catch(() => undefined);
 
+    // The sidebar's left edge drags to resize it. Dragging it narrower moves the pointer onto
+    // the sidebar's frame at once, which used to take the events: the width stayed, and the page
+    // was left in its resizing state with a column-resize cursor.
+    const panelWidth = () =>
+      tab.locator("#cadsense-poc-panel").evaluate((box) => box.getBoundingClientRect().width);
+    const resizing = () =>
+      tab.evaluate(
+        () =>
+          "cadsenseResizing" in document.documentElement.dataset ||
+          getComputedStyle(document.body).cursor === "col-resize",
+      );
+    const dragTo = async (width: number) => {
+      const handle = await tab.locator("#cadsense-poc-panel .cadsense-handle").boundingBox();
+      if (!handle) throw new Error("The sidebar has no resize handle.");
+      await tab.mouse.move(handle.x + handle.width / 2, 450);
+      await tab.mouse.down();
+      await tab.mouse.move(1440 - width, 450, { steps: 12 });
+      await tab.mouse.up();
+      await tab.waitForTimeout(300);
+      return panelWidth();
+    };
+    const startWidth = await panelWidth();
+    const narrowed = await dragTo(startWidth - 60);
+    draggedWidths = { start: startWidth, narrowed };
+    checks["dragging the sidebar's edge narrower narrows it and ends the resize"] =
+      narrowed === startWidth - 60 && !(await resizing());
+    const columnInOnshapeAt: number[] = [];
+    // 300 and 1100 are outside the range: the width stops at 360 and 900.
+    for (const [asked, expected] of [
+      [300, 360],
+      [420, 420],
+      [640, 640],
+      [1100, 900],
+    ] as const) {
+      draggedWidths[`asked ${asked}`] = await dragTo(asked);
+      if (await modelsColumnShows(inTab)) columnInOnshapeAt.push(expected);
+      await tab
+        .screenshot({ path: NodePath.join(out, `onshape-${expected}.png`), timeout: 60_000 })
+        .catch(() => undefined);
+    }
+    checks["the drag stops at 360 and 900 px"] =
+      draggedWidths["asked 300"] === 360 &&
+      draggedWidths["asked 420"] === 420 &&
+      draggedWidths["asked 640"] === 640 &&
+      draggedWidths["asked 1100"] === 900 &&
+      !(await resizing());
+    checks["the sidebar in Onshape has no models column at any dragged width"] =
+      columnInOnshapeAt.length === 0;
+    await dragTo(480);
+
     // Onshape is a single-page app. Moving to another tab of the document changes the address
     // with no page load, and the open sidebar follows it without loading its frame again.
     const frameBefore = await tab.locator("#cadsense-poc-panel iframe").getAttribute("src");
     const other = tab.locator("tab-list-item.os-tab-bar-tab:not(.active)").first();
     const otherName = (await other.locator('[data-automation="tab-name"]').innerText()).trim();
     const otherId = (await other.getAttribute("data-id")) ?? "";
+    // Onshape names a tab a moment after it changes the address, and on a slow day much later.
+    // Here every title it sets arrives six seconds late, however it sets it, so the sidebar has
+    // to switch before it knows the new tab's name, and must not use the previous tab's.
+    await tab.evaluate(() => {
+      const late = (apply: () => void) => void setTimeout(apply, 6_000);
+      const slow = (target: object, owner: object, name: string) => {
+        const real = Object.getOwnPropertyDescriptor(owner, name);
+        if (!real?.get || !real.set) return;
+        const { get, set } = real;
+        Object.defineProperty(target, name, {
+          configurable: true,
+          get: () => get.call(target),
+          set: (value: unknown) => late(() => set.call(target, value)),
+        });
+      };
+      slow(document, Document.prototype, "title");
+      const element = document.querySelector("title");
+      if (!element) return;
+      slow(element, Node.prototype, "textContent");
+      slow(element, HTMLElement.prototype, "innerText");
+      slow(element, HTMLTitleElement.prototype, "text");
+      slow(element, Element.prototype, "innerHTML");
+    });
     await other.click();
     await tab.waitForURL((url) => url.pathname.endsWith(`/e/${otherId}`), { timeout: 60_000 });
+    const otherKey = onshapeTabKey(tab.url());
+    await inTab
+      .locator(`[data-embed-shell][data-embed-onshape-tab="${otherKey}"]`)
+      .waitFor({ timeout: 30_000 });
+    slowTitle = {
+      stayedOld: (await tab.title()).endsWith(tabName),
+      headerWhileUnnamed: (await inTab.locator("[data-embed-shell] > header").innerText()).trim(),
+    };
+    checks["a tab whose title is slow is not named after the previous tab"] =
+      slowTitle.stayedOld && !slowTitle.headerWhileUnnamed.includes(tabName);
     await inTab
       .locator("[data-embed-shell] header")
       .getByText(otherName)
       .waitFor({ timeout: 60_000 });
+    await tab.evaluate(() => {
+      Reflect.deleteProperty(document, "title");
+      const element = document.querySelector("title");
+      for (const name of ["textContent", "innerText", "text", "innerHTML"])
+        if (element) Reflect.deleteProperty(element, name);
+    });
     followedTo = `${otherName} (${otherId})`;
+    // The new tab's own model, named after it once the title came.
+    await inTab
+      .locator(
+        `[data-embed-shell][data-embed-project]:not([data-embed-project="${onshapeProjects.first}"])`,
+      )
+      .waitFor({ timeout: 120_000 })
+      .catch(() => undefined);
+    onshapeProjects.followed = (await shell.getAttribute("data-embed-project")) ?? "";
     checks["switching the Onshape tab rebinds the open sidebar, with no reload"] =
       otherName !== tabName &&
+      (await shell.getAttribute("data-embed-onshape-tab")) === otherKey &&
+      onshapeProjects.followed.length > 0 &&
+      onshapeProjects.followed !== onshapeProjects.first &&
       (await tab.locator("#cadsense-poc-panel iframe").getAttribute("src")) === frameBefore;
     await tab
       .screenshot({ path: NodePath.join(out, "onshape-followed.png"), timeout: 60_000 })
@@ -590,8 +821,21 @@ try {
       .waitFor({ timeout: 60_000 });
     checks["Open in a full tab from the Onshape sidebar lands signed in"] =
       (await onshapeFull.frameLocator("#app").locator("[data-embed-shell]").count()) === 0;
+    // Both Onshape tabs are models there, each under its own tab's name.
+    checks["the model of the tab with the slow title has that tab's name"] =
+      otherName !== tabName &&
+      (await onshapeFull.frameLocator("#app").getByText(otherName).count()) > 0;
     await onshapeFull.screenshot({ path: NodePath.join(out, "onshape-full-tab.png") });
     await onshapeFull.close();
+
+    // Last, because it ends the extension's pages: reloading the extension leaves its old script
+    // in the Onshape page with nothing behind it. It must stop, not throw once a second.
+    const reloader = await context.newPage();
+    await reloader.goto(`chrome-extension://${extensionId}/desktop.html`);
+    await reloader.evaluate(() => chrome.runtime.reload()).catch(() => undefined);
+    await tab.waitForTimeout(5_000);
+    checks["a reloaded extension's old script stops in the open Onshape tab"] =
+      reloadErrors.length === 0 && (await tab.locator("#cadsense-poc-button").count()) === 0;
   }
 } catch (cause) {
   checks["the run finished"] = false;
@@ -620,6 +864,12 @@ const summary = {
   followedTo,
   onshapeRoute,
   fullTab,
+  draftFullTab,
+  headerHeight,
+  draggedWidths,
+  slowTitle,
+  onshapeProjects,
+  reloadErrors,
   pageErrors,
   frameUrl,
   serverCalls: [...new Set(serverCalls)],
