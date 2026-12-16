@@ -302,7 +302,8 @@ try {
 
   if (values["onshape-url"]) {
     // The real placement: the sidebar inside an Onshape page, bound to its document.
-    const hostLog = NodePath.join(NodeOS.tmpdir(), "cadsense-extension-poc-host.log");
+    // The host writes its log into its data folder, the `home` given to `installForUserDataDir`.
+    const hostLog = NodePath.join(out, "home", "host.log");
     const logStart = NodeFS.existsSync(hostLog) ? NodeFS.statSync(hostLog).size : 0;
     const tab = await context.newPage();
     await tab.setViewportSize({ width: 1440, height: 900 });
