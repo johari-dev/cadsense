@@ -2,13 +2,17 @@
  * Binds the sidebar embed to the Onshape document of the tab it sits in. `SidebarEmbedShell`
  * mounts it once per tab, so moving to another tab starts again from the top.
  * Once the app is connected it finds the project for that document, or creates one on the
- * server's built-in browser session connection, imports its CAD, then opens a new thread in it. The server reads
- * the document through the tab, so no API key is asked for.
+ * server's built-in browser session connection, imports its CAD, then opens the project's most
+ * recent thread, or a new one. The server reads the document through the tab, so no API key is
+ * asked for.
  *
- * Renders the import's progress, the reason the document could not be added, or nothing.
+ * Renders the import's progress, the reason the document could not be added with a way to try
+ * again, or nothing.
  */
 import { BROWSER_SESSION_ONSHAPE_CONNECTION_ID, type EnvironmentId } from "@cadsense/contracts";
-import { scopeProjectRef } from "@cadsense/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@cadsense/client-runtime/environment";
+import { Button } from "@cadsense/ui/button";
+import { useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -17,15 +21,23 @@ import { importCadStage } from "../components/onboarding/importCad.logic";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { newProjectId } from "../lib/utils";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
-import { useAllEnvironmentShellsBootstrapped, useProjects } from "../state/entities";
+import {
+  useAllEnvironmentShellsBootstrapped,
+  useProjects,
+  useThreadShells,
+} from "../state/entities";
 import { useEnvironment } from "../state/environments";
 import { onshapeProjectEnvironment } from "../state/onshapeProjects";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../state/server";
 import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime";
 import { useAtomCommand } from "../state/use-atom-command";
+import { buildThreadRouteParams } from "../threadRoutes";
 
-/** The document, workspace and tab ids in an Onshape document address. */
-const ONSHAPE_TAB = /\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})\/e\/([0-9a-f]{24})/i;
+/**
+ * The document, workspace and tab ids in an Onshape document address. The tab's id is optional,
+ * as it is for the server (`OnshapeSourceUrl.ts`): a link to a document names no tab.
+ */
+const ONSHAPE_TAB = /\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})(?:\/e\/([0-9a-f]{24}))?/i;
 
 export function OnshapeTabBinding(props: {
   readonly environmentId: EnvironmentId;
@@ -33,6 +45,8 @@ export function OnshapeTabBinding(props: {
 }) {
   const { environmentId, tab } = props;
   const projects = useProjects();
+  const threads = useThreadShells();
+  const navigate = useNavigate();
   // The project list is complete, and the server can take a command.
   const connected = useEnvironment(environmentId)?.connection.phase === "connected";
   const ready = useAllEnvironmentShellsBootstrapped() && connected;
@@ -40,8 +54,12 @@ export function OnshapeTabBinding(props: {
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_SERVER_PROVIDERS;
   const createProject = useAtomCommand(onshapeProjectEnvironment.create, { reportFailure: false });
   const startThread = useNewThreadHandler();
-  const [error, setError] = useState<string | null>(null);
   const ids = useMemo(() => ONSHAPE_TAB.exec(tab.url), [tab.url]);
+  // What stopped the binding, and how many times the user has asked to try again.
+  const [error, setError] = useState<string | null>(
+    ids ? null : "This page is not an Onshape document.",
+  );
+  const [attempt, setAttempt] = useState(0);
 
   const project = ids
     ? projects.find((candidate) => {
@@ -59,11 +77,12 @@ export function OnshapeTabBinding(props: {
     [project],
   );
 
-  // Create the project once, when the app is connected and the document has none.
-  const creating = useRef(false);
+  // Create the project when the app is connected and the document has none: once, and once
+  // more for each retry.
+  const created = useRef(-1);
   useEffect(() => {
-    if (!ids || !ready || project || creating.current) return;
-    creating.current = true;
+    if (!ids || !ready || project || created.current === attempt) return;
+    created.current = attempt;
     void createProject({
       environmentId,
       input: {
@@ -82,26 +101,61 @@ export function OnshapeTabBinding(props: {
           : "Cadsense could not add this Onshape document.",
       );
     });
-  }, [ids, ready, environmentId, project, createProject, providers, tab]);
+  }, [ids, ready, environmentId, project, createProject, providers, tab, attempt]);
 
   // A new project imports its CAD first, with the desktop's own import step, which starts the
   // import, shows its progress, and offers a retry when it fails.
   const imported = project ? importCadStage(project).kind === "done" : false;
 
-  // Open a new thread in the project once its CAD is in, once per load.
-  const opening = useRef(false);
+  // Once the CAD is in, open the project's chat, once per load and per retry: its most recent
+  // thread, so a reload of the frame returns to the conversation, or a new one if it has none.
+  const opening = useRef(-1);
   const [opened, setOpened] = useState(false);
   useEffect(() => {
-    if (!projectRef || !imported || opening.current) return;
-    opening.current = true;
-    void startThread(projectRef).then(() => setOpened(true));
-  }, [projectRef, imported, startThread]);
+    if (!projectRef || !imported || !ready || opening.current === attempt) return;
+    opening.current = attempt;
+    const latest = threads
+      .filter(
+        (thread) =>
+          thread.environmentId === projectRef.environmentId &&
+          thread.projectId === projectRef.projectId &&
+          thread.archivedAt === null,
+      )
+      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    void (
+      latest
+        ? navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(scopeThreadRef(latest.environmentId, latest.id)),
+          })
+        : startThread(projectRef)
+    ).then(
+      () => setOpened(true),
+      () => setError("Cadsense could not open a thread for this document."),
+    );
+  }, [projectRef, imported, ready, threads, navigate, startThread, attempt]);
 
   if (error)
     return (
-      <p role="alert" className="shrink-0 px-3 py-2 text-[12.5px] text-destructive">
-        {error}
-      </p>
+      <div
+        role="alert"
+        data-embed-import
+        className="flex shrink-0 items-center gap-2 px-3 py-2 text-[12.5px] text-destructive"
+      >
+        <p className="min-w-0 flex-1">{error}</p>
+        {ids ? (
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setError(null);
+              setAttempt((count) => count + 1);
+            }}
+          >
+            Try again
+          </Button>
+        ) : null}
+      </div>
     );
   // Until the document's own thread is open, this takes the chat's place (see "Sidebar embed" in
   // index.css), so the chat of another model never shows under this document's name.
