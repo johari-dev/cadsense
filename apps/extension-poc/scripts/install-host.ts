@@ -88,18 +88,23 @@ function hostEnvironment(home?: string) {
 }
 
 /**
+ * One word for a POSIX shell, whatever `value` holds. Inside single quotes nothing is special but
+ * the quote itself, which is written as: close the quotes, an escaped quote, open them again.
+ */
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/**
  * Writes the shell script a browser starts as the host. It sets the host's environment, which
  * `host/host.ts` documents. `home` is the data directory for `cadsense mcp`; without it the host
  * uses its default.
  */
 function writeLauncher(launcher: string, home?: string) {
-  const environment = hostEnvironment(home).map(([name, value]) => `${name}='${value}'`);
+  const environment = hostEnvironment(home).map(([name, value]) => `${name}=${shellQuote(value)}`);
+  const command = [process.execPath, NodePath.join(packageDir, "host", "host.ts")].map(shellQuote);
   NodeFS.mkdirSync(NodePath.dirname(launcher), { recursive: true });
-  NodeFS.writeFileSync(
-    launcher,
-    `#!/bin/sh\n${environment.join(" ")} exec '${process.execPath}' '${NodePath.join(packageDir, "host", "host.ts")}'\n`,
-    { mode: 0o755 },
-  );
+  NodeFS.writeFileSync(launcher, `#!/bin/sh\n${[...environment, "exec", ...command].join(" ")}\n`, {
+    mode: 0o755,
+  });
   return launcher;
 }
 
