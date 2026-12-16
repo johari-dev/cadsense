@@ -8,6 +8,7 @@
     "build": "vp build && vp build --config vite.content.config.ts",
     "e2e": "node scripts/e2e-desktop.ts",
     "install-host": "node scripts/install-host.ts",
+    "test": "vp test run",
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {

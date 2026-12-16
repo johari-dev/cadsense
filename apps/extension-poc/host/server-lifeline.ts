@@ -5,7 +5,8 @@
  *
  * - Stops the server when the pipe closes. The operating system closes it when the host goes away
  *   for any reason, including `kill -9`, an out-of-memory kill and Windows' TerminateProcess, none
- *   of which let the host run its own cleanup.
+ *   of which let the host run its own cleanup. On Windows the stop is itself a hard kill: Node
+ *   has no SIGTERM there, so the server's own shutdown does not run.
  * - Writes `listening <port>` each time this process starts listening on a TCP port. The host
  *   waits for its port there, so it knows the server itself holds the port before it sends the
  *   token to it.
