@@ -20,7 +20,7 @@ import {
 } from "~/browserHistoryStore";
 import { type ComposerImageAttachment, useComposerDraftStore } from "~/composerDraftStore";
 import { previewAnnotationScreenshotFile } from "~/lib/previewAnnotation";
-import { ensureLocalApi } from "~/localApi";
+import { platform } from "~/platform";
 import {
   rememberPreviewUrl,
   updatePreviewServerSnapshot,
@@ -72,8 +72,6 @@ interface Props {
     image: ComposerImageAttachment | null,
   ) => void;
 }
-
-const localApi = typeof window === "undefined" ? null : ensureLocalApi();
 
 /**
  * Single-tab preview surface: chrome row on top, one webview below, empty
@@ -273,8 +271,8 @@ export function PreviewView({
   }, [runtimeTabId]);
 
   const handleOpenInBrowser = useCallback(() => {
-    if (!localApi || !url) return;
-    void localApi.shell.openExternal(url).catch(() => undefined);
+    if (!url) return;
+    void platform.shell.openExternal(url).catch(() => undefined);
   }, [url]);
 
   const handlePictureInPicture = useCallback(() => {

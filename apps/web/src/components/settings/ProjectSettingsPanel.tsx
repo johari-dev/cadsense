@@ -33,7 +33,7 @@ import { isCadProjectRunActive } from "../../cad/CadProjectState";
 import { isElectron } from "../../env";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { releaseProjectDraftUploads } from "../../lib/composerDraftUploads";
-import { readLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
   applyProviderInstanceSettings,
@@ -224,13 +224,11 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
       if (result?._tag === "Failure") reportFailure("Failed to remove project", result);
       return;
     }
-    const api = readLocalApi();
-    if (!api) return;
     const projectThreads = threads.filter(
       (thread) => thread.environmentId === project.environmentId && thread.projectId === project.id,
     );
     const confirmed = await settlePromise(() =>
-      api.dialogs.confirm(
+      platform.dialogs.confirm(
         projectRemovalConfirmation({
           title: project.title,
           location: project.workspaceRoot,

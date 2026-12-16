@@ -10,7 +10,7 @@ import { onOpenCommandPalette } from "../commandPaletteBus";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { isElectron } from "../env";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { findProjectByPath, inferProjectTitleFromPath } from "../lib/projectPaths";
 import { newProjectId } from "../lib/utils";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
@@ -61,7 +61,7 @@ export function nativeCadFilePicker(
 ): (() => Promise<string | null>) | null {
   if (!isElectron || !environment || !canPickNativelyOn(environment)) return null;
   return async () =>
-    (await readLocalApi()?.dialogs.pickFile({
+    (await platform.dialogs.pickFile({
       ...pickerOptions(environment),
       filters: CAD_FILE_FILTERS,
     })) ?? null;
@@ -103,8 +103,7 @@ export function AddProjectDialog() {
   );
 
   async function pickFolder() {
-    const api = readLocalApi();
-    return api && environment ? api.dialogs.pickFolder(pickerOptions(environment)) : null;
+    return environment ? platform.dialogs.pickFolder(pickerOptions(environment)) : null;
   }
 
   /** Opens the project's most recent chat, or a new one when it has none. */

@@ -16,7 +16,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
 import { isElectron } from "../env";
 import { inferProjectTitleFromPath } from "../lib/projectPaths";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { useEnvironments } from "../state/environments";
 import { localCadProjectEnvironment } from "../state/localCadProjects";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -79,9 +79,8 @@ export function CadFilePrompt({ project }: { project: Project }) {
     }
   };
   const pickNative = async () => {
-    const api = readLocalApi();
-    if (!api || busy) return;
-    const filePath = await api.dialogs.pickFile({
+    if (busy) return;
+    const filePath = await platform.dialogs.pickFile({
       initialPath: project.workspaceRoot,
       ...(backendId ? { targetEnvironmentId: backendId } : {}),
       filters: CAD_FILE_FILTERS,

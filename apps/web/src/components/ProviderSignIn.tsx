@@ -9,7 +9,7 @@ import { isLoopbackHostname } from "../environments/primary";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { ArrowSquareOutIcon, CheckIcon, CopyIcon } from "@cadsense/ui/icons";
 import { randomUUID } from "../lib/utils";
-import { ensureLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -104,9 +104,7 @@ export function ProviderSignIn({
         account === "Claude"
       ) {
         pending.delete(name);
-        void ensureLocalApi()
-          .shell.openExternal(next.url)
-          .catch(() => undefined);
+        void platform.shell.openExternal(next.url).catch(() => undefined);
       }
     });
     return () => {
@@ -184,8 +182,8 @@ export function ProviderSignIn({
           size="sm"
           variant={browser ? "outline" : "default"}
           onClick={() => {
-            void ensureLocalApi()
-              .shell.openExternal(prompt.url)
+            void platform.shell
+              .openExternal(prompt.url)
               .catch(() => setError("Could not open the page. Copy the link into your browser."));
           }}
         >

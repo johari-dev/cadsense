@@ -38,7 +38,7 @@ import {
   useResourceTelemetryHistory,
 } from "../../lib/resourceTelemetryState";
 import { cn } from "@cadsense/ui/cn";
-import { ensureLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -866,7 +866,7 @@ export function ResourceTelemetryDiagnostics() {
       if (signal === "SIGKILL") {
         let confirmed = false;
         try {
-          confirmed = await ensureLocalApi().dialogs.confirm({
+          confirmed = await platform.dialogs.confirm({
             title: `Force kill process ${process.identity.pid}?`,
             description: "SIGKILL stops it at once. It can't clean up first.",
             confirmLabel: "Force kill",

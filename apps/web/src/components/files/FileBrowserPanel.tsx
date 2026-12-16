@@ -16,7 +16,7 @@ import { useComposerHandleContext } from "~/composerHandleContext";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useWorkspaceMutationRefresh } from "~/hooks/useWorkspaceMutationRefresh";
 import { cn } from "@cadsense/ui/cn";
-import { readLocalApi } from "~/localApi";
+import { platform } from "~/platform";
 import { CADSENSE_PIERRE_ICONS } from "~/pierre-icons";
 
 import { createFileTreeDragMentionController } from "./fileTreeDragMention";
@@ -140,11 +140,6 @@ export default function FileBrowserPanel({
     item: TreeContextMenuItem,
     context: TreeContextMenuOpenContext,
   ) => {
-    const api = readLocalApi();
-    if (!api) {
-      context.close();
-      return;
-    }
     const relativePath = item.path.replace(/\/$/, "");
     const mention = serializeComposerFileLink(relativePath);
     const pointer = contextMenuPointerRef.current;
@@ -154,7 +149,7 @@ export default function FileBrowserPanel({
       ? { x: pointer.x, y: pointer.y }
       : { x: anchorRect.left, y: anchorRect.bottom };
     try {
-      const clicked = await api.contextMenu.show(
+      const clicked = await platform.contextMenu.show(
         [
           { id: "copy-mention", label: "Copy mention" },
           { id: "add-to-chat", label: "Add to chat" },

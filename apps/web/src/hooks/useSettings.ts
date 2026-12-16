@@ -27,7 +27,7 @@ import {
 import { safeErrorLogAttributes } from "@cadsense/client-runtime/errors";
 import { applyServerSettingsPatch } from "@cadsense/shared/serverSettings";
 import { Atom } from "effect/unstable/reactivity";
-import { ensureLocalApi } from "~/localApi";
+import { platform } from "~/platform";
 import * as Struct from "effect/Struct";
 import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { usePrimaryEnvironment, usePrimaryEnvironmentId } from "~/state/environments";
@@ -104,7 +104,7 @@ async function hydrateClientSettings(): Promise<void> {
   const hydrationGeneration = clientSettingsHydrationGeneration;
   const nextHydration = (async () => {
     try {
-      const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
+      const persistedSettings = await platform.persistence.getClientSettings();
       if (hydrationGeneration !== clientSettingsHydrationGeneration) {
         return;
       }
@@ -135,14 +135,12 @@ async function hydrateClientSettings(): Promise<void> {
 
 function persistClientSettings(settings: ClientSettings): void {
   replaceClientSettingsSnapshot(settings);
-  void ensureLocalApi()
-    .persistence.setClientSettings(settings)
-    .catch((error) => {
-      console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, {
-        operation: "persist",
-        ...safeErrorLogAttributes(error),
-      });
+  void platform.persistence.setClientSettings(settings).catch((error) => {
+    console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, {
+      operation: "persist",
+      ...safeErrorLogAttributes(error),
     });
+  });
 }
 
 // ── Key sets for routing patches ─────────────────────────────────────

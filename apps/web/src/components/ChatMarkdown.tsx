@@ -74,7 +74,7 @@ import {
   shouldOpenMarkdownFileLinkInBrowserByDefault,
   type MarkdownFileLinkMeta,
 } from "../markdown-links";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { useAssetUrlState } from "../assets/assetUrls";
 import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore } from "../rightPanelStore";
@@ -1257,11 +1257,8 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
 
   const showFileContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
-
       try {
-        const clicked = await api.contextMenu.show(
+        const clicked = await platform.contextMenu.show(
           [
             ...(canOpenInPanel
               ? ([{ id: "open-in-panel", label: "Open in file preview" }] as const)
@@ -1758,13 +1755,11 @@ function ChatMarkdown({
                 if (!href || !faviconHost) return;
                 event.preventDefault();
                 event.stopPropagation();
-                const api = readLocalApi();
-                if (!api) return;
                 void showExternalLinkContextMenu({
                   href,
                   canOpenInPreview,
                   position: { x: event.clientX, y: event.clientY },
-                  showContextMenu: (items, position) => api.contextMenu.show(items, position),
+                  showContextMenu: (items, position) => platform.contextMenu.show(items, position),
                   openInPreview: async (target) => {
                     const result = await openExternalLinkInPreview(target);
                     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -1774,7 +1769,7 @@ function ChatMarkdown({
                       );
                     }
                   },
-                  openExternal: (target) => api.shell.openExternal(target),
+                  openExternal: (target) => platform.shell.openExternal(target),
                   copyLink: (target) => writeTextToClipboard(target, "link"),
                   reportFailure: (operation, cause) => {
                     reportMarkdownActionFailure({ operation, target: href }, cause);

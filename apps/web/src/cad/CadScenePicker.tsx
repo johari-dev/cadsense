@@ -3,7 +3,7 @@ import { ArrowSquareOutIcon, CaretDownIcon as ChevronDown } from "@cadsense/ui/i
 import { cn } from "@cadsense/ui/cn";
 import { Button } from "@cadsense/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { toastManager } from "../components/ui/toast";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
 
@@ -49,10 +49,8 @@ export function CadScenePicker({
       rel="noopener noreferrer"
       className={linkClassName}
       onClick={(event) => {
-        const api = readLocalApi();
-        if (!api) return;
         event.preventDefault();
-        void api.shell.openExternal(documentUrl).catch(() => {
+        void platform.shell.openExternal(documentUrl).catch(() => {
           toastManager.add({
             type: "error",
             title: "Could not open Onshape",

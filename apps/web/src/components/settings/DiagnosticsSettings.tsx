@@ -23,7 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 
 import { cn } from "@cadsense/ui/cn";
-import { ensureLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { formatRelativeTimeLabel, getRelativeTimeState } from "../../timestampFormat";
 import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerObservabilityAtom, serverEnvironment } from "../../state/server";
@@ -899,7 +899,7 @@ export function DiagnosticsSettingsPanel() {
       if (signal === "SIGKILL") {
         let confirmed = false;
         try {
-          confirmed = await ensureLocalApi().dialogs.confirm({
+          confirmed = await platform.dialogs.confirm({
             title: `Force kill process ${pid}?`,
             description: "SIGKILL stops it at once. It can't clean up first.",
             confirmLabel: "Force kill",

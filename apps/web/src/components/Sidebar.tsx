@@ -87,7 +87,7 @@ import {
   threadTraversalDirectionFromCommand,
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { ensureLocalApi, readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useDesktopUpdateState } from "../state/desktopUpdate";
@@ -1230,15 +1230,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
           );
         return;
       }
-      const api = readLocalApi();
-      if (!api) {
-        return;
-      }
 
       const threadCount = Array.from(sidebarThreadByKeyRef.current.values()).filter(
         (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
       ).length;
-      const confirmed = await api.dialogs.confirm(
+      const confirmed = await platform.dialogs.confirm(
         projectRemovalConfirmation({
           title: member.title,
           location: member.workspaceRoot,
@@ -1276,9 +1272,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       event.preventDefault();
       suppressProjectClickForContextMenuRef.current = true;
       void (async () => {
-        const api = readLocalApi();
-        if (!api) return;
-
         const actionHandlers = new Map<string, () => Promise<void> | void>();
         const makeLeaf = (
           action: "settings" | "rename" | "copy-path" | "delete",
@@ -1356,7 +1349,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
           };
         };
 
-        const clicked = await api.contextMenu.show(
+        const clicked = await platform.contextMenu.show(
           [
             buildTargetedItem("settings", "Project settings"),
             buildTargetedItem("rename", "Rename"),
@@ -1470,8 +1463,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   const handleMultiSelectContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
       const threadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
       if (threadKeys.length === 0) return;
       const count = threadKeys.length;
@@ -1484,7 +1475,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         ({ thread }) => thread.session?.status === "running" && thread.session.activeTurnId != null,
       );
 
-      const clicked = await api.contextMenu.show(
+      const clicked = await platform.contextMenu.show(
         buildMultiSelectThreadContextMenuItems({ count, hasRunningThread }),
         position,
       );
@@ -1540,7 +1531,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       if (clicked !== "delete") return;
 
       if (appSettingsConfirmThreadDelete) {
-        const confirmed = await api.dialogs.confirm(threadDeleteConfirmation({ count }));
+        const confirmed = await platform.dialogs.confirm(threadDeleteConfirmation({ count }));
         if (!confirmed) return;
       }
 
@@ -1611,12 +1602,8 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       }
 
       void (async () => {
-        const api = readLocalApi();
-        if (!api) {
-          return;
-        }
         const clickedResult = await settlePromise(() =>
-          api.contextMenu.show(
+          platform.contextMenu.show(
             project.memberProjects.map((member) => ({
               id: member.physicalProjectKey,
               label: formatProjectMemberActionLabel(member, project.groupedProjectCount),
@@ -1797,8 +1784,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   const handleThreadContextMenu = useCallback(
     async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
       const threadKey = scopedThreadKey(threadRef);
       const thread = sidebarThreadByKeyRef.current.get(threadKey) ?? null;
       if (!thread) return;
@@ -1807,7 +1792,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       );
       const threadWorkspacePath = threadProject?.workspaceRoot ?? project.workspaceRoot ?? null;
       const threadOnshapeSource = threadProject?.onshapeSource ?? project.onshapeSource;
-      const clicked = await api.contextMenu.show(
+      const clicked = await platform.contextMenu.show(
         [
           { id: "rename", label: "Rename thread" },
           { id: "mark-unread", label: "Mark unread" },
@@ -1852,7 +1837,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       }
       if (clicked !== "delete") return;
       if (appSettingsConfirmThreadDelete) {
-        const confirmed = await api.dialogs.confirm(threadDeleteConfirmation(thread));
+        const confirmed = await platform.dialogs.confirm(threadDeleteConfirmation(thread));
 
         if (!confirmed) {
           return;
@@ -2647,7 +2632,7 @@ export default function ThreadSidebar() {
   const [desktopUpdateActionPending, setDesktopUpdateActionPending] = useState(false);
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
-  const platform = navigator.platform;
+  const navigatorPlatform = navigator.platform;
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentLabelById = useMemo(
@@ -2747,10 +2732,10 @@ export default function ThreadSidebar() {
   );
   const newThreadShortcutLabelOptions = useMemo(
     () => ({
-      platform,
+      platform: navigatorPlatform,
       context: {},
     }),
-    [platform],
+    [navigatorPlatform],
   );
   const newThreadShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -2966,7 +2951,7 @@ export default function ThreadSidebar() {
       }
 
       const command = resolveShortcutCommand(event, keybindings, {
-        platform,
+        platform: navigatorPlatform,
         context: shortcutContext,
       });
       const traversalDirection = threadTraversalDirectionFromCommand(command);
@@ -3019,7 +3004,7 @@ export default function ThreadSidebar() {
     keybindings,
     navigateToThread,
     orderedSidebarThreadKeys,
-    platform,
+    navigatorPlatform,
     routeThreadKey,
     sidebarThreadByKey,
     threadJumpThreadKeys,
@@ -3096,7 +3081,7 @@ export default function ThreadSidebar() {
     if (desktopUpdateButtonAction === "install") {
       let confirmed = false;
       try {
-        confirmed = await ensureLocalApi().dialogs.confirm(
+        confirmed = await platform.dialogs.confirm(
           getDesktopUpdateInstallConfirmation(desktopUpdateState, readRunningDesktopChatCount()),
         );
       } catch (error) {

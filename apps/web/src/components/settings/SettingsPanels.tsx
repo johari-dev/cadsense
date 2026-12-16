@@ -51,7 +51,7 @@ import {
   deriveProviderInstanceEntries,
   sortProviderInstanceEntries,
 } from "../../providerInstances";
-import { ensureLocalApi, readLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { isMacPlatform } from "../../lib/utils";
 import { primaryServerObservabilityAtom, primaryServerProvidersAtom } from "../../state/server";
 import { useProjects } from "../../state/entities";
@@ -171,7 +171,7 @@ function AboutVersionSection() {
       setIsUpdateActionPending(true);
       let confirmed = false;
       try {
-        confirmed = await ensureLocalApi().dialogs.confirm(
+        confirmed = await platform.dialogs.confirm(
           getDesktopUpdateInstallConfirmation(
             updateState ?? { availableVersion: null, downloadedVersion: null },
             readRunningDesktopChatCount(),
@@ -353,8 +353,7 @@ function useSettingsRestore() {
 
   const restoreDefaults = useCallback(async () => {
     if (changedSettingLabels.length === 0) return;
-    const api = readLocalApi();
-    const confirmed = await (api ?? ensureLocalApi()).dialogs.confirm({
+    const confirmed = await platform.dialogs.confirm({
       title: "Restore defaults?",
       rows: changedSettingLabels.map((label) => ({
         label,
@@ -994,9 +993,7 @@ export function ArchivedThreadsPanel() {
 
   const handleArchivedThreadContextMenu = useCallback(
     async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
-      const clicked = await api.contextMenu.show(
+      const clicked = await platform.contextMenu.show(
         [
           { id: "unarchive", label: "Unarchive" },
           { id: "delete", label: "Delete", destructive: true },

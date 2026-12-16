@@ -17,7 +17,7 @@ import {
   FileIcon,
 } from "@cadsense/ui/icons";
 import { newProjectId } from "../../lib/utils";
-import { readLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { resolveDefaultProviderModelSelection } from "../../providerInstances";
 import { useEnvironments } from "../../state/environments";
 import { localCadProjectEnvironment } from "../../state/localCadProjects";
@@ -177,7 +177,7 @@ export function AddCadStep({
               size="sm"
               variant="outline"
               onClick={() =>
-                void readLocalApi()?.shell.openExternal(
+                void platform.shell.openExternal(
                   `${linkStack ?? ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_KEYS_PATH}`,
                 )
               }

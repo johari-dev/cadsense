@@ -2,7 +2,7 @@ import { WarningIcon as TriangleAlertIcon } from "@cadsense/ui/icons";
 import { useCallback, useState } from "react";
 import { isElectron } from "../../env";
 import { cn } from "@cadsense/ui/cn";
-import { ensureLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { readRunningDesktopChatCount } from "../../state/runningChats";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -168,7 +168,7 @@ function SidebarUpdateControl() {
     if (action === "install") {
       let confirmed = false;
       try {
-        confirmed = await ensureLocalApi().dialogs.confirm(
+        confirmed = await platform.dialogs.confirm(
           getDesktopUpdateInstallConfirmation(state, readRunningDesktopChatCount()),
         );
       } catch (error) {
