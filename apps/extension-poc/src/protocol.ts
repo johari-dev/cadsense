@@ -42,8 +42,8 @@ export const HostMessage = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("onshape_request"),
     id: Schema.Number,
-    /** Cadsense only reads, with GET and POST. DELETE is for a test removing its own scratch copy. */
-    method: Schema.Literals(["GET", "POST", "DELETE"]),
+    /** Cadsense only reads: GET, and POST to start an export. See `allowedOnshapeCall`. */
+    method: Schema.Literals(["GET", "POST"]),
     url: Schema.String,
     accept: Schema.String,
     /** JSON text. Present on a POST. */
@@ -53,13 +53,20 @@ export const HostMessage = Schema.Union([
 export type HostMessage = typeof HostMessage.Type;
 export type OnshapeRequest = Extract<HostMessage, { type: "onshape_request" }>;
 
-/** The only URLs the host passes to the browser: Onshape's own API. */
-export const ONSHAPE_API_PREFIX = "https://cad.onshape.com/api/";
-
-/** The background's answer to `open_backend` from a page. */
+/**
+ * The background's answer to `open_backend` from a page. Why there is no server:
+ *
+ * - `not_installed`: the browser found no native host, so Cadsense desktop is not installed.
+ * - `host_stopped`: the host started and went away before it answered.
+ * - `server_failed`: the host runs, and its server did not start.
+ */
 export type BackendAnswer =
   | { readonly ok: true; readonly httpUrl: string; readonly token: string }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly reason: "not_installed" | "host_stopped" | "server_failed";
+      readonly message: string;
+    };
 
 /** What a content script reports about its Onshape page. `url` is null off a document tab. */
 export interface TabInfo {

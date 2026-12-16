@@ -2,7 +2,8 @@
  * PROTOTYPE. The desktop app in a browser tab: the desktop's own web app, served by the real
  * Cadsense server that the extension's native host starts. This page asks the background for the
  * server, then frames the app with the server's token in the URL fragment, where the app's
- * `desktopAuth.ts` takes it. Until the server answers it shows the desktop's loading mark.
+ * `desktopAuth.ts` takes it. Until the server answers it shows the desktop's loading mark. With
+ * no server it shows a card that says why: Cadsense desktop is not installed, or it did not start.
  *
  * It is also the Onshape sidebar's page (`?embed=sidebar`), framed by `content.ts`. The app runs
  * in the server's origin and has no extension APIs, so this page carries its messages:
@@ -22,6 +23,9 @@ import type { BackendAnswer } from "./protocol.ts";
 /** The desktop app's color tokens, from `packages/ui/src/theme.css` (see `vite.config.ts`). */
 declare const __CADSENSE_THEME_TOKENS__: string;
 
+/** Where to get Cadsense desktop. TODO: the real download address. */
+const DESKTOP_DOWNLOAD_URL = "https://cadsense.app/";
+
 const ONSHAPE_ORIGIN = "https://cad.onshape.com";
 const ONSHAPE_TAB =
   /^https:\/\/cad\.onshape\.com\/documents\/[0-9a-f]{24}\/[wvm]\/[0-9a-f]{24}\/e\/[0-9a-f]{24}/i;
@@ -40,6 +44,10 @@ html,body{margin:0;height:100%;background:var(--app-theme-canvas);color:var(--ap
 #status{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px}
 /* The size and place of the app's own loading mark, which shows next. */
 #status .loading-mark{width:64px;height:64px}
+#status .card{max-width:360px;padding:20px 24px;border:1px solid var(--app-theme-border);border-radius:12px;background:var(--app-theme-surface-raised);display:flex;flex-direction:column;gap:8px}
+#status .card h1{margin:0;font-size:15px;font-weight:600;color:var(--app-theme-text)}
+#status .card p{margin:0;line-height:1.5;overflow-wrap:anywhere}
+#status .card a{color:var(--app-theme-accent-text)}
 #app{position:fixed;inset:0;width:100%;height:100%;border:0}`;
 document.head.append(style);
 
@@ -64,6 +72,46 @@ function loadingMark() {
     mark.append(logo);
   }
   return mark;
+}
+
+/** A plain card in place of the loading mark: a title, one line, and a link if there is one. */
+function card(
+  title: string,
+  line: string,
+  link?: { readonly text: string; readonly href: string },
+) {
+  const box = document.createElement("div");
+  box.className = "card";
+  const heading = document.createElement("h1");
+  heading.textContent = title;
+  const text = document.createElement("p");
+  text.textContent = line;
+  box.append(heading, text);
+  if (link) {
+    const anchor = document.createElement("a");
+    anchor.textContent = link.text;
+    anchor.href = link.href;
+    anchor.target = "_blank";
+    anchor.rel = "noreferrer";
+    box.append(anchor);
+  }
+  return box;
+}
+
+/** The card for each reason the background gives for having no server. */
+function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
+  if (failure.reason === "not_installed")
+    return card(
+      "Cadsense desktop isn't installed",
+      "This extension shows the Cadsense desktop app. Install it, then reload this page.",
+      { text: "Get Cadsense desktop", href: DESKTOP_DOWNLOAD_URL },
+    );
+  if (failure.reason === "server_failed")
+    return card("Cadsense desktop is installed, but its server did not start", failure.message);
+  return card(
+    "Cadsense desktop stopped before it answered",
+    `Reload this page to try again. ${failure.message}`,
+  );
 }
 
 status.replaceChildren(loadingMark());
@@ -137,6 +185,7 @@ if (answer.ok) {
     },
   );
 } else {
-  status.textContent = `Cadsense could not start: ${answer.message}`;
+  status.replaceChildren(failureCard(answer));
   document.body.dataset.backend = "error";
+  document.body.dataset.backendReason = answer.reason;
 }

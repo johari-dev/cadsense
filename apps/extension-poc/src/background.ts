@@ -9,7 +9,10 @@
  *
  * - `desktop.html` asks where the real Cadsense server is. The host starts it and answers.
  * - Each Onshape call the host asks for goes to the content script of an Onshape tab, which makes
- *   it with that page's signed-in session.
+ *   it with that page's signed-in session. `relayTab` picks the tab.
+ *
+ * The server's token goes only to the extension's own pages, and Onshape calls only to a content
+ * script in a cad.onshape.com page: both listeners check the sender's origin.
  *
  * An open port keeps a service worker alive, so the host connection lasts as long as an Onshape
  * tab or the host stays connected.
@@ -18,6 +21,7 @@
  */
 import * as Schema from "effect/Schema";
 
+import { relayTab } from "./onshape-relay.ts";
 import {
   type BackendAnswer,
   type ExtensionMessage,
@@ -30,11 +34,6 @@ import {
 
 /** Onshape tabs whose content script has connected, by tab id. */
 const tabs = new Map<number, { readonly port: chrome.runtime.Port; info: TabInfo }>();
-/**
- * The tab whose session answers Onshape calls about a document no tab shows: the first Onshape
- * tab that connected.
- */
-let relayTabId: number | null = null;
 let host: chrome.runtime.Port | null = null;
 
 const toHost = (message: ExtensionMessage) => host?.postMessage(message);
@@ -42,13 +41,8 @@ const toHost = (message: ExtensionMessage) => host?.postMessage(message);
 function onHostMessage(message: HostMessage) {
   switch (message.type) {
     case "onshape_request": {
-      // The tab showing the document the call is about makes it.
-      const documentId = /\/d\/([0-9a-f]{24})\//i.exec(message.url)?.[1];
-      const showing = documentId
-        ? [...tabs.values()].find((entry) => entry.info.url?.includes(`/documents/${documentId}/`))
-        : undefined;
-      const tab = showing ?? (relayTabId === null ? undefined : tabs.get(relayTabId));
-      if (!tab)
+      const chosen = relayTab(tabs.values(), message.url);
+      if (!chosen)
         return toHost({
           type: "onshape_response",
           id: message.id,
@@ -56,15 +50,19 @@ function onHostMessage(message: HostMessage) {
           contentType: null,
           retryAfter: null,
         });
+      if (chosen.fallback)
+        console.warn(
+          `No Onshape tab shows the document of ${new URL(message.url).pathname}. The call goes through the signed-in tab "${chosen.tab.info.title}".`,
+        );
       const { type: _type, ...request } = message;
-      return tab.port.postMessage({ type: "fetch", request } satisfies TabRequest);
+      return chosen.tab.port.postMessage({ type: "fetch", request } satisfies TabRequest);
     }
     case "backend":
     case "backend_failed": {
       const answer: BackendAnswer =
         message.type === "backend"
           ? { ok: true, httpUrl: message.httpUrl, token: message.token }
-          : { ok: false, message: message.message };
+          : { ok: false, reason: "server_failed", message: message.message };
       for (const respond of backendWaiters.splice(0)) respond(answer);
       return;
     }
@@ -73,14 +71,26 @@ function onHostMessage(message: HostMessage) {
 
 const decodeHostMessage = Schema.decodeUnknownSync(HostMessage);
 
-/** Starts the native host if it is not running. Chrome starts it when the port opens. */
+/**
+ * Starts the native host if it is not running. Chrome starts it when the port opens. When the
+ * browser finds no host, or the host goes away, the port disconnects, and every page still
+ * waiting for the server gets that as its answer.
+ */
 function connectHost() {
   if (host) return;
   const port = chrome.runtime.connectNative(HOST_NAME);
   host = port;
   port.onMessage.addListener((raw: unknown) => onHostMessage(decodeHostMessage(raw)));
   port.onDisconnect.addListener(() => {
-    host = null;
+    // Chrome's own text, such as "Specified native messaging host not found."
+    const message = chrome.runtime.lastError?.message ?? "The native host disconnected.";
+    if (host === port) host = null;
+    const answer: BackendAnswer = {
+      ok: false,
+      reason: /not found/i.test(message) ? "not_installed" : "host_stopped",
+      message,
+    };
+    for (const respond of backendWaiters.splice(0)) respond(answer);
   });
 }
 
@@ -89,10 +99,8 @@ function onTabConnected(port: chrome.runtime.Port) {
   if (tabId === undefined) return;
   const entry = { port, info: { url: null, title: "", signedIn: null } as TabInfo };
   tabs.set(tabId, entry);
-  relayTabId ??= tabId;
   port.onDisconnect.addListener(() => {
     if (tabs.get(tabId) === entry) tabs.delete(tabId);
-    if (relayTabId === tabId) relayTabId = null;
   });
   port.onMessage.addListener((message: TabMessage) => {
     if (message.type === "tab") {
@@ -107,8 +115,13 @@ function onTabConnected(port: chrome.runtime.Port) {
   });
 }
 
+const ONSHAPE_ORIGIN = "https://cad.onshape.com";
+
+// Only the content script in a cad.onshape.com page gets Onshape calls to make. A port's name is
+// whatever its opener wrote, so the sender's origin decides.
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === "onshape-tab") onTabConnected(port);
+  if (port.name === "onshape-tab" && port.sender?.origin === ONSHAPE_ORIGIN) onTabConnected(port);
+  else port.disconnect();
 });
 
 /** From `desktop.html`: open the desktop app in a tab of its own, at the route `path`. */
@@ -130,11 +143,12 @@ const backendWaiters: Array<(answer: BackendAnswer) => void> = [];
 // From `desktop.html`. One request, one answer: it asks where the real Cadsense server is. Or,
 // for the app it frames as a sidebar: open the app in a tab of its own, at the same route.
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
+  // Only the extension's own pages may ask, not a content script in a web page: the answer to
+  // `open_backend` holds the server's token.
+  if (sender.origin !== location.origin) return false;
   if (typeof message !== "object" || message === null || !("type" in message)) return false;
   if (message.type === "open_desktop_tab") {
-    // Only the extension's own pages may ask, not a content script in a web page.
-    const fromPage = sender.url?.startsWith(chrome.runtime.getURL("")) === true;
-    if (fromPage && "path" in message && isAppPath(message.path))
+    if ("path" in message && isAppPath(message.path))
       void chrome.tabs.create({
         // `embed=off`: the desktop layout, whatever the app's storage says about a sidebar.
         url: chrome.runtime.getURL(

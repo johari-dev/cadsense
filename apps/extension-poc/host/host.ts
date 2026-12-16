@@ -22,9 +22,12 @@
  * the user's shell environment:
  *
  *   CADSENSE_POC_HOME   the data directory. The server's own data is in `app/` under it.
+ *                       Without it: %LOCALAPPDATA%\CadsenseExtensionPoc\home on Windows, and
+ *                       `~/.cadsense-extension-poc` elsewhere.
  *
  * The relay socket is a Unix socket in a temporary folder, or a named pipe on Windows.
  */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -35,27 +38,52 @@ import * as Effect from "effect/Effect";
 
 import { type Backend, startBackend } from "./backend.ts";
 
-import { ExtensionMessage, type HostMessage, ONSHAPE_API_PREFIX } from "../src/protocol.ts";
+import { allowedOnshapeCall } from "../src/onshape-relay.ts";
+import { ExtensionMessage, type HostMessage } from "../src/protocol.ts";
 
 /** Whether this runs on Windows, where sockets are named pipes. */
 const onWindows = Effect.runSync(isHostWindows);
 
-const cadsenseHome =
-  process.env.CADSENSE_POC_HOME ?? NodePath.join(NodeOS.homedir(), ".cadsense-extension-poc");
+/** On Windows beside the installed host files, so the user's data is not in a source checkout. */
+const defaultHome = () =>
+  onWindows && process.env.LOCALAPPDATA
+    ? NodePath.join(process.env.LOCALAPPDATA, "CadsenseExtensionPoc", "home")
+    : NodePath.join(NodeOS.homedir(), ".cadsense-extension-poc");
+const cadsenseHome = process.env.CADSENSE_POC_HOME ?? defaultHome();
 const workDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-extension-poc-"));
 /** The relay's local socket: a named pipe on Windows, which has no Unix sockets for Node. */
 const sessionSocketPath = onWindows
   ? `\\\\.\\pipe\\${NodePath.basename(workDir)}-onshape-session`
   : NodePath.join(workDir, "onshape-session.sock");
 // The log names Onshape documents, so it lives with the user's data and only they can read it.
-// The mode on open covers a new file, and chmod one an older host left behind.
-NodeFS.mkdirSync(cadsenseHome, { recursive: true, mode: 0o700 });
+// The modes on creation cover a new folder and file, and the chmods ones an older host left.
+const createdHome = NodeFS.mkdirSync(cadsenseHome, { recursive: true, mode: 0o700 }) !== undefined;
+NodeFS.chmodSync(cadsenseHome, 0o700);
+/**
+ * Modes mean nothing on Windows, where files take their folder's access list. So a folder this
+ * host creates gets a list with this user alone, which the lock (it holds the server's token)
+ * and the log inherit. A folder that was already there keeps the list it has.
+ */
+const closeHomeOnWindows = () => {
+  try {
+    NodeChildProcess.execFileSync(
+      NodePath.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"),
+      [cadsenseHome, "/inheritance:r", "/grant:r", `${NodeOS.userInfo().username}:(OI)(CI)F`],
+      { stdio: "ignore", windowsHide: true },
+    );
+    return null;
+  } catch (cause) {
+    return String(cause);
+  }
+};
+const homeAccessError = onWindows && createdHome ? closeHomeOnWindows() : null;
 const logPath = NodePath.join(cadsenseHome, "host.log");
 const logFile = NodeFS.createWriteStream(logPath, { flags: "a", mode: 0o600 });
 logFile.on("open", () => NodeFS.chmod(logPath, 0o600, () => {}));
 // A log that cannot be written, such as on a full disk, must not stop the host.
 logFile.on("error", () => {});
 const log = (line: string) => logFile.write(`${new Date().toISOString()} ${line}\n`);
+if (homeAccessError) log(`could not close ${cadsenseHome} to other users: ${homeAccessError}`);
 
 // A browser that has gone cannot be told anything. Standard input ending is what shuts the host down.
 process.stdout.on("error", () => {});
@@ -80,22 +108,31 @@ let nextOnshapeCallId = 1;
  * The session relay. Receives each Onshape call from the server's `OnshapeTransport` as
  * `<method> /?url=<Onshape URL>` (see `apps/server/src/onshape/OnshapeSessionRelay.ts`)
  * and sends it to the background. `onOnshapeAnswer` writes the tab's answer back as the response.
+ *
+ * A call `allowedOnshapeCall` refuses goes nowhere and is answered 502, with the header
+ * `x-cadsense-relay: refused` to tell it from a call a tab could not make. The tab checks each
+ * call again. This check is here too so that a compromised or mistaken caller on this socket
+ * cannot reach the user's Onshape session through a background or content script that is wrong.
  */
 const sessionServer = NodeHttp.createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://host").searchParams.get("url") ?? "";
   const chunks: Buffer[] = [];
   request.on("data", (chunk: Buffer) => chunks.push(chunk));
   request.on("end", () => {
-    if (!url.startsWith(ONSHAPE_API_PREFIX)) return response.writeHead(502).end();
+    const call = allowedOnshapeCall(request.method ?? "", url);
+    if (!call) {
+      // The address is the caller's text, so the log gets it as a JSON string, on one line.
+      log(`refused onshape call: ${request.method} ${JSON.stringify(url.slice(0, 300))}`);
+      return response.writeHead(502, { "x-cadsense-relay": "refused" }).end();
+    }
     const id = nextOnshapeCallId++;
     const body = Buffer.concat(chunks).toString("utf8");
     onshapeCalls.set(id, response);
-    log(`onshape call ${id}: ${request.method} ${new URL(url).pathname}`);
+    log(`onshape call ${id}: ${call.method} ${new URL(call.url).pathname}`);
     send({
       type: "onshape_request",
       id,
-      method: request.method === "POST" || request.method === "DELETE" ? request.method : "GET",
-      url,
+      ...call,
       accept: request.headers.accept ?? "application/json",
       ...(body ? { body } : {}),
     });
