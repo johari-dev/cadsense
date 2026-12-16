@@ -38,4 +38,13 @@ describe("formatWorkspaceRelativePath", () => {
       ),
     ).toBe("cadsense/apps/web/src/session-logic.ts:501:9");
   });
+
+  it("leaves a Windows absolute path outside the workspace unprefixed", () => {
+    expect(
+      formatWorkspaceRelativePath(
+        "C:\\Users\\mike\\notes\\todo.md:3",
+        "C:/Users/mike/dev-stuff/cadsense",
+      ),
+    ).toBe("C:/Users/mike/notes/todo.md:3");
+  });
 });

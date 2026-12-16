@@ -968,7 +968,10 @@ const ChatMarkdownWorkspaceImage = memo(function ChatMarkdownWorkspaceImage(prop
 function leadingExternalLinkTextLength(text: string): number {
   const protocol = /^(?:https?:\/\/)/i.exec(text)?.[0];
   if (protocol) return protocol.length;
-  return Math.min(text.length, 1);
+  // One whole character: an emoji is two UTF-16 units, and cutting between them leaves
+  // half of it on each side of the favicon's no-wrap span.
+  const first = text.codePointAt(0);
+  return first === undefined ? 0 : first > 0xffff ? 2 : 1;
 }
 
 function breakableExternalLinkText(text: string): ReactNode[] {

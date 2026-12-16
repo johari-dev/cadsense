@@ -80,4 +80,13 @@ describe("getProjectFilePickerMatches", () => {
       [0, 1, 2],
     );
   });
+
+  it("keeps highlight indices on the original path when lowercasing lengthens a character", () => {
+    // "İ".toLowerCase() is two UTF-16 units, so indices taken from the lowercased path
+    // would land one character late on everything after it.
+    const path = "İstanbul/app.ts";
+    const [match] = getProjectFilePickerMatches([{ kind: "file", path }], "app");
+    assert.deepEqual(match?.pathMatchIndices, [3, 10, 11]);
+    assert.equal(match?.pathMatchIndices.map((index) => path[index]).join(""), "app");
+  });
 });

@@ -51,7 +51,8 @@ export function registerComposerInlineTokenPaste(
       }
       const nodes: LexicalNode[] = [];
       const appendText = (value: string) => {
-        const lines = value.split("\n");
+        // Windows clipboards use CRLF; a kept "\r" would end up inside the prompt text.
+        const lines = value.split(/\r?\n/);
         for (let index = 0; index < lines.length; index += 1) {
           const line = lines[index] ?? "";
           if (line.length > 0) {

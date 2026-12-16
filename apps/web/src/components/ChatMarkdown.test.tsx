@@ -231,3 +231,14 @@ describe("ChatMarkdown Windows file links", () => {
     expect(html).not.toContain("chat-markdown-file-link");
   });
 });
+
+describe("ChatMarkdown external links", () => {
+  it("keeps a leading emoji whole when it pins the first character to the favicon", () => {
+    const html = renderToStaticMarkup(
+      <ChatMarkdown cwd="/tmp/project" text="[🚀 Launch notes](https://example.com/launch)" />,
+    );
+
+    expect(html).toContain("🚀");
+    expect(html).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+});
