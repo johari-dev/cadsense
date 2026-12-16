@@ -82,17 +82,10 @@ with Developer mode on. Then press the toolbar button, or open an Onshape tab wh
 press the Cadsense button. If the page says Cadsense could not start, run `host.bat` in a terminal
 to see why.
 
-A browser starts the host without the shell's environment. Where `claude` only signs in through
-`ANTHROPIC_*` variables, run `node scripts/lend-claude-env.ts` in a shell that has them and leave
-it running. It serves them to the host on a unix socket only that user can open, and writes
-nothing to disk.
-
 ## Other scripts
 
 - `scripts/demo-video.ts` records the `desktop.html` flow in headless Chromium with a drawn
   cursor, to `.cadsense/demos/<label>/`.
-- `scripts/drive-host.ts` runs one prompt through the host with no browser, standing in for the
-  background.
 - `scripts/open-bench.ts` and `scripts/mesh-compare.ts` time a first open and compare meshes
   through a host that a browser already started.
 - `scripts/capture-window.ps1` records one real browser window as a time-lapse.

@@ -138,9 +138,6 @@ importers:
       '@cadsense/shared':
         specifier: workspace:*
         version: link:../../packages/shared
-      '@cadsense/ui':
-        specifier: workspace:*
-        version: link:../../packages/ui
       effect:
         specifier: 4.0.0-beta.103
         version: 4.0.0-beta.103(patch_hash=af36b7948b6f9c56623074662b51dade5699880c1a7c71245de73e13c3185fb6)

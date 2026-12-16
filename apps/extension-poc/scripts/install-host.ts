@@ -6,22 +6,18 @@
  *   node scripts/install-host.ts --windows               Chrome or a Chromium-branded browser such
  *                                                        as Helium on Windows. Run from WSL, the
  *                                                        host runs in WSL. Run with Windows Node,
- *                                                        it runs natively with Windows `claude.exe`.
+ *                                                        it runs natively.
  *
- * Each writes a launcher with absolute paths to node and claude, because a browser starts the host
+ * Each writes a launcher with the absolute path to node, because a browser starts the host
  * without the user's shell PATH. From WSL it is `.cadsense/run-host.sh`. Natively it is `host.bat`.
  * A native host needs this repo's dependencies installed with Windows pnpm, and the built
- * `apps/web/dist`, whose `render-host.html` draws the agent's pictures. Set CADSENSE_POC_HOME when
- * installing to keep its reviews somewhere other than `.cadsense/home`, and PLAYWRIGHT_BROWSERS_PATH
- * to keep the headless Chromium it downloads somewhere other than %LOCALAPPDATA%\ms-playwright.
- *
- * By default Cadsense reads Onshape through the browser's signed-in session. To use an API key
- * instead, set ONSHAPE_CREDENTIAL_FILE to a JSON file with `accessKeyId` and `secretKey` when
- * installing. The launcher stores the file's path, never the key.
+ * `apps/web/dist`, which the server serves. Set CADSENSE_POC_HOME when installing to keep its data
+ * somewhere other than `.cadsense/home`, and PLAYWRIGHT_BROWSERS_PATH to keep the headless
+ * Chromium it downloads somewhere other than %LOCALAPPDATA%\ms-playwright.
  *
  * --windows writes to %LOCALAPPDATA%\CadsenseExtensionPoc: `host.bat`, the host manifest, and
  * a copy of the built extension in `extension\` to load unpacked. It adds two HKCU registry values
- * and keeps the `cadsense mcp` data in `.cadsense/home`. Undo it by removing the extension in the
+ * and keeps the host's data in `.cadsense/home`. Undo it by removing the extension in the
  * browser, deleting that folder, and running:
  *   reg delete "HKCU\Software\Chromium\NativeMessagingHosts\app.cadsense.extension_poc" /f
  *   reg delete "HKCU\Software\Google\Chrome\NativeMessagingHosts\app.cadsense.extension_poc" /f
@@ -38,7 +34,7 @@ import * as Effect from "effect/Effect";
 import manifest from "../public/manifest.json" with { type: "json" };
 import { HOST_NAME } from "../src/protocol.ts";
 
-/** Whether this runs on Windows, where sockets are named pipes and `where` finds programs. */
+/** Whether this script runs on Windows itself, not in WSL. */
 const onWindows = Effect.runSync(isHostWindows);
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
@@ -72,16 +68,8 @@ const hostManifest = (path: string) =>
 
 /** The variables the host reads, as `host/host.ts` documents them. Unset ones are left out. */
 function hostEnvironment(home?: string) {
-  const credentialFile = process.env.ONSHAPE_CREDENTIAL_FILE;
-  // `where` lists every match on Windows. The first is the one a shell would run.
-  const claude =
-    process.env.CADSENSE_POC_CLAUDE ??
-    run(onWindows ? "where" : "which", ["claude"]).split(/\r?\n/)[0];
   return Object.entries({
-    CADSENSE_POC_CLAUDE: claude,
     CADSENSE_POC_HOME: home,
-    CADSENSE_POC_ONSHAPE_CREDENTIAL_FILE: credentialFile && NodePath.resolve(credentialFile),
-    CADSENSE_POC_ONSHAPE_ACQUIRE: process.env.CADSENSE_POC_ONSHAPE_ACQUIRE,
     // Where Playwright keeps the headless Chromium that draws the agent's pictures.
     PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
   }).flatMap(([name, value]) => (value ? [[name, value] as const] : []));
@@ -95,8 +83,8 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /**
  * Writes the shell script a browser starts as the host. It sets the host's environment, which
- * `host/host.ts` documents. `home` is the data directory for `cadsense mcp`; without it the host
- * uses its default.
+ * `host/host.ts` documents. `home` is the host's data directory; without it the host uses its
+ * default.
  */
 function writeLauncher(launcher: string, home?: string) {
   const environment = hostEnvironment(home).map(([name, value]) => `${name}=${shellQuote(value)}`);
@@ -189,14 +177,14 @@ function installForWindowsFromWsl() {
 }
 
 /**
- * Registers a host that runs natively on Windows, with this Node and the Windows `claude.exe`.
+ * Registers a host that runs natively on Windows, with this Node.
  * Run it with Windows Node from this repo on the Windows machine.
  */
 function installForWindowsNatively() {
   const localAppData = process.env.LOCALAPPDATA;
   if (!localAppData) throw new Error("LOCALAPPDATA is not set.");
   const windowsDir = NodePath.join(localAppData, "CadsenseExtensionPoc");
-  // `cadsense mcp` would download its headless Chromium on the first picture, in the middle of a
+  // The server would download its headless Chromium on the first picture, in the middle of a
   // review, where a run that ends first leaves half a browser. Download it now instead.
   const serverDir = NodePath.resolve(packageDir, "../server");
   const playwright = NodePath.join(

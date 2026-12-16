@@ -1,6 +1,6 @@
 /**
  * PROTOTYPE. Finds the Onshape session socket of a host that a browser started, for the scripts
- * that reach Onshape through it: `open-bench.ts` and `drive-host.ts`.
+ * that reach Onshape through it: `open-bench.ts` and `mesh-compare.ts`.
  */
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";

@@ -2,7 +2,7 @@
   "name": "@cadsense/extension-poc",
   "version": "0.0.0",
   "private": true,
-  "description": "PROTOTYPE: a browser extension that runs the local Claude Code CLI and lets it drive a CAD viewer.",
+  "description": "PROTOTYPE: a browser extension that shows the Cadsense desktop app in the browser, on the real server.",
   "type": "module",
   "scripts": {
     "build": "vp build && vp build --config vite.content.config.ts",
@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@cadsense/shared": "workspace:*",
-    "@cadsense/ui": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {
