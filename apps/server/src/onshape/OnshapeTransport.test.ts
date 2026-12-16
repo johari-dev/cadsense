@@ -483,8 +483,15 @@ describe("bounded Onshape JSON transport", () => {
 });
 
 describe("browser session relay transport", () => {
-  /** A relay on a local socket that records each call and answers `status` with a JSON body. */
-  const relay = (status: number) =>
+  /**
+   * A relay on a local socket that records each call and answers `status` with a JSON body. With
+   * `slow`, it answers only after `slow.answer` resolves, and completes `slow.asked` when a call
+   * arrives, as a tab that takes its time does.
+   */
+  const relay = (
+    status: number,
+    slow?: { readonly asked: Deferred.Deferred<void>; readonly answer: Promise<void> },
+  ) =>
     Effect.acquireRelease(
       Effect.flatMap(HostProcessPlatform, (platform) =>
         Effect.promise(async () => {
@@ -504,8 +511,14 @@ describe("browser session relay transport", () => {
               url: new URL(incoming.url ?? "", "http://relay").searchParams.get("url") ?? "",
               headers: incoming.headers,
             });
-            outgoing.writeHead(status, { "content-type": "application/json", "retry-after": "7" });
-            outgoing.end(JSON.stringify({ via: "relay" }));
+            if (slow) Deferred.doneUnsafe(slow.asked, Effect.void);
+            void (slow?.answer ?? Promise.resolve()).then(() => {
+              outgoing.writeHead(status, {
+                "content-type": "application/json",
+                "retry-after": "7",
+              });
+              outgoing.end(JSON.stringify({ via: "relay" }));
+            });
           });
           await new Promise<void>((resolve) => server.listen(socketPath, resolve));
           return { socketPath, calls, server, directory };
@@ -563,6 +576,49 @@ describe("browser session relay transport", () => {
 
       assert.equal(response.status, 429);
       assert.equal(response.retryAfter, "7");
+    }),
+  );
+
+  it.effect("waits past the direct deadline for a slow tab's sign-in refusal", () =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      const { socketPath } = yield* relay(401, { asked, answer: answer.promise });
+      yield* Effect.gen(function* () {
+        const transport = yield* OnshapeTransport.OnshapeBrowserSessionTransport;
+        const pending = yield* Option.getOrThrow(transport)
+          .execute(request)
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(asked);
+        // A host log showed a busy tab answering 401 after 17 seconds.
+        yield* TestClock.adjust("17 seconds");
+        answer.resolve();
+        const result = yield* Fiber.join(pending);
+        assert.isTrue(result._tag === "Success" && result.success.status === 401);
+      }).pipe(Effect.provide(browserSessionLayer({ CADSENSE_ONSHAPE_SESSION_SOCKET: socketPath })));
+    }),
+  );
+
+  it.effect("times out a tab that has not answered after a minute", () =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      const { socketPath } = yield* relay(200, { asked, answer: answer.promise });
+      yield* Effect.gen(function* () {
+        const transport = yield* OnshapeTransport.OnshapeBrowserSessionTransport;
+        const pending = yield* Option.getOrThrow(transport)
+          .execute(request)
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(asked);
+        yield* TestClock.adjust("59 seconds");
+        assert.isUndefined(pending.pollUnsafe());
+        yield* TestClock.adjust("1 second");
+        assert.equal((yield* Fiber.join(pending)).reason, "timeout");
+      }).pipe(
+        Effect.provide(browserSessionLayer({ CADSENSE_ONSHAPE_SESSION_SOCKET: socketPath })),
+        // Lets the relay's server close.
+        Effect.ensuring(Effect.sync(() => answer.resolve())),
+      );
     }),
   );
 

@@ -1,5 +1,6 @@
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -42,6 +43,20 @@ export const OnshapeRequestMetrics = Context.Reference<OnshapeApiMetrics | undef
   "@cadsense/server/onshape/OnshapeRequestMetrics",
   { defaultValue: () => undefined },
 );
+/**
+ * How long `layer` waits for a GET that is not a binary download. A direct call to Onshape gets 15
+ * seconds. `layerBrowserSessionFromEnvironment` raises it for calls it relays to a browser tab.
+ */
+const ReadDeadline = Context.Reference<Duration.Input>(
+  "@cadsense/server/onshape/OnshapeTransport/ReadDeadline",
+  { defaultValue: () => "15 seconds" },
+);
+/**
+ * The read deadline of a relayed call. The answer crosses the relay socket, the extension's host
+ * and a page fetch in a tab that may be busy rendering CAD, and one such 401 took 17 seconds. A
+ * minute is about three times that, and still under the two minutes an export submission gets.
+ */
+const RELAYED_READ_DEADLINE: Duration.Input = "60 seconds";
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const responseContentType = (header: string | undefined): string | null => {
   const mediaType = header?.split(";")[0]?.trim().toLowerCase();
@@ -77,6 +92,7 @@ export const layer = Layer.effect(
       function* <E = never, R = never>(request: OnshapeTransportRequest<E, R>) {
         let guardFailure: Option.Option<E> = Option.none();
         const metrics = yield* OnshapeRequestMetrics;
+        const readDeadline = yield* ReadDeadline;
         return yield* HttpClientRequest.make(request.method)(request.url).pipe(
           (req) =>
             request.body === undefined
@@ -171,7 +187,7 @@ export const layer = Layer.effect(
               ? "3 minutes"
               : request.method === "POST"
                 ? "2 minutes"
-                : "15 seconds",
+                : readDeadline,
           ),
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
           Effect.mapError((error) =>
@@ -202,9 +218,10 @@ export const OnshapeBrowserSessionTransport = Context.Reference<
 });
 
 /**
- * The browser session transport of this process: the same limits, timeouts and metrics as `layer`,
- * with each request relayed to the socket CADSENSE_ONSHAPE_SESSION_SOCKET names. The browser
- * extension's host sets it. Without it there is no browser session transport.
+ * The browser session transport of this process: the same limits and metrics as `layer`, with each
+ * request relayed to the socket CADSENSE_ONSHAPE_SESSION_SOCKET names and given the longer
+ * `RELAYED_READ_DEADLINE`. The browser extension's host sets the socket. Without it there is no
+ * browser session transport.
  */
 export const layerBrowserSessionFromEnvironment = Layer.effect(
   OnshapeBrowserSessionTransport,
@@ -216,7 +233,12 @@ export const layerBrowserSessionFromEnvironment = Layer.effect(
     return Option.some(
       OnshapeTransport.of({
         execute: (request) =>
-          direct.execute(request).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+          direct
+            .execute(request)
+            .pipe(
+              Effect.provideService(FetchHttpClient.Fetch, fetch),
+              Effect.provideService(ReadDeadline, RELAYED_READ_DEADLINE),
+            ),
       }),
     );
   }),
