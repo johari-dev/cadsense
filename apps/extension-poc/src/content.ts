@@ -18,10 +18,16 @@
  * While the sidebar is open, the Onshape page is squeezed into the space beside it rather than
  * covered: see `SQUEEZE_CSS`. The sidebar and the button sit on `<html>`, outside that space.
  *
- * It must stay free of runtime imports: Chrome loads content scripts as classic scripts. The two
- * patterns and the chunk size below are repeated from `protocol.ts` for that reason.
+ * Chrome loads content scripts as classic scripts, which cannot import anything, so
+ * `vite.content.config.ts` builds this file and what it imports into one. Keep the imports small:
+ * the two patterns and the chunk size below are repeated from `protocol.ts`, which would bring
+ * its own imports along.
+ *
+ * After the extension is reloaded or removed, this script lives on in the page with no extension
+ * behind it. It then takes its button and sidebar away and stops (`extensionGone`).
  */
 import type { TabMessage, TabRequest } from "./session-state.ts";
+import { followStep, type FollowState } from "./tab-follow.ts";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 /**
@@ -72,7 +78,9 @@ export interface PanelMessage {
 
 /**
  * To the sidebar: the Onshape tab this page shows now. Sent when the user moves to another tab or
- * document while the sidebar is open, so the sidebar follows without a reload.
+ * document while the sidebar is open, so the sidebar follows without a reload, and again when
+ * that tab's name changes. An empty title means Onshape has not named the tab yet: the name
+ * follows in a second message.
  */
 export interface TabBindingMessage {
   readonly cadsenseTab: { readonly url: string; readonly title: string };
@@ -113,7 +121,8 @@ let background: chrome.runtime.Port | null = null;
 let signedIn: boolean | null = null;
 let width = PANEL_WIDTH;
 void chrome.storage.local.get(WIDTH_KEY).then((stored) => {
-  if (typeof stored[WIDTH_KEY] === "number") setWidth(stored[WIDTH_KEY]);
+  const kept: unknown = stored[WIDTH_KEY];
+  if (typeof kept === "number" && Number.isFinite(kept)) setWidth(kept);
 });
 
 /** Styles for the button and the sidebar, kept on `<html>` with them. The colors are the desktop
@@ -140,6 +149,7 @@ pageStyles.textContent = `${loadingMarkCss}
 #cadsense-poc-panel .cadsense-handle:hover::after,html[data-cadsense-resizing] .cadsense-handle::after{opacity:.8}
 html[data-cadsense-resizing],html[data-cadsense-resizing] *{cursor:col-resize!important;user-select:none!important}
 html[data-cadsense-resizing] #cadsense-poc-panel{transition:none}
+html[data-cadsense-resizing] #cadsense-poc-panel iframe{pointer-events:none}
 @media (prefers-reduced-motion:reduce){#cadsense-poc-panel,#cadsense-poc-panel iframe{transition:none}}
 `;
 document.documentElement.append(pageStyles);
@@ -256,17 +266,25 @@ function connect() {
   });
   report();
   // A signed-in session gets its user here. A visitor on a public link gets 204 and no body.
+  // Asked once per page load, not on every reconnect after the background's worker stopped:
+  // signing in or out of Onshape loads the page again.
+  if (signedIn !== null) return;
   void fetch(`${ONSHAPE_ORIGIN}/api/v17/users/sessioninfo`).then((response) => {
     signedIn = response.status === 200;
     report();
   });
 }
 
-/** Sets the sidebar's width, kept inside the range and leaving Onshape room beside it. */
+/**
+ * Sets the sidebar's width: at most `MAX_PANEL_WIDTH` and what leaves Onshape `MIN_PAGE_WIDTH`
+ * beside it, and never under `MIN_PANEL_WIDTH`, which wins in a window too small for both.
+ */
 function setWidth(next: number) {
-  width = Math.round(
-    Math.min(MAX_PANEL_WIDTH, window.innerWidth - MIN_PAGE_WIDTH, Math.max(MIN_PANEL_WIDTH, next)),
+  const widest = Math.max(
+    MIN_PANEL_WIDTH,
+    Math.min(MAX_PANEL_WIDTH, window.innerWidth - MIN_PAGE_WIDTH),
   );
+  width = Math.round(Math.min(widest, Math.max(MIN_PANEL_WIDTH, next)));
   document.documentElement.style.setProperty("--cadsense-panel-width", `${width}px`);
 }
 
@@ -298,62 +316,75 @@ function createPanel() {
   shell.append(mark);
   const frame = document.createElement("iframe");
   frame.src = panelUrl();
-  bound = boundTo();
-  boundTitle = document.title;
+  following = { bound: boundTo(), boundTitle: document.title, named: true, waited: 0 };
   frame.title = "Cadsense";
   // The app's copy buttons. A frame of another origin gets no clipboard unless its parent allows it.
   frame.allow = "clipboard-write";
   const handle = document.createElement("div");
   handle.className = "cadsense-handle";
   handle.title = "Drag to resize";
-  // Pointer capture keeps the drag going over the frame, which would otherwise take the events.
-  handle.addEventListener("pointerdown", (event) => {
-    event.preventDefault();
-    handle.setPointerCapture(event.pointerId);
-    document.documentElement.dataset.cadsenseResizing = "";
-  });
-  handle.addEventListener("pointermove", (event) => {
-    if (handle.hasPointerCapture(event.pointerId)) setWidth(window.innerWidth - event.clientX);
-  });
-  const finish = (event: PointerEvent) => {
-    if (!handle.hasPointerCapture(event.pointerId)) return;
-    handle.releasePointerCapture(event.pointerId);
+  // The drag. The frame is another page: a pointer that crosses onto it, as it does at once when
+  // the sidebar is dragged narrower, would send its events there and this page would never see
+  // the release. So while `html[data-cadsense-resizing]` is set the frame takes no pointer events
+  // (see `pageStyles`) and the handle captures the pointer. The drag is kept in `dragging`, not
+  // read from the capture, so it also ends when the browser drops the capture.
+  let dragging: number | null = null;
+  const endDrag = () => {
+    if (dragging === null) return;
+    const pointer = dragging;
+    dragging = null;
+    if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
     delete document.documentElement.dataset.cadsenseResizing;
     void chrome.storage.local.set({ [WIDTH_KEY]: width });
     resizeOnshape();
   };
-  handle.addEventListener("pointerup", finish);
-  handle.addEventListener("pointercancel", finish);
+  const endDragOf = (event: PointerEvent) => {
+    if (event.pointerId === dragging) endDrag();
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragging = event.pointerId;
+    handle.setPointerCapture(event.pointerId);
+    document.documentElement.dataset.cadsenseResizing = "";
+  });
+  // On the window: with the capture gone the events go to whatever is under the pointer.
+  window.addEventListener("pointermove", (event) => {
+    if (event.pointerId === dragging) setWidth(window.innerWidth - event.clientX);
+  });
+  window.addEventListener("pointerup", endDragOf);
+  window.addEventListener("pointercancel", endDragOf);
+  handle.addEventListener("lostpointercapture", endDragOf);
+  // The release can happen in another window, which this page never hears of.
+  window.addEventListener("blur", endDrag);
   box.append(shell, frame, handle);
   // On <html>, so the transform on <body> does not pull it into the squeezed page.
   document.documentElement.append(box);
   return { box, frame };
 }
 
-/** The Onshape tab the sidebar was last told about, and the page's title at that moment. */
-let bound = "";
-let boundTitle = "";
-/** Seconds the page's address has been ahead of the sidebar, waiting for its new title. */
-let waited = 0;
+/** What the sidebar was last told about the tab this page shows (see `tab-follow.ts`). */
+let following: FollowState = { bound: "", boundTitle: "", named: true, waited: 0 };
 
 /**
- * Tells the open sidebar which Onshape tab this page shows now, when that changed. The sidebar
- * decides what to do: it switches at once, or asks first while its agent is working.
- * Onshape sets a tab's title a moment after its address, so `settled: false` waits for the title
- * to change, two seconds at most. The frame takes messages only once its app has loaded.
+ * Tells the open sidebar which Onshape tab this page shows now, when the tab or its name changed.
+ * The sidebar decides what to do: it switches at once, or asks first while its agent is working.
+ * Onshape sets a tab's title a moment after its address. `followStep` decides when a move goes
+ * out and whether it carries the name yet. `settled` sends at once. The frame takes messages
+ * only once its app has loaded.
  */
 function follow(settled: boolean) {
-  const next = boundTo();
-  if (!panel || !open || !next || next === bound || !("ready" in panel.box.dataset)) {
-    waited = 0;
+  if (!panel || !open || !("ready" in panel.box.dataset)) {
+    following = { ...following, waited: 0 };
     return;
   }
-  if (!settled && document.title === boundTitle && ++waited < 3) return;
-  waited = 0;
-  bound = next;
-  boundTitle = document.title;
+  const step = followStep(following, { tab: boundTo(), title: document.title }, settled);
+  following = step.state;
+  if (step.send === null) return;
   panel.frame.contentWindow?.postMessage(
-    { cadsenseTab: { url: location.href, title: tabTitle() } } satisfies TabBindingMessage,
+    {
+      cadsenseTab: { url: location.href, title: step.send === "named" ? tabTitle() : "" },
+    } satisfies TabBindingMessage,
     extensionOrigin,
   );
 }
@@ -396,9 +427,28 @@ window.addEventListener("resize", () => {
   if (document.documentElement.style.getPropertyValue("--cadsense-panel-width")) setWidth(width);
 });
 
+/**
+ * Whether the extension this script came from is gone: reloaded, updated or removed. Every
+ * `chrome` call throws from then on, and a new copy of this script arrives with the next page
+ * load.
+ */
+const extensionGone = () => !chrome.runtime?.id;
+
 // Onshape is a single-page app: switching tabs or documents changes the URL with no page load.
 let shown = `${location.href}\n${document.title}`;
-setInterval(() => {
+const poll = setInterval(() => {
+  if (extensionGone()) {
+    // Stop for good, and take away what can no longer work, so nothing throws once a second.
+    clearInterval(poll);
+    if (panelOpen()) {
+      squeeze.remove();
+      resizeOnshape();
+    }
+    panel?.box.remove();
+    button.remove();
+    pageStyles.remove();
+    return;
+  }
   // Also after the page moved from Onshape's document list to a document, and after the
   // background's worker stopped and dropped the port.
   if (!background && TAB_URL.test(location.href)) connect();
