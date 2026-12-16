@@ -78,7 +78,7 @@ export interface Platform {
  * method names unchanged. Methods marked optional on `DesktopBridge` are missing on older shells.
  */
 export interface DesktopPlatform {
-  readonly app: Pick<DesktopBridge, "getAppBranding" | "getClientPlatform" | "getSystemLocale">;
+  readonly app: Pick<DesktopBridge, "getAppBranding" | "getSystemLocale">;
   readonly updates: Pick<
     DesktopBridge,
     | "getUpdateState"
