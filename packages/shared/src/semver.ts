@@ -178,7 +178,7 @@ export const satisfiesSemverRange: (rawVersion: string, range: string) => boolea
       // ">= 24.10" is one comparator: join an operator to the version after it before splitting.
       const comparators = group
         .trim()
-        .replace(/(\^|>=|<=|>|<|=)\s+/g, "$1")
+        .replace(/(\^|>=|<=|>|<|=)\s+/g, (_match, operator) => operator)
         .split(/\s+/)
         .filter(Boolean);
       if (comparators.length === 0) {
