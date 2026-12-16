@@ -1,9 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isAtomCommandInterrupted } from "@cadsense/client-runtime/state/runtime";
 import { scopeProjectRef } from "@cadsense/client-runtime/environment";
 import type { EnvironmentId, ServerProvider, ServerProviderSetupAction } from "@cadsense/contracts";
 import { useEffect, useState } from "react";
 
-import { ArrowSquareOutIcon } from "~/lib/icons";
+import { ProviderSignIn, useProviderSetup } from "../ProviderSignIn";
 import { cn } from "~/lib/utils";
 import { singleCadModelName } from "../../cad/cadModelName";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -219,15 +220,13 @@ function ReviewerStep({
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly onShowResults: () => void;
 }) {
-  const runProviderSetup = useAtomCommand(serverEnvironment.runProviderSetup, {
-    reportFailure: false,
-  });
+  const runProviderSetup = useProviderSetup(environmentId);
   // The reviewer the student picked on this screen. `"picker"` returns to
   // the first screen even while an earlier attempt's failure is on record.
   const [choice, setChoice] = useState<Reviewer["instanceId"] | "picker" | null>(null);
   // Errors the server could not record on a snapshot, such as a provider
   // that is not running at all.
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [failedReviewer, setFailedReviewer] = useState<Reviewer | null>(null);
   // True while this window's install or sign-in request is in flight, so a
   // reviewer that is "not installed" with no request running shows an
   // Install button instead of waiting forever.
@@ -247,6 +246,11 @@ function ReviewerStep({
         REVIEWERS.find((reviewer) => isReviewerReady(providerFor(reviewer)))?.instanceId ??
         null);
   const active = REVIEWERS.find((reviewer) => reviewer.instanceId === activeId) ?? null;
+  // Check the live snapshot, since the request started before the runner recorded its failure.
+  const localError =
+    active && active === failedReviewer && !providerFor(active)?.setup
+      ? `Cadsense could not set up ${active.account}. Try again.`
+      : null;
   const waitingOnBrowser =
     active !== null && reviewerStage(providerFor(active)).kind === "signingIn";
 
@@ -261,23 +265,19 @@ function ReviewerStep({
 
   const run = async (reviewer: Reviewer, action: ServerProviderSetupAction) => {
     setRequesting(true);
-    const result = await runProviderSetup({
-      environmentId,
-      input: { instanceId: reviewer.instanceId, action },
-    }).finally(() => setRequesting(false));
+    const result = await runProviderSetup({ instanceId: reviewer.instanceId, action }).finally(() =>
+      setRequesting(false),
+    );
     if (result._tag === "Success") return result.value.providers;
-    // Failures the runner records show up on the snapshot; anything else is
-    // shown here.
-    if (providerFor(reviewer)?.setup === undefined) {
-      setLocalError(`Cadsense could not set up ${reviewer.account}. Try again.`);
-    }
+    // Another window can restart sign-in and interrupt this request.
+    if (!isAtomCommandInterrupted(result)) setFailedReviewer(reviewer);
     return null;
   };
 
   /** Installs the reviewer's CLI when missing, then opens its sign-in. */
   const start = async (reviewer: Reviewer) => {
     setChoice(reviewer.instanceId);
-    setLocalError(null);
+    setFailedReviewer(null);
     let provider: ServerProvider | undefined = providerFor(reviewer);
     if (provider?.installed !== true) {
       const providersAfterInstall = await run(reviewer, "install");
@@ -298,16 +298,17 @@ function ReviewerStep({
           />
         ) : (
           <ReviewerProgress
+            environmentId={environmentId}
             reviewer={active}
             stage={reviewerStage(providerFor(active))}
             requesting={requesting}
             onSignIn={() => {
-              setLocalError(null);
+              setFailedReviewer(null);
               void run(active, "signIn");
             }}
             onRetry={() => void start(active)}
             onBack={() => {
-              setLocalError(null);
+              setFailedReviewer(null);
               setChoice("picker");
             }}
           />
@@ -344,8 +345,8 @@ function ChooseReviewer({
         Start free with ChatGPT
       </Button>
       <p className="mt-2 text-center text-muted-foreground text-xs">
-        We install Codex, OpenAI's sign-in tool, then open ChatGPT in your browser. Free, Plus and
-        Pro accounts all use this button.
+        We install Codex, OpenAI's sign-in tool, then help you sign in. Free, Plus and Pro accounts
+        all use this button.
       </p>
       <div className="mt-4 flex items-center gap-3 rounded-lg border border-border bg-background/40 px-3 py-2.5">
         <ClaudeAI className="size-4 shrink-0" aria-hidden />
@@ -373,6 +374,7 @@ function ChooseReviewer({
 
 /** Install progress, the browser sign-in wait, both failures, and the finished state. */
 function ReviewerProgress({
+  environmentId,
   reviewer,
   stage,
   requesting,
@@ -380,6 +382,7 @@ function ReviewerProgress({
   onRetry,
   onBack,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly reviewer: Reviewer;
   readonly stage: ReviewerStage;
   readonly requesting: boolean;
@@ -440,23 +443,20 @@ function ReviewerProgress({
           </StepRow>
         ) : stage.kind === "signingIn" ? (
           <StepRow mark="waiting">
-            <p>{signInLabel} in your browser</p>
-            <p className="mt-1 text-muted-foreground text-xs">
-              We opened {reviewer.account} in a browser tab. Sign in there, then come back. This
-              page moves on by itself. We'll wait up to 10 minutes.
-            </p>
-            <div className="mt-3 flex gap-2">
-              <Button size="sm" variant="outline" onClick={onSignIn}>
-                <ArrowSquareOutIcon className="size-3.5" aria-hidden />
-                Open sign-in again
-              </Button>
-            </div>
+            <ProviderSignIn
+              key={stage.startedAt}
+              environmentId={environmentId}
+              instanceId={reviewer.instanceId}
+              account={reviewer.account}
+              ready={stage.ready}
+              onRestart={onSignIn}
+            />
           </StepRow>
         ) : stage.kind === "signInFailed" ? (
           <StepRow mark="failed">
             <p>Sign-in didn't finish</p>
             <p className="mt-1 text-muted-foreground text-xs">
-              Trying again opens a fresh sign-in page.
+              Try again to get a new sign-in link.
             </p>
             <FailureDetails reason={stage.reason} />
             <div className="mt-3 flex gap-2">
@@ -476,7 +476,7 @@ function ReviewerProgress({
           <StepRow mark="pending">
             <p>{signInLabel}</p>
             <p className="mt-1 text-muted-foreground text-xs">
-              Opens {reviewer.account} in your browser.
+              Continue with {reviewer.account} in your browser.
             </p>
             <div className="mt-3 flex gap-2">
               <Button size="sm" onClick={onSignIn}>

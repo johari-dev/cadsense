@@ -154,7 +154,12 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
           windowsUrl: "https://chatgpt.com/codex/install.ps1",
           env: { ...processEnv, CODEX_NON_INTERACTIVE: "1" },
         }),
-        signIn: { executable: effectiveConfig.binaryPath, args: ["login"], env: authEnv },
+        signIn: {
+          provider: "codex",
+          executable: effectiveConfig.binaryPath,
+          args: ["login"],
+          env: authEnv,
+        },
         signOut: { executable: effectiveConfig.binaryPath, args: ["logout"], env: authEnv },
       };
 

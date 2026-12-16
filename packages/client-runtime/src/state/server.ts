@@ -299,6 +299,10 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverRefreshProviders,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    providerSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:provider-sign-in",
+      tag: WS_METHODS.serverProviderSignIn,
+    }),
     runProviderSetup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:run-provider-setup",
       tag: WS_METHODS.serverRunProviderSetup,

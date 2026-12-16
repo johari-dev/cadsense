@@ -79,7 +79,7 @@ const harness = Effect.fn(function* (options: {
         Ref.modify(signIns, ([next = EXIT_OK, ...rest]) => [
           {
             install: options.install ?? EXIT_OK,
-            signIn: next,
+            signIn: { ...next, provider: "codex" },
             signOut: options.signOut ?? EXIT_OK,
           },
           rest,

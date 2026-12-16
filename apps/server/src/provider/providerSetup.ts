@@ -37,6 +37,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
 import type { DailyCounter } from "../telemetry/AnalyticsEvents.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
+import { makeProviderSignIns, type SignInCommand } from "./providerSignIn.ts";
 import { ProviderRegistry } from "./Services/ProviderRegistry.ts";
 
 export interface ProviderSetupCommand {
@@ -48,7 +49,9 @@ export interface ProviderSetupCommand {
 
 /** One command per setup action, run with the instance's own environment. */
 export type ProviderSetupCommands = {
-  readonly [Action in ServerProviderSetupAction]: ProviderSetupCommand;
+  readonly signIn: SignInCommand;
+  readonly install: ProviderSetupCommand;
+  readonly signOut: ProviderSetupCommand;
 };
 
 /**
@@ -129,6 +132,7 @@ interface CommandResult {
 }
 
 export interface ProviderSetupRunnerShape {
+  readonly signIn: Effect.Success<ReturnType<typeof makeProviderSignIns>>["interact"];
   readonly run: (
     input: ServerProviderSetupInput,
   ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderSetupError>;
@@ -149,6 +153,7 @@ function outputTail(output: string): string {
 export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
   const providerRegistry = yield* ProviderRegistry;
   const analytics = yield* AnalyticsService;
+  const signIns = yield* makeProviderSignIns();
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Installers write shared folders such as ~/.local/bin, so run one at a time.
   const installLock = yield* Semaphore.make(1);
@@ -170,8 +175,17 @@ export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
   >();
 
   /** Run a command to completion. Fails with a user-facing reason; `null` means timed out. */
-  const runCommand = (command: ProviderSetupCommand, timeout: Duration.Duration) =>
+  const runCommand = (
+    input: ServerProviderSetupInput,
+    commands: ProviderSetupCommands,
+    ready: Effect.Effect<void>,
+  ) =>
     Effect.gen(function* () {
+      const signIn =
+        input.action === "signIn" && input.signIn
+          ? yield* signIns.prepare(commands.signIn, input.signIn, input.instanceId, ready)
+          : undefined;
+      const command = signIn?.login ?? commands[input.action];
       const resolved = yield* resolveSpawnCommand(
         command.executable,
         command.args,
@@ -186,6 +200,7 @@ export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
         )
         .pipe(Effect.mapError((cause) => `Could not run ${command.executable}: ${cause.message}`));
       yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
+      if (signIn) return yield* signIn.wait(child);
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [
           collectUint8StreamText({ stream: child.stdout, maxBytes: OUTPUT_MAX_BYTES }),
@@ -198,7 +213,11 @@ export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
         exitCode: Number(exitCode),
         output: [stderr.text, stdout.text].filter(Boolean).join("\n"),
       } satisfies CommandResult;
-    }).pipe(Effect.scoped, Effect.timeoutOption(timeout), Effect.map(Option.getOrNull));
+    }).pipe(
+      Effect.scoped,
+      Effect.timeoutOption(ACTION_TIMEOUTS[input.action]),
+      Effect.map(Option.getOrNull),
+    );
 
   /**
    * Runs one setup action to the end and records its state on the registry.
@@ -210,11 +229,7 @@ export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
   const perform = (input: ServerProviderSetupInput, commands: ProviderSetupCommands) =>
     Effect.gen(function* () {
       const startedAt = DateTime.formatIso(yield* DateTime.now);
-      const running = providerRegistry.setSetupState(input.instanceId, {
-        action: input.action,
-        status: "running",
-        startedAt,
-      });
+      const running = { action: input.action, status: "running", startedAt } as const;
       const failureCounter = FAILURE_COUNTERS[input.action];
       const fail = (reason: string) =>
         (failureCounter === null ? Effect.void : analytics.count(failureCounter)).pipe(
@@ -237,22 +252,31 @@ export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
           ),
         );
 
-      yield* running;
+      yield* providerRegistry.setSetupState(input.instanceId, running);
       const label = ACTION_LABELS[input.action];
       const timeout = ACTION_TIMEOUTS[input.action];
-      const result = yield* runCommand(commands[input.action], timeout).pipe(Effect.result);
-      const commandFailure =
-        result._tag === "Failure"
-          ? result.failure
-          : result.success === null
-            ? input.action === "signIn"
-              ? `Sign-in timed out after ${Duration.toMinutes(timeout)} minutes.`
-              : `${label} timed out.`
-            : result.success.exitCode !== 0
-              ? `${label} exited with code ${result.success.exitCode}.${
-                  outputTail(result.success.output) ? `\n${outputTail(result.success.output)}` : ""
-                }`
-              : null;
+      const result = yield* runCommand(
+        input,
+        commands,
+        providerRegistry.setSetupState(input.instanceId, { ...running, signInReady: true }),
+      ).pipe(Effect.result);
+      let commandFailure: string | null = null;
+      if (result._tag === "Failure") {
+        commandFailure = result.failure;
+      } else if (result.success === "cancelled") {
+        yield* providerRegistry.setSetupState(input.instanceId, null);
+        // The CLI may have saved credentials just before the user cancelled.
+        return yield* providerRegistry.refreshInstance(input.instanceId);
+      } else if (result.success === null) {
+        commandFailure =
+          input.action === "signIn"
+            ? `Sign-in timed out after ${Duration.toMinutes(timeout)} minutes.`
+            : `${label} timed out.`;
+      } else if (result.success.exitCode !== 0) {
+        // Legacy sign-in commands may have printed an authorization URL.
+        const detail = input.action === "signIn" ? "" : outputTail(result.success.output);
+        commandFailure = `${label} exited with code ${result.success.exitCode}.${detail ? `\n${detail}` : ""}`;
+      }
       if (commandFailure !== null) {
         // A sign-in that ends badly may still have signed the account in,
         // for example when the browser finished but the CLI was stopped. A
@@ -325,7 +349,7 @@ export const make = Effect.fn("ProviderSetupRunner.make")(function* () {
     },
   );
 
-  return ProviderSetupRunner.of({ run });
+  return ProviderSetupRunner.of({ run, signIn: signIns.interact });
 });
 
 export const layer = Layer.effect(ProviderSetupRunner, make());

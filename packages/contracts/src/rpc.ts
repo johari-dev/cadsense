@@ -139,6 +139,8 @@ import {
   ServerConfig,
   ServerProviderSetupError,
   ServerProviderSetupInput,
+  ProviderSignInRequest,
+  ProviderSignInPrompt,
   ServerLifecycleStreamEvent,
   ServerRemoveKeybindingInput,
   ServerRemoveKeybindingResult,
@@ -230,6 +232,7 @@ export const WS_METHODS = {
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
   serverRefreshProviders: "server.refreshProviders",
+  serverProviderSignIn: "server.providerSignIn",
   serverRunProviderSetup: "server.runProviderSetup",
   serverUpsertKeybinding: "server.upsertKeybinding",
   serverRemoveKeybinding: "server.removeKeybinding",
@@ -290,6 +293,12 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
   }),
   success: ServerProviderUpdatedPayload,
   error: EnvironmentAuthorizationError,
+});
+
+export const WsServerProviderSignInRpc = Rpc.make(WS_METHODS.serverProviderSignIn, {
+  payload: ProviderSignInRequest,
+  success: Schema.NullOr(ProviderSignInPrompt),
+  error: Schema.Union([ServerProviderSetupError, EnvironmentAuthorizationError]),
 });
 
 export const WsServerRunProviderSetupRpc = Rpc.make(WS_METHODS.serverRunProviderSetup, {
@@ -770,6 +779,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsServerRunProviderSetupRpc,
+  WsServerProviderSignInRpc,
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
   WsServerGetSettingsRpc,

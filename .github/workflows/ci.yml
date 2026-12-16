@@ -198,12 +198,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: node apps/server/scripts/onboarding-local-reviewer-e2e.ts --out "$RUNNER_TEMP/server-e2e/onboarding-local-reviewer"
 
+      - name: Provider sign-in
+        if: ${{ !cancelled() }}
+        run: node apps/server/scripts/provider-sign-in-e2e.ts --out "$RUNNER_TEMP/server-e2e/provider-sign-in"
+
       - name: Upload evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: server-e2e-evidence
-          path: ${{ runner.temp }}/server-e2e
+          # Keep the sign-in screenshots and summary, excluding the temporary CLI homes.
+          path: |
+            ${{ runner.temp }}/server-e2e
+            !${{ runner.temp }}/server-e2e/provider-sign-in/*/**
+            !${{ runner.temp }}/server-e2e/provider-sign-in/dev.log
           if-no-files-found: error
           retention-days: 14
 

@@ -126,7 +126,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
           posix: { url: "https://claude.ai/install.sh", shell: "bash" },
           windowsUrl: "https://claude.ai/install.ps1",
         }),
-        signIn: { executable: effectiveConfig.binaryPath, args: ["auth", "login"], env: claudeEnv },
+        signIn: {
+          provider: "claude",
+          executable: effectiveConfig.binaryPath,
+          args: ["auth", "login"],
+          env: claudeEnv,
+        },
         signOut: {
           executable: effectiveConfig.binaryPath,
           args: ["auth", "logout"],

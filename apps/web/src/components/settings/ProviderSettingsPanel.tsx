@@ -42,6 +42,7 @@ import {
   connectionPhaseDotClassName,
   connectionPhasePingClassName,
 } from "../ConnectionStatusDot";
+import { ProviderSignIn, useProviderSetup } from "../ProviderSignIn";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
@@ -252,9 +253,7 @@ function EnvironmentProviderSettings({
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
-  const runProviderSetup = useAtomCommand(serverEnvironment.runProviderSetup, {
-    reportFailure: false,
-  });
+  const runProviderSetup = useProviderSetup(environmentId);
   const [isRefreshingProviders, setIsRefreshingProviders] = useState(false);
   const [customModelsInstanceId, setCustomModelsInstanceId] = useState<ProviderInstanceId | null>(
     null,
@@ -294,7 +293,7 @@ function EnvironmentProviderSettings({
     providerSetupAttempts.set(key, attempt);
     setPendingProviderSetup(key, action);
 
-    const result = await runProviderSetup({ environmentId, input: { instanceId, action } });
+    const result = await runProviderSetup({ instanceId, action });
     if (providerSetupAttempts.get(key) !== attempt) return;
     setPendingProviderSetup(key, null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -355,6 +354,7 @@ function EnvironmentProviderSettings({
       {deviceTabs}
       {rows.map(({ option, instanceId, instance, liveProvider }) => (
         <ProviderRow
+          environmentId={environmentId}
           key={instanceId}
           option={option}
           enabled={instance === undefined || resolveProviderInstanceEnabled(instance)}
@@ -450,6 +450,7 @@ function resolveDefaultInstance(
 }
 
 function ProviderRow({
+  environmentId,
   option,
   enabled,
   liveProvider,
@@ -458,6 +459,7 @@ function ProviderRow({
   onSetup,
   onEditCustomModels,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly option: DriverOption;
   readonly enabled: boolean;
   readonly liveProvider: ServerProvider | undefined;
@@ -483,7 +485,9 @@ function ProviderRow({
             ? "signIn"
             : "signOut";
   // Keep the button while its command runs, even if a refresh lands first.
-  const visibleAction = pendingSetup ?? setupAction;
+  const signingIn =
+    liveProvider?.setup?.action === "signIn" && liveProvider.setup.status === "running";
+  const visibleAction = signingIn ? null : (pendingSetup ?? setupAction);
 
   return (
     <SettingsRow
@@ -494,12 +498,14 @@ function ProviderRow({
         </span>
       }
       description={
-        <ProviderStatusLine
-          label={option.label}
-          enabled={enabled}
-          liveProvider={liveProvider}
-          pendingSetup={pendingSetup}
-        />
+        !signingIn && (
+          <ProviderStatusLine
+            label={option.label}
+            enabled={enabled}
+            liveProvider={liveProvider}
+            pendingSetup={pendingSetup}
+          />
+        )
       }
       control={
         <>
@@ -514,10 +520,13 @@ function ProviderRow({
             </Button>
           ) : null}
           {visibleAction === "signIn" ? (
-            // A running sign-in stays clickable: the user may have closed the
-            // browser tab, and a new attempt replaces the old one.
-            <Button size="sm" variant="outline" onClick={() => onSetup("signIn")}>
-              {pendingSetup === "signIn" ? "Restart sign-in" : "Sign in"}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={pendingSetup === "signIn"}
+              onClick={() => onSetup("signIn")}
+            >
+              Sign in
             </Button>
           ) : null}
           {visibleAction === "signOut" ? (
@@ -561,7 +570,20 @@ function ProviderRow({
           />
         </>
       }
-    />
+    >
+      {signingIn ? (
+        <div className="py-3 sm:pl-6">
+          <ProviderSignIn
+            key={liveProvider.setup.startedAt}
+            environmentId={environmentId}
+            instanceId={liveProvider.instanceId}
+            account={option.value === "codex" ? "ChatGPT" : "Claude"}
+            ready={liveProvider.setup.signInReady === true}
+            onRestart={() => onSetup("signIn")}
+          />
+        </div>
+      ) : null}
+    </SettingsRow>
   );
 }
 
@@ -577,7 +599,7 @@ function ProviderStatusLine({
   readonly pendingSetup: ServerProviderSetupAction | undefined;
 }) {
   if (pendingSetup === "install") return <>Installing the {label} CLI.</>;
-  if (pendingSetup === "signIn") return <>Finish signing in to {label} in your browser.</>;
+  if (pendingSetup === "signIn") return <>Preparing {label} sign-in…</>;
   if (pendingSetup === "signOut") return <>Signing out of {label}.</>;
   if (liveProvider === undefined) return <>Checking status</>;
   if (!liveProvider.installed) return <>The {label} CLI is not installed.</>;
