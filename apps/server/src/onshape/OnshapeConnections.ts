@@ -16,6 +16,7 @@ import {
   type OnshapeConnectionReplaceCredentialsInput,
   type OnshapeConnectionSetApiLimitInput,
   type OnshapeApiUsage,
+  OnshapeBuiltInConnectionError,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
   MAX_ONSHAPE_YEARLY_API_LIMIT,
@@ -43,9 +44,9 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
 import {
+  isBrowserSessionConnection,
   MAX_ONSHAPE_DOWNLOAD_REDIRECTS,
   ONSHAPE_API_BASE_PATH,
-  ONSHAPE_BROWSER_SESSION,
 } from "./OnshapeApiPolicy.ts";
 import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
 import * as OnshapeTransport from "./OnshapeTransport.ts";
@@ -63,6 +64,23 @@ const StoredCredentials = Schema.Struct({
   secretKey: OnshapeSecretKey,
 });
 type StoredCredentials = typeof StoredCredentials.Type;
+/**
+ * How one connection's calls reach Onshape. An API-key connection signs each call and sends it
+ * straight to Onshape. The built-in browser session connection sends it unsigned through the
+ * relay, where the tab's cookies authenticate it.
+ */
+type OnshapeAccess =
+  | { readonly kind: "api-key"; readonly credentials: StoredCredentials }
+  | {
+      readonly kind: "browser-session";
+      readonly transport: OnshapeTransport.OnshapeTransport["Service"];
+    };
+/** Reserved for the built-in connection, so a user's connection can never take its row's name. */
+const BROWSER_SESSION_CONNECTION_NAME = "Browser session";
+const isReservedName = (name: string) =>
+  name.trim().toLowerCase() === BROWSER_SESSION_CONNECTION_NAME.toLowerCase();
+/** The built-in connection has no secret. Its row carries this in place of a revision. */
+const BROWSER_SESSION_CREDENTIAL_REVISION = "browser-session";
 const decodeOnshapeConnectionSummary = Schema.decodeUnknownEffect(OnshapeConnectionSummary);
 const encodeRequestBody = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -117,6 +135,18 @@ export interface OnshapeBinaryReadResult {
   readonly contentType: string | null;
 }
 
+/**
+ * Saved Onshape connections and every read through them. A caller names a connection by id and
+ * never chooses how its calls travel: this module signs and sends an API-key connection's calls
+ * straight to Onshape, and relays the built-in browser session connection's calls to the signed-in
+ * tab (`BROWSER_SESSION_ONSHAPE_CONNECTION_ID`).
+ *
+ * The built-in connection exists only while the server has a browser session relay. Without one
+ * it is absent from `list` and every read through it fails with `OnshapeConnectionNotFoundError`.
+ * It is never a saved connection, so `rename`, `setApiLimit`, `replaceCredentials` and `remove`
+ * fail for it with `OnshapeBuiltInConnectionError`. Its name is reserved: `create` and `rename`
+ * answer `OnshapeConnectionConflictError` for it.
+ */
 export interface OnshapeConnectionsShape {
   readonly readBinary: <E = never, R = never>(
     input: OnshapeBinaryReadRequest<E, R>,
@@ -227,6 +257,7 @@ export const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore;
   const signer = yield* OnshapeRequestSigner.OnshapeRequestSigner;
   const transport = yield* OnshapeTransport.OnshapeTransport;
+  const browserSessionTransport = yield* OnshapeTransport.OnshapeBrowserSessionTransport;
   const crypto = yield* Crypto.Crypto;
   const mutationLock = yield* Semaphore.make(1);
   const verificationAttempts: Array<number> = [];
@@ -477,7 +508,7 @@ export const make = Effect.gen(function* () {
   const request = Effect.fn("OnshapeConnections.request")(function* <E = never, R = never>(
     connectionId: OnshapeConnectionId | null,
     host: string,
-    credentials: StoredCredentials,
+    access: OnshapeAccess,
     path: string,
     query: string,
     responseType?: "json" | "binary",
@@ -487,22 +518,23 @@ export const make = Effect.gen(function* () {
   ) {
     let guardFailure: Option.Option<E> = Option.none();
     yield* checkRemoteCooldown();
-    const nonce = yield* crypto.randomUUIDv4.pipe(
-      Effect.map((uuid) => uuid.replaceAll("-", "")),
-      Effect.mapError(() => new OnshapeNetworkError()),
-    );
-    const date = DateTime.toDateUtc(yield* DateTime.now).toUTCString();
-    const headers = yield* signer.sign({
-      accessKeyId: credentials.accessKeyId,
-      secretKey: credentials.secretKey,
-      method: body === undefined ? "GET" : "POST",
-      nonce,
-      date,
-      contentType: VERIFY_CONTENT_TYPE,
-      path,
-      query,
-    });
-    const response = yield* transport
+    const headers =
+      access.kind === "browser-session"
+        ? { "Content-Type": VERIFY_CONTENT_TYPE }
+        : yield* signer.sign({
+            accessKeyId: access.credentials.accessKeyId,
+            secretKey: access.credentials.secretKey,
+            method: body === undefined ? "GET" : "POST",
+            nonce: yield* crypto.randomUUIDv4.pipe(
+              Effect.map((uuid) => uuid.replaceAll("-", "")),
+              Effect.mapError(() => new OnshapeNetworkError()),
+            ),
+            date: DateTime.toDateUtc(yield* DateTime.now).toUTCString(),
+            contentType: VERIFY_CONTENT_TYPE,
+            path,
+            query,
+          });
+    const response = yield* (access.kind === "browser-session" ? access.transport : transport)
       .execute({
         method: body === undefined ? "GET" : "POST",
         ...(body === undefined ? {} : { body }),
@@ -566,10 +598,12 @@ export const make = Effect.gen(function* () {
     }
     verificationAttempts.push(nowMs);
 
-    yield* request(connectionId, host, credentials, VERIFY_PATH, VERIFY_QUERY);
+    // New keys are always checked against Onshape itself, never through a browser session.
+    yield* request(connectionId, host, { kind: "api-key", credentials }, VERIFY_PATH, VERIFY_QUERY);
   });
 
-  const readCredentials = Effect.fn("OnshapeConnections.readCredentials")(function* (
+  /** The host and the way to Onshape of the connection a read names. */
+  const resolveAccess = Effect.fn("OnshapeConnections.resolveAccess")(function* (
     input: OnshapeReadRequest,
   ) {
     // These routes are supplied by server adapters, never an RPC or agent argument.
@@ -591,8 +625,13 @@ export const make = Effect.gen(function* () {
     });
     if (!validTarget) return yield* new OnshapeNetworkError();
     const host = yield* normalizeHost(input.host);
-    const credentials = yield* mutationLock.withPermits(1)(
-      Effect.gen(function* () {
+    const access = yield* mutationLock.withPermits(1)(
+      Effect.gen(function* (): Effect.fn.Return<OnshapeAccess, OnshapeConnectionError> {
+        if (
+          isBrowserSessionConnection(input.connectionId) &&
+          Option.isNone(browserSessionTransport)
+        )
+          return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
         const existing = yield* getRow(input.connectionId, "list").pipe(
           Effect.mapError(() => new OnshapeNetworkError()),
         );
@@ -600,6 +639,11 @@ export const make = Effect.gen(function* () {
           return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
         }
         if (existing.value.host !== host) return yield* new OnshapeInvalidHostError();
+        if (
+          isBrowserSessionConnection(input.connectionId) &&
+          Option.isSome(browserSessionTransport)
+        )
+          return { kind: "browser-session", transport: browserSessionTransport.value };
         const stored = yield* secretStore
           .get(secretName(input.connectionId, existing.value.credentialRevision))
           .pipe(Effect.mapError(() => new OnshapeInvalidCredentialsError()));
@@ -608,12 +652,13 @@ export const make = Effect.gen(function* () {
           try: () => new TextDecoder("utf-8", { fatal: true }).decode(stored.value),
           catch: () => new OnshapeInvalidCredentialsError(),
         });
-        return yield* decodeStoredCredentials(text).pipe(
+        const credentials = yield* decodeStoredCredentials(text).pipe(
           Effect.mapError(() => new OnshapeInvalidCredentialsError()),
         );
+        return { kind: "api-key", credentials };
       }),
     );
-    return { host, credentials };
+    return { host, access };
   });
 
   const readJson: OnshapeConnectionsShape["readJson"] = Effect.fn("OnshapeConnections.readJson")(
@@ -629,7 +674,7 @@ export const make = Effect.gen(function* () {
           input.body.notifyUser !== false)
       )
         return yield* new OnshapeNetworkError();
-      const { host, credentials } = yield* readCredentials(input);
+      const { host, access } = yield* resolveAccess(input);
       const body =
         input.method === "POST"
           ? yield* encodeRequestBody(input.body).pipe(
@@ -639,7 +684,7 @@ export const make = Effect.gen(function* () {
       return (yield* request(
         input.connectionId,
         host,
-        credentials,
+        access,
         input.path,
         input.query,
         "json",
@@ -652,7 +697,7 @@ export const make = Effect.gen(function* () {
   const readBinary = Effect.fn("OnshapeConnections.readBinary")(function* <E = never, R = never>(
     input: OnshapeBinaryReadRequest<E, R>,
   ): Effect.fn.Return<OnshapeBinaryReadResult, OnshapeConnectionError | E, R> {
-    const { host, credentials } = yield* readCredentials(input);
+    const { host, access } = yield* resolveAccess(input);
     let url = new URL(`${host}${input.path}${input.query ? `?${input.query}` : ""}`);
     const visited = new Set([url.href]);
     for (let redirects = 0; ; redirects++) {
@@ -661,7 +706,7 @@ export const make = Effect.gen(function* () {
       const response = yield* request(
         input.connectionId,
         url.origin,
-        credentials,
+        access,
         url.pathname,
         url.search.slice(1),
         "binary",
@@ -713,42 +758,61 @@ export const make = Effect.gen(function* () {
   );
 
   /**
-   * The built-in keyless connection of a server that reads Onshape through a browser session.
-   * Its stored key is a placeholder: the relay drops the signature, and the tab's cookies
-   * authenticate each call. It is not verified here, because a signed-out tab fails each call
-   * anyway, and its calls do not count against a yearly API allowance.
+   * Whether `connectionId` is one a user saved and may change. The built-in browser session
+   * connection is not: it has no key to replace, and removing it would break its projects.
+   */
+  const checkSaved = (connectionId: OnshapeConnectionId) =>
+    isBrowserSessionConnection(connectionId)
+      ? Effect.fail(new OnshapeBuiltInConnectionError())
+      : Effect.void;
+
+  /**
+   * Creates the row of the built-in browser session connection, so projects can name it and its
+   * calls are counted. It has no secret, so no credential cleanup can ever break it. It is not
+   * verified here, because a signed-out tab fails each call anyway. Its limit is the maximum:
+   * Onshape does not count a browser session's calls against a yearly API allowance.
    */
   const ensureBrowserSessionConnection = Effect.fn(
     "OnshapeConnections.ensureBrowserSessionConnection",
   )(function* () {
     const existing = yield* getRow(BROWSER_SESSION_ONSHAPE_CONNECTION_ID, "create");
     if (Option.isSome(existing)) return;
-    const credentialRevision = yield* crypto.randomUUIDv4.pipe(
-      Effect.map((uuid) => uuid.replaceAll("-", "")),
-      Effect.mapError(() => persistenceError("create")),
-    );
+    // A connection saved before the name was reserved may hold it. Names are unique.
+    let name = BROWSER_SESSION_CONNECTION_NAME;
+    for (let suffix = 2; yield* nameExists(name, "create"); suffix++)
+      name = `${BROWSER_SESSION_CONNECTION_NAME} ${suffix}`;
     const createdAt = DateTime.formatIso(yield* DateTime.now);
-    yield* storeConnection(
-      {
-        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
-        name: "Browser session",
-        host: "https://cad.onshape.com",
-        credentialRevision,
-        verifiedAt: createdAt,
-        createdAt,
-        updatedAt: yield* nextUpdatedAt(yield* getCatalogUpdatedAt("create")),
-        apiCallsYear: yield* currentYear,
-        apiCallsUsed: 0,
-        apiCallLimit: MAX_ONSHAPE_YEARLY_API_LIMIT,
-      },
-      { version: CREDENTIAL_VERSION, accessKeyId: "browser-session", secretKey: "browser-session" },
-    );
+    const updatedAt = yield* nextUpdatedAt(yield* getCatalogUpdatedAt("create"));
+    yield* sql
+      .withTransaction(
+        insertConnection(
+          {
+            connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+            name,
+            host: "https://cad.onshape.com",
+            credentialRevision: BROWSER_SESSION_CREDENTIAL_REVISION,
+            verifiedAt: createdAt,
+            createdAt,
+            updatedAt,
+            apiCallsYear: yield* currentYear,
+            apiCallsUsed: 0,
+            apiCallLimit: MAX_ONSHAPE_YEARLY_API_LIMIT,
+          },
+          "create",
+        ).pipe(Effect.andThen(setCatalogUpdatedAt(updatedAt, "create"))),
+      )
+      .pipe(Effect.mapError(() => persistenceError("create")));
   });
   const list: OnshapeConnectionsShape["list"] = Effect.fn("OnshapeConnections.list")(function* () {
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          const rows = yield* queryRows("list");
+          // The browser session row outlives the relay it needs: hide it without one.
+          const rows = (yield* queryRows("list")).filter(
+            (row) =>
+              row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID ||
+              Option.isSome(browserSessionTransport),
+          );
           const connections = yield* Effect.forEach(rows, (row) => decodeSummary(row, "list"));
           const catalogUpdatedAt = yield* getCatalogUpdatedAt("list");
           return { connections, catalogUpdatedAt };
@@ -802,7 +866,7 @@ export const make = Effect.gen(function* () {
       return yield* mutationLock.withPermits(1)(
         Effect.gen(function* () {
           const host = yield* normalizeHost(input.host);
-          if (yield* nameExists(input.name, "create")) {
+          if (isReservedName(input.name) || (yield* nameExists(input.name, "create"))) {
             return yield* new OnshapeConnectionConflictError();
           }
           const credentials: StoredCredentials = {
@@ -845,11 +909,15 @@ export const make = Effect.gen(function* () {
     function* (input) {
       return yield* mutationLock.withPermits(1)(
         Effect.gen(function* () {
+          yield* checkSaved(input.connectionId);
           const existing = yield* getRow(input.connectionId, "rename");
           if (Option.isNone(existing)) {
             return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
           }
-          if (yield* nameExists(input.name, "rename", input.connectionId)) {
+          if (
+            isReservedName(input.name) ||
+            (yield* nameExists(input.name, "rename", input.connectionId))
+          ) {
             return yield* new OnshapeConnectionConflictError();
           }
           const updatedAt = yield* nextUpdatedAt(yield* getCatalogUpdatedAt("rename"));
@@ -873,6 +941,7 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     return yield* mutationLock.withPermits(1)(
       Effect.gen(function* () {
+        yield* checkSaved(input.connectionId);
         const existing = yield* getRow(input.connectionId, "set-api-limit");
         if (Option.isNone(existing)) {
           return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
@@ -908,6 +977,7 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     return yield* mutationLock.withPermits(1)(
       Effect.gen(function* () {
+        yield* checkSaved(input.connectionId);
         const existing = yield* getRow(input.connectionId, "replace-credentials");
         if (Option.isNone(existing)) {
           return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
@@ -1004,6 +1074,7 @@ export const make = Effect.gen(function* () {
     function* (input) {
       return yield* mutationLock.withPermits(1)(
         Effect.gen(function* () {
+          yield* checkSaved(input.connectionId);
           const existing = yield* getRow(input.connectionId, "remove");
           if (Option.isNone(existing)) {
             return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
@@ -1065,7 +1136,7 @@ export const make = Effect.gen(function* () {
   );
 
   // After every helper above exists: this runs while the service is being built.
-  if (ONSHAPE_BROWSER_SESSION)
+  if (Option.isSome(browserSessionTransport))
     yield* mutationLock
       .withPermits(1)(ensureBrowserSessionConnection())
       .pipe(
@@ -1085,10 +1156,17 @@ export const make = Effect.gen(function* () {
   });
 });
 
-/** Test seam: callers may provide deterministic signer and transport services. */
+/**
+ * Test seam: callers may provide deterministic signer and transport services, and a browser
+ * session transport through `OnshapeTransport.OnshapeBrowserSessionTransport`.
+ */
 export const layer = Layer.effect(OnshapeConnections, make);
 
 export const layerLive = layer.pipe(
   Layer.provide(OnshapeRequestSigner.layer),
-  Layer.provide(OnshapeTransport.layerFromEnvironment),
+  Layer.provide(
+    OnshapeTransport.layerBrowserSessionFromEnvironment.pipe(
+      Layer.provideMerge(OnshapeTransport.layer),
+    ),
+  ),
 );

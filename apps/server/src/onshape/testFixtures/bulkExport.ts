@@ -2,7 +2,7 @@ import { OnshapeElementId, OnshapeProjectSource, ProjectId } from "@cadsense/con
 import * as Schema from "effect/Schema";
 
 export const bulkSource = Schema.decodeUnknownSync(OnshapeProjectSource)({
-  connectionId: "00000000-0000-4000-8000-000000000001",
+  connectionId: "11111111-1111-4111-8111-111111111111",
   host: "https://cad.onshape.com",
   documentId: "111111111111111111111111",
   workspaceType: "w",

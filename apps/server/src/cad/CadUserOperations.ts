@@ -12,7 +12,7 @@ import {
   type ProjectId,
 } from "@cadsense/contracts";
 import { clip } from "@cadsense/shared/String";
-import { ONSHAPE_BROWSER_SESSION } from "../onshape/OnshapeApiPolicy.ts";
+import { isBrowserSessionConnection } from "../onshape/OnshapeApiPolicy.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -78,7 +78,15 @@ const isLocalCadError = Schema.is(LocalCadError);
 const isLocalCadImportError = Schema.is(LocalCadImportError);
 /** `CadOperationOutcome.reason`'s maximum length. */
 const MAX_OUTCOME_REASON_LENGTH = 256;
-const failureReason = (error: unknown, source: "onshape" | "local"): string => {
+/**
+ * `browserSession` is whether the project reads Onshape through the built-in browser session
+ * connection, which has no API key for the user to check.
+ */
+const failureReason = (
+  error: unknown,
+  source: "onshape" | "local",
+  browserSession: boolean,
+): string => {
   let detail = "CAD operation failed.";
   if (isLocalCadError(error)) {
     switch (error.reason) {
@@ -179,7 +187,7 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
       case "OnshapeInvalidCredentialsError":
         // Through a browser session there is no key to check: the tab is signed out, or its
         // account cannot open the document.
-        detail = ONSHAPE_BROWSER_SESSION
+        detail = browserSession
           ? "Sign in to Onshape in this browser tab, with an account that can open this document."
           : "Check this connection's credentials in Settings.";
         break;
@@ -187,7 +195,10 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
         detail = "This Onshape connection does not have the required read access.";
         break;
       case "OnshapeConnectionNotFoundError":
-        detail = "Choose an available Onshape connection in project settings.";
+        // The browser session connection exists only in a server the browser extension started.
+        detail = browserSession
+          ? "This project reads Onshape through the Cadsense browser extension. Open it from the extension, or choose another Onshape connection in project settings."
+          : "Choose an available Onshape connection in project settings.";
         break;
       case "OnshapeNetworkError":
         detail = "Could not reach Onshape. Check your network connection.";
@@ -216,6 +227,7 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeResponseError: "cad_import_errors_onshape_network",
   OnshapeRedirectError: "cad_import_errors_onshape_network",
   OnshapeConnectionConflictError: "cad_import_errors_other",
+  OnshapeBuiltInConnectionError: "cad_import_errors_other",
   OnshapeConnectionPersistenceError: "cad_import_errors_other",
 } as const satisfies Record<OnshapeConnectionError["_tag"], DailyCounter>;
 
@@ -499,7 +511,12 @@ export const make = Effect.gen(function* () {
                     : {}),
                   reason: cancelled
                     ? "CAD operation cancelled."
-                    : failureReason(error, source.kind),
+                    : failureReason(
+                        error,
+                        source.kind,
+                        source.kind === "onshape" &&
+                          isBrowserSessionConnection(source.source.connectionId),
+                      ),
                   ...(yield* apiCalls),
                 })
                 .pipe(

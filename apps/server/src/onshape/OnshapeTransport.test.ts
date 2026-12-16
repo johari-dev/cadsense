@@ -1,8 +1,17 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { HostProcessPlatform } from "@cadsense/shared/hostProcess";
 import { assert, describe, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient } from "effect/unstable/http";
 
@@ -470,5 +479,96 @@ describe("bounded Onshape JSON transport", () => {
         assert.equal(calls, 1);
       }).pipe(Effect.provide(layer(fetch)));
     }),
+  );
+});
+
+describe("browser session relay transport", () => {
+  /** A relay on a local socket that records each call and answers `status` with a JSON body. */
+  const relay = (status: number) =>
+    Effect.acquireRelease(
+      Effect.flatMap(HostProcessPlatform, (platform) =>
+        Effect.promise(async () => {
+          const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-relay-"));
+          const socketPath =
+            platform === "win32"
+              ? `\\\\.\\pipe\\${NodePath.basename(directory)}`
+              : NodePath.join(directory, "relay.sock");
+          const calls: Array<{
+            method: string;
+            url: string;
+            headers: NodeHttp.IncomingHttpHeaders;
+          }> = [];
+          const server = NodeHttp.createServer((incoming, outgoing) => {
+            calls.push({
+              method: incoming.method ?? "",
+              url: new URL(incoming.url ?? "", "http://relay").searchParams.get("url") ?? "",
+              headers: incoming.headers,
+            });
+            outgoing.writeHead(status, { "content-type": "application/json", "retry-after": "7" });
+            outgoing.end(JSON.stringify({ via: "relay" }));
+          });
+          await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+          return { socketPath, calls, server, directory };
+        }),
+      ),
+      ({ server, directory }) =>
+        Effect.promise(
+          () =>
+            new Promise<void>((resolve) =>
+              server.close(() => {
+                NodeFS.rmSync(directory, { recursive: true, force: true });
+                resolve();
+              }),
+            ),
+        ),
+    );
+  const browserSessionLayer = (environment: Record<string, string>) =>
+    OnshapeTransport.layerBrowserSessionFromEnvironment.pipe(
+      Layer.provide(
+        // A direct fetch here would mean the request escaped the relay.
+        layer(() => Promise.reject(new Error("the browser session transport fetched directly"))),
+      ),
+      Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+    );
+
+  it.effect("sends each call to the relay socket without its signature headers", () =>
+    Effect.gen(function* () {
+      const { socketPath, calls } = yield* relay(200);
+      const response = yield* Effect.gen(function* () {
+        const transport = yield* OnshapeTransport.OnshapeBrowserSessionTransport;
+        assert.isTrue(Option.isSome(transport));
+        return yield* Option.getOrThrow(transport).execute({
+          ...request,
+          headers: { ...request.headers, Authorization: "On key:HmacSHA256:signature" },
+        });
+      }).pipe(Effect.provide(browserSessionLayer({ CADSENSE_ONSHAPE_SESSION_SOCKET: socketPath })));
+
+      assert.deepEqual(response.body, { via: "relay" });
+      assert.equal(response.status, 200);
+      assert.lengthOf(calls, 1);
+      assert.equal(calls[0]!.method, "GET");
+      assert.equal(calls[0]!.url, request.url);
+      assert.equal(calls[0]!.headers.accept, "application/json");
+      assert.isUndefined(calls[0]!.headers.authorization);
+    }),
+  );
+
+  it.effect("passes on the tab's status and Retry-After", () =>
+    Effect.gen(function* () {
+      const { socketPath } = yield* relay(429);
+      const response = yield* Effect.gen(function* () {
+        const transport = yield* OnshapeTransport.OnshapeBrowserSessionTransport;
+        return yield* Option.getOrThrow(transport).execute(request);
+      }).pipe(Effect.provide(browserSessionLayer({ CADSENSE_ONSHAPE_SESSION_SOCKET: socketPath })));
+
+      assert.equal(response.status, 429);
+      assert.equal(response.retryAfter, "7");
+    }),
+  );
+
+  it.effect("has no browser session transport when no relay socket is configured", () =>
+    Effect.gen(function* () {
+      assert.isTrue(Option.isNone(yield* OnshapeTransport.OnshapeBrowserSessionTransport));
+    }).pipe(Effect.provide(browserSessionLayer({}))),
   );
 });

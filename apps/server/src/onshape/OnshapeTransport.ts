@@ -191,29 +191,33 @@ export const layer = Layer.effect(
 );
 
 /**
- * The transport through a browser's signed-in Onshape session instead of an API key: the same
- * limits, timeouts and metrics as `layer`, with each request relayed to `socketPath`.
+ * The transport through a browser's signed-in Onshape session, when this server has a relay to
+ * one. `OnshapeConnections` sends only its built-in browser session connection through it. Every
+ * API-key connection uses `OnshapeTransport`, whether or not a relay exists.
  */
-export const layerBrowserSession = (socketPath: string) =>
-  Layer.effect(
-    OnshapeTransport,
-    Effect.gen(function* () {
-      const direct = yield* OnshapeTransport;
-      const fetch = relayFetch(socketPath);
-      return OnshapeTransport.of({
-        execute: (request) =>
-          direct.execute(request).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
-      });
-    }),
-  ).pipe(Layer.provide(layer));
+export const OnshapeBrowserSessionTransport = Context.Reference<
+  Option.Option<OnshapeTransport["Service"]>
+>("@cadsense/server/onshape/OnshapeBrowserSessionTransport", {
+  defaultValue: () => Option.none(),
+});
 
 /**
- * The transport this process uses: through the browser session relay when
- * CADSENSE_ONSHAPE_SESSION_SOCKET names one, which the browser extension's host sets, and
- * otherwise straight to Onshape.
+ * The browser session transport of this process: the same limits, timeouts and metrics as `layer`,
+ * with each request relayed to the socket CADSENSE_ONSHAPE_SESSION_SOCKET names. The browser
+ * extension's host sets it. Without it there is no browser session transport.
  */
-export const layerFromEnvironment = Layer.unwrap(
-  Effect.map(Config.string("CADSENSE_ONSHAPE_SESSION_SOCKET").pipe(Config.option), (socket) =>
-    Option.isSome(socket) ? layerBrowserSession(socket.value) : layer,
-  ),
+export const layerBrowserSessionFromEnvironment = Layer.effect(
+  OnshapeBrowserSessionTransport,
+  Effect.gen(function* () {
+    const socket = yield* Config.string("CADSENSE_ONSHAPE_SESSION_SOCKET").pipe(Config.option);
+    if (Option.isNone(socket)) return Option.none();
+    const direct = yield* OnshapeTransport;
+    const fetch = relayFetch(socket.value);
+    return Option.some(
+      OnshapeTransport.of({
+        execute: (request) =>
+          direct.execute(request).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+      }),
+    );
+  }),
 );

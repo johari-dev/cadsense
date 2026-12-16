@@ -34,7 +34,7 @@ import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
 import { OnshapeConnections } from "./OnshapeConnections.ts";
 import {
   makeBulkAcquisition,
-  ONSHAPE_BULK_TESSELLATION_PROFILE,
+  onshapeBulkTessellationProfile,
   type OnshapeExportError,
 } from "./OnshapeBulkAcquisition.ts";
 import * as OnshapeSyncState from "./OnshapeSyncState.ts";
@@ -177,7 +177,7 @@ export const make = Effect.gen(function* () {
       tessellationProfile:
         source.workspaceType === "m"
           ? ONSHAPE_TESSELLATION_PROFILE
-          : ONSHAPE_BULK_TESSELLATION_PROFILE,
+          : onshapeBulkTessellationProfile(source.connectionId),
     };
     const context = {
       root,

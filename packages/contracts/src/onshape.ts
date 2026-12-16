@@ -36,6 +36,9 @@ export type OnshapeConnectionId = typeof OnshapeConnectionId.Type;
  * The built-in connection of a server that reads Onshape through a browser tab's signed-in session
  * (the browser extension starts its server this way). It has no API key: the tab's cookies
  * authenticate each call. The server creates it at startup, so a client finds it by this id.
+ * It exists only while the server has a browser session relay, and it is never a saved connection:
+ * renaming it, changing its limit or keys, or removing it fails with
+ * `OnshapeBuiltInConnectionError`.
  */
 export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
   "00000000-0000-4000-8000-000000000001",
@@ -358,6 +361,15 @@ export class OnshapeConnectionConflictError extends Schema.TaggedErrorClass<Onsh
   }
 }
 
+export class OnshapeBuiltInConnectionError extends Schema.TaggedErrorClass<OnshapeBuiltInConnectionError>()(
+  "OnshapeBuiltInConnectionError",
+  {},
+) {
+  override get message(): string {
+    return "The browser session connection is built in. It cannot be changed or removed.";
+  }
+}
+
 export const OnshapeConnectionPersistenceOperation = Schema.Literals([
   "list",
   "create",
@@ -392,6 +404,7 @@ export const OnshapeConnectionError = Schema.Union([
   OnshapeInvalidHostError,
   OnshapeConnectionNotFoundError,
   OnshapeConnectionConflictError,
+  OnshapeBuiltInConnectionError,
   OnshapeConnectionPersistenceError,
 ]);
 export type OnshapeConnectionError = typeof OnshapeConnectionError.Type;

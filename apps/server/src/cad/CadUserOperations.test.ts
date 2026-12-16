@@ -1,7 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CadUserOperationError,
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   LocalCadError,
+  type OnshapeConnectionError,
+  OnshapeConnectionNotFoundError,
+  OnshapeInvalidCredentialsError,
   OnshapeProjectSource,
   OnshapeRateLimitError,
   ProjectId,
@@ -34,7 +38,7 @@ import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 const unused = () => Effect.die("Unexpected test operation");
 const projectId = ProjectId.make("cad-user-operations");
 const source = Schema.decodeUnknownSync(OnshapeProjectSource)({
-  connectionId: "00000000-0000-4000-8000-000000000001",
+  connectionId: "11111111-1111-4111-8111-111111111111",
   host: "https://cad.onshape.com",
   documentId: "a".repeat(24),
   workspaceType: "m",
@@ -66,12 +70,23 @@ const harness = Effect.fn(function* (options?: {
   diskFull?: boolean;
   holdQuiescence?: boolean;
   rateLimit?: boolean;
+  /** Discovery fails with this Onshape error. */
+  onshapeFails?: OnshapeConnectionError;
+  /** The project reads Onshape through the built-in browser session connection. */
+  browserSession?: boolean;
   /** Use a local CAD project whose import fails with this error. */
   localImportFails?: LocalCadImportError;
 }) {
   const calls = yield* Ref.make<string[]>([]);
   const counted = yield* Ref.make<DailyCounter[]>([]);
-  const shownProject = options?.localImportFails ? localProject : project;
+  const shownProject = options?.localImportFails
+    ? localProject
+    : options?.browserSession
+      ? {
+          ...project,
+          onshapeSource: { ...source, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+        }
+      : project;
   const commands = yield* Ref.make<OrchestrationCommand[]>([]);
   const settled = yield* Deferred.make<OrchestrationCommand>();
   const quiescing = yield* Deferred.make<void>();
@@ -154,7 +169,9 @@ const harness = Effect.fn(function* (options?: {
           Effect.andThen(
             options?.rateLimit
               ? Effect.fail(new OnshapeRateLimitError({ retryAfterSeconds: 60 }))
-              : Effect.void,
+              : options?.onshapeFails
+                ? Effect.fail(options.onshapeFails)
+                : Effect.void,
           ),
           Effect.as({ microversionId: source.workspaceId, roots: [], sourceElement: null }),
         ),
@@ -262,6 +279,39 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       yield* h.service.start({ projectId, kind: "discover" });
       yield* Deferred.await(h.settled);
       assert.deepEqual(yield* Ref.get(h.counted), []);
+    }),
+  );
+  it.effect("names the fix that fits the connection when Onshape refuses a read", () =>
+    Effect.gen(function* () {
+      const reasonOf = Effect.fn(function* (options: Parameters<typeof harness>[0]) {
+        const h = yield* harness(options);
+        yield* h.service.start({ projectId, kind: "discover" });
+        const outcome = yield* Deferred.await(h.settled);
+        return "reason" in outcome ? outcome.reason : "";
+      });
+      const rejected = new OnshapeInvalidCredentialsError();
+      const missing = new OnshapeConnectionNotFoundError({
+        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+      });
+
+      // An API key can be wrong. A browser session has no key, only a signed-out tab.
+      assert.include(
+        yield* reasonOf({ onshapeFails: rejected }),
+        "Check this connection's credentials in Settings.",
+      );
+      assert.include(
+        yield* reasonOf({ onshapeFails: rejected, browserSession: true }),
+        "Sign in to Onshape in this browser tab",
+      );
+      // The same project opened by a server that has no browser session relay.
+      assert.include(
+        yield* reasonOf({ onshapeFails: missing, browserSession: true }),
+        "Cadsense browser extension",
+      );
+      assert.include(
+        yield* reasonOf({ onshapeFails: missing }),
+        "Choose an available Onshape connection",
+      );
     }),
   );
   it.effect("persists a server-provided retry deadline without scheduling another request", () =>
