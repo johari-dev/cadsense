@@ -133,7 +133,7 @@ export const httpCompressionLayer = HttpRouter.middleware(HttpMiddleware.compres
  * server reachable through a forwarded address such as a Tailscale IP. A request with no Host
  * does not come from a browser.
  */
-export function isLoopbackServerHost(hostHeader: string | undefined): boolean {
+export function isRebindSafeHost(hostHeader: string | undefined): boolean {
   if (hostHeader === undefined) return true;
   let hostname: string;
   try {
@@ -152,7 +152,7 @@ export function isLoopbackServerHost(hostHeader: string | undefined): boolean {
 
 /**
  * Rejects requests a DNS-rebinding page could send, on every route, when the server is bound to
- * loopback (see `isLoopbackServerHost`). A server bound to another address is meant to be reached
+ * loopback (see `isRebindSafeHost`). A server bound to another address is meant to be reached
  * by name, so its requests are not checked.
  */
 const loopbackHostGuardLayer = Layer.unwrap(
@@ -162,7 +162,7 @@ const loopbackHostGuardLayer = Layer.unwrap(
     return HttpRouter.middleware(
       (httpEffect) =>
         Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
-          isLoopbackServerHost(request.headers.host)
+          isRebindSafeHost(request.headers.host)
             ? httpEffect
             : Effect.succeed(
                 HttpServerResponse.text(
@@ -180,7 +180,7 @@ const loopbackHostGuardLayer = Layer.unwrap(
  * Which browser contexts may reach the server: the origins CORS allows, and on a loopback server
  * only requests addressed to this computer.
  */
-export const browserApiCorsLayer = Layer.unwrap(
+export const browserAccessLayer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const devOrigin = config.devUrl?.origin;
