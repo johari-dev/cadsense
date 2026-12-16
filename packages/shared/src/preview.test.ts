@@ -60,6 +60,15 @@ describe("normalizePreviewUrl", () => {
     expect(normalizePreviewUrl("http://example.com/path?q=1")).toBe("http://example.com/path?q=1");
   });
 
+  it("keeps a bare host bare when its query carries another URL", () => {
+    expect(normalizePreviewUrl("localhost:3000/login?next=http://localhost:3000/app")).toBe(
+      "http://localhost:3000/login?next=http://localhost:3000/app",
+    );
+    expect(normalizePreviewUrl("example.com/?redirect=https://example.com/a")).toBe(
+      "https://example.com/?redirect=https://example.com/a",
+    );
+  });
+
   it("rejects empty input", () => {
     try {
       normalizePreviewUrl("   ");
