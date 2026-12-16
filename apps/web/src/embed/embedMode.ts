@@ -27,13 +27,48 @@ export const isSidebarEmbed = readSidebarEmbed();
 // Styles for the mode hang off this attribute (see "Sidebar embed" in index.css).
 if (isSidebarEmbed) document.documentElement.dataset.embed = "sidebar";
 
+/**
+ * The extension page that frames this app (`desktop.html`), when one does. This app has no
+ * extension APIs, so it talks to that page with messages, to and from this origin only. Chrome
+ * lists a frame's ancestors, nearest first.
+ */
+const hostOrigin = (() => {
+  if (typeof window === "undefined" || window.parent === window) return null;
+  const origin = window.location.ancestorOrigins?.[0];
+  return origin?.startsWith("chrome-extension://") ? origin : null;
+})();
+
+/**
+ * Opens the app's current route in a tab of its own. Framed by the extension, it asks that page
+ * to open the tab, which passes the server's token again: a tab opened from here would not get
+ * this frame's session storage, which the browser partitions under the page around it.
+ */
+export function openInFullTab() {
+  if (hostOrigin)
+    window.parent.postMessage({ cadsenseOpenTab: window.location.pathname }, hostOrigin);
+  else window.open(`${window.location.pathname}?embed=off`, "_blank");
+}
+
+export interface OnshapeTab {
+  readonly url: string;
+  readonly title: string;
+}
+
+/** The document, workspace and tab ids in an Onshape tab's address. */
+const ONSHAPE_TAB =
+  /^https:\/\/cad\.onshape\.com\/documents\/([0-9a-f]{24})\/[wvm]\/([0-9a-f]{24})\/e\/([0-9a-f]{24})/i;
+
+/** Names a tab of a document: the same for two addresses of it, whatever else they hold. */
+export const onshapeTabKey = (tab: OnshapeTab) =>
+  ONSHAPE_TAB.exec(tab.url)?.slice(1).join("/").toLowerCase() ?? tab.url;
+
 const TAB_KEY = "cadsense:embed-onshape-tab";
 
 /**
  * The Onshape tab the sidebar sits in: its address and title, from `?onshape=<url>&title=<title>`
  * on the frame's first address. Kept for the session like the mode itself.
  */
-function readOnshapeTab(): { readonly url: string; readonly title: string } | null {
+function readOnshapeTab(): OnshapeTab | null {
   if (!isSidebarEmbed) return null;
   const search = new URLSearchParams(window.location.search);
   const url = search.get("onshape");
@@ -57,4 +92,43 @@ function readOnshapeTab(): { readonly url: string; readonly title: string } | nu
   }
 }
 
-export const embeddedOnshapeTab = readOnshapeTab();
+/**
+ * The tab the Onshape page shows now. Onshape is a single-page app, so the user moves between
+ * tabs and documents with no page load. The extension then sends the new tab here
+ * (`cadsenseTab`), and `SidebarEmbedShell` decides when the sidebar follows.
+ */
+let shownOnshapeTab = readOnshapeTab();
+const tabListeners = new Set<() => void>();
+
+export const readShownOnshapeTab = () => shownOnshapeTab;
+export function subscribeShownOnshapeTab(listener: () => void) {
+  tabListeners.add(listener);
+  return () => void tabListeners.delete(listener);
+}
+
+// Listens from the first script on, so a move made while the app starts is not missed.
+if (isSidebarEmbed && hostOrigin)
+  window.addEventListener("message", (event: MessageEvent<unknown>) => {
+    if (event.source !== window.parent || event.origin !== hostOrigin) return;
+    const tab =
+      typeof event.data === "object" && event.data !== null && "cadsenseTab" in event.data
+        ? event.data.cadsenseTab
+        : null;
+    if (
+      typeof tab !== "object" ||
+      tab === null ||
+      !("url" in tab) ||
+      typeof tab.url !== "string" ||
+      !ONSHAPE_TAB.test(tab.url) ||
+      !("title" in tab) ||
+      typeof tab.title !== "string"
+    )
+      return;
+    shownOnshapeTab = { url: tab.url, title: tab.title || "Onshape document" };
+    try {
+      window.sessionStorage.setItem(TAB_KEY, JSON.stringify(shownOnshapeTab));
+    } catch {
+      // Storage can be unavailable. A reload then returns to the frame's first tab.
+    }
+    for (const listener of tabListeners) listener();
+  });

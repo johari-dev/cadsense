@@ -3,14 +3,38 @@
  * Cadsense server that the extension's native host starts. This page asks the background for the
  * server, then frames the app with the server's token in the URL fragment, where the app's
  * `desktopAuth.ts` takes it. Until the server answers it shows the desktop's loading mark.
+ *
+ * It is also the Onshape sidebar's page (`?embed=sidebar`), framed by `content.ts`. The app runs
+ * in the server's origin and has no extension APIs, so this page carries two messages for it:
+ *
+ * - From the Onshape page to the app: the tab the page shows now (`cadsenseTab`).
+ * - From the app to the background: open the app in a full tab (`cadsenseOpenTab`). The new tab
+ *   is this page again, at `?path=<the app's route>`, so the token is passed again.
  */
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
+import type { OpenTabRequest } from "./background.ts";
+import type { TabBindingMessage } from "./content.ts";
 import type { BackendAnswer } from "./protocol.ts";
+
+/** The desktop app's color tokens, from `packages/ui/src/theme.css` (see `vite.config.ts`). */
+declare const __CADSENSE_THEME_TOKENS__: string;
+
+const ONSHAPE_ORIGIN = "https://cad.onshape.com";
+const ONSHAPE_TAB =
+  /^https:\/\/cad\.onshape\.com\/documents\/[0-9a-f]{24}\/[wvm]\/[0-9a-f]{24}\/e\/[0-9a-f]{24}/i;
+
+/**
+ * A route of the app: a path on its own server, with no query, fragment or other host. The
+ * background repeats this check before it opens a tab.
+ */
+const isAppPath = (path: unknown): path is string =>
+  typeof path === "string" && /^\/(?![/\\])[^?#\\]*$/.test(path);
 
 const style = document.createElement("style");
 style.textContent = `${desktopLoadingMarkCss}
-html,body{margin:0;height:100%;background:oklch(0.19168 0.001992 286.21);color:oklch(0.650041 0 0);font:13px Inter,system-ui,sans-serif}
+:root{${__CADSENSE_THEME_TOKENS__}}
+html,body{margin:0;height:100%;background:var(--app-theme-canvas);color:var(--app-theme-text-muted);font:13px Inter,system-ui,sans-serif}
 #status{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px}
 #status .loading-mark{width:64px;height:64px}
 #app{position:fixed;inset:0;width:100%;height:100%;border:0}`;
@@ -42,17 +66,60 @@ function loadingMark() {
 status.replaceChildren(loadingMark());
 const answer = (await chrome.runtime.sendMessage({ type: "open_backend" })) as BackendAnswer;
 if (answer.ok) {
+  const server = new URL(answer.httpUrl);
   // This page's own query goes on to the app: `?embed=sidebar` asks for its one-column sidebar
-  // layout, and `&onshape=<url>&title=<name>` binds that to an Onshape tab's document.
-  app.src = `${answer.httpUrl}${location.search}#cadsense-token=${encodeURIComponent(answer.token)}`;
+  // layout, and `&onshape=<url>&title=<name>` binds that to an Onshape tab's document. `path` is
+  // this page's own: the route to open the app at.
+  const search = new URLSearchParams(location.search);
+  const path = search.get("path");
+  search.delete("path");
+  const start = new URL(isAppPath(path) ? path : "/", server);
+  start.search = search.toString();
+  start.hash = `cadsense-token=${encodeURIComponent(answer.token)}`;
+  app.src = start.href;
+  let loaded = false;
   app.addEventListener("load", () => {
+    loaded = true;
     status.hidden = true;
     app.hidden = false;
     document.body.dataset.backend = "ready";
     // As the Onshape sidebar, tell the page the app has loaded, so its frame fades in.
     if (window.parent !== window)
-      window.parent.postMessage({ cadsensePanel: "ready" }, "https://cad.onshape.com");
+      window.parent.postMessage({ cadsensePanel: "ready" }, ONSHAPE_ORIGIN);
   });
+
+  window.addEventListener(
+    "message",
+    (event: MessageEvent<Partial<TabBindingMessage> & { readonly cadsenseOpenTab?: unknown }>) => {
+      if (typeof event.data !== "object" || event.data === null) return;
+      // From the app in the frame, and only from the server this page loaded it from.
+      if (event.source === app.contentWindow && event.origin === server.origin) {
+        const asked = event.data.cadsenseOpenTab;
+        if (isAppPath(asked))
+          void chrome.runtime.sendMessage({
+            type: "open_desktop_tab",
+            path: asked,
+          } satisfies OpenTabRequest);
+        return;
+      }
+      // From the Onshape page this sidebar sits in. Any script in that page can send this, so it
+      // carries nothing but an Onshape tab's address and name, which the page decides anyway.
+      const tab = event.data.cadsenseTab;
+      if (
+        loaded &&
+        window.parent !== window &&
+        event.source === window.parent &&
+        event.origin === ONSHAPE_ORIGIN &&
+        typeof tab?.url === "string" &&
+        typeof tab.title === "string" &&
+        ONSHAPE_TAB.test(tab.url)
+      )
+        app.contentWindow?.postMessage(
+          { cadsenseTab: { url: tab.url, title: tab.title } } satisfies TabBindingMessage,
+          server.origin,
+        );
+    },
+  );
 } else {
   status.textContent = `Cadsense could not start: ${answer.message}`;
   document.body.dataset.backend = "error";

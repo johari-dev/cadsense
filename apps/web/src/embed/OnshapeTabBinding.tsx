@@ -1,5 +1,6 @@
 /**
- * Binds the sidebar embed to the Onshape document of the tab it sits in (`embeddedOnshapeTab`).
+ * Binds the sidebar embed to the Onshape document of the tab it sits in. `SidebarEmbedShell`
+ * mounts it once per tab, so moving to another tab starts again from the top.
  * Once the app is connected it finds the project for that document, or creates one on the
  * server's built-in browser session connection, imports its CAD, then opens a new thread in it. The server reads
  * the document through the tab, so no API key is asked for.

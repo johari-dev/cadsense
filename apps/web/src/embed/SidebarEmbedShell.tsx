@@ -18,7 +18,7 @@ import { cn } from "@cadsense/ui/cn";
 import { ArrowSquareOutIcon, ChatCircleIcon, CheckIcon, NotePencilIcon } from "@cadsense/ui/icons";
 import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { useAssetUrls } from "../assets/assetUrls";
 import { SeverityBadge } from "../cad/CadCommentsCard";
@@ -32,7 +32,12 @@ import { useProject, useThreadShell, useThreadShells } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { embeddedOnshapeTab } from "./embedMode";
+import {
+  onshapeTabKey,
+  openInFullTab,
+  readShownOnshapeTab,
+  subscribeShownOnshapeTab,
+} from "./embedMode";
 import { OnshapeTabBinding } from "./OnshapeTabBinding";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 
@@ -93,6 +98,27 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   const activeShell = useThreadShell(routeThreadRef);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
 
+  // The Onshape tab the sidebar is on (`boundTab`) follows the tab the page shows (`shownTab`).
+  // While the agent works on the open thread it stays, and the user is asked instead.
+  const shownTab = useSyncExternalStore(subscribeShownOnshapeTab, readShownOnshapeTab);
+  const [boundTab, setBoundTab] = useState(shownTab);
+  const running =
+    activeShell?.session?.status === "running" || activeShell?.session?.status === "starting";
+  useEffect(
+    () =>
+      subscribeShownOnshapeTab(() => {
+        const next = readShownOnshapeTab();
+        if (!next) return;
+        // The same tab again only brings a new name for it.
+        const same = boundTab !== null && onshapeTabKey(next) === onshapeTabKey(boundTab);
+        if (same || !running) setBoundTab(next);
+        if (!same && !running) setTab("chat");
+      }),
+    [running, boundTab],
+  );
+  const elsewhere =
+    shownTab && boundTab && onshapeTabKey(shownTab) !== onshapeTabKey(boundTab) ? shownTab : null;
+
   const tabButton = (value: Tab, label: string, count?: number) => (
     <button
       type="button"
@@ -123,7 +149,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
         <div className="min-w-0 flex-1 leading-tight">
           <div className="truncate text-[13px] font-semibold">
             {/* In an Onshape tab the sidebar is about that tab's document, also while it imports. */}
-            {embeddedOnshapeTab?.title ?? project?.title ?? "Cadsense"}
+            {boundTab?.title ?? project?.title ?? "Cadsense"}
           </div>
           {activeShell ? (
             <div className="truncate text-[11px] text-muted-foreground">{activeShell.title}</div>
@@ -146,8 +172,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
           size="icon-xs"
           variant="ghost"
           aria-label="Open in a full tab"
-          // The new tab copies this frame's session, token included. `embed=off` drops the mode.
-          onClick={() => window.open(`${window.location.pathname}?embed=off`, "_blank")}
+          onClick={openInFullTab}
         >
           <ArrowSquareOutIcon className="size-4" />
         </Button>
@@ -165,9 +190,36 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
         )}
         {tabButton("threads", "Threads", threads.length)}
       </div>
-      {/* In an Onshape tab, the sidebar follows that tab's document. */}
-      {embeddedOnshapeTab && primaryEnvironmentId ? (
-        <OnshapeTabBinding environmentId={primaryEnvironmentId} tab={embeddedOnshapeTab} />
+      {elsewhere && boundTab ? (
+        <div
+          role="status"
+          data-embed-switch
+          className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-2 pl-3 text-[12.5px] text-muted-foreground"
+        >
+          <p className="min-w-0 flex-1">
+            This sidebar is on <span className="text-foreground">{boundTab.title}</span>. Switch to{" "}
+            <span className="text-foreground">{elsewhere.title}</span>?
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            onClick={() => {
+              setBoundTab(elsewhere);
+              setTab("chat");
+            }}
+          >
+            Switch
+          </Button>
+        </div>
+      ) : null}
+      {/* In an Onshape tab, the sidebar follows that tab's document. A new tab starts the binding
+          again: its project, its import, its thread. */}
+      {boundTab && primaryEnvironmentId ? (
+        <OnshapeTabBinding
+          key={onshapeTabKey(boundTab)}
+          environmentId={primaryEnvironmentId}
+          tab={boundTab}
+        />
       ) : null}
       <div className="relative min-h-0 flex-1">
         <div data-embed-panel="chat" className="absolute inset-0 flex" hidden={tab !== "chat"}>

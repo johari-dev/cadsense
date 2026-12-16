@@ -346,12 +346,38 @@ chrome.runtime.onConnect.addListener((port) => {
   else if (port.name === "onshape-tab") onTabConnected(port);
 });
 
+/** From `desktop.html`: open the desktop app in a tab of its own, at the route `path`. */
+export interface OpenTabRequest {
+  readonly type: "open_desktop_tab";
+  readonly path: string;
+}
+
+/**
+ * A route of the app: a path on its own server, with no query, fragment or other host.
+ * `desktop.ts` repeats this check where it builds the app's address.
+ */
+const isAppPath = (path: unknown): path is string =>
+  typeof path === "string" && /^\/(?![/\\])[^?#\\]*$/.test(path);
+
 /** Pages waiting for the real Cadsense server, answered when the host reports it. */
 const backendWaiters: Array<(answer: BackendAnswer) => void> = [];
 
-// One request, one answer: `desktop.html` asks where the real Cadsense server is.
-chrome.runtime.onMessage.addListener((message: unknown, _sender, respond) => {
+// From `desktop.html`. One request, one answer: it asks where the real Cadsense server is. Or,
+// for the app it frames as a sidebar: open the app in a tab of its own, at the same route.
+chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   if (typeof message !== "object" || message === null || !("type" in message)) return false;
+  if (message.type === "open_desktop_tab") {
+    // Only the extension's own pages may ask, not a content script in a web page.
+    const fromPage = sender.url?.startsWith(chrome.runtime.getURL("")) === true;
+    if (fromPage && "path" in message && isAppPath(message.path))
+      void chrome.tabs.create({
+        // `embed=off`: the desktop layout, whatever the app's storage says about a sidebar.
+        url: chrome.runtime.getURL(
+          `desktop.html?embed=off&path=${encodeURIComponent(message.path)}`,
+        ),
+      });
+    return false;
+  }
   if (message.type !== "open_backend") return false;
   backendWaiters.push(respond);
   connectHost();
