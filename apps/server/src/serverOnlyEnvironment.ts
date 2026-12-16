@@ -18,9 +18,6 @@ export const SERVER_ONLY_ENVIRONMENT_NAMES = [
   // The descriptor the desktop sends the bootstrap token on. The number is no secret, but a
   // Cadsense server an agent starts would read its own descriptor of that number as a bootstrap.
   "CADSENSE_BOOTSTRAP_FD",
-  // Set for the browser extension's host, which passes its whole environment on: the path of a
-  // file holding an Onshape API key.
-  "CADSENSE_POC_ONSHAPE_CREDENTIAL_FILE",
 ] as const;
 
 /**

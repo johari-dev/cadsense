@@ -29,7 +29,6 @@ import * as ServerOnlyEnvironment from "./serverOnlyEnvironment.ts";
 const SERVER_ONLY = {
   CADSENSE_ONSHAPE_SESSION_SOCKET: "/tmp/cadsense-test-onshape-session.sock",
   CADSENSE_BOOTSTRAP_FD: "3",
-  CADSENSE_POC_ONSHAPE_CREDENTIAL_FILE: "/tmp/cadsense-test-onshape-key.json",
 };
 const KEPT = {
   CADSENSE_HOME: "/tmp/cadsense-test-home",
