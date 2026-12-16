@@ -11,6 +11,8 @@ Every finding carries the check name, the involved occurrence IDs and names, num
 - `overlapping-bounds`: pairs of unsuppressed part occurrences whose world-space axis-aligned bounding boxes overlap by more than one cubic millimeter. Reports the overlap box size, volume, the overlap fraction of the smaller box, and whether one box lies fully inside the other. Findings are ordered by overlap volume, largest first. Fasteners in holes and parts in pockets overlap too, so the explanation says the result is a lead, not proof.
 - `coincident-instances`: two occurrences of the same source part whose transforms differ by at most one micron per element, which usually means a duplicate insertion.
 - `degenerate-geometry`: part occurrences whose bounds are unavailable (`size: null`) or thinner than 0.1 micron on some axis. Surface bodies trigger this on purpose.
+- `compression`: how far each recognized roller or wheel presses into a modeled game piece, or the gap when it stops short of one by less than a quarter inch. With a stated `compression` range, each finding says whether it falls inside. See [Assembly checks](#assembly-checks).
+- `travel`: sweeps a mechanism through a range of motion the agent states from the design brief or the user, and reports parts it runs into inside that range and what stops it past each end. Runs only with `travel` input. See [Assembly checks](#assembly-checks).
 
 Suppressed occurrences and everything under a suppressed assembly are skipped. Explosion is ignored; boxes use the original placement.
 
@@ -39,6 +41,71 @@ Ways this can fail, each covered by `CadChecks.test.ts`:
 - Suppressed occurrences are checked.
 - A pair inside one subassembly outranks a cross-subassembly pair, or the flag is wrong for parts two levels apart.
 - Default selection still returns bounding-box leads, or an explicit `overlapping-bounds` request no longer works.
+
+## Assembly checks
+
+The other checks look at one placement of the model. These two check the assembly against what the designer meant it to do, as a human double check. Mates do not reach Cadsense (Onshape metadata is read with `includeMateConnectors=false`, and STEP files carry none), so neither check can find a mechanism's range itself. Compression measures what the model already shows against a stated number. Travel takes the range from the agent, which reads it from the design brief or the user's message, and moves the parts itself.
+
+Both checks report findings for the user to confirm. They make no drafts, so the backstop never publishes them: the numbers they judge come from the agent's reading of intent, and a misread range would put a confident blocker on a correct design. `CAD_REVIEW_INSTRUCTIONS` tells the agent to ask the user about each one.
+
+### Compression
+
+A game piece is a part whose name matches `GAME_PIECE`, has no drivetrain role, and is not a placement cube (`isGamePiece`), so `Plastic Ball Bearing` is not a ball and an `Origin Cube` or `Reference cube` placed to locate parts is not a cube. Only cubes are left out that way: a `Reference Note` is the game piece, placed for reference. `mesh-interference` still ranks overlaps by `GAME_PIECE` alone, since reading a placement cube's overlap as intended is right there too. For each recognized roller or wheel (`cadDrivetrainRole` kind `roller`, which includes wheels), `depth` is the roller's fitted radius minus the distance from its axis to the piece's triangles, measured only between the roller's two end planes, so a roller pressing into the middle of a flat face counts even with no piece vertex near it, and a piece that sits past the roller's end does not. Rollers more than `CAD_CHECK_LIMITS.compressionGap` (a quarter inch) from every piece are left out. `compression: {minimumMeters, maximumMeters}` is the stated per-roller depth; `withinIntent` is null without it. Findings outside the stated range come first, then by depth, deepest first. `summary.gamePieces` tells the agent whether any piece was modeled at all.
+
+The radius is the largest distance from the axis to any vertex of the roller, so a roller with a flange or pulley larger than its tread reads the flange. Depth is per roller: two opposed rollers each pressing 0.25 in into a note squeeze it 0.5 in in total, and the stated range must be per roller too.
+
+Ways this can fail, each covered by `CadChecks.test.ts`:
+
+- A roller pressing into the middle of a flat face, away from every piece vertex, reads as clear.
+- A roller just short of the piece is left out, or one far from it is reported.
+- A bearing named "Ball Bearing", or another drivetrain part with a game-piece word, is treated as a game piece.
+- An origin or reference cube is treated as a game piece, so `summary.gamePieces` counts it and a roller touching it reads as a squeeze.
+- A game piece named for reference ("Reference Note") is left out with the placement cubes, so compression reports nothing and says no piece is modeled.
+- A piece beside a roller's end face, closer to the end of its axis than the roller's radius, is reported as pressed although nothing of it lies along the roller.
+- A depth inside the stated range is marked outside, or the reverse; or findings outside the range do not come first.
+- `withinIntent` is true or false when no range was stated.
+- A model with no game piece reports `summary.gamePieces` other than zero, so the agent cannot tell "no piece modeled" from "no roller touches it".
+
+### Travel
+
+Each `travel` entry names the parts that move (`movingOccurrenceIds`, assemblies or parts), the motion, and the stated range relative to the modeled pose, with its two ends in either order. Its optional `name` labels the entry's findings; agents name the mechanism ("the arm") or the range ("Below stow check"), so summaries lead with it as a label and never use it as the subject of a sentence. A `rotate` entry names a pivot part and a world `axis`; the hinge is whichever of the pivot's three fitted principal axes lies closest to `axis`, flipped to agree with it, so positive angles follow the right-hand rule about the axis the agent gave. If none lies within about 25° of it, the sweep reports that instead of guessing. A `slide` entry gives a world `direction`.
+
+The check samples the range at most every 5° or half inch (more coarsely for long ranges, capped at `travelPositions` positions), plus 10° or one inch past each end. At each position it moves every unsuppressed part under the moving occurrences, intersects each one whose box meets a part that stays put with the same exact solids as `mesh-interference`, and compares the volume with the same pair at the modeled pose. A contact counts only when the shared volume grows past both one cubic millimeter and twice what it was at the modeled pose: bearings on their shaft and bolts in their holes are already in contact there, and those that stay in contact are not news. Static parts coaxial with a rotate entry's hinge (the pivot shaft, its bearings and spacers) never count. Game pieces and placement cubes are not parts of the robot, so they are left out on both sides: they neither stop the mechanism nor move with it. Moving parts against each other are never checked; they move as one body.
+
+A rotate entry also leaves out every contact that wraps the hinge: one whose shared solid spans 170° or more around the hinge line. A round boss, tube, or bearing that turns in a round hole is drawn as two polygons of one circle, and once one of them turns they overlap in slivers all the way around, at every position. A part the motion runs into sits to one side of the hinge. The cost is a real hit that surrounds the hinge, such as a hex shaft turning in a hex bore that stays put, which is not reported.
+
+Parts left out of `movingOccurrenceIds` stay put, so a sprocket or motor that rides on the mechanism but is not listed reads as a collision with the fasteners that hold it. The check's explanation tells the agent to list everything that moves.
+
+Findings for one entry, in order:
+
+- `sweep`: what moved, about what, over which range, how many positions, how many parts that stay put are hit inside the range, and how many parts could not be checked because their meshes are not closed solids. It also says where the mechanism ends up: how far, in world x, y, and z, the moving part farthest from the hinge has gone at each end of the range. An angle's sign is easy to read backwards, and "moved 23 in down" for an arm that should rise shows it at once. It also says when the intersection budget (`travelIntersections`) ran out, which leaves later positions unchecked.
+- `collision`, `problem: true`: the mechanism runs into a part that stays put somewhere inside the stated range, with the first and last positions it does and the largest shared volume. One per part hit, earliest first, however many moving parts reach it: a frame tube an arm swings into is one finding, not one for each plate, bearing, and screw of the arm. Its occurrences are the part hit, then up to five of the moving parts that reach it, deepest first.
+- `stop` or `no-stop`, once for each end: the first part the motion meets past that end (the part, then the moving part that reaches it), or that nothing in the model stops it within the margin. A stop past the limit is a fact. A `no-stop` is a lead for the user: the stop may be a soft limit in code or a part not modeled yet.
+
+Cost grows with the number of moving parts near fixed ones. A 419-part telescoping arm swept 180° about its pivot (251 moving parts) takes under 3 seconds and reports two parts hit, the frame tubes at each end of its swing, and no stop past either end. On a 1,208-part robot, swinging its 206-part AMP subassembly 90° and lifting its 57-part climber 12 in took about four minutes together, under the intersection budget; those ranges were made up, and the sweeps report 226 and 121 parts hit, which is what a wrong range looks like. `apps/server/scripts/cad-assembly-checks-probe.ts` reruns either from a stored snapshot and an intent file. Like other passes, the activation keeps the result, so paging does not sweep again.
+
+Positions use degrees for rotation and inches for slides in the summaries. Sampling can step over a collision narrower than one step, such as a thin plate hit only between two positions, so a clear sweep is a strong lead, not proof.
+
+Ways this can fail, each covered by `CadChecks.test.ts`:
+
+- A part that runs into the moving parts partway through the range is missed, or reported at the wrong position.
+- The sign of the motion is ignored: flipping `axis` or `direction` does not change which side gets hit.
+- The agent reads the turn direction backwards, and nothing in the result shows which way the mechanism went, so a sound arm is reported as running into the frame.
+- The pivot's own bearings, shaft, or spacers, or any pair already touching at the modeled pose without growing, is reported at every position.
+- A round boss or tube that moves with the mechanism and turns in a round hole of a part that stays put is reported as a collision at every position and as the stop past both ends, hiding that nothing stops the motion.
+- The wrap rule hides a part the mechanism swings into beside the hinge.
+- A game piece or an origin cube in the path of the motion is reported as a collision or as the stop, or one inside the moving assembly is swept along and reported as what hit a part.
+- One part hit by several moving parts is reported once for each of them, so a single frame tube fills a page.
+- A part hit only past the end of the range is reported as a collision inside it, or not reported as the stop.
+- Nothing stops the motion past an end and the check says nothing, so the user never hears there is no hard stop.
+- A pivot whose axes are all far from `axis` is used anyway.
+- A part that is not a closed solid is reported clear instead of counted as unchecked.
+- Moving parts under a suppressed assembly, or the moving parts themselves, are treated as static.
+- `travel` selected without ranges, a range whose two ends are equal, a zero axis, or an occurrence ID not in the snapshot is accepted, or is rejected only after geometry was read.
+- A range stated from its high end to its low end ("from 0 to -15") is refused or swept differently, costing the agent a failed call.
+- An entry's `name` is used as the subject of its summaries, so a range named "Below stow check" reads "Below stow check first meets the frame tube".
+- Two calls with different ranges share a cursor or a cached pass.
+- A call that states intent without `checks` runs every default check again, so the follow-up call an agent makes once it knows the part IDs repeats the whole first pass (minutes on a full robot) and returns its findings a second time.
 
 ## Budget and paging
 
@@ -155,7 +222,7 @@ Ways this can fail, each covered by `CadViewing.test.ts` or `CodexFollowUpRuntim
 
 ## Registration
 
-`CAD_TOOL_INPUTS` in `packages/contracts/src/cadTools.ts` declares the input; `CadProviderTools.ts` describes it, lists it as read-only, and routes it to `CadAgentTools.checks`, which `CadViewing.ts` implements inside the activation. Codex and Claude receive it with the other CAD tools; `CAD_REVIEW_INSTRUCTIONS` tells agents to run it early, explain each exact interference finding, and never publish an interference comment from bounds overlap alone. Without `checks`, a call runs `drivetrain`, `mesh-interference`, `coincident-instances`, and `degenerate-geometry`; `overlapping-bounds` runs only on request.
+`CAD_TOOL_INPUTS` in `packages/contracts/src/cadTools.ts` declares the input; `CadProviderTools.ts` describes it, lists it as read-only, and routes it to `CadAgentTools.checks`, which `CadViewing.ts` implements inside the activation. Codex and Claude receive it with the other CAD tools; `CAD_REVIEW_INSTRUCTIONS` tells agents to run it early, explain each exact interference finding, and never publish an interference comment from bounds overlap alone. Without `checks`, a call runs `drivetrain`, `mesh-interference`, `coincident-instances`, `degenerate-geometry`, and `compression`; `overlapping-bounds` runs only on request, and `travel` only with `travel` ranges. A call that states intent (`compression` or `travel`) without `checks` runs only the checks that read it: an agent needs part IDs before it can state a range, so that call follows the default one and must not repeat it. With `checks`, stated intent adds its check to the selection. Stated intent is part of a pass's identity, so a cursor carries a digest of it and a call with other ranges runs a new pass.
 
 ## Verification
 
