@@ -310,10 +310,12 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
                 title="Folder"
                 description={project.workspaceRoot}
                 control={
-                  <Button variant="outline" type="button" onClick={() => void showInExplorer()}>
-                    <FolderOpenIcon />
-                    Open in Explorer
-                  </Button>
+                  platform.shell.canOpenPaths ? (
+                    <Button variant="outline" type="button" onClick={() => void showInExplorer()}>
+                      <FolderOpenIcon />
+                      Open in Explorer
+                    </Button>
+                  ) : undefined
                 }
               />
             )}
