@@ -43,7 +43,8 @@ const NO_THUMBNAIL = Atom.make(AsyncResult.initial<AssetCreateUrlResult, unknown
 
 /**
  * The server-saved thumbnail of a CAD snapshot: its URL once one exists, and whether the server
- * reported none, so the CAD panel knows to capture it.
+ * reported none, so the CAD panel (or `useCapturedModelThumbnail`, with no panel open) knows to
+ * capture it.
  */
 export function useModelThumbnail(
   environmentId: EnvironmentId,
@@ -68,49 +69,78 @@ const saved = new Set<string>();
 
 /**
  * Saves a square preview of the already loaded scene to the server, framed on the model rather
- * than on the user's camera. Call it only while `useModelThumbnail` reports the snapshot missing;
- * each snapshot is captured at most once per page load. Never loads CAD just for a thumbnail.
+ * than on the user's camera. Call it only while `useModelThumbnail` reports the snapshot missing.
+ * Never loads CAD itself; `useCapturedModelThumbnail` does that for previews with no panel open.
  */
-export async function saveModelThumbnail(
+export function saveModelThumbnail(
   environmentId: string,
   snapshotId: string,
   renderer: CadSceneRenderer,
+  save: (image: string) => Promise<boolean>,
+): Promise<void> {
+  return saveThumbnailOnce(
+    environmentId,
+    snapshotId,
+    async () => {
+      // Let the panel's first layout and appearance pass settle before drawing the overview.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      if (renderer.displayedManifest()?.snapshotId !== snapshotId) return null;
+      return overviewThumbnail(await renderer.captureOverview());
+    },
+    save,
+  );
+}
+
+/**
+ * Runs one capture per snapshot at a time and none after a save in this page load, whichever of
+ * the CAD panel and a background capture asks first. The other request returns without rendering.
+ */
+export async function saveThumbnailOnce(
+  environmentId: string,
+  snapshotId: string,
+  capture: () => Promise<string | null>,
   save: (image: string) => Promise<boolean>,
 ): Promise<void> {
   const key = `${environmentId}:${snapshotId}`;
   if (pending.has(key) || saved.has(key)) return;
   pending.add(key);
   try {
-    // Let the panel's first layout and appearance pass settle before drawing the overview.
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-    if (renderer.displayedManifest()?.snapshotId !== snapshotId) return;
-    const bitmap = await createImageBitmap(await renderer.captureOverview());
-    let image: string | null = null;
-    try {
-      const frame = modelFrame(bitmap);
-      if (!frame) return;
-      // Twice the displayed size in device pixels, so the preview stays sharp when scaled.
-      const size = Math.min(640, Math.max(256, Math.round(DISPLAY_SIZE * 2 * devicePixelRatio)));
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = size;
-      const context = canvas.getContext("2d");
-      if (!context) return;
-      context.fillStyle = frame.background;
-      context.fillRect(0, 0, size, size);
-      context.imageSmoothingQuality = "high";
-      // Source rectangles past the image edge are clipped, leaving the background fill there.
-      context.drawImage(bitmap, frame.x, frame.y, frame.size, frame.size, 0, 0, size, size);
-      image = encodeThumbnail(canvas);
-    } finally {
-      bitmap.close();
-    }
+    const image = await capture();
     if (image && (await save(image))) saved.add(key);
   } catch {
-    // A moving or unloaded scene can fail the capture. Keep the project icon until the next load.
+    // A moving, unloaded, or abandoned scene can fail the capture. Keep the project icon until
+    // the next load.
   } finally {
     pending.delete(key);
+  }
+}
+
+/**
+ * A thumbnail from a fitted overview (`CadSceneRenderer.captureOverview`, or a worker capture of
+ * the same view): cropped square on the model's silhouette and encoded small enough to store.
+ * Null when the overview shows no model or no quality fits the budget.
+ */
+export async function overviewThumbnail(overview: Blob): Promise<string | null> {
+  const bitmap = await createImageBitmap(overview);
+  try {
+    const frame = modelFrame(bitmap);
+    if (!frame) return null;
+    // Twice the displayed size in device pixels, so the preview stays sharp when scaled.
+    const size = Math.min(640, Math.max(256, Math.round(DISPLAY_SIZE * 2 * devicePixelRatio)));
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.fillStyle = frame.background;
+    context.fillRect(0, 0, size, size);
+    context.imageSmoothingQuality = "high";
+    // Source rectangles past the image edge are clipped, leaving the background fill there.
+    context.drawImage(bitmap, frame.x, frame.y, frame.size, frame.size, 0, 0, size, size);
+    return encodeThumbnail(canvas);
+  } finally {
+    bitmap.close();
   }
 }
 

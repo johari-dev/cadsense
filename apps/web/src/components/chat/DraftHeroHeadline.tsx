@@ -1,5 +1,5 @@
 import { scopedProjectKey, scopeProjectRef } from "@cadsense/client-runtime/environment";
-import type { ScopedProjectRef } from "@cadsense/contracts";
+import type { ScopedProjectRef, ThreadId } from "@cadsense/contracts";
 import {
   CaretDownIcon,
   CubeIcon,
@@ -13,7 +13,7 @@ import { useCallback, useMemo } from "react";
 import { Button } from "../ui/button";
 import { DesignBriefCard } from "../designBrief/DesignBriefEntry";
 import { singleCadModelName } from "~/cad/cadModelName";
-import { useModelThumbnail } from "~/cad/modelThumbnails";
+import { useCapturedModelThumbnail } from "~/cad/modelThumbnailCapture";
 import type { Project } from "~/types";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
@@ -53,6 +53,8 @@ const STARTING_TASKS = [
 
 interface DraftHeroHeadlineProps {
   readonly activeProjectRef: ScopedProjectRef | null;
+  /** The draft thread the hero belongs to. It authorizes capturing a missing model thumbnail. */
+  readonly activeThreadId: ThreadId | null;
   readonly activeProjectTitle: string | null;
   readonly onChooseTask: (prompt: string) => void;
 }
@@ -64,6 +66,7 @@ interface DraftHeroHeadlineProps {
  */
 export function DraftHeroHeadline({
   activeProjectRef,
+  activeThreadId,
   activeProjectTitle,
   onChooseTask,
 }: DraftHeroHeadlineProps) {
@@ -147,7 +150,9 @@ export function DraftHeroHeadline({
 
   return (
     <div className="mx-auto w-full max-w-3xl text-center">
-      {activeProject?.cad?.enabled ? <ProjectModelPreview project={activeProject} /> : null}
+      {activeProject?.cad?.enabled ? (
+        <ProjectModelPreview project={activeProject} threadId={activeThreadId} />
+      ) : null}
       <h1 className="font-semibold text-[26px] text-foreground leading-8 tracking-tight">
         {activeProjectTitle ? (
           projectSelector
@@ -186,13 +191,25 @@ export function DraftHeroHeadline({
 }
 
 /**
- * The active project's model above the headline: the thumbnail the server saved when the CAD
- * panel first rendered this snapshot, otherwise a viewport-colored tile with the model's name.
- * Never loads CAD just to draw it.
+ * The active project's model above the headline: the snapshot's server-saved thumbnail, otherwise
+ * a viewport-colored tile with the model's name. A snapshot with no thumbnail yet, such as a
+ * fresh import, is rendered once in the background and saved, so the tile and the sidebar fill
+ * in without the 3D view opening.
  */
-function ProjectModelPreview({ project }: { readonly project: Project }) {
+function ProjectModelPreview({
+  project,
+  threadId,
+}: {
+  readonly project: Project;
+  readonly threadId: ThreadId | null;
+}) {
   const snapshotId = project.cad?.roots.find((root) => root.current)?.current?.snapshotId;
-  const thumbnail = useModelThumbnail(project.environmentId, snapshotId).url;
+  const thumbnail = useCapturedModelThumbnail({
+    environmentId: project.environmentId,
+    threadId,
+    projectId: project.id,
+    snapshotId,
+  });
   const modelName = singleCadModelName(project.cad);
 
   return (
