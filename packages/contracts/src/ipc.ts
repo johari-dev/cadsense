@@ -1,3 +1,4 @@
+import type { DesktopBrowserExtensionState } from "./browserExtension.ts";
 import type { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem.ts";
 import type { AssetCreateUrlInput, AssetCreateUrlResult } from "./assets.ts";
 import type {
@@ -893,6 +894,8 @@ export interface DesktopBridge {
   setWslBackendEnabled: (enabled: boolean) => Promise<DesktopWslState>;
   setWslDistro: (distro: string | null) => Promise<DesktopWslState>;
   setWslOnly: (enabled: boolean) => Promise<DesktopWslState>;
+  /** Whether this app's native messaging host is registered. Optional for older desktop shells. */
+  getBrowserExtensionState?: () => Promise<DesktopBrowserExtensionState>;
   pickFolder: (options?: PickFolderOptions) => Promise<string | null>;
   pickFile: (options?: PickFileOptions) => Promise<string | null>;
   showContextMenu: <T extends string>(

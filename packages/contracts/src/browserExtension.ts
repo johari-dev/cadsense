@@ -1,0 +1,46 @@
+/**
+ * What the desktop app and the browser extension's native messaging host agree on.
+ *
+ * The desktop app owns the one Cadsense server. At launch it registers the native messaging host
+ * with the installed browsers, and while its server is ready it publishes where that server is in
+ * `<baseDir>/runtime/server.json`, so the host can attach to it instead of starting its own.
+ */
+import * as Schema from "effect/Schema";
+
+import { PositiveInt } from "./baseSchemas.ts";
+
+/**
+ * The native messaging host name. A browser looks the host manifest up by it. Must equal
+ * `HOST_NAME` in `apps/extension-poc/src/protocol.ts`.
+ */
+export const BROWSER_EXTENSION_NATIVE_HOST_NAME = "app.cadsense.extension_poc";
+
+/**
+ * The extension's ID, which Chrome derives from the `key` in `apps/extension-poc/public/manifest.json`.
+ * The host manifest allows only this extension to start the host.
+ */
+export const BROWSER_EXTENSION_ID = "hijgapdckifoollegoihmjnlghhmbjoi";
+
+/** Where the runtime file lives, as path segments under the Cadsense base directory. */
+export const DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS = ["runtime", "server.json"] as const;
+
+/**
+ * The content of `<baseDir>/runtime/server.json`. The file exists only while the desktop app's
+ * server is ready, and only its user can read it.
+ */
+export const DesktopServerRuntimeFile = Schema.Struct({
+  /** The server's HTTP origin, for example `http://127.0.0.1:3773/`. */
+  httpUrl: Schema.String,
+  /** The bearer token the server requires on every call. */
+  token: Schema.String,
+  /** The desktop app's process. A reader checks it still runs before it trusts the file. */
+  pid: PositiveInt,
+});
+export type DesktopServerRuntimeFile = typeof DesktopServerRuntimeFile.Type;
+
+/** What the desktop app tells its settings page about the browser extension. */
+export const DesktopBrowserExtensionStateSchema = Schema.Struct({
+  /** True when at least one installed browser has this app's native messaging host manifest. */
+  nativeHostRegistered: Schema.Boolean,
+});
+export type DesktopBrowserExtensionState = typeof DesktopBrowserExtensionStateSchema.Type;

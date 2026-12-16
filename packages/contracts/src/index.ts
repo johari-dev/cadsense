@@ -4,6 +4,7 @@ export * from "./auth.ts";
 export * from "./environment.ts";
 export * from "./environmentHttp.ts";
 export * from "./desktopBootstrap.ts";
+export * from "./browserExtension.ts";
 export * from "./ipc.ts";
 export * from "./provider.ts";
 export * from "./providerInstance.ts";
