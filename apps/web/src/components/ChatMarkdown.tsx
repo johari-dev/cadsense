@@ -1445,8 +1445,9 @@ function ChatMarkdown({
   const openInFileManager = useAtomCommand(shellEnvironment.openInFileManager, {
     reportFailure: false,
   });
+  // Revealing opens a window on the server's machine, which only a desktop shell shares.
   const revealInFileManagerLabel =
-    environmentId !== null && serverConfig
+    environmentId !== null && serverConfig && platform.shell.canOpenPaths
       ? revealInFileExplorerLabelForOs(serverConfig.environment.platform.os)
       : undefined;
   const revealFileInFileManager = useCallback(

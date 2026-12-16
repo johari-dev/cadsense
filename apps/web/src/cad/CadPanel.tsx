@@ -897,7 +897,7 @@ export function CadPanel({
       <CadScenePicker
         documentUrl={source.kind === "onshape" ? onshapeProjectUrl(source.source) : undefined}
         openFile={
-          shownFile
+          shownFile && platform.shell.canOpenPaths
             ? {
                 // Its default app is SolidWorks wherever Cadsense can convert the file.
                 action: isSolidWorksFile(shownFile) ? "Open in SolidWorks" : "Open file",

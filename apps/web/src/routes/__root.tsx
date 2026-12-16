@@ -51,6 +51,7 @@ const SettingsOverlay = lazyChunk(() =>
 );
 import { isSidebarEmbed } from "../embed/embedMode";
 import { SidebarEmbedShell } from "../embed/SidebarEmbedShell";
+import { platform } from "../platform";
 
 export const Route = createRootRoute({
   beforeLoad: async () => {
@@ -325,37 +326,42 @@ function EventRouter() {
         type: "warning",
         title: "Invalid keybindings configuration",
         description: decision.message,
-        actionVariant: "outline",
-        actionProps: {
-          children: "Show keybindings.json in Explorer",
-          onClick: () => {
-            if (!serverConfig || !primaryEnvironment) {
-              return;
-            }
+        // Showing the file opens a window on the server's machine, which only a desktop shell shares.
+        ...(platform.shell.canOpenPaths
+          ? {
+              actionVariant: "outline",
+              actionProps: {
+                children: "Show keybindings.json in Explorer",
+                onClick: () => {
+                  if (!serverConfig || !primaryEnvironment) {
+                    return;
+                  }
 
-            void (async () => {
-              const result = await openInFileManager({
-                environmentId: primaryEnvironment.environmentId,
-                input: {
-                  cwd: serverConfig.keybindingsConfigPath,
-                  reveal: true,
+                  void (async () => {
+                    const result = await openInFileManager({
+                      environmentId: primaryEnvironment.environmentId,
+                      input: {
+                        cwd: serverConfig.keybindingsConfigPath,
+                        reveal: true,
+                      },
+                    });
+                    if (result._tag === "Success") {
+                      return;
+                    }
+                    const error = squashAtomCommandFailure(result);
+                    toastManager.add(
+                      stackedThreadToast({
+                        type: "error",
+                        title: "Unable to show keybindings file",
+                        description:
+                          error instanceof Error ? error.message : "Unknown error opening file.",
+                      }),
+                    );
+                  })();
                 },
-              });
-              if (result._tag === "Success") {
-                return;
-              }
-              const error = squashAtomCommandFailure(result);
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Unable to show keybindings file",
-                  description:
-                    error instanceof Error ? error.message : "Unknown error opening file.",
-                }),
-              );
-            })();
-          },
-        },
+              },
+            }
+          : {}),
       }),
     );
   });
