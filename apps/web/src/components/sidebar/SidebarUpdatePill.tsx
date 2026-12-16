@@ -1,6 +1,5 @@
 import { WarningIcon as TriangleAlertIcon } from "@cadsense/ui/icons";
 import { useCallback, useState } from "react";
-import { isElectron } from "../../env";
 import { cn } from "@cadsense/ui/cn";
 import { platform } from "../../platform";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
@@ -86,7 +85,7 @@ function SidebarUpdateReleaseNotesTooltip({
 }
 
 export function SidebarUpdateArchitectureWarning() {
-  return isElectron ? <SidebarUpdateArchitectureWarningContent /> : null;
+  return platform.kind === "desktop" ? <SidebarUpdateArchitectureWarningContent /> : null;
 }
 
 function SidebarUpdateArchitectureWarningContent() {
@@ -110,7 +109,7 @@ function SidebarUpdateArchitectureWarningContent() {
  * install it. Hidden when there is nothing to act on; Settings holds the manual update check.
  */
 export function SidebarUpdatePill() {
-  return isElectron ? <SidebarUpdateControl /> : null;
+  return platform.kind === "desktop" ? <SidebarUpdateControl /> : null;
 }
 
 function SidebarUpdateControl() {

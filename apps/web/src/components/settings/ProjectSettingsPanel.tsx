@@ -30,7 +30,6 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { isCadProjectRunActive } from "../../cad/CadProjectState";
-import { isElectron } from "../../env";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { releaseProjectDraftUploads } from "../../lib/composerDraftUploads";
 import { platform } from "../../platform";
@@ -127,7 +126,7 @@ export function ProjectSettingsPage({ projectKey: selectedProjectKey }: { projec
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden bg-background text-foreground isolate">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <WorkspacePageHeader electron={isElectron}>
+        <WorkspacePageHeader electron={platform.kind === "desktop"}>
           <WorkspaceBreadcrumb ariaLabel="Project settings breadcrumb">
             <WorkspaceBreadcrumbItem>Projects</WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />

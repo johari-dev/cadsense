@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 
-import { isElectron } from "~/env";
+import { platform } from "~/platform";
 import { useResizableWidth } from "~/hooks/useResizableWidth";
 import { cn } from "@cadsense/ui/cn";
 
@@ -69,7 +69,8 @@ export function PreviewPanelShell(props: {
   defaultWidth?: number;
   children: ReactNode;
 }) {
-  const useDragRegion = isElectron && props.mode !== "sheet" && props.mode !== "embedded";
+  const useDragRegion =
+    platform.kind === "desktop" && props.mode !== "sheet" && props.mode !== "embedded";
   const isInline = props.mode === "inline";
   const hostRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);

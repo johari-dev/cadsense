@@ -4,7 +4,7 @@ import { parseScopedThreadKey } from "@cadsense/client-runtime/environment";
 import { FILL_PREVIEW_VIEWPORT } from "@cadsense/contracts";
 import { useEffect, useMemo } from "react";
 
-import { isElectron } from "~/env";
+import { platform } from "~/platform";
 import { useActivePreviewSessions } from "~/previewStateStore";
 
 import { readPreviewAnnotationTheme } from "./annotationTheme";
@@ -77,7 +77,7 @@ export function ElectronBrowserHost() {
     });
   }, []);
 
-  if (!isElectron) return null;
+  if (platform.kind !== "desktop") return null;
   return (
     <div className="contents" data-electron-browser-host>
       {sessions.map(({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor }) => {

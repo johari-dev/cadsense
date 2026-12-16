@@ -32,7 +32,7 @@ import {
   squashAtomCommandFailure,
 } from "@cadsense/client-runtime/state/runtime";
 
-import { isElectron } from "../../env";
+import { platform } from "../../platform";
 import { formatShortcutLabel } from "../../keybindings";
 import { cn } from "@cadsense/ui/cn";
 import {
@@ -1528,7 +1528,7 @@ export function KeybindingsSettingsPanel() {
           </div>
         }
       >
-        {!isElectron ? <BrowserKeybindingNotice /> : null}
+        {platform.kind !== "desktop" ? <BrowserKeybindingNotice /> : null}
 
         <KeybindingsList {...listProps} />
       </SettingsSection>

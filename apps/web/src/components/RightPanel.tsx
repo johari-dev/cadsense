@@ -1,7 +1,7 @@
 import { ArrowLeftIcon, XIcon as X } from "@cadsense/ui/icons";
 import { useEffect, type ReactNode } from "react";
 
-import { isElectron } from "~/env";
+import { platform } from "~/platform";
 import type { RightPanelSection } from "~/rightPanelStore";
 import { cn } from "@cadsense/ui/cn";
 import { Button } from "@cadsense/ui/button";
@@ -72,7 +72,7 @@ const SECTION_LABEL = {
  * row offers a way back home.
  */
 export function RightPanel(props: RightPanelProps) {
-  const ownsDesktopTitleBar = isElectron && props.mode === "inline";
+  const ownsDesktopTitleBar = platform.kind === "desktop" && props.mode === "inline";
   const atHome = props.section !== null && props.section === props.home;
   // A maximized inline panel is an inspection: the app sidebar hides.
   const holdsInspection = props.mode === "inline" && props.maximized === true;

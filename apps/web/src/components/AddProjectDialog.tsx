@@ -8,7 +8,6 @@ import { CaretRightIcon, CubeIcon, FolderIcon } from "@cadsense/ui/icons";
 import { CAD_FILE_FILTERS } from "../cad/CadFilePrompt";
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
-import { isElectron } from "../env";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { platform } from "../platform";
 import { findProjectByPath, inferProjectTitleFromPath } from "../lib/projectPaths";
@@ -59,7 +58,7 @@ function pickerOptions(environment: EnvironmentPresentation) {
 export function nativeCadFilePicker(
   environment: EnvironmentPresentation | undefined,
 ): (() => Promise<string | null>) | null {
-  if (!isElectron || !environment || !canPickNativelyOn(environment)) return null;
+  if (platform.kind !== "desktop" || !environment || !canPickNativelyOn(environment)) return null;
   return async () =>
     (await platform.dialogs.pickFile({
       ...pickerOptions(environment),

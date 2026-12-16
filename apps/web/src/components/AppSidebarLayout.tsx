@@ -11,7 +11,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
-import { isElectron } from "../env";
+import { platform } from "../platform";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
 import { cn } from "@cadsense/ui/cn";
@@ -140,7 +140,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const isSettingsOpen = useLocation({
     select: (location) => parseSettingsSearch(location.search).settings !== undefined,
   });
-  const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
+  const isMacosDesktop = platform.kind === "desktop" && isMacPlatform(navigator.platform);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // Subscribed rather than read once: the clamp must track live window size,
   // and a clamped drag ends with an unchanged width, which skips the re-render

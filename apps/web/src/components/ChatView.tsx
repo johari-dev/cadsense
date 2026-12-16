@@ -65,7 +65,7 @@ import {
   type AtomCommandResult,
 } from "@cadsense/client-runtime/state/runtime";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { isElectron } from "../env";
+import { platform } from "../platform";
 import { collapseExpandedComposerCursor, type ComposerSubmissionIntent } from "../composer-logic";
 import {
   derivePendingApprovals,
@@ -3947,7 +3947,7 @@ function ChatViewContent(props: ChatViewProps) {
         {/* Top bar. Its 1px bottom divider gives text scrolling under it a clean edge. */}
         <WorkspacePageHeader
           data-chat-header
-          electron={isElectron}
+          electron={platform.kind === "desktop"}
           reserveNativeControls={reserveTitleBarControlInset && !inlineRightPanelOwnsTitleBar}
           className="relative bg-background"
         >
