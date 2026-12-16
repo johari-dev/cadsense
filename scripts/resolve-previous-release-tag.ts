@@ -115,7 +115,8 @@ const comparePrereleaseIdentifiers = (left: string, right: string): number => {
   if (rightNumeric !== undefined) {
     return 1;
   }
-  return left.localeCompare(right);
+  // Semver compares alphanumeric identifiers by code point, not by locale.
+  return left < right ? -1 : left > right ? 1 : 0;
 };
 
 const compareStableVersions = (left: StableVersion, right: StableVersion): number => {

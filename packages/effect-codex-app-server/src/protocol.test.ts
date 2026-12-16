@@ -1,9 +1,11 @@
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -443,6 +445,32 @@ it.layer(NodeServices.layer)("effect-codex-app-server protocol", (it) => {
       assert.instanceOf(error, CodexError.CodexAppServerInputStreamEndedError);
       assert.equal(error.message, "Codex App Server input stream ended.");
       assert.equal("cause" in error, false);
+    }),
+  );
+
+  it.effect("fails a request made after the input stream ended instead of waiting forever", () =>
+    Effect.gen(function* () {
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const termination = yield* Deferred.make<CodexError.CodexAppServerError>();
+      const transport = yield* CodexProtocol.makeCodexAppServerPatchedProtocol({
+        stdio,
+        onTermination: (error) => Deferred.succeed(termination, error).pipe(Effect.asVoid),
+      });
+
+      yield* Queue.end(input);
+      yield* Deferred.await(termination);
+
+      const request = yield* transport
+        .request("thread/start", {})
+        .pipe(
+          Effect.match({ onFailure: (error) => error, onSuccess: () => undefined }),
+          Effect.timeoutOption("1 second"),
+          Effect.forkScoped,
+        );
+      yield* TestClock.adjust("1 second");
+
+      const error = Option.getOrUndefined(yield* Fiber.join(request));
+      assert.instanceOf(error, CodexError.CodexAppServerInputStreamEndedError);
     }),
   );
 });

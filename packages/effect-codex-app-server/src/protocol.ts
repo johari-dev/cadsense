@@ -159,6 +159,11 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
     const nextRequestId = yield* Ref.make(1);
     const remainder: Array<string> = [];
     const terminationHandled = yield* Ref.make(false);
+    // Set once the transport is dead, before pending requests are failed, so a
+    // request that registers afterwards fails too instead of waiting forever.
+    const terminationFailure = yield* Ref.make<CodexError.CodexAppServerError | undefined>(
+      undefined,
+    );
 
     const logProtocol = (event: CodexAppServerProtocolLogEvent) => {
       if (event.direction === "incoming" && !options.logIncoming) {
@@ -191,6 +196,7 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         return [
           Effect.gen(function* () {
             const error = yield* classify();
+            yield* Ref.set(terminationFailure, error);
             yield* failAllPending(error);
             yield* Queue.end(outgoing);
             if (options.onTermination) {
@@ -412,6 +418,11 @@ export const makeCodexAppServerPatchedProtocol = Effect.fn("makeCodexAppServerPa
         yield* Ref.update(pending, (current) =>
           new Map(current).set(String(requestId), { deferred, method }),
         );
+        const terminated = yield* Ref.get(terminationFailure);
+        if (terminated !== undefined) {
+          yield* removePending(String(requestId));
+          return yield* terminated;
+        }
         yield* offerOutgoing({
           id: requestId,
           method,

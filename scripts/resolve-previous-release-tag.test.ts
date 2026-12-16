@@ -54,6 +54,74 @@ it.effect("selects the latest earlier stable tag and ignores nightlies", () =>
   }),
 );
 
+it.effect("orders stable prereleases by semver precedence", () =>
+  Effect.gen(function* () {
+    // The precedence example from the semver spec, plus an older release.
+    const ascending = [
+      "v0.9.9",
+      "v1.0.0-alpha",
+      "v1.0.0-alpha.1",
+      "v1.0.0-alpha.beta",
+      "v1.0.0-beta",
+      "v1.0.0-beta.2",
+      "v1.0.0-beta.11",
+      "v1.0.0-rc.1",
+      "v1.0.0",
+    ];
+    const shuffled = ascending.toReversed();
+
+    for (const [index, tag] of ascending.entries()) {
+      assert.equal(
+        yield* resolvePreviousReleaseTag("stable", tag, shuffled),
+        ascending[index - 1],
+        tag,
+      );
+    }
+  }),
+);
+
+it.effect("compares alphanumeric prerelease identifiers in ASCII order", () =>
+  Effect.gen(function* () {
+    // Semver sorts identifiers by code point, so "RC" precedes "alpha".
+    assert.equal(
+      yield* resolvePreviousReleaseTag("stable", "v1.0.0-alpha.1", ["v1.0.0-RC.1", "v0.9.0"]),
+      "v1.0.0-RC.1",
+    );
+    assert.equal(
+      yield* resolvePreviousReleaseTag("stable", "v1.0.0-RC.1", ["v1.0.0-alpha.1", "v0.9.0"]),
+      "v0.9.0",
+    );
+  }),
+);
+
+it.effect("orders nightlies by version, then date, then run number", () =>
+  Effect.gen(function* () {
+    const tags = [
+      "v1.2.0-nightly.20260620.10",
+      "v1.2.0-nightly.20260620.9",
+      "v1.2.0-nightly.20260619.30",
+      "v1.1.9-nightly.20260701.1",
+      "v1.2.0",
+    ];
+
+    assert.equal(
+      yield* resolvePreviousReleaseTag("nightly", "v1.2.0-nightly.20260620.10", tags),
+      "v1.2.0-nightly.20260620.9",
+    );
+    assert.equal(
+      yield* resolvePreviousReleaseTag("nightly", "v1.2.0-nightly.20260620.9", tags),
+      "v1.2.0-nightly.20260619.30",
+    );
+    assert.equal(
+      yield* resolvePreviousReleaseTag("nightly", "v1.2.0-nightly.20260619.30", tags),
+      "v1.1.9-nightly.20260701.1",
+    );
+    assert.isUndefined(
+      yield* resolvePreviousReleaseTag("nightly", "v1.1.9-nightly.20260701.1", tags),
+    );
+  }),
+);
+
 it.effect("accepts legacy nightly tags when selecting the previous nightly", () =>
   Effect.gen(function* () {
     const previous = yield* resolvePreviousReleaseTag("nightly", "v1.2.0-nightly.20260620.2", [
