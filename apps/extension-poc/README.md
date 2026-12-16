@@ -75,6 +75,10 @@ On Windows in Chrome or a Chromium-branded browser such as Helium, with the host
 pnpm --filter @cadsense/extension-poc install-host --windows
 ```
 
+Run that inside WSL. With Windows Node the host runs natively instead, which needs a clone on a
+Windows drive with `pnpm install` run there: a WSL checkout opened from Windows does not work, and
+the script refuses it.
+
 That writes `host.bat`, the host manifest and a copy of the extension to
 `%LOCALAPPDATA%\CadsenseExtensionPoc`, and adds two HKCU registry values. The removal commands are
 at the top of `scripts/install-host.ts`. Load the `extension` folder there at `chrome://extensions`

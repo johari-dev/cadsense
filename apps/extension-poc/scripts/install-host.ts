@@ -11,13 +11,15 @@
  * Each writes a launcher with the absolute path to node, because a browser starts the host
  * without the user's shell PATH. From WSL it is `.cadsense/run-host.sh`. Natively it is `host.bat`.
  * A native host needs this repo's dependencies installed with Windows pnpm, and the built
- * `apps/web/dist`, which the server serves. Set CADSENSE_POC_HOME when installing to keep its data
- * somewhere other than `.cadsense/home`, and PLAYWRIGHT_BROWSERS_PATH to keep the headless
- * Chromium it downloads somewhere other than %LOCALAPPDATA%\ms-playwright.
+ * `apps/web/dist`, which the server serves. It keeps its data in
+ * %LOCALAPPDATA%\CadsenseExtensionPoc\home. Set CADSENSE_POC_HOME when installing to keep it
+ * somewhere else, and PLAYWRIGHT_BROWSERS_PATH to keep the headless Chromium it downloads
+ * somewhere other than %LOCALAPPDATA%\ms-playwright. A host in WSL keeps its data in
+ * `.cadsense/home` here.
  *
  * --windows writes to %LOCALAPPDATA%\CadsenseExtensionPoc: `host.bat`, the host manifest, and
- * a copy of the built extension in `extension\` to load unpacked. It adds two HKCU registry values
- * and keeps the host's data in `.cadsense/home`. Undo it by removing the extension in the
+ * a copy of the built extension in `extension\` to load unpacked. It adds two HKCU registry
+ * values. Undo it by removing the extension in the
  * browser, deleting that folder, and running:
  *   reg delete "HKCU\Software\Chromium\NativeMessagingHosts\app.cadsense.extension_poc" /f
  *   reg delete "HKCU\Software\Google\Chrome\NativeMessagingHosts\app.cadsense.extension_poc" /f
@@ -80,6 +82,28 @@ function hostEnvironment(home?: string) {
  * the quote itself, which is written as: close the quotes, an escaped quote, open them again.
  */
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** Refuses what cmd.exe cannot hold inside double quotes: a quote, or a line break. */
+const batQuotable = (value: string) => {
+  if (/["\r\n]/.test(value))
+    throw new Error(`${JSON.stringify(value)} cannot be quoted for host.bat.`);
+  // In a batch file `%%` is one percent sign, and a single one starts a variable.
+  return value.replaceAll("%", "%%");
+};
+
+/**
+ * One argument of a command in `host.bat`, whatever `value` holds: in double quotes, where
+ * cmd.exe reads spaces and `& | < > ^ ( )` as text. Backslashes before the closing quote are
+ * doubled, because the program that gets the argument reads `\"` as a quote.
+ */
+export const batArgument = (value: string) =>
+  `"${batQuotable(value).replace(/\\+$/, (ending) => ending + ending)}"`;
+
+/** A `host.bat` line that sets a variable to exactly `value`. The quotes are not part of it. */
+export const batSet = (name: string, value: string) => {
+  if (!/^\w+$/.test(name)) throw new Error(`${JSON.stringify(name)} is not a variable name.`);
+  return `set "${name}=${batQuotable(value)}"`;
+};
 
 /**
  * Writes the shell script a browser starts as the host. It sets the host's environment, which
@@ -170,17 +194,26 @@ function installForWindowsFromWsl() {
       "@echo off",
       'set "WSL=%SystemRoot%\\System32\\wsl.exe"',
       'if exist "%SystemRoot%\\Sysnative\\wsl.exe" set "WSL=%SystemRoot%\\Sysnative\\wsl.exe"',
-      `"%WSL%" -d ${distro} --exec ${launcher} 2>nul`,
+      `"%WSL%" -d ${batArgument(distro)} --exec ${batArgument(launcher)} 2>nul`,
     ],
     (args) => runWindows("reg.exe", args),
   );
 }
+
+/** Whether a Windows path is on a network share, which is where Windows sees a WSL folder. */
+export const isUncPath = (path: string) => /^[\\/]{2}/.test(path);
 
 /**
  * Registers a host that runs natively on Windows, with this Node.
  * Run it with Windows Node from this repo on the Windows machine.
  */
 function installForWindowsNatively() {
+  // pnpm's links in a WSL checkout are Linux symlinks, which Windows Node cannot follow: the host
+  // would exit at its first import.
+  if (isUncPath(packageDir))
+    throw new Error(
+      `This checkout is at ${packageDir}, a network path such as a WSL folder. A native Windows host needs a clone on a Windows drive, with \`pnpm install\` run there by Windows pnpm. To run the host in WSL, run this script inside WSL.`,
+    );
   const localAppData = process.env.LOCALAPPDATA;
   if (!localAppData) throw new Error("LOCALAPPDATA is not set.");
   const windowsDir = NodePath.join(localAppData, "CadsenseExtensionPoc");
@@ -202,18 +235,16 @@ function installForWindowsNatively() {
       stdio: "inherit",
     },
   );
-  // The importer wants 2 GiB free where it keeps reviews, so a full system drive needs another.
-  const environment = hostEnvironment(
-    process.env.CADSENSE_POC_HOME ?? NodePath.join(packageDir, ".cadsense", "home"),
-  );
+  // Without CADSENSE_POC_HOME the host uses its default, %LOCALAPPDATA%\CadsenseExtensionPoc\home.
+  // The importer wants 2 GiB free where it keeps its data, so a full system drive needs another.
+  const environment = hostEnvironment(process.env.CADSENSE_POC_HOME);
   return registerOnWindows(
     windowsDir,
     windowsDir,
     [
       "@echo off",
-      // `set "NAME=value"` keeps spaces and stops at the closing quote.
-      ...environment.map(([name, value]) => `set "${name}=${value}"`),
-      `"${process.execPath}" "${NodePath.join(packageDir, "host", "host.ts")}" 2>nul`,
+      ...environment.map(([name, value]) => batSet(name, value)),
+      `${batArgument(process.execPath)} ${batArgument(NodePath.join(packageDir, "host", "host.ts"))} 2>nul`,
     ],
     (args) => run("reg.exe", args),
   );
