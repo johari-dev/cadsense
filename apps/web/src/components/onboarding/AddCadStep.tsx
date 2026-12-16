@@ -16,7 +16,7 @@ import {
   EyeSlashIcon,
   FileIcon,
 } from "@cadsense/ui/icons";
-import { openBrowserExtensionInstallPage } from "../../browserExtension";
+import { BROWSER_EXTENSION_OFFERED, openBrowserExtensionInstallPage } from "../../browserExtension";
 import { newProjectId } from "../../lib/utils";
 import { platform } from "../../platform";
 import { resolveDefaultProviderModelSelection } from "../../providerInstances";
@@ -172,15 +172,17 @@ export function AddCadStep({
             Onshape account you use there.
           </p>
         ) : null}
-        <Button
-          size="compact"
-          variant="ghost-muted"
-          className="-ml-2 mt-1"
-          onClick={openBrowserExtensionInstallPage}
-        >
-          <ArrowSquareOutIcon aria-hidden />
-          Use your Onshape sign-in through the browser extension
-        </Button>
+        {BROWSER_EXTENSION_OFFERED ? (
+          <Button
+            size="compact"
+            variant="ghost-muted"
+            className="-ml-2 mt-1"
+            onClick={openBrowserExtensionInstallPage}
+          >
+            <ArrowSquareOutIcon aria-hidden />
+            Use your Onshape sign-in through the browser extension
+          </Button>
+        ) : null}
         <ol className="mt-3 space-y-2.5 text-sm">
           <KeyStep n={1}>
             <span className="flex-1">Open Onshape's API keys page and sign in.</span>

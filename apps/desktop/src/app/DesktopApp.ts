@@ -178,8 +178,11 @@ const bootstrap = Effect.gen(function* () {
   yield* logBootstrapInfo("bootstrap ipc handlers registered");
 
   // Every launch, so a browser installed since the last one gets the browser extension's host.
-  // It never fails, and the app does not wait for it.
-  yield* Effect.forkScoped(nativeHost.register);
+  // It never fails, and the app does not wait for it. Opt-in for now: it writes the user's browser
+  // registration (HKCU on Windows), and packaged builds have no host to point at yet.
+  if (process.env.CADSENSE_REGISTER_EXTENSION_HOST === "1") {
+    yield* Effect.forkScoped(nativeHost.register);
+  }
 
   if ((yield* shutdown.phase) === "running") {
     // In wsl-only mode the renderer is served by the WSL backend, which can be

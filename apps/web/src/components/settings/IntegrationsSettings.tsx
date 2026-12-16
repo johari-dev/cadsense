@@ -11,6 +11,7 @@
 import type { EnvironmentId } from "@cadsense/contracts";
 
 import { BrowserExtensionSettings } from "./BrowserExtensionSettings";
+import { BROWSER_EXTENSION_OFFERED } from "../../browserExtension";
 import { SettingsPageContainer } from "./settingsLayout";
 import { OnshapeConnectionsSettings } from "./OnshapeConnectionsSettings";
 
@@ -25,7 +26,7 @@ export function IntegrationsSettingsPanel({
         key={JSON.stringify([onshapeEnvironmentId])}
         initialEnvironmentId={onshapeEnvironmentId}
       />
-      <BrowserExtensionSettings />
+      {BROWSER_EXTENSION_OFFERED ? <BrowserExtensionSettings /> : null}
     </SettingsPageContainer>
   );
 }

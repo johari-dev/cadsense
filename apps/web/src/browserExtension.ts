@@ -8,6 +8,12 @@ import { platform } from "./platform";
 // placeholder is a page that is not there.
 export const BROWSER_EXTENSION_INSTALL_URL = "https://cadsense.app/extension";
 
+/**
+ * Whether the app offers the extension to users. False until the listing above is real, so no
+ * one gets a link to a missing page; settings and onboarding hide their extension entries.
+ */
+export const BROWSER_EXTENSION_OFFERED = false;
+
 /** Opens the extension's install page outside the app. Call it from a click handler. */
 export function openBrowserExtensionInstallPage(): void {
   void platform.shell.openExternal(BROWSER_EXTENSION_INSTALL_URL);
