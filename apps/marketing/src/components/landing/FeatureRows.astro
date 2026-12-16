@@ -9,8 +9,8 @@ const rows = [
     body: "Click a comment and the camera goes there, with anything in the way ghosted out. Each one is rated blocker, concern, question or nit, so you know what to fix first.",
     link: { label: "How comments are rated", href: "#faq-ratings" },
     captures: [
-      { name: "viewer", width: 620, height: 370, alt: "A disc transfer in the viewer with pins 1a and 1b on two belts" },
-      { name: "comment", width: 319, height: 476, alt: "Comment 1: the 11 inch disc will not fit between belts that sit 10.1 inches apart" },
+      { name: "viewer", width: 620, height: 370, alt: "A turret gearbox in the viewer, with the camera on comment 1 and the parts in front of it ghosted" },
+      { name: "comment", width: 317, height: 427, alt: "Comment 1, a blocker: the turret pinion can slide off the 230T gear" },
     ],
   },
   {
@@ -18,8 +18,8 @@ const rows = [
     body: "Resolve, discuss or dismiss each comment. Discuss starts a chat about it. A dismiss reason becomes a rule every later review reads, so the same false alarm doesn't come back.",
     link: { label: "What happens to a wrong comment", href: "#faq-wrong" },
     captures: [
-      { name: "triage", width: 338, height: 488, alt: "Comment 7, a question about a belt clamp, with a dismiss reason being typed" },
-      { name: "ask", width: 420, height: 112, alt: "The chat box: ask about this model or describe a change" },
+      { name: "triage", width: 338, height: 488, alt: "Comment 7, a nit about a beam break sensor overlapping its mount, with a dismiss reason being typed" },
+      { name: "ask", width: 724, height: 110, alt: "The chat box: ask about this model or describe a change" },
     ],
   },
   {
@@ -27,7 +27,7 @@ const rows = [
     body: "The agent finds parts, ghosts and isolates them, cuts sections, explodes the assembly and measures gaps. It posts a thumbnail of each view it checked.",
     link: { label: "Which CAD it reads", href: "#faq-cad" },
     captures: [
-      { name: "section", width: 654, height: 460, alt: "A telescoping arm sectioned at the pivot, where a bearing flange hits the gearbox face" },
+      { name: "section", width: 654, height: 460, alt: "A turret ring gear cut in half by a section view, with the deck plate behind it" },
       { name: "tools", width: 754, height: 72, alt: "Viewer tools: fit, section, explode, click to draw" },
     ],
   },
@@ -173,9 +173,10 @@ const rows = [
     width: 46%;
   }
 
+  /* Below the triage card, so the card's Confirm row stays visible. */
   .ask {
     right: 5%;
-    bottom: 10%;
+    bottom: 4%;
     width: 58%;
   }
 
