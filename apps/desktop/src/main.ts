@@ -34,6 +34,8 @@ import * as DesktopBackendConfiguration from "./backend/DesktopBackendConfigurat
 import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopServerRuntimeFile from "./extension/DesktopServerRuntimeFile.ts";
+import * as NativeHostRegistration from "./extension/NativeHostRegistration.ts";
+import * as WindowsRegistry from "./extension/WindowsRegistry.ts";
 import * as DesktopEnvironment from "./app/DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./app/DesktopLifecycle.ts";
 import * as DesktopShutdown from "./app/DesktopShutdown.ts";
@@ -124,8 +126,14 @@ const desktopLocalEnvironmentAuthLayer = DesktopLocalEnvironmentAuth.layer.pipe(
   Layer.provideMerge(desktopBackendLayer),
 );
 
+// Read at registration time, after startup has loaded the login shell's PATH into this process.
+const nativeHostRegistrationLayer = NativeHostRegistration.layer({
+  searchPath: Effect.sync(() => process.env.PATH ?? ""),
+}).pipe(Layer.provide(WindowsRegistry.layer));
+
 const desktopApplicationLayer = Layer.mergeAll(
   DesktopLifecycle.layer,
+  nativeHostRegistrationLayer,
   DesktopApplicationMenu.layer,
   DesktopShellEnvironment.layer,
 ).pipe(

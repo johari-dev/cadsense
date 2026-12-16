@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import * as DesktopIpc from "./DesktopIpc.ts";
+import { getBrowserExtensionState } from "./methods/browserExtension.ts";
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
 import {
   checkForUpdate,
@@ -40,6 +41,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(setWslBackendEnabled);
   yield* ipc.handle(setWslDistro);
   yield* ipc.handle(setWslOnly);
+  yield* ipc.handle(getBrowserExtensionState);
 
   yield* ipc.handle(pickFolder);
   yield* ipc.handle(pickFile);

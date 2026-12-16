@@ -1,0 +1,281 @@
+/**
+ * Registers the browser extension's native messaging host with Chrome, Edge and Chromium, so the
+ * extension can start the host that attaches it to this app's server.
+ *
+ *   const result = yield* nativeHost.register   // once per launch
+ *   yield* nativeHost.registered                 // what the settings page shows
+ *
+ * `register` never fails and is safe to run at every launch: it writes only what is missing or
+ * out of date, and it reports what it did for each browser.
+ *
+ * Hidden behind that:
+ *
+ * - Where each browser looks. On Windows a registry value per browser points at one manifest
+ *   file. On macOS and Linux each browser has a `NativeMessagingHosts` folder that holds its own
+ *   copy of the manifest. A browser with no data folder is not installed and gets nothing.
+ * - The launcher. A browser starts the manifest's `path` with no arguments and without the
+ *   shell's PATH, so the manifest points at a small script that runs the host with a full path
+ *   to node. The script and the Windows manifest live in `<stateDir>/native-host`.
+ * - Ownership. A manifest for this host name that points at another launcher belongs to another
+ *   app (another checkout, or the extension's own install script) and is left alone while that
+ *   launcher exists. Once it is gone, the manifest is stale and this app takes it over.
+ *
+ * TODO(extension): packaged apps register nothing yet. The host is `apps/extension-poc/host/host.ts`,
+ * TypeScript that runs from the repo with the repo's node_modules, and no build step bundles it
+ * into the app. When a host launcher ships in the app's resources, point `hostCommand` at it for
+ * `isPackaged` and drop the "host-not-packaged" skip.
+ */
+import {
+  BROWSER_EXTENSION_ID,
+  BROWSER_EXTENSION_NATIVE_HOST_NAME as HOST_NAME,
+} from "@cadsense/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopObservability from "../app/DesktopObservability.ts";
+import * as WindowsRegistry from "./WindowsRegistry.ts";
+
+/** Where each browser keeps its native messaging hosts, by platform. */
+const BROWSERS = {
+  chrome: { linux: "google-chrome", darwin: "Google/Chrome", registry: "Google\\Chrome" },
+  edge: { linux: "microsoft-edge", darwin: "Microsoft Edge", registry: "Microsoft\\Edge" },
+  chromium: { linux: "chromium", darwin: "Chromium", registry: "Chromium" },
+} as const;
+
+export type NativeHostBrowser = keyof typeof BROWSERS;
+
+/**
+ * What a launch did for one browser. `foreign` means another app owns the manifest and it was
+ * left alone. `not-installed` only happens on macOS and Linux.
+ */
+export type NativeHostBrowserOutcome =
+  | "written"
+  | "unchanged"
+  | "foreign"
+  | "not-installed"
+  | "failed";
+
+export type NativeHostRegistrationResult =
+  | {
+      readonly _tag: "Completed";
+      readonly browsers: Readonly<Record<NativeHostBrowser, NativeHostBrowserOutcome>>;
+    }
+  | {
+      readonly _tag: "Skipped";
+      readonly reason:
+        | "host-not-packaged"
+        | "host-not-found"
+        | "node-not-found"
+        | "launcher-not-written"
+        | "unsupported-platform";
+    };
+
+/** True when at least one browser has this app's manifest. */
+export const isRegistered = (result: NativeHostRegistrationResult): boolean =>
+  result._tag === "Completed" &&
+  Object.values(result.browsers).some(
+    (outcome) => outcome === "written" || outcome === "unchanged",
+  );
+
+export class NativeHostRegistration extends Context.Service<
+  NativeHostRegistration,
+  {
+    readonly register: Effect.Effect<NativeHostRegistrationResult>;
+    /** Whether the last `register` left this app's host registered. False before the first. */
+    readonly registered: Effect.Effect<boolean>;
+  }
+>()("@cadsense/desktop/extension/NativeHostRegistration") {}
+
+const { logInfo, logWarning } = DesktopObservability.makeComponentLogger("desktop-native-host");
+
+/** The host manifest a browser reads. `path` is the program it starts. */
+const HostManifest = Schema.Struct({
+  name: Schema.String,
+  description: Schema.String,
+  path: Schema.String,
+  type: Schema.Literal("stdio"),
+  allowed_origins: Schema.Array(Schema.String),
+});
+const encodeManifest = Schema.encodeSync(Schema.fromJsonString(HostManifest));
+/** The launcher an existing manifest names, whoever wrote it. */
+const decodeManifestLauncher = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ path: Schema.String })),
+);
+
+/** One word for a POSIX shell, whatever `value` holds. */
+const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** `searchPath` is the PATH to find node on, read when `register` runs. */
+export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
+  readonly searchPath: Effect.Effect<string>;
+}) {
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const registry = yield* WindowsRegistry.WindowsRegistry;
+  const { path, platform } = environment;
+  const lastResult = yield* Ref.make(Option.none<NativeHostRegistrationResult>());
+
+  const exists = (target: string) =>
+    fileSystem.exists(target).pipe(Effect.orElseSucceed(() => false));
+  const read = (target: string) => fileSystem.readFileString(target).pipe(Effect.option);
+
+  /** Writes `content` unless the file already holds it. Resolves whether it wrote. */
+  const writeIfChanged = Effect.fn("desktop.nativeHost.writeIfChanged")(function* (
+    target: string,
+    content: string,
+    mode: number,
+  ) {
+    if (Option.contains(yield* read(target), content)) return false;
+    yield* fileSystem.makeDirectory(path.dirname(target), { recursive: true });
+    yield* fileSystem.writeFileString(target, content, { mode });
+    // `mode` only applies to a new file.
+    yield* fileSystem.chmod(target, mode);
+    return true;
+  });
+
+  /** The first `node` on the search path. */
+  const findNode = Effect.gen(function* () {
+    const name = platform === "win32" ? "node.exe" : "node";
+    const folders = (yield* input.searchPath).split(platform === "win32" ? ";" : ":");
+    for (const folder of folders) {
+      if (folder.length === 0) continue;
+      const candidate = path.join(folder, name);
+      if (yield* exists(candidate)) return Option.some(candidate);
+    }
+    return Option.none<string>();
+  });
+
+  /** macOS and Linux: a manifest in each installed browser's own folder. */
+  const registerInBrowserFolders = (
+    folderKey: "linux" | "darwin",
+    manifest: string,
+    launcherPath: string,
+  ) =>
+    Effect.fn("desktop.nativeHost.registerInBrowserFolder")(function* (
+      browser: NativeHostBrowser,
+    ): Effect.fn.Return<NativeHostBrowserOutcome> {
+      const browserDirectory = path.join(
+        environment.appDataDirectory,
+        BROWSERS[browser][folderKey],
+      );
+      if (!(yield* exists(browserDirectory))) return "not-installed";
+      const manifestPath = path.join(browserDirectory, "NativeMessagingHosts", `${HOST_NAME}.json`);
+      const current = yield* read(manifestPath);
+      const currentLauncher = Option.flatMap(current, decodeManifestLauncher).pipe(
+        Option.map((decoded) => decoded.path),
+      );
+      if (Option.contains(currentLauncher, launcherPath)) {
+        if (Option.contains(current, manifest)) return "unchanged";
+      } else if (Option.isSome(currentLauncher) && (yield* exists(currentLauncher.value))) {
+        return "foreign";
+      }
+      return yield* writeIfChanged(manifestPath, manifest, 0o644).pipe(
+        Effect.as("written" as const),
+        Effect.catch((error) =>
+          logWarning("could not write the native host manifest", {
+            browser,
+            path: manifestPath,
+            error: error.message,
+          }).pipe(Effect.as("failed" as const)),
+        ),
+      );
+    });
+
+  /** Windows: one manifest beside the launcher, and a registry value per browser that names it. */
+  const registerInRegistry = (manifestPath: string, manifestWritten: boolean) =>
+    Effect.fn("desktop.nativeHost.registerInRegistry")(function* (
+      browser: NativeHostBrowser,
+    ): Effect.fn.Return<NativeHostBrowserOutcome> {
+      const key = `HKCU\\Software\\${BROWSERS[browser].registry}\\NativeMessagingHosts\\${HOST_NAME}`;
+      return yield* Effect.gen(function* () {
+        const current = yield* registry.readDefaultValue(key);
+        if (Option.contains(current, manifestPath)) {
+          return manifestWritten ? ("written" as const) : ("unchanged" as const);
+        }
+        if (Option.isSome(current) && (yield* exists(current.value))) return "foreign" as const;
+        yield* registry.writeDefaultValue(key, manifestPath);
+        return "written" as const;
+      }).pipe(
+        Effect.catch((error) =>
+          logWarning("could not register the native host", {
+            browser,
+            error: error.message,
+          }).pipe(Effect.as("failed" as const)),
+        ),
+      );
+    });
+
+  const run = Effect.gen(function* (): Effect.fn.Return<NativeHostRegistrationResult> {
+    if (platform !== "win32" && platform !== "darwin" && platform !== "linux") {
+      return { _tag: "Skipped", reason: "unsupported-platform" };
+    }
+    // See the TODO at the top of this file.
+    if (environment.isPackaged) return { _tag: "Skipped", reason: "host-not-packaged" };
+    const hostPath = path.join(environment.rootDir, "apps", "extension-poc", "host", "host.ts");
+    if (!(yield* exists(hostPath))) return { _tag: "Skipped", reason: "host-not-found" };
+    const node = yield* findNode;
+    if (Option.isNone(node)) return { _tag: "Skipped", reason: "node-not-found" };
+
+    const hostDirectory = path.join(environment.stateDir, "native-host");
+    const onWindows = platform === "win32";
+    const launcherPath = path.join(hostDirectory, onWindows ? "host.bat" : "run-host.sh");
+    const launcher = onWindows
+      ? `@echo off\r\n"${node.value}" "${hostPath}"\r\n`
+      : `#!/bin/sh\nexec ${shellQuote(node.value)} ${shellQuote(hostPath)}\n`;
+    const manifest = encodeManifest({
+      name: HOST_NAME,
+      description: "Cadsense browser extension host",
+      path: launcherPath,
+      type: "stdio",
+      allowed_origins: [`chrome-extension://${BROWSER_EXTENSION_ID}/`],
+    });
+
+    const prepared = yield* Effect.gen(function* () {
+      yield* writeIfChanged(launcherPath, launcher, 0o755);
+      if (!onWindows) return registerInBrowserFolders(platform, manifest, launcherPath);
+      const manifestPath = path.join(hostDirectory, `${HOST_NAME}.json`);
+      return registerInRegistry(manifestPath, yield* writeIfChanged(manifestPath, manifest, 0o644));
+    }).pipe(
+      Effect.catch((error) =>
+        logWarning("could not write the native host launcher", {
+          path: launcherPath,
+          error: error.message,
+        }).pipe(Effect.as(null)),
+      ),
+    );
+    if (prepared === null) return { _tag: "Skipped", reason: "launcher-not-written" };
+
+    return {
+      _tag: "Completed",
+      browsers: {
+        chrome: yield* prepared("chrome"),
+        edge: yield* prepared("edge"),
+        chromium: yield* prepared("chromium"),
+      },
+    };
+  });
+
+  const register = run.pipe(
+    Effect.tap((result) => Ref.set(lastResult, Option.some(result))),
+    Effect.tap((result) =>
+      logInfo("native host registration finished", {
+        ...(result._tag === "Completed" ? result.browsers : { skipped: result.reason }),
+      }),
+    ),
+    Effect.withSpan("desktop.nativeHost.register"),
+  );
+
+  return NativeHostRegistration.of({
+    register,
+    registered: Ref.get(lastResult).pipe(Effect.map(Option.exists(isRegistered))),
+  });
+});
+
+export const layer = (input: { readonly searchPath: Effect.Effect<string> }) =>
+  Layer.effect(NativeHostRegistration, make(input));
