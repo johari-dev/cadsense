@@ -16,17 +16,22 @@
  *   answer.png     after the agent answered
  *   sidebar-*.png  the same thread in the sidebar layout: its chat, its Comments tab, and after
  *                  Resolve
+ *   full-tab.png   the tab that "Open in a full tab" in the sidebar opened, on the same thread
  *   onshape-sidebar.png  with --onshape-url: the sidebar in the Onshape page after the agent answered
+ *   onshape-followed.png with --onshape-url: the sidebar after Onshape moved to another tab
+ *   onshape-full-tab.png with --onshape-url: the full tab opened from the sidebar in the Onshape page
+ *   failed-N.png   each open tab, when the run stopped early
  *   summary.json   pass or fail for each check, and the server calls the app made
  *   home/          the host's data, with the server's under app/
  *
  * Exits non-zero when a check fails.
  */
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { chromium, type Frame } from "playwright-core";
+import { chromium, type Frame, type FrameLocator, type Page } from "playwright-core";
 
 import { extensionId, installForUserDataDir } from "./install-host.ts";
 
@@ -90,6 +95,42 @@ const context = await chromium.launchPersistentContext(profile, {
   ],
 });
 
+/**
+ * Sends one Onshape call to a host's session relay, as the server does, and gives the status the
+ * relay answers with. 502 means the host or the tab refused the call, or it failed.
+ */
+const relayCall = (socketPath: string, method: string, url: string) =>
+  new Promise<number>((resolve) => {
+    const request = NodeHttp.request(
+      { socketPath, method, path: `/?url=${encodeURIComponent(url)}`, timeout: 30_000 },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode ?? 0);
+      },
+    );
+    request.on("error", () => resolve(0));
+    request.on("timeout", () => request.destroy());
+    request.end();
+  });
+
+/**
+ * Presses "Open in a full tab" in a sidebar and gives the tab it opens, once the app has loaded
+ * there. Server calls the new tab makes are added to `serverCalls`, like the first page's.
+ */
+async function openFullTab(sidebar: FrameLocator): Promise<Page> {
+  const opened = context.waitForEvent("page", { timeout: 30_000 });
+  await sidebar.getByRole("button", { name: "Open in a full tab" }).click();
+  const full = await opened;
+  full.on("pageerror", (error) => pageErrors.push(`full tab: ${error.message}`));
+  full.on("response", (response) => {
+    const url = new URL(response.url());
+    if (url.hostname === "127.0.0.1" && url.pathname.startsWith("/api/"))
+      serverCalls.push(`${response.status()} ${response.request().method()} ${url.pathname}`);
+  });
+  await full.waitForSelector('body[data-backend="ready"]', { timeout: 120_000 });
+  return full;
+}
+
 const checks: Record<string, boolean> = {};
 const pageErrors: string[] = [];
 const serverCalls: string[] = [];
@@ -98,6 +139,10 @@ let answerText = "";
 let onshapeAnswer = "";
 let onshapeCalls = 0;
 let onshapeSignedOut = false;
+let relayRefusals: string[] = [];
+let followedTo = "";
+let fullTab = { opened: "", sidebarRoute: "", route: "" };
+const startedAt = Date.now();
 try {
   const page = context.pages()[0] ?? (await context.newPage());
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -202,6 +247,23 @@ try {
   checks["Resolve moves the comment to Reviewed"] = true;
   await side.screenshot({ path: NodePath.join(out, "sidebar-resolved.png") });
 
+  // "Open in a full tab": the extension opens its own page again, which passes the token again.
+  // The new tab shows the same thread in the desktop layout, read from the server.
+  const sideRoute = await sidebar.locator("body").evaluate(() => location.pathname);
+  const full = await openFullTab(sidebar);
+  const fullApp = full.frameLocator("#app");
+  await fullApp.locator('[data-message-role="assistant"]').first().waitFor({ timeout: 60_000 });
+  const fullRoute = await fullApp.locator("body").evaluate(() => location.pathname);
+  fullTab = { opened: full.url(), sidebarRoute: sideRoute, route: fullRoute };
+  checks["Open in a full tab lands signed in, on the same thread"] =
+    full.url().startsWith(`chrome-extension://${extensionId}/desktop.html`) &&
+    fullRoute === sideRoute &&
+    sideRoute.length > 1;
+  checks["the full tab has the desktop layout, not the sidebar's"] =
+    (await fullApp.locator("[data-embed-shell]").count()) === 0;
+  await full.screenshot({ path: NodePath.join(out, "full-tab.png") });
+  await full.close();
+
   if (values["onshape-url"]) {
     // The real placement: the sidebar inside an Onshape page, bound to its document.
     const hostLog = NodePath.join(NodeOS.tmpdir(), "cadsense-extension-poc-host.log");
@@ -258,14 +320,94 @@ try {
     await tab
       .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
       .catch(() => undefined);
+
+    // What the tab will not do with the user's Onshape session. Each call goes in where the
+    // server's do, at the host's relay socket, and the tab's own requests show what it fetched.
+    const tabRequests: string[] = [];
+    tab.on("request", (request) => {
+      if (request.url().startsWith("https://cad.onshape.com/"))
+        tabRequests.push(`${request.method()} ${request.url()}`);
+    });
+    // This run's host is the one whose call shows up in this tab. Other runs may have hosts too.
+    let socket: string | null = null;
+    const mark = `cadsense-e2e-${Date.now()}`;
+    for (const name of NodeFS.readdirSync(NodeOS.tmpdir())) {
+      const path = NodePath.join(NodeOS.tmpdir(), name, "onshape-session.sock");
+      if (!name.startsWith("cadsense-extension-poc-") || !NodeFS.existsSync(path)) continue;
+      if (NodeFS.statSync(path).mtimeMs < startedAt) continue;
+      const status = await relayCall(
+        path,
+        "GET",
+        `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
+      );
+      if (status >= 200 && status < 300 && tabRequests.some((request) => request.includes(mark)))
+        socket = path;
+    }
+    checks["an allowed Onshape read goes through the tab"] = socket !== null;
+    if (socket) {
+      const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
+      const refused = [
+        ["GET", "https://cad.onshape.com/api/../signout"],
+        ["GET", "https://cad.onshape.com/api/%2e%2e/signout"],
+        ["GET", "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout"],
+        ["GET", "https://cad.onshape.com/api/v17/../../signout"],
+        ["DELETE", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
+        ["POST", `https://cad.onshape.com/api/v17/partstudios/${documentPath}/features`],
+        ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/export/gltf/../../x`],
+      ] as const;
+      const statuses: number[] = [];
+      for (const [method, url] of refused) statuses.push(await relayCall(socket, method, url));
+      // A refusal reaches the server as 502, and the tab made no request for any of them.
+      relayRefusals = refused.map(([method, url], index) => `${statuses[index]} ${method} ${url}`);
+      const fetched = tabRequests.filter(
+        (request) => request.includes("signout") || request.includes("a".repeat(24)),
+      );
+      checks["the tab refuses a traversal address, DELETE, and POST outside the exports"] =
+        statuses.every((status) => status === 502) && fetched.length === 0;
+    }
+
+    // Onshape is a single-page app. Moving to another tab of the document changes the address
+    // with no page load, and the open sidebar follows it without loading its frame again.
+    const frameBefore = await tab.locator("#cadsense-poc-panel iframe").getAttribute("src");
+    const other = tab.locator("tab-list-item.os-tab-bar-tab:not(.active)").first();
+    const otherName = (await other.locator('[data-automation="tab-name"]').innerText()).trim();
+    const otherId = (await other.getAttribute("data-id")) ?? "";
+    await other.click();
+    await tab.waitForURL((url) => url.pathname.endsWith(`/e/${otherId}`), { timeout: 60_000 });
+    await inTab
+      .locator("[data-embed-shell] header")
+      .getByText(otherName)
+      .waitFor({ timeout: 60_000 });
+    followedTo = `${otherName} (${otherId})`;
+    checks["switching the Onshape tab rebinds the open sidebar, with no reload"] =
+      otherName !== tabName &&
+      (await tab.locator("#cadsense-poc-panel iframe").getAttribute("src")) === frameBefore;
+    await tab
+      .screenshot({ path: NodePath.join(out, "onshape-followed.png"), timeout: 60_000 })
+      .catch(() => undefined);
+
+    // The case the fix is for: the sidebar's frame sits under cad.onshape.com, so a tab opened
+    // from it gets none of its session storage. The model added earlier shows only when the new
+    // tab reads the server with the token.
+    const onshapeFull = await openFullTab(inTab);
+    await onshapeFull
+      .frameLocator("#app")
+      .getByText(NodePath.basename(modelDir))
+      .first()
+      .waitFor({ timeout: 60_000 });
+    checks["Open in a full tab from the Onshape sidebar lands signed in"] =
+      (await onshapeFull.frameLocator("#app").locator("[data-embed-shell]").count()) === 0;
+    await onshapeFull.screenshot({ path: NodePath.join(out, "onshape-full-tab.png") });
+    await onshapeFull.close();
   }
 } catch (cause) {
   checks["the run finished"] = false;
   console.error(cause);
-  await context
-    .pages()[0]
-    ?.screenshot({ path: NodePath.join(out, "failed.png") })
-    .catch(() => {});
+  // Every open tab, so the one that stopped the run is among them.
+  for (const [index, open] of context.pages().entries())
+    await open
+      .screenshot({ path: NodePath.join(out, `failed-${index}.png`), timeout: 30_000 })
+      .catch(() => {});
 } finally {
   await context.close();
 }
@@ -279,6 +421,9 @@ const summary = {
   onshapeAnswer,
   onshapeCalls,
   onshapeSignedOut,
+  relayRefusals,
+  followedTo,
+  fullTab,
   pageErrors,
   frameUrl,
   serverCalls: [...new Set(serverCalls)],
