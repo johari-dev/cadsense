@@ -18,6 +18,7 @@ import {
   type OnshapeApiUsage,
   OnshapeBuiltInConnectionError,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+  isBrowserSessionConnectionId,
   DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
   MAX_ONSHAPE_YEARLY_API_LIMIT,
   OnshapeConnectionSummary,
@@ -43,11 +44,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
-import {
-  isBrowserSessionConnection,
-  MAX_ONSHAPE_DOWNLOAD_REDIRECTS,
-  ONSHAPE_API_BASE_PATH,
-} from "./OnshapeApiPolicy.ts";
+import { MAX_ONSHAPE_DOWNLOAD_REDIRECTS, ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
 import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
 import * as OnshapeTransport from "./OnshapeTransport.ts";
 
@@ -628,7 +625,7 @@ export const make = Effect.gen(function* () {
     const access = yield* mutationLock.withPermits(1)(
       Effect.gen(function* (): Effect.fn.Return<OnshapeAccess, OnshapeConnectionError> {
         if (
-          isBrowserSessionConnection(input.connectionId) &&
+          isBrowserSessionConnectionId(input.connectionId) &&
           Option.isNone(browserSessionTransport)
         )
           return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
@@ -640,7 +637,7 @@ export const make = Effect.gen(function* () {
         }
         if (existing.value.host !== host) return yield* new OnshapeInvalidHostError();
         if (
-          isBrowserSessionConnection(input.connectionId) &&
+          isBrowserSessionConnectionId(input.connectionId) &&
           Option.isSome(browserSessionTransport)
         )
           return { kind: "browser-session", transport: browserSessionTransport.value };
@@ -762,7 +759,7 @@ export const make = Effect.gen(function* () {
    * connection is not: it has no key to replace, and removing it would break its projects.
    */
   const checkSaved = (connectionId: OnshapeConnectionId) =>
-    isBrowserSessionConnection(connectionId)
+    isBrowserSessionConnectionId(connectionId)
       ? Effect.fail(new OnshapeBuiltInConnectionError())
       : Effect.void;
 

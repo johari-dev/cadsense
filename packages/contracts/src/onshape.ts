@@ -41,8 +41,18 @@ export type OnshapeConnectionId = typeof OnshapeConnectionId.Type;
  * `OnshapeBuiltInConnectionError`.
  */
 export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
-  "00000000-0000-4000-8000-000000000001",
+  // Fixed, and unlike any id a test fixture uses, so no fixture connection is the built-in one.
+  "b5e55100-b5e5-4b5e-8b5e-b5e551000001",
 );
+
+/**
+ * Whether a connection reads Onshape through a browser tab's signed-in session, not an API key.
+ * Only the server's built-in connection does. The connection decides this, never the process: an
+ * API-key connection in the browser extension's server still signs its calls and goes straight to
+ * Onshape. The server picks the transport with this, and Settings hides the changes that fail.
+ */
+export const isBrowserSessionConnectionId = (connectionId: OnshapeConnectionId): boolean =>
+  connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
 
 export const OnshapeDocumentId = TrimmedNonEmptyString.check(
   Schema.isPattern(ONSHAPE_ENTITY_ID_PATTERN),

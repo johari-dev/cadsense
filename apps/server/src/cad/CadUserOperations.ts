@@ -5,6 +5,7 @@ import {
   LocalCadError,
   OnshapeConnectionError,
   CommandId,
+  isBrowserSessionConnectionId,
   isSolidWorksFile,
   projectSource,
   type CadRootIdentity,
@@ -12,7 +13,6 @@ import {
   type ProjectId,
 } from "@cadsense/contracts";
 import { clip } from "@cadsense/shared/String";
-import { isBrowserSessionConnection } from "../onshape/OnshapeApiPolicy.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -515,7 +515,7 @@ export const make = Effect.gen(function* () {
                         error,
                         source.kind,
                         source.kind === "onshape" &&
-                          isBrowserSessionConnection(source.source.connectionId),
+                          isBrowserSessionConnectionId(source.source.connectionId),
                       ),
                   ...(yield* apiCalls),
                 })
