@@ -141,6 +141,7 @@ let onshapeCalls = 0;
 let onshapeSignedOut = false;
 let relayRefusals: string[] = [];
 let followedTo = "";
+let onshapeRoute = "";
 let fullTab = { opened: "", sidebarRoute: "", route: "" };
 const startedAt = Date.now();
 try {
@@ -210,7 +211,7 @@ try {
   // The same server and data in the sidebar layout, at the Onshape sidebar's width.
   const side = await context.newPage();
   side.on("pageerror", (error) => pageErrors.push(`sidebar: ${error.message}`));
-  await side.setViewportSize({ width: 440, height: 900 });
+  await side.setViewportSize({ width: 420, height: 900 });
   await side.goto(`chrome-extension://${extensionId}/desktop.html?embed=sidebar`);
   await side.waitForSelector('body[data-backend="ready"]', { timeout: 120_000 });
   const sidebar = side.frameLocator("#app");
@@ -247,6 +248,41 @@ try {
   checks["Resolve moves the comment to Reviewed"] = true;
   await side.screenshot({ path: NodePath.join(out, "sidebar-resolved.png") });
 
+  // The app's copy buttons work in the frame: the extension page allows it the clipboard.
+  await sidebar.locator('[data-embed-tab="chat"]').click();
+  await sidebar
+    .locator('[data-message-role="assistant"]')
+    .last()
+    .locator("xpath=ancestor-or-self::*[.//button[@aria-label='Copy link']][1]")
+    .getByRole("button", { name: "Copy link" })
+    .last()
+    .click({ force: true });
+  checks["a copy button in the sidebar copies"] = await sidebar
+    .getByText("Copied!")
+    .waitFor({ timeout: 10_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+
+  // Enter sends at the sidebar's width, as on a desktop, and the composer keeps the focus. A
+  // phone as narrow gets a new line and loses the focus.
+  const sent = sidebar.locator('[data-message-role="user"]');
+  const sentBefore = await sent.count();
+  await seeded.click();
+  await seeded.pressSequentially(" Reply with only the word ok.", { delay: 5 });
+  await seeded.press("Enter");
+  await sidebar
+    .locator('[data-message-role="user"]')
+    .nth(sentBefore)
+    .waitFor({ timeout: 30_000 })
+    .catch(() => undefined);
+  checks["Enter sends from the sidebar at 420 px, and the composer keeps the focus"] =
+    (await sent.count()) === sentBefore + 1 &&
+    (await sidebar
+      .locator('[data-chat-composer-surface="true"]')
+      .evaluate((surface) => surface.contains(document.activeElement)));
+
   // "Open in a full tab": the extension opens its own page again, which passes the token again.
   // The new tab shows the same thread in the desktop layout, read from the server.
   const sideRoute = await sidebar.locator("body").evaluate(() => location.pathname);
@@ -274,7 +310,62 @@ try {
     // Onshape sets the title, "Document | Tab", a moment after the page loads. The sidebar names
     // the model after the tab.
     await tab.waitForFunction(() => document.title.includes(" | "), null, { timeout: 120_000 });
+    // The tab relays Onshape calls from the moment it shows a document, before its Cadsense
+    // button is pressed: the desktop app in the toolbar's tab reads Onshape through it too. And
+    // what the tab will not do with the user's Onshape session. Each call goes in where the
+    // server's do, at the host's relay socket, and the tab's own requests show what it fetched.
+    const tabRequests: string[] = [];
+    tab.on("request", (request) => {
+      if (request.url().startsWith("https://cad.onshape.com/"))
+        tabRequests.push(`${request.method()} ${request.url()}`);
+    });
+    // This run's host is the one whose call shows up in this tab. Other runs may have hosts too.
+    let socket: string | null = null;
+    const mark = `cadsense-e2e-${Date.now()}`;
+    for (const name of NodeFS.readdirSync(NodeOS.tmpdir())) {
+      const path = NodePath.join(NodeOS.tmpdir(), name, "onshape-session.sock");
+      if (!name.startsWith("cadsense-extension-poc-") || !NodeFS.existsSync(path)) continue;
+      if (NodeFS.statSync(path).mtimeMs < startedAt) continue;
+      const status = await relayCall(
+        path,
+        "GET",
+        `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
+      );
+      if (status >= 200 && status < 300 && tabRequests.some((request) => request.includes(mark)))
+        socket = path;
+    }
+    checks["an Onshape read goes through the tab before its Cadsense button is pressed"] =
+      socket !== null;
+    if (socket) {
+      const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
+      const refused = [
+        ["GET", "https://cad.onshape.com/api/../signout"],
+        ["GET", "https://cad.onshape.com/api/%2e%2e/signout"],
+        ["GET", "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout"],
+        ["GET", "https://cad.onshape.com/api/v17/../../signout"],
+        ["DELETE", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
+        ["POST", `https://cad.onshape.com/api/v17/partstudios/${documentPath}/features`],
+        ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/export/gltf/../../x`],
+      ] as const;
+      const statuses: number[] = [];
+      for (const [method, url] of refused) statuses.push(await relayCall(socket, method, url));
+      // A refusal reaches the server as 502, and the tab made no request for any of them.
+      relayRefusals = refused.map(([method, url], index) => `${statuses[index]} ${method} ${url}`);
+      const fetched = tabRequests.filter(
+        (request) => request.includes("signout") || request.includes("a".repeat(24)),
+      );
+      checks["the tab refuses a traversal address, DELETE, and POST outside the exports"] =
+        statuses.every((status) => status === 502) && fetched.length === 0;
+    }
     await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
+    // The page shows its own loading mark until the sidebar has drawn, then the frame.
+    await tab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
+    checks["the sidebar's frame shows once the sidebar has drawn"] =
+      (await tab
+        .frameLocator("#cadsense-poc-panel iframe")
+        .frameLocator("#app")
+        .locator("[data-embed-shell]")
+        .count()) === 1;
     const inTab = tab.frameLocator("#cadsense-poc-panel iframe").frameLocator("#app");
     const tabName = (await tab.title()).split(" | ").at(-1) ?? "";
     await inTab
@@ -290,8 +381,25 @@ try {
     const signIn = inTab.locator("[data-embed-import]").getByText(/Sign in to Onshape/);
     await tabComposer.or(signIn).first().waitFor({ timeout: 900_000 });
     onshapeSignedOut = await signIn.isVisible();
+    // The local model from earlier is the most recently used one. The sidebar must not open its
+    // draft under this document's name: the app's index route forwards there everywhere else.
+    const inTabRoute = await inTab.locator("body").evaluate(() => location.pathname);
+    onshapeRoute = inTabRoute;
+    checks["the frame in the Onshape page may use the clipboard"] = await inTab
+      .locator("body")
+      .evaluate(
+        () =>
+          (
+            document as Document & {
+              readonly featurePolicy?: { allowsFeature(name: string): boolean };
+            }
+          ).featurePolicy?.allowsFeature("clipboard-write") === true,
+      );
     if (onshapeSignedOut) {
       checks["a signed-out tab is told to sign in to Onshape"] = true;
+      // Signed out, the document never imports, so its chat never opens: the route stays put.
+      checks["the sidebar does not open the most recent model's chat in place of the tab's"] =
+        inTabRoute === "/";
     } else {
       await inTab.getByRole("button", { name: "Change model and reasoning" }).click();
       await inTab
@@ -321,51 +429,6 @@ try {
       .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
       .catch(() => undefined);
 
-    // What the tab will not do with the user's Onshape session. Each call goes in where the
-    // server's do, at the host's relay socket, and the tab's own requests show what it fetched.
-    const tabRequests: string[] = [];
-    tab.on("request", (request) => {
-      if (request.url().startsWith("https://cad.onshape.com/"))
-        tabRequests.push(`${request.method()} ${request.url()}`);
-    });
-    // This run's host is the one whose call shows up in this tab. Other runs may have hosts too.
-    let socket: string | null = null;
-    const mark = `cadsense-e2e-${Date.now()}`;
-    for (const name of NodeFS.readdirSync(NodeOS.tmpdir())) {
-      const path = NodePath.join(NodeOS.tmpdir(), name, "onshape-session.sock");
-      if (!name.startsWith("cadsense-extension-poc-") || !NodeFS.existsSync(path)) continue;
-      if (NodeFS.statSync(path).mtimeMs < startedAt) continue;
-      const status = await relayCall(
-        path,
-        "GET",
-        `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
-      );
-      if (status >= 200 && status < 300 && tabRequests.some((request) => request.includes(mark)))
-        socket = path;
-    }
-    checks["an allowed Onshape read goes through the tab"] = socket !== null;
-    if (socket) {
-      const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
-      const refused = [
-        ["GET", "https://cad.onshape.com/api/../signout"],
-        ["GET", "https://cad.onshape.com/api/%2e%2e/signout"],
-        ["GET", "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout"],
-        ["GET", "https://cad.onshape.com/api/v17/../../signout"],
-        ["DELETE", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
-        ["POST", `https://cad.onshape.com/api/v17/partstudios/${documentPath}/features`],
-        ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/export/gltf/../../x`],
-      ] as const;
-      const statuses: number[] = [];
-      for (const [method, url] of refused) statuses.push(await relayCall(socket, method, url));
-      // A refusal reaches the server as 502, and the tab made no request for any of them.
-      relayRefusals = refused.map(([method, url], index) => `${statuses[index]} ${method} ${url}`);
-      const fetched = tabRequests.filter(
-        (request) => request.includes("signout") || request.includes("a".repeat(24)),
-      );
-      checks["the tab refuses a traversal address, DELETE, and POST outside the exports"] =
-        statuses.every((status) => status === 502) && fetched.length === 0;
-    }
-
     // Onshape is a single-page app. Moving to another tab of the document changes the address
     // with no page load, and the open sidebar follows it without loading its frame again.
     const frameBefore = await tab.locator("#cadsense-poc-panel iframe").getAttribute("src");
@@ -385,6 +448,21 @@ try {
     await tab
       .screenshot({ path: NodePath.join(out, "onshape-followed.png"), timeout: 60_000 })
       .catch(() => undefined);
+
+    // The sidebar's own close button hides it and brings the Cadsense button back, which opens
+    // it again as it was.
+    await inTab.getByRole("button", { name: "Close Cadsense" }).click();
+    await tab.locator("#cadsense-poc-panel:not([data-open])").waitFor({ timeout: 10_000 });
+    const reopen = tab.locator("#cadsense-poc-button");
+    checks["the sidebar's close button hides it and shows the Cadsense button again"] =
+      await reopen.isVisible();
+    await reopen.click();
+    await tab.locator("#cadsense-poc-panel[data-open]").waitFor({ timeout: 10_000 });
+    // The sidebar slides in. A click inside its frame before it stops lands beside its target.
+    await tab.waitForTimeout(500);
+    checks["the reopened sidebar is still on the tab it followed to"] =
+      (await inTab.locator("[data-embed-shell] header").getByText(otherName).isVisible()) &&
+      (await tab.locator("#cadsense-poc-panel iframe").getAttribute("src")) === frameBefore;
 
     // The case the fix is for: the sidebar's frame sits under cad.onshape.com, so a tab opened
     // from it gets none of its session storage. The model added earlier shows only when the new
@@ -423,6 +501,7 @@ const summary = {
   onshapeSignedOut,
   relayRefusals,
   followedTo,
+  onshapeRoute,
   fullTab,
   pageErrors,
   frameUrl,
