@@ -17,7 +17,8 @@
  *   (CADSENSE_ONSHAPE_SESSION_SOCKET), which passes it to the page and returns the page's answer.
  * - With no source, the host serves the viewer tools itself and the page runs them.
  *
- * stdout carries native messages only, so logs go to a file.
+ * stdout carries native messages only, so logs go to `host.log` in the data directory, a file only
+ * this user can read.
  *
  * The launcher from `scripts/install-host.ts` sets these, because Chrome starts the host without
  * the user's shell environment:
@@ -34,7 +35,7 @@
  *
  * `claude` normally signs in from its own stored login. Where it only signs in through
  * environment variables, `scripts/lend-claude-env.ts` serves them on a socket, and each run reads
- * them from it.
+ * them from it. See `borrowClaudeEnv` for what the host accepts from that socket.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -50,6 +51,7 @@ import * as Effect from "effect/Effect";
 
 import { claudeRun } from "../src/models.ts";
 import { type Backend, startBackend } from "./backend.ts";
+import { writeFileAtomic } from "./files.ts";
 
 import {
   claudeEnvSocketPath,
@@ -104,8 +106,14 @@ const sessionSocketPath = localSocket("onshape-session");
 const relayPath = NodePath.join(import.meta.dirname, "mcp-relay.ts");
 // On Windows `claude.exe` signs in from its own login, so nothing lends it variables.
 const claudeEnvSocket = onWindows ? null : claudeEnvSocketPath(NodeOS.tmpdir(), process.getuid?.());
-const logPath = NodePath.join(NodeOS.tmpdir(), "cadsense-extension-poc-host.log");
-const logFile = NodeFS.createWriteStream(logPath, { flags: "a" });
+// The log names files, sources and prompts, so it lives with the user's data and only they can
+// read it. The mode on open covers a new file, and chmod one an older host left behind.
+NodeFS.mkdirSync(cadsenseHome, { recursive: true, mode: 0o700 });
+const logPath = NodePath.join(cadsenseHome, "host.log");
+const logFile = NodeFS.createWriteStream(logPath, { flags: "a", mode: 0o600 });
+logFile.on("open", () => NodeFS.chmod(logPath, 0o600, () => {}));
+// A log that cannot be written, such as on a full disk, must not stop the host.
+logFile.on("error", () => {});
 const log = (line: string) => logFile.write(`${new Date().toISOString()} ${line}\n`);
 
 const credentialFile = process.env.CADSENSE_POC_ONSHAPE_CREDENTIAL_FILE;
@@ -117,6 +125,9 @@ const onshapeKey =
         ),
       )(NodeFS.readFileSync(credentialFile, "utf8"))
     : null;
+
+// A browser that has gone cannot be told anything. Standard input ending is what shuts the host down.
+process.stdout.on("error", () => {});
 
 /** Writes one native message: a 4-byte little-endian length, then UTF-8 JSON. */
 const send = (message: HostMessage) => {
@@ -353,8 +364,9 @@ const encodeReviewRecords = Schema.encodeSync(ReviewRecords);
 const reviewRecordsPath = NodePath.join(cadsenseHome, "extension-reviews.json");
 
 /**
- * The real Cadsense server, started on the first `open_backend`. Its data lives in `app/` under
- * the home directory, apart from the `cadsense mcp` child's reviews, which still serve the sidebar.
+ * The real Cadsense server, started on the first `open_backend`, and again by a later one if it
+ * has stopped. Its data lives in `app/` under the home directory, apart from the `cadsense mcp`
+ * child's reviews, which still serve the sidebar.
  */
 let backend: Promise<Backend> | null = null;
 /** Newest first. */
@@ -429,7 +441,12 @@ const recordReview = (id: string, directory: string) => {
     },
     ...reviewRecords.filter((record) => record.id !== id),
   ];
-  NodeFS.writeFileSync(reviewRecordsPath, encodeReviewRecords(reviewRecords));
+  try {
+    writeFileAtomic(reviewRecordsPath, encodeReviewRecords(reviewRecords));
+  } catch (cause) {
+    // The list still holds the review for this host. It is only missing after a restart.
+    report("Could not save the list of reviews", cause);
+  }
   sendReviews();
 };
 
@@ -842,14 +859,48 @@ const decodeLentEnv = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 );
 
-/** The variables `scripts/lend-claude-env.ts` is serving, or none when it is not running. */
+/** The only variables the host takes from the socket: Claude's own sign-in and settings. */
+const LENDABLE_ENV = /^(?:ANTHROPIC|CLAUDE)_[A-Z0-9_]+$/;
+
+/**
+ * Whether the socket at `path` is this user's own: a socket, owned by this user, that no one else
+ * can open. Its path in the temp directory is known to every local user, so without this check
+ * another user could put a socket there first and feed `claude` their variables. They cannot
+ * replace a socket that passes, because the temp directory only lets its owner remove it.
+ */
+const ownSocket = (path: string) => {
+  const stat = NodeFS.lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return false;
+  const own = stat.isSocket() && stat.uid === process.getuid?.() && (stat.mode & 0o077) === 0;
+  if (!own)
+    log(
+      `refused ${path}: not a socket of this user with mode 0600 (owner ${stat.uid}, mode ${(stat.mode & 0o7777).toString(8)})`,
+    );
+  return own;
+};
+
+/**
+ * The variables `scripts/lend-claude-env.ts` is serving, or none when it is not running. Only
+ * names matching `LENDABLE_ENV` are kept, so the socket cannot set the likes of NODE_OPTIONS or
+ * PATH for `claude`.
+ */
 const borrowClaudeEnv = () =>
   new Promise<Record<string, string>>((resolve) => {
-    if (!claudeEnvSocket) return resolve({});
+    if (!claudeEnvSocket || !ownSocket(claudeEnvSocket)) return resolve({});
     let received = "";
     NodeNet.connect(claudeEnvSocket)
       .on("data", (chunk: Buffer) => (received += chunk.toString("utf8")))
-      .on("end", () => resolve(decodeLentEnv(received)))
+      .on("end", () => {
+        try {
+          const lent = Object.entries(decodeLentEnv(received));
+          const refused = lent.flatMap(([name]) => (LENDABLE_ENV.test(name) ? [] : [name]));
+          if (refused.length > 0) log(`refused lent variables: ${refused.join(", ")}`);
+          resolve(Object.fromEntries(lent.filter(([name]) => LENDABLE_ENV.test(name))));
+        } catch (cause) {
+          log(`could not read the lent variables: ${String(cause)}`);
+          resolve({});
+        }
+      })
       .on("error", () => resolve({}));
   });
 
@@ -1249,18 +1300,35 @@ const onSceneRequest = (message: SceneRequest) => {
   }
 };
 
+/**
+ * The server for an `open_backend`: the one from `earlier` while it still answers, or a new one.
+ * A server can be gone because it crashed, or because the host that owned it closed.
+ */
+const openBackend = async (earlier: Promise<Backend> | null) => {
+  const current = await earlier?.catch(() => null);
+  if (current && (await current.alive())) return current;
+  return startBackend({
+    baseDir: NodePath.join(cadsenseHome, "app"),
+    sessionSocket: sessionSocketPath,
+    log: (chunk) => logFile.write(chunk),
+  });
+};
+
+/** Logs a failure and tells the page, for failures the host can carry on after. */
+function report(what: string, cause: unknown) {
+  const reason = cause instanceof Error ? cause.message : String(cause);
+  log(`${what}: ${cause instanceof Error ? (cause.stack ?? reason) : reason}`);
+  send({ type: "notice", message: `${what}: ${reason}` });
+}
+
 const onExtensionMessage = (message: ExtensionMessage) => {
   if (message.type === "prompt") {
-    void onPrompt(message);
+    onPrompt(message).catch((cause: unknown) => report("The prompt failed", cause));
   } else if (message.type === "stop") {
     queuedPrompt = null;
     running?.kill();
   } else if (message.type === "open_backend") {
-    backend ??= startBackend({
-      baseDir: NodePath.join(cadsenseHome, "app"),
-      sessionSocket: sessionSocketPath,
-      log: (chunk) => logFile.write(chunk),
-    });
+    backend = openBackend(backend);
     backend.then(
       ({ httpUrl, token }) => {
         log(`server ready at ${httpUrl}`);
@@ -1268,7 +1336,6 @@ const onExtensionMessage = (message: ExtensionMessage) => {
       },
       (cause: unknown) => {
         log(`server failed to start: ${String(cause)}`);
-        backend = null;
         send({
           type: "backend_failed",
           message: cause instanceof Error ? cause.message : String(cause),
@@ -1310,6 +1377,11 @@ const shutdown = () => {
     logFile.end(() => process.exit(0));
   };
   running?.kill();
+  // Now, not when this process exits: the wait for `cadsense mcp` below can take 20 seconds.
+  void backend?.then(
+    (started) => started.stop(),
+    () => {},
+  );
   mcpServer.close();
   sessionServer.close();
   for (const response of onshapeCalls.values()) response.destroy();
@@ -1328,11 +1400,20 @@ process.stdin.on("data", (chunk: Buffer) => {
     if (buffered.length < 4 + length) break;
     const body = buffered.subarray(4, 4 + length).toString("utf8");
     buffered = buffered.subarray(4 + length);
-    onExtensionMessage(decodeExtensionMessage(body));
+    // One bad message, or one that fails on a full disk, must not end the host and every run in it.
+    try {
+      onExtensionMessage(decodeExtensionMessage(body));
+    } catch (cause) {
+      report("The host could not handle a message", cause);
+    }
   }
 });
-// Chrome closes stdin when the page closes the port or goes away. A host that is killed shuts
-// down the same way, so the server `startBackend` started does not outlive it.
+// The same for failures outside a message, such as saving a run when `claude` exits.
+process.on("uncaughtException", (cause) => report("The host hit an error", cause));
+process.on("unhandledRejection", (cause) => report("The host hit an error", cause));
+// Chrome closes stdin when the page closes the port or goes away, and the host then shuts down in
+// order. A host that is killed outright runs none of this. The server `startBackend` started still
+// stops, because it watches a pipe that closes with this process.
 process.stdin.on("end", shutdown);
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
