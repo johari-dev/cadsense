@@ -1256,7 +1256,11 @@ export class Interpreter {
       const binding = env.scope.lookup(name);
       // Captured by value at creation; later changes outside don't reach the lambda.
       if (binding)
-        captured.vars.set(name, { value: binding.value, constant: false, type: binding.type });
+        captured.vars.set(name, {
+          value: binding.value,
+          constant: binding.constant,
+          type: binding.type,
+        });
     }
     return new FsFunction<FunctionImpl>({
       kind: "lambda",

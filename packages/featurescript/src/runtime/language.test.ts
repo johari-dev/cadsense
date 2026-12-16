@@ -191,6 +191,8 @@ describe("variables", () => {
   it("typed variables stay that type", () =>
     expectThrow('var y is number = 1; y = "s"; return y;'));
   it("constants can't be assigned", () => expectThrow("const c = 1; c = 2; return c;"));
+  it("a lambda can't assign a constant it captured", () =>
+    expectThrow("const c = 1; const f = function() { c = 2; return c; }; return f();"));
   it("blocks scope variables", () =>
     expectValue("var v = 1; if (true) { var v = 2; } return v;", "1"));
 });
@@ -256,6 +258,11 @@ describe("ordering", () => {
     ));
   it("arrays sort by size first", () =>
     expectValue("return keys({ [2] : 1, [1, 1] : 1, [1] : 1 });", "[[1], [2], [1, 1]]"));
+  it("arrays holding infinities still sort by their other elements", () =>
+    expectValue(
+      "return keys({ [inf, 2] : 1, [inf, 1] : 1, [-inf, 3] : 1 });",
+      "[[-inf, 3], [inf, 1], [inf, 2]]",
+    ));
   it("tagged values sort after untagged ones", () =>
     expectValue('return keys({ (E.A) : 1, "z" : 2 });', '["z", E.A]', ENUMS));
   it("enum values sort by declaration order", () =>

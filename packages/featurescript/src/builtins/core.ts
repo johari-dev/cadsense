@@ -264,9 +264,11 @@ export const CORE_BUILTINS = {
   startsWith: ([s, prefix], call) =>
     string(call, s, "s").startsWith(string(call, prefix, "prefix")),
   endsWith: ([s, suffix], call) => string(call, s, "s").endsWith(string(call, suffix, "suffix")),
-  indexOfString: ([s, sub], call) => {
+  indexOfString: ([s, sub, start], call) => {
     const text = string(call, s, "s");
-    const index = text.indexOf(string(call, sub, "substring"));
+    const from = start === undefined ? 0 : integer(call, start, "startIndex", 0);
+    const prefix = chars(text).slice(0, from).join("");
+    const index = text.indexOf(string(call, sub, "substring"), prefix.length);
     return index === -1 ? -1 : chars(text.slice(0, index)).length;
   },
   repeatString: ([s, count], call) => string(call, s, "s").repeat(integer(call, count, "count", 0)),
@@ -291,7 +293,12 @@ export const CORE_BUILTINS = {
       string(call, replacement, "replacement"),
     ),
   splitByRegexp: ([s, re], call) => {
-    const parts = string(call, s, "s").split(regex(call, string(call, re, "separatorRegexp")));
+    const separator = regex(call, string(call, re, "separatorRegexp"));
+    // JavaScript's split puts each match's capture groups between the parts; only the parts count.
+    const groups = new RegExp(`${separator.source}|`).exec("")!.length - 1;
+    const parts = string(call, s, "s")
+      .split(separator)
+      .filter((_, index) => index % (groups + 1) === 0);
     // Like Java's String.split: trailing empty strings are dropped (std's own examples show this).
     while (parts.length && parts.at(-1) === "") parts.pop();
     return parts;
@@ -322,9 +329,12 @@ export const CORE_BUILTINS = {
   resize: ([arr, size, fill], call) => {
     const items = array(call, arr, "array");
     const n = integer(call, size, "size", 0);
-    return n <= items.length
-      ? items.slice(0, n)
-      : [...items, ...Array.from({ length: n - items.length }, () => fill)];
+    const resized =
+      n <= items.length
+        ? items.slice(0, n)
+        : [...items, ...Array.from({ length: n - items.length }, () => fill)];
+    // The result keeps the array's type tag; std's mapArray and filter rely on it.
+    return arr instanceof FsTagged ? new FsTagged(arr.tag, resized) : resized;
   },
   subArray: ([arr, start, end], call) => {
     const items = array(call, arr, "array");

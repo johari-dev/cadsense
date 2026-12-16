@@ -203,7 +203,8 @@ function compareBase(x: Untagged, y: Untagged): number {
     case "boolean":
       return Number(x) - Number(y);
     case "number":
-      return (x as number) - (y as number);
+      // Not a subtraction: inf - inf is NaN, which would leave equal infinities unordered.
+      return (x as number) < (y as number) ? -1 : (x as number) > (y as number) ? 1 : 0;
     case "string":
       return (x as string) < (y as string) ? -1 : (x as string) > (y as string) ? 1 : 0;
     case "array": {
