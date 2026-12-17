@@ -138,7 +138,7 @@ describe("browser platform", () => {
     ["127.0.0.1", true],
     ["localhost", true],
     ["[::1]", true],
-    ["100.83.64.92", false],
+    ["100.64.0.1", false],
     ["cadsense.example", false],
   ])("opens paths only from a page served by this machine: %s", async (hostname, expected) => {
     vi.stubGlobal("location", { hostname });

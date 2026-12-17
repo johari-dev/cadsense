@@ -40,7 +40,7 @@ describe("loopback server Host check", () => {
   });
 
   it("answers requests addressed by IP, such as a forwarded Tailscale address", () => {
-    expect(isRebindSafeHost("100.83.64.92:5733")).toBe(true);
+    expect(isRebindSafeHost("100.64.0.1:5733")).toBe(true);
     expect(isRebindSafeHost("[fd7a:115c:a1e0::1]:5733")).toBe(true);
     expect(isRebindSafeHost(undefined)).toBe(true);
   });
