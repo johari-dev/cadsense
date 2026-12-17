@@ -18,24 +18,24 @@
  * While the sidebar is open, the Onshape page is squeezed into the space beside it rather than
  * covered: see `SQUEEZE_CSS`. The sidebar and the button sit on `<html>`, outside that space.
  *
- * Chrome loads content scripts as classic scripts, which cannot import anything, so
- * `vite.content.config.ts` builds this file and what it imports into one. Keep the imports small:
- * the two patterns and the chunk size below are repeated from `protocol.ts`, which would bring
- * its own imports along.
+ * Chrome loads content scripts as classic scripts, so `vite.content.config.ts` bundles this file
+ * and what it imports into one. Everything it bundles goes into every Onshape page: import only
+ * modules with no runtime dependencies, such as `@cadsense/contracts/onshapeUrls`, never
+ * `@cadsense/contracts` itself or effect.
  *
  * After the extension is reloaded or removed, this script lives on in the page with no extension
  * behind it. It then takes its button and sidebar away and stops (`extensionGone`).
  */
-import type { TabMessage, TabRequest } from "./session-state.ts";
 import {
   allowedOnshapeCall,
   ONSHAPE_API_BASE_PATH,
   ONSHAPE_PUBLIC_STACK_ORIGIN,
   onshapeTabKey,
 } from "@cadsense/contracts/onshapeUrls";
-
-import { followStep, type FollowState } from "./tab-follow.ts";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
+
+import type { TabMessage, TabRequest } from "./protocol.ts";
+import { followStep, type FollowState } from "./tab-follow.ts";
 
 /**
  * The desktop app's loading mark styles, from its own file, scoped to the sidebar: they go into
