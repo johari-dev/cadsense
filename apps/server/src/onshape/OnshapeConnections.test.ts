@@ -19,7 +19,6 @@ import {
   makeSqlitePersistenceLive,
   SqlitePersistenceMemory,
 } from "../persistence/Layers/Sqlite.ts";
-import { onshapeCallsMetered } from "./OnshapeApiPolicy.ts";
 import * as OnshapeConnections from "./OnshapeConnections.ts";
 import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
 import * as OnshapeTransport from "./OnshapeTransport.ts";
@@ -1654,10 +1653,16 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
     }),
   );
 
-  it("meters API-key connections and not the browser session connection", () => {
-    assert.isFalse(onshapeCallsMetered(BROWSER_SESSION_ONSHAPE_CONNECTION_ID));
-    assert.isTrue(
-      onshapeCallsMetered(OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111")),
+  it("reads the browser session connection through a tab and every other with its key", () => {
+    assert.equal(
+      OnshapeConnections.onshapeAccessKind(BROWSER_SESSION_ONSHAPE_CONNECTION_ID),
+      "browser-session",
+    );
+    assert.equal(
+      OnshapeConnections.onshapeAccessKind(
+        OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111"),
+      ),
+      "api-key",
     );
   });
 });

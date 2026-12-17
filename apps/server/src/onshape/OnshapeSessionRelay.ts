@@ -16,7 +16,10 @@ import * as NodeStream from "node:stream";
 /** Statuses whose responses carry no body, which `Response` refuses to construct with one. */
 const BODILESS_STATUSES = new Set([204, 205, 304]);
 
-/** A `fetch` for Effect's fetch client that sends every request through the relay at `socketPath`. */
+/**
+ * A `fetch` for Effect's fetch client that sends every request through the relay at `socketPath`.
+ * An abort of `init.signal` destroys the relay request, until the answer has fully arrived.
+ */
 export const relayFetch = (socketPath: string): typeof globalThis.fetch =>
   Object.assign(
     (input: string | URL | Request, init?: RequestInit) =>
@@ -38,16 +41,17 @@ export const relayFetch = (socketPath: string): typeof globalThis.fetch =>
             }
             resolve(
               new Response(
-                BODILESS_STATUSES.has(status)
-                  ? null
-                  : (NodeStream.Readable.toWeb(answer) as ReadableStream<Uint8Array>),
+                BODILESS_STATUSES.has(status) ? null : NodeStream.Readable.toWeb(answer),
                 { status, headers },
               ),
             );
           },
         );
+        const abort = () => relay.destroy();
+        init?.signal?.addEventListener("abort", abort, { once: true });
+        // `close` comes once the answer is read to its end, or the request failed or was destroyed.
+        relay.on("close", () => init?.signal?.removeEventListener("abort", abort));
         relay.on("error", reject);
-        init?.signal?.addEventListener("abort", () => relay.destroy());
         const body = init?.body;
         relay.end(typeof body === "string" || body instanceof Uint8Array ? body : undefined);
       }),

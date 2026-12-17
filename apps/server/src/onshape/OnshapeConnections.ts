@@ -31,6 +31,7 @@ import {
   OnshapeRedirectError,
   OnshapeVerificationThrottledError,
   ONSHAPE_API_BASE_PATH,
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
   allowedOnshapeExport,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
@@ -74,6 +75,15 @@ type OnshapeAccess =
       readonly kind: "browser-session";
       readonly transport: OnshapeTransport.OnshapeTransport["Service"];
     };
+
+/**
+ * The kind of access a connection's calls use, from its id alone: the built-in connection reads
+ * through a browser tab, every other connection with its API key. Onshape meters API-key calls
+ * against a yearly allowance and not a browser session's, so the importer spends calls more
+ * freely on "browser-session" (`sourceGeometry` in `OnshapeBulkAcquisition.ts`).
+ */
+export const onshapeAccessKind = (connectionId: OnshapeConnectionId): OnshapeAccess["kind"] =>
+  isBrowserSessionConnectionId(connectionId) ? "browser-session" : "api-key";
 /** Reserved for the built-in connection, so a user's connection can never take its row's name. */
 const BROWSER_SESSION_CONNECTION_NAME = "Browser session";
 const isReservedName = (name: string) =>
@@ -610,11 +620,11 @@ export const make = Effect.gen(function* () {
       try: () => {
         const url = new URL(
           `${input.path}${input.query ? `?${input.query}` : ""}`,
-          "https://cad.onshape.com",
+          ONSHAPE_PUBLIC_STACK_ORIGIN,
         );
         return (
           input.path.startsWith(`${ONSHAPE_API_BASE_PATH}/`) &&
-          url.origin === "https://cad.onshape.com" &&
+          url.origin === ONSHAPE_PUBLIC_STACK_ORIGIN &&
           url.pathname === input.path &&
           url.hash === "" &&
           url.search === (input.query ? `?${input.query}` : "")
@@ -627,7 +637,7 @@ export const make = Effect.gen(function* () {
     const access = yield* mutationLock.withPermits(1)(
       Effect.gen(function* (): Effect.fn.Return<OnshapeAccess, OnshapeConnectionError> {
         if (
-          isBrowserSessionConnectionId(input.connectionId) &&
+          onshapeAccessKind(input.connectionId) === "browser-session" &&
           Option.isNone(browserSessionTransport)
         )
           return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
@@ -639,7 +649,7 @@ export const make = Effect.gen(function* () {
         }
         if (existing.value.host !== host) return yield* new OnshapeInvalidHostError();
         if (
-          isBrowserSessionConnectionId(input.connectionId) &&
+          onshapeAccessKind(input.connectionId) === "browser-session" &&
           Option.isSome(browserSessionTransport)
         )
           return { kind: "browser-session", transport: browserSessionTransport.value };
@@ -781,7 +791,7 @@ export const make = Effect.gen(function* () {
           {
             connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
             name,
-            host: "https://cad.onshape.com",
+            host: ONSHAPE_PUBLIC_STACK_ORIGIN,
             credentialRevision: BROWSER_SESSION_CREDENTIAL_REVISION,
             verifiedAt: createdAt,
             createdAt,

@@ -23,9 +23,9 @@ import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
 import { batchOnshapeGeometry } from "./OnshapeGeometryBatching.ts";
 import { CadSnapshotStore } from "../cad/CadSnapshotStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
-import { onshapeCallsMetered } from "./OnshapeApiPolicy.ts";
 import {
   OnshapeConnections,
+  onshapeAccessKind,
   type OnshapeReadRequest,
   type OnshapeJsonMethod,
 } from "./OnshapeConnections.ts";
@@ -59,12 +59,12 @@ import { OnshapeSyncState } from "./OnshapeSyncState.ts";
  * at a time, which keeps an API key under Onshape's rate limit.
  */
 const sourceGeometry = (connectionId: OnshapeConnectionId) =>
-  onshapeCallsMetered(connectionId)
+  onshapeAccessKind(connectionId) === "api-key"
     ? { skipExport: false, concurrency: 1, angleTolerance: "0.1", chordTolerance: "0.0005" }
     : { skipExport: true, concurrency: 16, angleTolerance: "0.2", chordTolerance: "0.001" };
 /** Names the tessellation in every geometry key, so assets of the two modes never mix. */
 export const onshapeBulkTessellationProfile = (connectionId: OnshapeConnectionId) =>
-  onshapeCallsMetered(connectionId)
+  onshapeAccessKind(connectionId) === "api-key"
     ? "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5"
     : "onshape-source-angle-0.2-chord-1mm-meters-z-up-opacity-v1";
 export const ONSHAPE_TRANSLATION_MAX_POLLS = 24;
