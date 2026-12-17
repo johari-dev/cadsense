@@ -840,13 +840,16 @@ try {
         groups: document.querySelectorAll('[role="group"][aria-label="View cube"]').length,
         home: homeBox ? [homeBox.left, homeBox.right, homeBox.top] : null,
         cube: cubeBox ? [cubeBox.left, cubeBox.right, cubeBox.top] : null,
-        // Beside: the home button ends left of the cube (a pixel of rounding allowed).
+        // Beside, not stacked: a narrow viewport puts the home button above the cube, so it ends
+        // before the cube's top. Side by side, it sits within the cube's height, left of its
+        // middle. (The SVG's box is wider than the drawn cube, so edges overlap a little.)
         beside:
           homeBox !== undefined &&
           cubeBox !== undefined &&
           homeBox.width > 0 &&
           cubeBox.width > 0 &&
-          homeBox.right <= cubeBox.left + 1,
+          homeBox.bottom > cubeBox.top &&
+          homeBox.right < cubeBox.left + cubeBox.width / 2,
       };
     });
   density.cube.desktop = desktopCube;
