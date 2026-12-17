@@ -153,8 +153,9 @@ and `CADSENSE_TELEMETRY_ENABLED=false`.
 ### Desktop app (`apps/desktop/src/extension`)
 
 - `DesktopServerRuntimeFile.ts` writes `<baseDir>/runtime/server.json` (`httpUrl`, `token`, `pid`,
-  mode 0600) while the primary server is ready, and removes it when the server stops. No reader
-  uses it yet.
+  mode 0600) while the primary server is ready, and removes it when the server stops. Like host
+  registration, it runs only with `CADSENSE_REGISTER_EXTENSION_HOST=1` (`extensionCompanion.ts`),
+  so a desktop user without the extension never has the token on disk. No reader uses it yet.
 - `NativeHostRegistration.ts` writes a launcher and host manifest for Chrome, Edge and Chromium. It
   runs only when `CADSENSE_REGISTER_EXTENSION_HOST=1` is set, and it skips packaged builds
   (`host-not-packaged`), because no build bundles the host. It leaves a manifest alone when that
