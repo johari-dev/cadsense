@@ -67,6 +67,13 @@ export class DesktopShellEnvironment extends Context.Service<
   }
 >()("@cadsense/desktop/shell/DesktopShellEnvironment") {}
 
+/**
+ * The server's usage-analytics opt-outs (see apps/server/src/telemetry/AnalyticsService.ts). An
+ * app opened from the Dock or a desktop launcher doesn't inherit the shell profile, so without
+ * copying these, an opt-out in `.zshrc` would only work when the app is started from a terminal.
+ */
+export const TELEMETRY_OPT_OUT_ENV_NAMES = ["DO_NOT_TRACK", "CADSENSE_TELEMETRY_ENABLED"] as const;
+
 const LOGIN_SHELL_ENV_NAMES = [
   "PATH",
   "DBUS_SESSION_BUS_ADDRESS",
@@ -85,6 +92,7 @@ const LOGIN_SHELL_ENV_NAMES = [
   "XDG_SESSION_DESKTOP",
   "XDG_SESSION_TYPE",
   "WAYLAND_DISPLAY",
+  ...TELEMETRY_OPT_OUT_ENV_NAMES,
 ] as const;
 const WINDOWS_PROFILE_ENV_NAMES = ["PATH", "FNM_DIR", "FNM_MULTISHELL_PATH"] as const;
 const LOCALE_ENV_NAMES = ["LANG", "LC_ALL", "LC_CTYPE"] as const;
@@ -482,6 +490,7 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
       "XDG_DATA_HOME",
       "XDG_RUNTIME_DIR",
       "WAYLAND_DISPLAY",
+      ...TELEMETRY_OPT_OUT_ENV_NAMES,
     ] as const) {
       if (!config.env[name] && shellEnvironment[name]) {
         config.env[name] = shellEnvironment[name];
