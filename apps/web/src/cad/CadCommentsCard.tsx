@@ -434,6 +434,17 @@ export function CadCommentsCard({
     if (card.current) observer.observe(card.current);
     return () => observer.disconnect();
   }, [open, docked]);
+  /**
+   * Scrolls the expanded row into the list's view, then its fix's revision block: whether a fix
+   * landed, when a newer revision measured it, is what the student opened it for.
+   */
+  const revealExpanded = () => {
+    const row = content.current?.querySelector('[aria-expanded="true"]');
+    row?.scrollIntoView({ block: "nearest" });
+    row?.closest("article")?.querySelector("[data-cad-fix-revision]")?.scrollIntoView({
+      block: "nearest",
+    });
+  };
   useEffect(() => {
     if (
       !open ||
@@ -464,8 +475,12 @@ export function CadCommentsCard({
             target.kind === "point" ? captureViews[target.captureId] : undefined,
           );
     setFocusNotice(notice ?? COMMENT_FOCUS_UNAVAILABLE);
-    content.current?.querySelector('[aria-expanded="true"]')?.scrollIntoView({ block: "nearest" });
+    revealExpanded();
   }, [selection, descriptor, open, layoutVersion, settling, docked]);
+  // A carried comment frames nothing on this revision, but its row and fix outcome still show.
+  useEffect(() => {
+    if (open && selectedCarried) revealExpanded();
+  }, [open, selection, selectedCarried]);
   useEffect(() => {
     let frame = 0;
     const current = renderer.current;
@@ -792,8 +807,9 @@ export function CadCommentsCard({
             const carriedHere = isCarried(c);
             // A carried row's locations are on the previous revision, not on the model shown.
             const partLine = carriedHere ? "From the previous revision" : partSummary(c);
+            // A carried comment was outdated by the revision on screen.
             const outdated = c.outdated
-              ? `Outdated: ${OUTDATED_REASONS[c.outdated.reason]} in a newer revision`
+              ? `Outdated: ${OUTDATED_REASONS[c.outdated.reason]} in ${carriedHere ? "this" : "a newer"} revision`
               : null;
             // The expanded finding's metadata line: "Concern · Interference · 2 parts".
             const metadata = [

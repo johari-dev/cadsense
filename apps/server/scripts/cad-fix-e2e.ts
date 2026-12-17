@@ -33,12 +33,14 @@
  *      its checks, a canvas that differs from A's), and Hide from the card.
  *   5. With B still chosen, the tools replace that fix with a one-option fix. The card shows the
  *      new option, and Preview draws it.
- *   6. The fix applied by hand: plate.step is written again with the hole moved 8 mm inward, and
- *      the CAD panel's "Sync changes" imports it. The hole comment says the fix is in the new
- *      revision with the edge distance's before and new readings, and its "Resolve comment"
- *      resolves it. Both comments are on the previous revision, so the card lists them under
- *      History. The fillet comment, whose fix the new revision lacks, says its check is still
- *      failing and keeps its steps open.
+ *   6. The fix applied by hand, twice. plate.step is written again with the hole moved only 2 mm,
+ *      and the header's "Sync changes" imports it: both comments are carried into Open on the new
+ *      revision (no "Previous CAD revision" bar), the hole comment says its edge distance is still
+ *      5 mm, and the fillet comment, whose check finds the fillet by its feature and so reads
+ *      nothing on a re-exported file, asks "Did the fix work?"; its Check it fills the composer.
+ *      Then plate.step gets the hole moved 8 mm and is synced: the hole comment says the fix is in
+ *      the new revision with the edge distance's before and new readings, and "Resolve comment"
+ *      takes it out of Open into History.
  *
  *   node apps/server/scripts/cad-fix-e2e.ts --out .cadsense/e2e/cad-fix-$(date +%s)
  *
@@ -51,8 +53,8 @@
  *   seed.json       what the tools returned: the findings, the preview runs, the refusals, the
  *                   fix receipts, and the fixes as stored
  *   replaced.json   the receipt of the one-option fix that replaced the hole's, and it as stored
- *   rechecked.json  both comments as stored after the new revision was synced
- *   revision-2.step the plate with the fix applied, copied over plate.step for step 6
+ *   rechecked-revision-{2,3}.json  both comments as stored after each revision was synced
+ *   revision-{2,3}.step  the plate with the hole moved 2 mm, then 8 mm, copied over plate.step
  *   web.log         the dev runner's Vite output
  *   summary.json    the checks, with the pixel differences between the canvas shots
  *
@@ -116,12 +118,17 @@ const FILLET = {
     'qContainsPoint(qCreatedBy(makeId("Base"), EntityType.EDGE), vector(0, 30, 10) * millimeter)',
   radius: "4 * millimeter",
 };
-// The faces the fillet made, so the hole's wall (a cylinder too) never counts.
+/**
+ * The radius of the face the fillet made, so the hole's wall (a cylinder too) never counts. It
+ * finds that face by the feature that made it, so it reads nothing (null) on the model before the
+ * fillet and on any re-exported STEP file, which has no feature history: rechecked on a newer
+ * revision, it can't tell whether the fix landed, and the card asks the student instead.
+ */
 const ROUNDED = {
   label: "The top edge is rounded",
   measure:
-    'size(evaluateQuery(context, qGeometry(qCreatedBy(makeId("Feature1"), EntityType.FACE), GeometryType.CYLINDER)))',
-  atLeast: "1",
+    'evSurfaceDefinition(context, {"face" : qGeometry(qCreatedBy(makeId("Feature1"), EntityType.FACE), GeometryType.CYLINDER)}).radius',
+  atLeast: "3.9 * millimeter",
 };
 
 const FACES = "qOwnedByBody(qAllModifiableSolidBodies(), EntityType.FACE)";
@@ -179,6 +186,8 @@ const PART_NAME = "Plate";
 /** The hole's center before any fix, and with REPLACEMENT applied by hand (x, in mm). */
 const HOLE_X = 89;
 const MOVED_HOLE_X = HOLE_X - 8;
+/** The hole moved too little: its wall 5 mm from the right edge, still under 6 mm. */
+const PARTLY_MOVED_HOLE_X = HOLE_X - 2;
 /** Option A's selection fields, each with the pick letter the card and the model show. */
 const OPTION_A_PICKS = [
   { label: "Faces to move", pick: "a" },
@@ -889,8 +898,8 @@ await runE2e(out, async (run) => {
   run.check(
     "the card shows the check with its reading before and after, as the one that proves the fix",
     checksText.includes(ROUNDED.label) &&
-      /0\s*→\s*1/.test(checksText) &&
-      checksText.includes("Failed before, passes with the fix"),
+      /none\s*→\s*4 mm/.test(checksText) &&
+      checksText.includes("Not there before, passes with the fix"),
     { checksText },
   );
 
@@ -1397,75 +1406,161 @@ await runE2e(out, async (run) => {
     },
   );
 
-  // The student applies the replacement in their CAD and exports the plate again over plate.step.
-  const revision2 = NodePath.join(out, "revision-2.step");
-  await writeHoledPlate(revision2, MOVED_HOLE_X);
-  await step("new-revision-synced", async (page) => {
+  // The student exports the plate again over plate.step and syncs it, twice: first with the hole
+  // moved only 2 mm, then with the replacement applied. Each sync returns the comments as the
+  // server annotated them on that revision, also saved as rechecked-<name>.json.
+  const tabs = async () =>
+    flat(await commentsCard.getByRole("group", { name: "Show comments" }).innerText());
+  const openTab = commentsCard.getByRole("button", { name: /^Open/ });
+  const historyTab = commentsCard.getByRole("button", { name: /^History/ });
+  const previousRevisionBar = panel.getByText("Previous CAD revision");
+  const rowOf = (title: string) =>
+    commentsCard.locator("button[aria-expanded]").filter({ hasText: title });
+  const syncRevision = async (name: string, holeX: number, previousSnapshotId: string) => {
+    const file = NodePath.join(out, `${name}.step`);
+    await writeHoledPlate(file, holeX);
+    let head: { readonly snapshotId: string } | undefined;
+    await step(`${name}-synced`, async (page) => {
+      NodeFS.copyFileSync(file, NodePath.join(folder, stepName));
+      // The panel asks whether the file changed when the window comes back into focus.
+      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+      // The header's Sync, beside the model's name, not in the CAD panel's region.
+      const sync = page.getByRole("button", { name: "Sync changes" });
+      await sync.waitFor({ timeout: 15_000 });
+      await sync.click();
+      head = await runtime.runPromise(waitForNewSnapshot(seed.projectId, previousSnapshotId));
+      return { head };
+    });
+    const snapshotId = head!.snapshotId;
+    const comments = await waitFor(
+      `the server to recheck both fixes on ${name}`,
+      () =>
+        runtime
+          .runPromise(
+            Effect.all({
+              hole: storedComment(seed.holeCommentId),
+              fillet: storedComment(seed.commentId),
+            }),
+          )
+          .then((both) =>
+            both.hole?.outdated?.snapshotId === snapshotId &&
+            both.fillet?.outdated?.snapshotId === snapshotId
+              ? both
+              : undefined,
+          ),
+      30_000,
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(out, `rechecked-${name}.json`),
+      `${JSON.stringify(comments, null, 2)}\n`,
+    );
+    return { snapshotId, comments };
+  };
+
+  await step("preview-hidden-before-export", async () => {
     await fixCard.getByRole("button", { name: "Hide preview" }).click();
     await compare.waitFor({ state: "detached", timeout: 10_000 });
-    NodeFS.copyFileSync(revision2, NodePath.join(folder, stepName));
-    // The panel asks whether the file changed when the window comes back into focus.
-    await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-    // The header's Sync, beside the model's name, not in the CAD panel's region.
-    const sync = page.getByRole("button", { name: "Sync changes" });
-    await sync.waitFor({ timeout: 15_000 });
-    await sync.click();
-    const head = await runtime.runPromise(waitForNewSnapshot(seed.projectId, seed.snapshotId));
-    return { head };
   });
-  // The comments as the server annotates them on the new revision.
-  const rechecked = await waitFor(
-    "the server to recheck both fixes on the new revision",
-    () =>
-      runtime
-        .runPromise(
-          Effect.all({
-            hole: storedComment(seed.holeCommentId),
-            fillet: storedComment(seed.commentId),
-          }),
-        )
-        .then((both) =>
-          both.hole?.outdated?.reason === "geometry-changed" &&
-          both.fillet?.outdated?.reason === "geometry-changed"
-            ? both
-            : undefined,
-        ),
-    30_000,
-  );
-  NodeFS.writeFileSync(
-    NodePath.join(out, "rechecked.json"),
-    `${JSON.stringify(rechecked, null, 2)}\n`,
-  );
-  const holeRecheck = rechecked.hole?.outdated?.rechecks ?? [];
+  const partly = await syncRevision("revision-2", PARTLY_MOVED_HOLE_X, seed.snapshotId);
+  const [holeOn2, filletOn2] = [partly.comments.hole?.outdated, partly.comments.fillet?.outdated];
   run.check(
-    "the server measured the hole's fix on the new revision: the edge distance passes at 11 mm",
-    holeRecheck.length === 1 &&
-      holeRecheck[0]!.runId === seed.previews.replacement.runId &&
-      holeRecheck[0]!.checks[0]?.passed === true &&
-      holeRecheck[0]!.checks[0]?.reading === "11 mm",
-    { outdated: rechecked.hole?.outdated },
+    "on a revision with the hole moved 2 mm, the server reads the edge distance as 5 mm, failing, and the fillet's radius as nothing",
+    holeOn2?.reason === "geometry-changed" &&
+      holeOn2.rechecks[0]?.runId === seed.previews.replacement.runId &&
+      holeOn2.rechecks[0]?.checks[0]?.reading === "5 mm" &&
+      holeOn2.rechecks[0]?.checks[0]?.passed === false &&
+      filletOn2?.reason === "geometry-changed" &&
+      filletOn2.rechecks[0]?.checks[0]?.reading === null &&
+      filletOn2.rechecks[0]?.checks[0]?.passed === false,
+    { hole: holeOn2, fillet: filletOn2 },
   );
 
-  const landed = fixCard.getByRole("status").filter({ hasText: "The fix is in your new revision" });
-  await step("fix-landed", async () => {
-    await landed.waitFor({ timeout: 30_000 });
+  // The hole comment, still open from before the sync, is carried into Open on the new revision.
+  const missing = fixCard.getByRole("status").filter({ hasText: ": still" });
+  await step("fix-missing", async () => {
+    await missing.waitFor({ timeout: 30_000 });
+    return { tabs: await tabs(), card: (await fixCard.innerText()).split("\n").filter(Boolean) };
+  });
+  const missingText = flat(await missing.innerText());
+  const tabsOn2 = await tabs();
+  const filletRowOn2 = flat(await rowOf(FINDING_TITLE).innerText());
+  run.check(
+    "after Sync both comments are in Open, on the new revision, the collapsed one marked as from the previous revision",
+    /Open 2 Reviewed 0 History 0/.test(tabsOn2) &&
+      (await openTab.getAttribute("aria-pressed")) === "true" &&
+      filletRowOn2.includes("From the previous revision") &&
+      !(await previousRevisionBar.isVisible()),
+    { tabsOn2, filletRowOn2 },
+  );
+  run.check(
+    "the hole comment says its edge distance is still failing, and keeps the steps to apply open",
+    missingText.startsWith(`${EDGE_DISTANCE.label}: still 5 mm`) &&
+      missingText.includes("this fix is not in the new revision") &&
+      (await stepsList.isVisible()) &&
+      flat(await stepsList.innerText()).includes("Distance 8 mm"),
+    { missingText },
+  );
+
+  // The fillet's check reads nothing on a re-exported file, so the card asks the student.
+  const unmeasured = fixCard
+    .getByRole("status")
+    .filter({ hasText: "The model changed since this fix" });
+  await step("fix-unmeasured", async () => {
+    await rowOf(FINDING_TITLE).click();
+    await unmeasured.waitFor({ timeout: 15_000 });
     return { card: (await fixCard.innerText()).split("\n").filter(Boolean) };
   });
+  const unmeasuredText = flat(await unmeasured.innerText());
+  run.check(
+    "the fillet comment asks whether the fix worked, offers Check it and Resolve, and stays on the revision on screen",
+    unmeasuredText.includes("Did the fix work?") &&
+      (await unmeasured.getByRole("button", { name: "Check it" }).isVisible()) &&
+      (await unmeasured.getByRole("button", { name: "Resolve" }).isVisible()) &&
+      (await openTab.getAttribute("aria-pressed")) === "true" &&
+      !(await previousRevisionBar.isVisible()),
+    { unmeasuredText, tabs: await tabs() },
+  );
+  const composer = page.getByTestId("composer-editor");
+  await step("check-it-seeded", async () => {
+    await unmeasured.getByRole("button", { name: "Check it" }).click();
+    await composer.filter({ hasText: "worked on the current model" }).waitFor({ timeout: 10_000 });
+  });
+  const composerText = flat(await composer.innerText());
+  run.check(
+    "Check it puts a request to check the fix in the chat's composer",
+    composerText === "Check whether the fix for comment #1 worked on the current model.",
+    { composerText },
+  );
+
+  // The replacement applied for real: the hole moved 8 mm.
+  const applied = await syncRevision("revision-3", MOVED_HOLE_X, partly.snapshotId);
+  const holeOn3 = applied.comments.hole?.outdated;
+  run.check(
+    "on the revision with the fix applied, the server reads the edge distance as 11 mm, passing",
+    holeOn3?.rechecks[0]?.checks[0]?.reading === "11 mm" &&
+      holeOn3.rechecks[0]?.checks[0]?.passed === true,
+    { hole: holeOn3 },
+  );
+  const landed = fixCard.getByRole("status").filter({ hasText: "The fix is in your new revision" });
+  await step("fix-landed", async () => {
+    await rowOf(HOLE_TITLE).click();
+    await landed.waitFor({ timeout: 30_000 });
+    return { tabs: await tabs(), card: (await fixCard.innerText()).split("\n").filter(Boolean) };
+  });
   const landedText = flat(await landed.innerText());
+  const tabsBeforeResolve = await tabs();
   run.check(
     "the hole comment says the fix is in the new revision, with the edge distance's old and new readings",
     landedText.includes(EDGE_DISTANCE.label) &&
       REPLACEMENT.reading.test(landedText) &&
       landedText.includes("Measured on the new revision. Passes.") &&
       (await landed.getByRole("button", { name: "Resolve comment" }).isVisible()) &&
-      (await landed.getByRole("button", { name: "Keep open" }).isVisible()),
-    { landedText },
+      (await landed.getByRole("button", { name: "Keep open" }).isVisible()) &&
+      /Open 2 Reviewed 0 History 0/.test(tabsBeforeResolve) &&
+      !(await previousRevisionBar.isVisible()),
+    { landedText, tabsBeforeResolve },
   );
 
-  // The tabs' labels with their counts, as "Open 0".
-  const tabs = async () =>
-    flat(await commentsCard.getByRole("group", { name: "Show comments" }).innerText());
-  const tabsBeforeResolve = await tabs();
   await step("fix-landed-resolved", async () => {
     await landed.getByRole("button", { name: "Resolve comment" }).click();
     await waitFor(
@@ -1476,47 +1571,26 @@ await runE2e(out, async (run) => {
           .then((stored) => (stored?.state === "resolved" ? true : undefined)),
       15_000,
     );
-    await landed.waitFor({ state: "detached", timeout: 10_000 });
+    await waitFor(
+      "Open to drop to one comment",
+      async () => (/Open 1 /.test(await tabs()) ? true : undefined),
+      10_000,
+    );
     return { tabs: await tabs() };
   });
-  // Both comments target the plate's previous revision, so the card lists them under History,
-  // resolved or not; Open and Reviewed list the revision on screen (CadCommentsCard's `lists`).
-  const historyTab = commentsCard.getByRole("button", { name: /^History/ });
   const tabsAfterResolve = await tabs();
-  run.check(
-    "Resolve comment resolves the hole comment and closes the block; History still lists it",
-    (await historyTab.getAttribute("aria-pressed")) === "true" &&
-      (await commentsCard
-        .locator("button[aria-expanded]")
-        .filter({ hasText: HOLE_TITLE })
-        .isVisible()) &&
-      !(await fixCard.getByRole("button", { name: "Resolve comment" }).isVisible()),
-    { tabsBeforeResolve, tabsAfterResolve },
-  );
-
-  // The fillet was never applied: its check still fails on the new revision.
-  const filletRecheck = rechecked.fillet?.outdated?.rechecks ?? [];
-  run.check(
-    "the server measured the fillet's fix on the new revision: no rounded face yet",
-    filletRecheck.length === 1 &&
-      filletRecheck[0]!.checks[0]?.passed === false &&
-      filletRecheck[0]!.checks[0]?.reading === "0",
-    { outdated: rechecked.fillet?.outdated },
-  );
-  const missing = fixCard.getByRole("status").filter({ hasText: "is still" });
-  await step("fix-missing", async () => {
-    await commentsCard.locator("button[aria-expanded]").filter({ hasText: FINDING_TITLE }).click();
-    await missing.waitFor({ timeout: 30_000 });
-    return { card: (await fixCard.innerText()).split("\n").filter(Boolean) };
+  const holeInOpen = await rowOf(HOLE_TITLE).isVisible();
+  await step("resolved-in-history", async () => {
+    await historyTab.click();
+    await rowOf(HOLE_TITLE).waitFor({ timeout: 10_000 });
   });
-  const missingText = flat(await missing.innerText());
   run.check(
-    "the fillet comment says its check is still failing, and keeps the steps to apply open",
-    missingText.startsWith(`${ROUNDED.label} is still 0`) &&
-      missingText.includes("this fix is not in the new revision") &&
-      (await stepsList.isVisible()) &&
-      flat(await stepsList.innerText()).includes("Radius 4 mm"),
-    { missingText },
+    "Resolve comment takes the hole comment out of Open, and History lists it",
+    /Open 1 Reviewed 0 History 1/.test(tabsAfterResolve) &&
+      !holeInOpen &&
+      (await rowOf(HOLE_TITLE).isVisible()) &&
+      !(await rowOf(FINDING_TITLE).isVisible()),
+    { tabsAfterResolve, holeInOpen },
   );
   run.check("the page logged no errors", pageErrors.length === 0, { pageErrors });
 });

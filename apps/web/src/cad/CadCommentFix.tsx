@@ -493,7 +493,9 @@ export function CadCommentFix(props: {
       {folded ? (
         <>
           <p className="font-semibold">{headline}</p>
-          <FixRevisionBlock {...folded} />
+          <div data-cad-fix-revision>
+            <FixRevisionBlock {...folded} />
+          </div>
           <details className="group/previous space-y-[10px]">
             <summary className="flex cursor-pointer list-none items-center gap-1 text-[12px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
               <CaretRightIcon
@@ -511,7 +513,11 @@ export function CadCommentFix(props: {
         <>
           {fix.question ? <p className="font-medium text-foreground">{fix.question}</p> : null}
           {choice}
-          {revision ? <FixRevisionBlock {...revision} /> : null}
+          {revision ? (
+            <div data-cad-fix-revision>
+              <FixRevisionBlock {...revision} />
+            </div>
+          ) : null}
           {body}
         </>
       )}
