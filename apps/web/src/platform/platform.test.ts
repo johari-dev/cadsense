@@ -134,8 +134,15 @@ describe("browser platform", () => {
     ).resolves.toBe(false);
   });
 
-  it("offers no path opening, because a tab cannot tell if the server shares its machine", async () => {
-    expect((await browserPlatform()).shell.canOpenPaths).toBe(false);
+  it.each([
+    ["127.0.0.1", true],
+    ["localhost", true],
+    ["[::1]", true],
+    ["100.83.64.92", false],
+    ["cadsense.example", false],
+  ])("opens paths only from a page served by this machine: %s", async (hostname, expected) => {
+    vi.stubGlobal("location", { hostname });
+    expect((await browserPlatform()).shell.canOpenPaths).toBe(expected);
   });
 
   it("opens a path through the environment's server", async () => {

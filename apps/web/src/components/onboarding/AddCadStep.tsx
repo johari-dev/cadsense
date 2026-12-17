@@ -29,6 +29,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { nativeCadFilePicker } from "../AddProjectDialog";
 import { LocalCadProjectCreateForm } from "../LocalCadProjectCreateForm";
 import { safeOnshapeConnectionErrorMessage } from "../settings/OnshapeConnectionsSettings.logic";
+import { toastManager } from "../ui/toast";
 import { Button } from "@cadsense/ui/button";
 import { Input } from "@cadsense/ui/input";
 import { Toggle, ToggleGroup } from "@cadsense/ui/toggle-group";
@@ -189,11 +190,16 @@ export function AddCadStep({
             <Button
               size="sm"
               variant="outline"
-              onClick={() =>
-                void platform.shell.openExternal(
-                  `${linkStack ?? ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_KEYS_PATH}`,
-                )
-              }
+              onClick={() => {
+                const url = `${linkStack ?? ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_KEYS_PATH}`;
+                void platform.shell.openExternal(url).catch(() => {
+                  toastManager.add({
+                    type: "error",
+                    title: "Could not open Onshape",
+                    description: url,
+                  });
+                });
+              }}
             >
               <ArrowSquareOutIcon className="size-3.5" aria-hidden />
               Open Onshape

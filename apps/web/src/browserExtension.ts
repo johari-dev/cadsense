@@ -16,5 +16,15 @@ export const BROWSER_EXTENSION_OFFERED = false;
 
 /** Opens the extension's install page outside the app. Call it from a click handler. */
 export function openBrowserExtensionInstallPage(): void {
-  void platform.shell.openExternal(BROWSER_EXTENSION_INSTALL_URL);
+  // The toast module touches `window` when it loads, and settings code imports this file in
+  // tests without one, so it loads only when needed.
+  void platform.shell.openExternal(BROWSER_EXTENSION_INSTALL_URL).catch(() =>
+    import("./components/ui/toast").then(({ toastManager }) =>
+      toastManager.add({
+        type: "error",
+        title: "Could not open the extension's page",
+        description: BROWSER_EXTENSION_INSTALL_URL,
+      }),
+    ),
+  );
 }

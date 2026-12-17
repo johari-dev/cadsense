@@ -3,6 +3,16 @@ import { requestConfirmDialog } from "../confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "../contextMenuFallback";
 import type { OpenPathOnServer, Platform } from "./index";
 
+/** Whether a page at `hostname` comes from a server on the browser's own machine. */
+function servedFromThisMachine(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "[::1]" ||
+    /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  );
+}
+
 /**
  * A plain browser tab, including the one the Chrome extension frames. It has no native pickers and
  * no local shell, so menus render in the DOM and paths open through the environment's server.
@@ -28,9 +38,9 @@ export function createBrowserPlatform(dependencies: {
         opened.opener = null;
       },
       openExternalNeedsUserGesture: true,
-      canOpenPaths: false,
-      // Kept for callers that do not check `canOpenPaths` yet. It works only when the server has a
-      // desktop, and then the window appears on the server's machine.
+      // The server opens paths on its own machine. A page served from loopback runs on that
+      // machine, so the window appears where the user is; from any other address it would not.
+      canOpenPaths: servedFromThisMachine(globalThis.location?.hostname ?? ""),
       openPath: (input) => dependencies.openPathOnServer(input),
     },
     contextMenu: {
