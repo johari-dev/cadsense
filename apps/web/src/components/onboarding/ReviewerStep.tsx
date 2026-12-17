@@ -21,18 +21,27 @@ const CHATGPT = REVIEWERS[0];
 const CLAUDE = REVIEWERS[1];
 
 /**
- * Step 1: connect an AI reviewer. One button installs Codex and opens the ChatGPT sign-in, and
- * Claude is the quiet alternative. Progress and failures read from the provider snapshots.
+ * Connects an AI reviewer: step 1 of the desktop onboarding (`Onboarding.tsx`), and a step of the
+ * sidebar's import card (`embed/EmbedSetup.tsx`) while no provider is ready. One button installs
+ * Codex and opens the ChatGPT sign-in, and Claude is the quiet alternative. Progress and failures
+ * read from the provider snapshots.
+ *
+ * `compact` is the sidebar's: its step says what a reviewer is, so the picker is one button per
+ * reviewer, and it opens on the picker rather than on an installed reviewer that was never
+ * started. A running or failed attempt still resumes.
  */
-export function ReviewerStep({
-  environmentId,
-  providers,
-  onShowResults,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly providers: ReadonlyArray<ServerProvider>;
-  readonly onShowResults: () => void;
-}) {
+export function ReviewerStep(
+  props: {
+    readonly environmentId: EnvironmentId;
+    readonly providers: ReadonlyArray<ServerProvider>;
+  } & (
+    | { readonly compact: true }
+    /** `onShowResults` opens the desktop's test results page, which the full picker links to. */
+    | { readonly compact?: false; readonly onShowResults: () => void }
+  ),
+) {
+  const { environmentId, providers } = props;
+  const compact = props.compact === true;
   const runProviderSetup = useProviderSetup(environmentId);
   // The reviewer the student picked on this screen. `"picker"` returns to
   // the first screen even while an earlier attempt's failure is on record.
@@ -50,12 +59,16 @@ export function ReviewerStep({
 
   const providerFor = (reviewer: Reviewer) =>
     providers.find((provider) => provider.instanceId === reviewer.instanceId);
+  const resumed = reviewerInSetup(providers);
+  // `reviewerInSetup` also resumes an installed reviewer with no attempt at all.
+  const resumedSetup = providers.find((provider) => provider.instanceId === resumed)?.setup;
+  const attempted = resumedSetup !== undefined && resumedSetup.action !== "signOut";
   // A reviewer that just finished signing in stays on screen while the step folds away.
   const activeId =
     choice === "picker"
       ? null
       : (choice ??
-        reviewerInSetup(providers) ??
+        (compact && !attempted ? null : resumed) ??
         REVIEWERS.find((reviewer) => isReviewerReady(providerFor(reviewer)))?.instanceId ??
         null);
   const active = REVIEWERS.find((reviewer) => reviewer.instanceId === activeId) ?? null;
@@ -105,10 +118,21 @@ export function ReviewerStep({
       {/* Keyed so switching between the picker and a reviewer's progress slides in. */}
       <div key={active?.instanceId ?? "picker"} className="onboarding-enter-x">
         {active === null ? (
-          <ChooseReviewer
-            onStart={(reviewer) => void start(reviewer)}
-            onShowResults={onShowResults}
-          />
+          props.compact ? (
+            <div className="flex flex-wrap gap-1.5">
+              <Button size="xs" onClick={() => void start(CLAUDE)}>
+                Sign in to Claude
+              </Button>
+              <Button size="xs" variant="outline" onClick={() => void start(CHATGPT)}>
+                Sign in to Codex
+              </Button>
+            </div>
+          ) : (
+            <ChooseReviewer
+              onStart={(reviewer) => void start(reviewer)}
+              onShowResults={props.onShowResults}
+            />
+          )
         ) : (
           <ReviewerProgress
             environmentId={environmentId}

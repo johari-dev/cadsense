@@ -35,8 +35,19 @@ function targetName(project: Project): string | null {
  * the element its link names, the same plan as the CAD panel's Sync button (`firstImportPlan`). When the link names no
  * Assembly or Part Studio, the user picks one from the catalog. A failure shows its reason and a
  * retry. Everything reads from the project's live CAD state, so a reload resumes the same step.
+ *
+ * `before` and `after` are more rows for the same list, each with a divider: the sidebar's import
+ * card adds its Onshape sign-in and AI reviewer steps (`embed/EmbedSetup.tsx`).
  */
-export function ImportCadStep({ project }: { readonly project: Project }) {
+export function ImportCadStep({
+  project,
+  before,
+  after,
+}: {
+  readonly project: Project;
+  readonly before?: ReactNode;
+  readonly after?: ReactNode;
+}) {
   const start = useAtomCommand(onshapeProjectEnvironment.startCadOperation, {
     reportFailure: false,
   });
@@ -105,6 +116,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
     return (
       <>
         <div className="rounded-lg border border-border bg-background/40">
+          {before ? (
+            <>
+              {before}
+              <div className="h-px bg-border" />
+            </>
+          ) : null}
           <StepRow mark={mark}>
             <p className="break-all">
               {isSolidWorksFile(local.filePath)
@@ -114,6 +131,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
             {elapsed}
             {failure}
           </StepRow>
+          {after ? (
+            <>
+              <div className="h-px bg-border" />
+              {after}
+            </>
+          ) : null}
         </div>
         <StartError message={startError} retry={stage.kind === "starting" ? retry : null} />
       </>
@@ -137,6 +160,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
   return (
     <>
       <div className="rounded-lg border border-border bg-background/40">
+        {before ? (
+          <>
+            {before}
+            <div className="h-px bg-border" />
+          </>
+        ) : null}
         <StepRow mark={readMark}>
           <p>Read your Onshape document</p>
           {readMark === "waiting" ? elapsed : null}
@@ -163,6 +192,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
           ) : null}
           {failedAt === "sync" ? failure : null}
         </StepRow>
+        {after ? (
+          <>
+            <div className="h-px bg-border" />
+            {after}
+          </>
+        ) : null}
       </div>
       {stage.kind === "choose" ? (
         <ChooseRoot

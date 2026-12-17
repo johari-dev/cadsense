@@ -7,8 +7,9 @@
  * asked for. It creates the project only once the tab has its name, which becomes the project's,
  * and opens the thread again whenever the route is back on the index, which shows nothing here.
  *
- * Renders the import's progress, the reason the document could not be added with a way to try
- * again, or nothing. The shell puts it in its Chat tab, where it takes the chat's place.
+ * Renders the import card (`EmbedSetup`: the import's progress, and the AI reviewer sign-in while
+ * no provider is ready), the reason the document could not be added with a way to try again, or
+ * nothing. The shell puts it in its Chat tab, where it takes the chat's place.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -21,7 +22,6 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ImportCadStep } from "../components/onboarding/ImportCadStep";
 import { importCadStage } from "../components/onboarding/importCad.logic";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { newProjectId } from "../lib/utils";
@@ -37,6 +37,7 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../state/server";
 import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { EmbedSetup, useReviewerNeeded } from "./EmbedSetup";
 import type { OnshapeTab } from "./onshapeTabStore";
 import {
   bindingError,
@@ -154,6 +155,13 @@ export function OnshapeTabBinding(props: {
       });
   }, [projectRef, imported, ready, threads, navigate, startThread, attempt, atIndex, openError]);
 
+  // The card also stays, over the open thread, while no AI reviewer is ready, so the composer it
+  // covers can run once it goes. Once gone it stays gone: a provider that drops out later shows
+  // in the chat's own provider banner.
+  const reviewerNeeded = useReviewerNeeded(environmentId);
+  const [chatShown, setChatShown] = useState(false);
+  if (opened && !reviewerNeeded && !chatShown) setChatShown(true);
+
   const error = bindingError({
     isDocument,
     hasProject: project !== undefined,
@@ -185,14 +193,6 @@ export function OnshapeTabBinding(props: {
     );
   // Until the document's own thread is open, this takes the chat's place (see "Sidebar embed" in
   // index.css), so the chat of another model never shows under this document's name.
-  if (opened) return null;
-  return (
-    <div data-embed-import className="min-h-0 flex-1 overflow-y-auto px-3 py-3 text-[13px]">
-      {project && !imported ? (
-        <ImportCadStep project={project} />
-      ) : (
-        <p className="py-8 text-center text-muted-foreground">Opening this document…</p>
-      )}
-    </div>
-  );
+  if (chatShown || (opened && !reviewerNeeded)) return null;
+  return <EmbedSetup environmentId={environmentId} project={project} />;
 }
