@@ -4,16 +4,25 @@
  * sign-in, the import's own read and download (`ImportCadStep`), and, while no provider is ready,
  * the desktop onboarding's reviewer step, which the user can finish while the download runs.
  */
-import type { EnvironmentId } from "@cadsense/contracts";
+import { type EnvironmentId, ONSHAPE_PUBLIC_STACK_ORIGIN } from "@cadsense/contracts";
+import { Button } from "@cadsense/ui/button";
+import { ArrowSquareOutIcon } from "@cadsense/ui/icons";
 import { useAtomValue } from "@effect/atom-react";
+import type { ReactNode } from "react";
+import { useSyncExternalStore } from "react";
 
-import { StepRow } from "../components/onboarding/Checklist";
+import { StepRow, type StepMarkKind } from "../components/onboarding/Checklist";
 import { importCadStage } from "../components/onboarding/importCad.logic";
 import { ImportCadStep } from "../components/onboarding/ImportCadStep";
 import { isReviewerReady } from "../components/onboarding/reviewerSetup.logic";
 import { ReviewerStep } from "../components/onboarding/ReviewerStep";
 import { serverEnvironment } from "../state/server";
 import type { Project } from "../types";
+import { shownOnshapeTab } from "./onshapeTabStore";
+import { importFailureNote } from "./sidebarEmbed.logic";
+
+/** Onshape's sign-in page. It opens in a new tab: the sidebar's frame cannot sign the page in. */
+const ONSHAPE_SIGN_IN_URL = `${ONSHAPE_PUBLIC_STACK_ORIGIN}/signin`;
 
 /**
  * Whether the server's provider snapshots, the ones the composer's picker reads, have no provider
@@ -47,7 +56,8 @@ export function EmbedSetup({
           </p>
           <ImportCadStep
             project={project}
-            before={<OnshapeSessionStep project={project} />}
+            before={<OnshapeSessionStep />}
+            failure={ImportFailure}
             after={
               reviewerNeeded && providers ? (
                 <section data-embed-step="reviewer" aria-label="Sign in to a reviewer">
@@ -70,46 +80,64 @@ export function EmbedSetup({
   );
 }
 
-type OnshapeSignIn = "signedIn" | "signedOut" | "unknown";
-
 /**
- * What the import has learned about the tab's Onshape sign-in. Reading a shared document works
- * signed out, so only the download tells: it finishes signed in, and signed out it fails with the
- * server's reason for Onshape's 401 through a browser session (`failureReason` in
- * `apps/server/src/cad/CadUserOperations.ts`). The outcome records no error code, only that text.
+ * A failed read or download (`importFailureNote`). Onshape's refusal asks the user to sign in,
+ * with Onshape's sign-in page and Try again: the relay uses the browser's Onshape cookies, so a
+ * sign-in in any tab of this browser counts.
  */
-function onshapeSignIn(project: Project): OnshapeSignIn {
-  const stage = importCadStage(project);
-  if (stage.kind === "done") return "signedIn";
-  if (stage.kind === "failed" && stage.reason.startsWith("Sign in to Onshape")) return "signedOut";
-  return "unknown";
+function ImportFailure({
+  project,
+  reason,
+  retry,
+}: {
+  readonly project: Project;
+  readonly reason: string;
+  readonly retry: ReactNode;
+}) {
+  const hasCad = project.cad?.roots.some((root) => root.current !== null) ?? false;
+  const note = importFailureNote(reason, hasCad);
+  return (
+    <div data-embed-failure={note.signIn ? "sign-in" : "other"}>
+      <p className="mt-1 break-words text-muted-foreground text-xs">{note.text}</p>
+      {note.signIn ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className="mt-3 mr-2"
+          render={<a href={ONSHAPE_SIGN_IN_URL} target="_blank" rel="noopener noreferrer" />}
+        >
+          <ArrowSquareOutIcon className="size-3.5" aria-hidden />
+          Sign in to Onshape
+        </Button>
+      ) : null}
+      {retry}
+    </div>
+  );
 }
 
-const SESSION_NOTE: Record<OnshapeSignIn, string> = {
-  signedIn: "Signed in",
-  // The download's own failure says how to sign in, with Try again.
-  signedOut: "Signed out",
-  unknown: "Checked when the download runs.",
-};
-
-function OnshapeSessionStep({ project }: { readonly project: Project }) {
-  const state = onshapeSignIn(project);
-  const downloading = importCadStage(project).kind === "importing";
+/**
+ * The page's Onshape sign-in, as the Onshape page around the sidebar reports it from Onshape's
+ * `sessioninfo` (see `content.ts`). The page asks again when a relayed call is refused and when
+ * the user comes back to it, so a sign-in made in another tab shows here.
+ */
+function OnshapeSessionStep() {
+  const session = useSyncExternalStore(shownOnshapeTab.subscribe, shownOnshapeTab.readSession);
+  const state = session === null ? "unknown" : session.signedIn ? "signedIn" : "signedOut";
+  const mark: StepMarkKind =
+    state === "signedIn" ? "done" : state === "signedOut" ? "action" : "pending";
+  const note =
+    session === null
+      ? "Checking your Onshape sign-in…"
+      : session.signedIn
+        ? session.name
+          ? `Signed in as ${session.name}`
+          : "Signed in"
+        : "Signed out. Public documents can still be read.";
   return (
     <section data-embed-step="onshape-sign-in" data-state={state} aria-label="Onshape session">
-      <StepRow
-        mark={
-          state === "signedIn"
-            ? "done"
-            : state === "signedOut"
-              ? "failed"
-              : downloading
-                ? "waiting"
-                : "pending"
-        }
-      >
+      <StepRow mark={mark}>
         <p>Onshape session</p>
-        <p className="mt-1 text-tertiary-foreground text-xs">{SESSION_NOTE[state]}</p>
+        <p className="mt-1 break-words text-tertiary-foreground text-xs">{note}</p>
       </StepRow>
     </section>
   );

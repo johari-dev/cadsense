@@ -48,6 +48,16 @@ export const DesktopBrowserExtensionStateSchema = Schema.Struct({
 export type DesktopBrowserExtensionState = typeof DesktopBrowserExtensionStateSchema.Type;
 
 /**
+ * What the Onshape page knows about its own sign-in, from Onshape's `sessioninfo`: whether the
+ * page is signed in, and the account's name when Onshape gives one.
+ */
+export const OnshapePageSession = Schema.Struct({
+  signedIn: Schema.Boolean,
+  name: Schema.NullOr(Schema.String),
+});
+export type OnshapePageSession = typeof OnshapePageSession.Type;
+
+/**
  * A message posted between the Onshape page, the extension's `desktop.html` and the web app it
  * frames as the Onshape sidebar. `sidebarEmbed.ts` says who sends each kind, and holds the
  * extension's decoder for it, which must give this Schema's answers.
@@ -59,6 +69,8 @@ export const SidebarEmbedMessage = Schema.Union([
     cadsenseTab: Schema.Struct({
       url: Schema.String.check(Schema.makeFilter(isSidebarTabUrl)),
       title: Schema.String,
+      opened: Schema.optionalKey(Schema.Boolean),
+      session: Schema.optionalKey(OnshapePageSession),
     }),
   }),
 ]);

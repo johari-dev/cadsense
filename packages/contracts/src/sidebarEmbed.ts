@@ -17,12 +17,16 @@
  *   in a full tab.
  * - `cadsenseTab`: the Onshape page to the app, through desktop.html: the tab the page shows now.
  *   An empty title means Onshape has not named the tab yet; the name follows in another message.
+ *   `opened` says the user pressed the Cadsense button on that tab, so the sidebar reviews it.
+ *   `session` is the page's Onshape sign-in once the page has asked Onshape (`sessioninfo`), and
+ *   the page sends its tab again when that changes. It rides on this kind because desktop.html
+ *   passes only this kind from the page to the app.
  *
  * This file has no runtime imports beyond `onshapeUrls.ts`, so the content script can bundle it.
  * The web app decodes with the Schema; the extension's pages with `decodeSidebarEmbedMessage`,
  * which the tests hold to the same answers.
  */
-import type { SidebarEmbedMessage } from "./browserExtension.ts";
+import type { OnshapePageSession, SidebarEmbedMessage } from "./browserExtension.ts";
 import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "./onshapeUrls.ts";
 
 /** An Onshape tab as the sidebar knows it: its address and its name. */
@@ -63,10 +67,30 @@ export function decodeSidebarEmbedMessage(data: unknown): SidebarEmbedMessage | 
       isSidebarTabUrl(tab.url) &&
       "title" in tab &&
       typeof tab.title === "string"
-    )
-      return { cadsenseTab: { url: tab.url, title: tab.title } };
+    ) {
+      // Both are optional keys: absent is fine, present must be well formed.
+      if ("opened" in tab && typeof tab.opened !== "boolean") return null;
+      const session = "session" in tab ? decodeSession(tab.session) : undefined;
+      if (session === null) return null;
+      return {
+        cadsenseTab: {
+          url: tab.url,
+          title: tab.title,
+          ...("opened" in tab && typeof tab.opened === "boolean" ? { opened: tab.opened } : {}),
+          ...(session === undefined ? {} : { session }),
+        },
+      };
+    }
   }
   return null;
+}
+
+/** A tab message's `session`, or null when it is not one. */
+function decodeSession(data: unknown): OnshapePageSession | null {
+  if (typeof data !== "object" || data === null) return null;
+  if (!("signedIn" in data) || typeof data.signedIn !== "boolean") return null;
+  if (!("name" in data) || (data.name !== null && typeof data.name !== "string")) return null;
+  return { signedIn: data.signedIn, name: data.name };
 }
 
 /** The query (no `?`) that opens the app as the sidebar of the Onshape tab `tab`. */

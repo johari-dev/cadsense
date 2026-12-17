@@ -8,7 +8,10 @@
  * also keeps a port to the background, and does the two things only a script in the Onshape page
  * can:
  *
- * - It reports which Onshape tab is open and whether the user is signed in.
+ * - It reports which Onshape tab is open and whether the user is signed in, to the background and
+ *   to the open sidebar. It asks Onshape (`sessioninfo`) at load, again when a relayed call is
+ *   refused with 401 or 403, and again when the user comes back to the page, so a session that
+ *   ended or a sign-in made in another tab shows.
  * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
  *   user's Onshape session, and no API key is needed. `allowedOnshapeCall` decides which calls.
  *
@@ -32,8 +35,12 @@ import {
   ONSHAPE_PUBLIC_STACK_ORIGIN,
   onshapeTabKey,
 } from "@cadsense/contracts/onshapeUrls";
-import type { SidebarEmbedMessage } from "@cadsense/contracts";
-import { decodeSidebarEmbedMessage, sidebarEmbedSearch } from "@cadsense/contracts/sidebarEmbed";
+import type { OnshapePageSession, SidebarEmbedMessage } from "@cadsense/contracts";
+import {
+  decodeSidebarEmbedMessage,
+  type SidebarTab,
+  sidebarEmbedSearch,
+} from "@cadsense/contracts/sidebarEmbed";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import type { TabMessage, TabRequest } from "./protocol.ts";
@@ -91,19 +98,41 @@ const tabTitle = () => {
   return at < 0 ? document.title : document.title.slice(at + 3);
 };
 /**
+ * What this page knows of its tab's name, kept every poll whether the sidebar is open or not
+ * (see `tab-follow.ts`). Onshape sets a tab's title a moment after its address, so for a moment
+ * after a move `document.title` still names the previous tab.
+ */
+let page: FollowState = {
+  bound: boundTo(),
+  boundTitle: document.title,
+  named: document.title.includes(" | "),
+  waited: 0,
+};
+/**
+ * Whether the page's title names the tab it shows now, not the previous one. A title that changed
+ * since the last poll on the same tab is that tab's, as `followStep` would find at the next poll.
+ */
+const titleKnown = () =>
+  page.bound === boundTo() && (page.named || document.title !== page.boundTitle);
+/** The tab's name when it is known, else empty: the sidebar then waits for it. */
+const knownTabTitle = () => (titleKnown() ? tabTitle() : "");
+/**
  * The sidebar's page: `desktop.html`, which frames the desktop's web app from the real Cadsense
  * server in its one-column layout, bound to this tab's document. The tab's name becomes the
- * model's.
+ * model's, so a name not known yet goes as none, and follows in a message.
  */
-const panelUrl = () =>
-  chrome.runtime.getURL(
-    `desktop.html?${sidebarEmbedSearch({ url: location.href, title: tabTitle() })}`,
-  );
+const panelUrl = (tab: SidebarTab) =>
+  chrome.runtime.getURL(`desktop.html?${sidebarEmbedSearch(tab)}`);
 /** The sidebar: its drag handle, the loading shell, and the frame with the sidebar's page. */
 let panel: { readonly box: HTMLDivElement; readonly frame: HTMLIFrameElement } | null = null;
 let open = false;
 let background: chrome.runtime.Port | null = null;
-let signedIn: boolean | null = null;
+/** The page's Onshape sign-in, from `sessioninfo`. Null until Onshape has answered. */
+let session: OnshapePageSession | null = null;
+/** The user pressed the Cadsense button: the next tab sent to the sidebar says so (`opened`). */
+let pressed = false;
+/** The tab the sidebar was last told about, sent again when the sign-in changes. */
+let told: SidebarTab | null = null;
 let width = PANEL_WIDTH;
 void chrome.storage.local.get(WIDTH_KEY).then((stored) => {
   const kept: unknown = stored[WIDTH_KEY];
@@ -160,7 +189,11 @@ const report = () => {
   button.style.display = onTab && !panelOpen() ? "flex" : "none";
   toBackground({
     type: "tab",
-    tab: { url: onTab ? location.href : null, title: document.title, signedIn },
+    tab: {
+      url: onTab ? location.href : null,
+      title: document.title,
+      signedIn: session?.signedIn ?? null,
+    },
   });
 };
 
@@ -198,6 +231,8 @@ async function relay({ request }: TabRequest) {
       },
       ...(call.body === undefined ? {} : { body: call.body }),
     });
+    // Onshape refused the page's session: it may have ended, or never been.
+    if (response.status === 401 || response.status === 403) void checkSession();
     const body = new Uint8Array(await response.arrayBuffer());
     toBackground({
       type: "fetched",
@@ -225,17 +260,52 @@ function connect() {
     background = null;
   });
   report();
-  // A signed-in session gets its user here. A visitor on a public link gets 204 and no body.
-  // Asked once per page load, not on every reconnect after the background's worker stopped:
-  // signing in or out of Onshape loads the page again.
-  if (signedIn !== null) return;
-  void fetch(`${ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_BASE_PATH}/users/sessioninfo`).then(
-    (response) => {
-      signedIn = response.status === 200;
-      report();
-    },
-  );
+  // Asked once at load, not on every reconnect after the background's worker stopped. A refused
+  // call and the user's return to the page ask again (`checkSession`).
+  if (session === null) void checkSession();
 }
+
+/** The account's name in a `sessioninfo` answer, if it has one. */
+function sessionName(info: unknown): string | null {
+  if (typeof info !== "object" || info === null) return null;
+  const text = (key: string) => {
+    const value: unknown = Reflect.get(info, key);
+    return typeof value === "string" ? value.trim() : "";
+  };
+  return text("name") || [text("firstName"), text("lastName")].join(" ").trim() || null;
+}
+
+let checking: Promise<void> | null = null;
+/**
+ * Asks Onshape whether this page is signed in. A signed-in session gets its user, with a name. A
+ * visitor on a public link gets 204 and no body. Any other answer leaves what is known as it was.
+ * One question at a time: a burst of refused calls asks once. Tells the background and the
+ * sidebar when the answer changed.
+ */
+function checkSession(): Promise<void> {
+  checking ??= fetch(`${ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_BASE_PATH}/users/sessioninfo`)
+    .then(async (response) => {
+      if (response.status !== 200 && response.status !== 204) return;
+      const next: OnshapePageSession =
+        response.status === 200
+          ? { signedIn: true, name: sessionName(await response.json().catch(() => null)) }
+          : { signedIn: false, name: null };
+      if (session?.signedIn === next.signedIn && session.name === next.name) return;
+      session = next;
+      report();
+      if (told) tellSidebar(told, false);
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      checking = null;
+    });
+  return checking;
+}
+
+// Back from another tab, perhaps the one where the user signed in to Onshape.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && background && !extensionGone()) void checkSession();
+});
 
 /**
  * Sets the sidebar's width: at most `MAX_PANEL_WIDTH` and what leaves Onshape `MIN_PAGE_WIDTH`
@@ -277,8 +347,10 @@ function createPanel() {
   }
   shell.append(mark);
   const frame = document.createElement("iframe");
-  frame.src = panelUrl();
-  following = { bound: boundTo(), boundTitle: document.title, named: true, waited: 0 };
+  told = { url: location.href, title: knownTabTitle() };
+  frame.src = panelUrl(told);
+  // With no name yet, the name goes out once the title changes (see `follow`).
+  following = { bound: boundTo(), boundTitle: document.title, named: titleKnown(), waited: 0 };
   frame.title = "Cadsense";
   // The app's copy buttons. A frame of another origin gets no clipboard unless its parent allows it.
   frame.allow = "clipboard-write";
@@ -332,20 +404,44 @@ let following: FollowState = { bound: "", boundTitle: "", named: true, waited: 0
  * Tells the open sidebar which Onshape tab this page shows now, when the tab or its name changed.
  * The sidebar decides what to do: it switches at once, or asks first while its agent is working.
  * Onshape sets a tab's title a moment after its address. `followStep` decides when a move goes
- * out and whether it carries the name yet. `settled` sends at once. The frame takes messages
- * only once its app has loaded.
+ * out and whether it carries the name yet. `settled` sends at once, with the name only when the
+ * page knows it (`titleKnown`). After a press of the Cadsense button it sends the tab even with
+ * no move, marked `opened`, so the sidebar reviews it. The frame takes messages only once its app
+ * has loaded. Returns whether it sent.
  */
-function follow(settled: boolean) {
+function follow(settled: boolean): boolean {
   if (!panel || !open || !("ready" in panel.box.dataset)) {
     following = { ...following, waited: 0 };
-    return;
+    return false;
   }
   const step = followStep(following, { tab: boundTo(), title: document.title }, settled);
   following = step.state;
-  if (step.send === null) return;
+  const opened = pressed;
+  pressed = false;
+  if (step.send === null) {
+    // A settled call with no move: `told` is this tab.
+    if (opened && told) tellSidebar(told, true);
+    return opened && told !== null;
+  }
+  // A settled move can come before Onshape has named the tab: it goes with no name, which
+  // follows once the title changes.
+  const named = step.send === "named" && titleKnown();
+  if (step.send === "named" && !named) following = { ...following, named: false };
+  tellSidebar({ url: location.href, title: named ? tabTitle() : "" }, opened);
+  return true;
+}
+
+/** Sends the sidebar's frame the tab it is on, with the page's sign-in once it is known. */
+function tellSidebar(tab: SidebarTab, opened: boolean) {
+  told = tab;
+  if (!panel || !("ready" in panel.box.dataset)) return;
   panel.frame.contentWindow?.postMessage(
     {
-      cadsenseTab: { url: location.href, title: step.send === "named" ? tabTitle() : "" },
+      cadsenseTab: {
+        ...tab,
+        ...(opened ? { opened: true } : {}),
+        ...(session === null ? {} : { session }),
+      },
     } satisfies SidebarEmbedMessage,
     extensionOrigin,
   );
@@ -371,7 +467,11 @@ function setPanelOpen(next: boolean) {
   report();
 }
 
-button.addEventListener("click", () => setPanelOpen(!panelOpen()));
+button.addEventListener("click", () => {
+  // The user asked for this tab: the sidebar reviews it, also when it only followed here before.
+  if (!panelOpen()) pressed = true;
+  setPanelOpen(!panelOpen());
+});
 document.documentElement.append(button);
 
 // From the sidebar: "ready" once it has drawn, so its frame can show; "close" to hide it, which it
@@ -383,8 +483,9 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
   if (message === null || !("cadsensePanel" in message)) return;
   if (message.cadsensePanel === "ready") {
     panel.box.dataset.ready = "";
-    // The page may have moved on while the frame loaded.
-    follow(true);
+    // The page may have moved on while the frame loaded. The frame's address has no sign-in, so
+    // it gets the tab again with it.
+    if (!follow(true) && session !== null && told) tellSidebar(told, false);
   }
   if (message.cadsensePanel === "close") setPanelOpen(false);
 });
@@ -418,6 +519,8 @@ const poll = setInterval(() => {
   // Also after the page moved from Onshape's document list to a document, and after the
   // background's worker stopped and dropped the port.
   if (!background && boundTo() !== "") connect();
+  // First what the page knows of its tab's name, which `follow` reads.
+  page = followStep(page, { tab: boundTo(), title: document.title }, false).state;
   follow(false);
   const current = `${location.href}\n${document.title}`;
   if (current === shown) return;

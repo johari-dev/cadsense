@@ -88,6 +88,51 @@ export function bindingError(input: {
 }
 
 /**
+ * Whether the binding adds the tab's document now, which starts its download. Only for a tab the
+ * user asked to review (`OnshapeTab.asked`): one the open sidebar merely followed to waits for
+ * Review. Only once the tab has its own name, which the project takes. Once per attempt, and
+ * again for each "Try again".
+ */
+export function shouldCreateProject(input: {
+  readonly isDocument: boolean;
+  readonly ready: boolean;
+  readonly hasProject: boolean;
+  readonly asked: boolean;
+  /** Onshape has named the tab. */
+  readonly named: boolean;
+  /** The attempt the last add was for, or -1. */
+  readonly createdAttempt: number;
+  readonly attempt: number;
+}): boolean {
+  return (
+    input.isDocument &&
+    input.ready &&
+    !input.hasProject &&
+    input.asked &&
+    input.named &&
+    input.createdAttempt !== input.attempt
+  );
+}
+
+/** The sentence the server ends an import's failure with (`failureReason` in CadUserOperations). */
+const UNCHANGED_SUFFIX = / Existing (?:downloaded|imported) CAD is unchanged\.$/;
+
+/**
+ * What the sidebar's import card says for a failed import. Onshape's refusal through a browser
+ * session (the server's reason starts "Sign in to Onshape") becomes a short ask, which the card
+ * shows with a sign-in link and Try again (`signIn`). The server ends every reason with "Existing
+ * ... CAD is unchanged.", which says nothing where there is no CAD yet (`hasCad` false).
+ */
+export function importFailureNote(
+  reason: string,
+  hasCad: boolean,
+): { readonly signIn: boolean; readonly text: string } {
+  if (reason.startsWith("Sign in to Onshape"))
+    return { signIn: true, text: "Sign in to Onshape in this browser, then try again." };
+  return { signIn: false, text: hasCad ? reason : reason.replace(UNCHANGED_SUFFIX, "") };
+}
+
+/**
  * Whether the binding opens the document's thread now: once per attempt, and again whenever the
  * route is back on the index, which shows nothing in a bound sidebar. Never while an open is on
  * its way, and never by itself after one failed.

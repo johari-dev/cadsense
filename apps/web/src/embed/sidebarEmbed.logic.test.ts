@@ -36,6 +36,20 @@
  * - The newest must come first: the binding opens it, and a full tab from a draft opens it.
  * - A project with no id yet must list nothing, not every thread with no project.
  * - A starting session counts as running, so a move made while a turn starts still asks first.
+ *
+ * Adding the tab's document (`shouldCreateProject`)
+ * - Clicking through eight part studios with the sidebar open made eight projects and eight
+ *   downloads: a tab the sidebar only followed to must wait for Review.
+ * - A tab with no name yet must wait for it, or the project takes the previous tab's name or the
+ *   stand-in, and keeps it.
+ * - It must not add a document that has a project, add it before the app is ready, add a page
+ *   that is no document, or add it twice for one attempt.
+ * - "Try again" must add it again.
+ *
+ * The import's failure in the sidebar (`importFailureNote`)
+ * - Signed out, the first open was a dead end: the server's sign-in reason, with no way to sign in.
+ * - "Existing downloaded CAD is unchanged." showed on a first import, where there is none.
+ * - With CAD in, that sentence must stay. Any other reason must stay as the server wrote it.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -43,10 +57,77 @@ import {
   bindingError,
   findOnshapeTabProject,
   fullTabTarget,
+  importFailureNote,
   isThreadRunning,
   projectThreadsNewestFirst,
+  shouldCreateProject,
   shouldOpenThread,
 } from "./sidebarEmbed.logic";
+
+describe("shouldCreateProject", () => {
+  const ready = {
+    isDocument: true,
+    ready: true,
+    hasProject: false,
+    asked: true,
+    named: true,
+    createdAttempt: -1,
+    attempt: 0,
+  };
+
+  it("adds an asked-for, named document once the app is ready", () => {
+    expect(shouldCreateProject(ready)).toBe(true);
+  });
+
+  it("waits for Review on a tab the sidebar only followed to", () => {
+    expect(shouldCreateProject({ ...ready, asked: false })).toBe(false);
+  });
+
+  it("waits for the tab's own name", () => {
+    expect(shouldCreateProject({ ...ready, named: false })).toBe(false);
+  });
+
+  it("never adds twice, or what it must not add", () => {
+    expect(shouldCreateProject({ ...ready, createdAttempt: 0 })).toBe(false);
+    expect(shouldCreateProject({ ...ready, hasProject: true })).toBe(false);
+    expect(shouldCreateProject({ ...ready, ready: false })).toBe(false);
+    expect(shouldCreateProject({ ...ready, isDocument: false })).toBe(false);
+  });
+
+  it("adds again on Try again", () => {
+    expect(shouldCreateProject({ ...ready, createdAttempt: 0, attempt: 1 })).toBe(true);
+  });
+});
+
+describe("importFailureNote", () => {
+  const signedOut =
+    "Sign in to Onshape in this browser tab, with an account that can open this document. Existing downloaded CAD is unchanged.";
+
+  it("asks a signed-out tab to sign in, and to try again", () => {
+    expect(importFailureNote(signedOut, false)).toEqual({
+      signIn: true,
+      text: "Sign in to Onshape in this browser, then try again.",
+    });
+  });
+
+  it("drops the existing-CAD sentence when there is no CAD", () => {
+    expect(
+      importFailureNote("Could not reach Onshape. Existing downloaded CAD is unchanged.", false),
+    ).toEqual({ signIn: false, text: "Could not reach Onshape." });
+    expect(
+      importFailureNote("A long reason that was cut… Existing imported CAD is unchanged.", false),
+    ).toEqual({ signIn: false, text: "A long reason that was cut…" });
+  });
+
+  it("keeps the existing-CAD sentence with CAD in, and any other reason as written", () => {
+    const reason = "Could not reach Onshape. Existing downloaded CAD is unchanged.";
+    expect(importFailureNote(reason, true)).toEqual({ signIn: false, text: reason });
+    expect(importFailureNote("The import failed.", false)).toEqual({
+      signIn: false,
+      text: "The import failed.",
+    });
+  });
+});
 
 const thread = (id: string) => ({ environmentId: "env", threadId: id });
 

@@ -13,6 +13,10 @@
  *  6. desktop.html opens the app at a route from `?path=` that is not one of the app's, or passes
  *     `path` on to the app, or drops the rest of its query.
  *  7. The token does not read back, or the fragment keeps it, or loses what else it held.
+ *  8. A tab's `opened` flag or Onshape session is dropped on the way, so the app never learns that
+ *     the user opened the sidebar there, or who is signed in. Or a broken one passes: an `opened`
+ *     that is not true or false, a session with no sign-in flag, a name that is not text, a key
+ *     present with no value. The two decoders must agree on each.
  */
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -66,6 +70,40 @@ const messages: ReadonlyArray<readonly [string, unknown]> = [
   ["extra keys", { cadsensePanel: "ready", from: "page", cadsenseTab: 1 }],
   ["a bad panel and a good route", { cadsensePanel: "x", cadsenseOpenTab: "/a" }],
   ["an extra key in a tab", { cadsenseTab: { url: tabUrl, title: "x", extra: 1 } }],
+  ["an opened tab", { cadsenseTab: { url: tabUrl, title: "x", opened: true } }],
+  [
+    "a tab with a session",
+    { cadsenseTab: { url: tabUrl, title: "x", session: { signedIn: true, name: "Ada L" } } },
+  ],
+  [
+    "a tab with a nameless session",
+    { cadsenseTab: { url: tabUrl, title: "", session: { signedIn: false, name: null } } },
+  ],
+  ["an opened flag that is text", { cadsenseTab: { url: tabUrl, title: "x", opened: "yes" } }],
+  ["an opened key with no value", { cadsenseTab: { url: tabUrl, title: "x", opened: undefined } }],
+  [
+    "a session with no sign-in flag",
+    { cadsenseTab: { url: tabUrl, title: "x", session: { name: "Ada" } } },
+  ],
+  [
+    "a session name that is not text",
+    { cadsenseTab: { url: tabUrl, title: "x", session: { signedIn: true, name: 3 } } },
+  ],
+  [
+    "a session with no name key",
+    { cadsenseTab: { url: tabUrl, title: "x", session: { signedIn: true } } },
+  ],
+  ["a session that is not an object", { cadsenseTab: { url: tabUrl, title: "x", session: true } }],
+  [
+    "an extra key in a session",
+    {
+      cadsenseTab: {
+        url: tabUrl,
+        title: "x",
+        session: { signedIn: true, name: null, token: "t" },
+      },
+    },
+  ],
   ["nothing known", { type: "other" }],
   ["an array", [{ cadsensePanel: "ready" }]],
   ["text", "cadsensePanel"],
@@ -94,7 +132,32 @@ describe("decodeSidebarEmbedMessage", () => {
       "extra keys",
       "a bad panel and a good route",
       "an extra key in a tab",
+      "an opened tab",
+      "a tab with a session",
+      "a tab with a nameless session",
+      "an extra key in a session",
     ]);
+  });
+
+  it("8: keeps a tab's opened flag and session, and nothing else", () => {
+    expect(
+      decodeSidebarEmbedMessage({
+        cadsenseTab: {
+          url: tabUrl,
+          title: "x",
+          opened: true,
+          session: { signedIn: true, name: "Ada L", token: "t" },
+          extra: 1,
+        },
+      }),
+    ).toEqual({
+      cadsenseTab: {
+        url: tabUrl,
+        title: "x",
+        opened: true,
+        session: { signedIn: true, name: "Ada L" },
+      },
+    });
   });
 });
 

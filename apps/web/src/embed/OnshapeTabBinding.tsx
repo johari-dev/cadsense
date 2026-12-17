@@ -4,12 +4,14 @@
  * Once the app is connected it finds the project for that document, or creates one on the
  * server's built-in browser session connection, imports its CAD, then opens the project's most
  * recent thread, or a new one. The server reads the document through the tab, so no API key is
- * asked for. It creates the project only once the tab has its name, which becomes the project's,
- * and opens the thread again whenever the route is back on the index, which shows nothing here.
+ * asked for. It creates the project only for a tab the user asked to review (`OnshapeTab.asked`),
+ * and only once the tab has its name, which becomes the project's (`shouldCreateProject`). It
+ * opens the thread again whenever the route is back on the index, which shows nothing here.
  *
  * Renders the import card (`EmbedSetup`: the import's progress, and the AI reviewer sign-in while
- * no provider is ready), the reason the document could not be added with a way to try again, or
- * nothing. The shell puts it in its Chat tab, where it takes the chat's place.
+ * no provider is ready), "Review <tab>" for a followed tab with no project, the reason the
+ * document could not be added with a way to try again, or nothing. The shell puts it in its Chat
+ * tab, where it takes the chat's place.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -38,11 +40,12 @@ import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { EmbedSetup, useReviewerNeeded } from "./EmbedSetup";
-import type { OnshapeTab } from "./onshapeTabStore";
+import { type OnshapeTab, onshapeTabName } from "./onshapeTabStore";
 import {
   bindingError,
   findOnshapeTabProject,
   projectThreadsNewestFirst,
+  shouldCreateProject,
   shouldOpenThread,
 } from "./sidebarEmbed.logic";
 
@@ -59,8 +62,10 @@ export function useOnshapeTabProject(tab: OnshapeTab | null) {
 export function OnshapeTabBinding(props: {
   readonly environmentId: EnvironmentId;
   readonly tab: OnshapeTab;
+  /** The user pressed Review on a tab the sidebar followed to: the shell marks it asked. */
+  readonly onReview: () => void;
 }) {
-  const { environmentId, tab } = props;
+  const { environmentId, tab, onReview } = props;
   const threads = useThreadShells();
   const navigate = useNavigate();
   // The project list is complete, and the server can take a command.
@@ -83,12 +88,22 @@ export function OnshapeTabBinding(props: {
     [project],
   );
 
-  // Create the project when the app is connected and the document has none: once, and once
-  // more for each retry. It takes the tab's name, so it waits for Onshape to name the tab.
+  // Create the project when the app is connected and the document has none, for a tab the user
+  // asked to review: once, and once more for each retry. It takes the tab's name, so it waits for
+  // Onshape to name the tab.
   const created = useRef(-1);
-  const { url, title } = tab;
+  const { url, title, asked } = tab;
   useEffect(() => {
-    if (!isDocument || !ready || project || title === null || created.current === attempt) return;
+    const create = shouldCreateProject({
+      isDocument,
+      ready,
+      hasProject: project !== undefined,
+      asked,
+      named: title !== null,
+      createdAttempt: created.current,
+      attempt,
+    });
+    if (!create || title === null) return;
     created.current = attempt;
     void createProject({
       environmentId,
@@ -108,7 +123,18 @@ export function OnshapeTabBinding(props: {
           : "Cadsense could not add this Onshape document.",
       );
     });
-  }, [isDocument, ready, environmentId, project, createProject, providers, url, title, attempt]);
+  }, [
+    isDocument,
+    ready,
+    environmentId,
+    project,
+    createProject,
+    providers,
+    url,
+    title,
+    asked,
+    attempt,
+  ]);
 
   // A new project imports its CAD first, with the desktop's own import step, which starts the
   // import, shows its progress, and offers a retry when it fails.
@@ -199,5 +225,37 @@ export function OnshapeTabBinding(props: {
   // Until the document's own thread is open, this takes the chat's place (see "Sidebar embed" in
   // index.css), so the chat of another model never shows under this document's name.
   if (chatShown || (opened && (reopened || !reviewerNeeded))) return null;
+  if (!project && !asked) return <ReviewPrompt tab={tab} onReview={onReview} />;
   return <EmbedSetup environmentId={environmentId} project={project} />;
+}
+
+/**
+ * In the import card's place, for a tab the open sidebar followed to that has no project yet.
+ * Nothing is added or downloaded until the user presses Review.
+ */
+function ReviewPrompt({
+  tab,
+  onReview,
+}: {
+  readonly tab: OnshapeTab;
+  readonly onReview: () => void;
+}) {
+  return (
+    <div
+      data-embed-import
+      data-embed-review
+      className="min-h-0 flex-1 overflow-y-auto px-3 py-3 text-[13px]"
+    >
+      <h2 className="truncate font-medium text-sm">{onshapeTabName(tab)}</h2>
+      <p className="mt-1 mb-3 text-muted-foreground text-xs">
+        Cadsense hasn't reviewed this tab. Review downloads its CAD from Onshape and opens a chat
+        about it.
+      </p>
+      <Button size="sm" className="max-w-full" onClick={onReview}>
+        <span className="truncate">
+          {tab.title === null ? "Review this tab" : `Review ${tab.title}`}
+        </span>
+      </Button>
+    </div>
+  );
 }

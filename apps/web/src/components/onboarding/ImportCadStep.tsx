@@ -8,7 +8,7 @@ import {
   type CadUserStartInput,
 } from "@cadsense/contracts";
 import * as Schema from "effect/Schema";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 
 import { ElapsedClock } from "../../cad/CadOperationComposerBanner";
 import { refusedDescription } from "../../cad/CadSyncButton";
@@ -37,16 +37,24 @@ function targetName(project: Project): string | null {
  * retry. Everything reads from the project's live CAD state, so a reload resumes the same step.
  *
  * `before` and `after` are more rows for the same list, each with a divider: the sidebar's import
- * card adds its Onshape sign-in and AI reviewer steps (`embed/EmbedSetup.tsx`).
+ * card adds its Onshape sign-in and AI reviewer steps (`embed/EmbedSetup.tsx`). `failure`
+ * replaces the failed row's reason and its Try again (`retry`); the sidebar uses it to ask a
+ * signed-out tab to sign in. Without it the row shows the server's reason, as onboarding does.
  */
 export function ImportCadStep({
   project,
   before,
   after,
+  failure: Failure,
 }: {
   readonly project: Project;
   readonly before?: ReactNode;
   readonly after?: ReactNode;
+  readonly failure?: ComponentType<{
+    readonly project: Project;
+    readonly reason: string;
+    readonly retry: ReactNode;
+  }>;
 }) {
   const start = useAtomCommand(onshapeProjectEnvironment.startCadOperation, {
     reportFailure: false,
@@ -102,12 +110,14 @@ export function ImportCadStep({
       </p>
     ) : null;
   const failure =
-    stage.kind === "failed" ? (
+    stage.kind !== "failed" ? null : Failure ? (
+      <Failure project={project} reason={stage.reason} retry={retry} />
+    ) : (
       <>
         <p className="mt-1 break-words text-muted-foreground text-xs">{stage.reason}</p>
         {retry}
       </>
-    ) : null;
+    );
 
   const local = project.localCadSource;
   if (local) {

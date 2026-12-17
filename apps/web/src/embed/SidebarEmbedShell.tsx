@@ -19,19 +19,42 @@ import {
   scopeThreadRef,
   scopedThreadKey,
 } from "@cadsense/client-runtime/environment";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@cadsense/client-runtime/state/runtime";
 import { Button } from "@cadsense/ui/button";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@cadsense/ui/tabs";
-import { ArrowSquareOutIcon, GearSixIcon, NotePencilIcon, XIcon } from "@cadsense/ui/icons";
+import {
+  ArrowSquareOutIcon,
+  DotsThreeIcon,
+  GearSixIcon,
+  NotePencilIcon,
+  XIcon,
+} from "@cadsense/ui/icons";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { useCadComments } from "../cad/useCadComments";
+import { resolveRenameCommit } from "../components/chat/ChatHeader";
 import { importCadStage } from "../components/onboarding/importCad.logic";
 import { settingsLocation } from "../components/settings/settingsLocation";
+import { toastManager } from "../components/ui/toast";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useProject, useThreadShell, useThreadShells } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { EmbedComments } from "./EmbedComments";
 import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
@@ -121,11 +144,26 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     setTab(next);
   };
   const modelShown = tab === "model" && panelOpen;
+  // A drawing, file or other page in the Model tab puts "Back to <model> / <page>" in the
+  // header. The document's name then gives it the width.
+  const panelPicked = useRightPanelStore(
+    (state) => selectThreadRightPanelState(state.byThreadKey, panelRef).section,
+  );
+  const pageInModel = panelPicked !== null && panelPicked !== "cad";
 
   const project = useProject(projectRef);
   // The shell, not the full thread: this shell is always mounted and must not re-render for
   // every streamed token.
   const activeShell = useThreadShell(routeThreadRef);
+  // The header names the open thread only when it is this project's: while a followed tab waits
+  // for Review, the route still shows the previous tab's thread under the chat's cover.
+  const headerThread =
+    activeShell &&
+    routeThreadRef &&
+    activeShell.environmentId === environmentId &&
+    activeShell.projectId === projectId
+      ? { ref: routeThreadRef, title: activeShell.title }
+      : null;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
 
   const running = isThreadRunning(activeShell);
@@ -173,17 +211,24 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
           // the document's name, which gives up width first, then the scene picker, Sync and
           // the brief (see EmbedPanelSlot).
           <>
-            <h1 className="flex max-w-[45%] min-w-12 shrink-[3] basis-auto text-sm font-medium text-foreground">
-              <span className="truncate">{documentName}</span>
-            </h1>
+            {pageInModel ? null : (
+              <h1 className="flex max-w-[45%] min-w-12 shrink-[3] basis-auto text-sm font-medium text-foreground">
+                <span className="truncate">{documentName}</span>
+              </h1>
+            )}
             <EmbedPanelTitleSlot className="flex h-full min-w-0 flex-auto items-center" />
           </>
         ) : (
           <div className="min-w-0 flex-1 leading-tight">
             {/* In an Onshape tab the sidebar is about that tab's document, also while it imports. */}
             <div className="truncate text-sm font-medium text-foreground">{documentName}</div>
-            {activeShell ? (
-              <div className="truncate text-[11px] text-muted-foreground">{activeShell.title}</div>
+            {headerThread ? (
+              <ThreadTitleMenu
+                key={scopedThreadKey(headerThread.ref)}
+                threadRef={headerThread.ref}
+                title={headerThread.title}
+                project={project}
+              />
             ) : null}
           </div>
         )}
@@ -297,6 +342,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 key={tabKey(boundTab)}
                 environmentId={primaryEnvironmentId}
                 tab={boundTab}
+                onReview={() => setBoundTab((tab) => tab && { ...tab, asked: true })}
               />
             ) : null}
             <div data-embed-chat className="flex min-h-0 flex-1">
@@ -340,6 +386,98 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
         </div>
       </Tabs>
     </div>
+  );
+}
+
+/**
+ * The open thread's title under the document's name. It opens the thread's action menu (rename,
+ * pin, archive, delete, copy), the one the desktop's chat header opens, which the sidebar hides.
+ * Rename edits the title here, in place. The shell keys it by thread, so a rename in progress
+ * ends when the thread changes.
+ */
+function ThreadTitleMenu({
+  threadRef,
+  title,
+  project,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly title: string;
+  readonly project: ReturnType<typeof useProject>;
+}) {
+  const [renaming, setRenaming] = useState(false);
+  // Enter and Escape end the rename before the input's blur, which must not commit again.
+  const ended = useRef(false);
+  const startRename = useCallback(() => {
+    ended.current = false;
+    setRenaming(true);
+  }, []);
+  const { openMenu } = useThreadActionMenu({
+    threadRef,
+    projectCwd: project?.workspaceRoot ?? null,
+    onshapeSource: project?.onshapeSource,
+    onStartRename: startRename,
+  });
+  const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const commit = (value: string) => {
+    ended.current = true;
+    setRenaming(false);
+    const resolution = resolveRenameCommit({ title: value, originalTitle: title });
+    if (resolution.action === "reject-empty") {
+      toastManager.add({ type: "warning", title: "Thread title cannot be empty" });
+      return;
+    }
+    if (resolution.action === "noop") return;
+    void updateThreadMetadata({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, title: resolution.title },
+    }).then((result) => {
+      if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: "Failed to rename thread",
+        description: error instanceof Error ? error.message : "An error occurred.",
+      });
+    });
+  };
+  if (renaming)
+    return (
+      <input
+        autoFocus
+        aria-label="Thread title"
+        className="block w-full min-w-0 rounded-sm bg-transparent text-[11px] text-foreground outline-none ring-1 ring-ring/50 focus:ring-ring"
+        defaultValue={title}
+        onFocus={(event) => event.currentTarget.select()}
+        onBlur={(event) => {
+          if (!ended.current) commit(event.currentTarget.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Enter") commit(event.currentTarget.value);
+          else if (event.key === "Escape") {
+            ended.current = true;
+            setRenaming(false);
+          }
+        }}
+      />
+    );
+  return (
+    <button
+      type="button"
+      aria-label={`Thread actions for ${title}`}
+      aria-haspopup="menu"
+      data-embed-thread-menu
+      className="flex max-w-full min-w-0 cursor-pointer items-center gap-0.5 rounded-sm text-left text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect();
+        openMenu({ x: box.left, y: box.bottom + 4 });
+      }}
+    >
+      <span className="truncate">{title}</span>
+      <DotsThreeIcon className="size-3.5 shrink-0" aria-hidden />
+    </button>
   );
 }
 
