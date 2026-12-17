@@ -11,10 +11,37 @@
  *  7. Two addresses of one tab, with different queries or case, get different keys, or a link
  *     with no tab gets a key.
  *  8. It throws on text that is not an address.
+ *
+ * `allowedOnshapeCall` runs a call with the user's Onshape session, so a wrong yes is the failure
+ * that counts. It must allow exactly what the server sends through a tab:
+ *
+ * C1. It allows another site: another host, a look-alike host, another scheme or port, or
+ *     `cad.onshape.com` placed in the user-info part of an address.
+ * C2. It allows a path outside the API version the server calls: `/api/` with no version,
+ *     another version, or a path that only starts with the same letters.
+ * C3. It judges the address as written, so `/api/v17/../../signout` passes as an API path.
+ * C4. It misses an encoded `..` (`%2e%2e`), or one hidden behind an encoded slash or backslash.
+ * C5. Broken percent-encoding throws, or passes unjudged.
+ * C6. It allows a method that changes something: DELETE, PUT, PATCH, or a method in another case.
+ * C7. It allows POST anywhere but the two exports the server may start (glTF, and a translation),
+ *     or to one of those addresses with more path or a query after it.
+ * C8. It allows an export with a body the server never sends: one that stores the result in the
+ *     document, emails the user, translates to another format than 3MF, is not JSON, or is
+ *     missing.
+ * C9. It throws on text that is not an address.
+ * C10. It returns the address as written, not the parsed one it judged, or drops the body.
+ * C11. It refuses a read it should allow, such as one whose query holds dots or a document id,
+ *     or allows a read that carries a body.
+ * C12. The server's own check (`allowedOnshapeExport`) and the tab's disagree about an export.
  */
 import { describe, expect, it } from "vite-plus/test";
 
-import { onshapeTabKey, parseOnshapeTabUrl } from "./onshapeUrls.ts";
+import {
+  allowedOnshapeCall,
+  allowedOnshapeExport,
+  onshapeTabKey,
+  parseOnshapeTabUrl,
+} from "./onshapeUrls.ts";
 
 const D = "a1".repeat(12);
 const W = "b2".repeat(12);
@@ -108,5 +135,167 @@ describe("onshapeTabKey", () => {
   it("7: has no key for a link with no tab, or another address", () => {
     expect(onshapeTabKey(`https://cad.onshape.com/documents/${D}/w/${W}`)).toBeNull();
     expect(onshapeTabKey("https://cad.onshape.com/documents")).toBeNull();
+  });
+});
+
+describe("allowedOnshapeCall", () => {
+  const api = "https://cad.onshape.com/api/v17";
+  const exportPath = (kind = "assemblies", version = "w", end = "translations") =>
+    `${api}/${kind}/d/${D}/${version}/${W}/e/${E}/${end}`;
+  /** The body the server sends to start an export (`OnshapeBulkAcquisition.ts`). */
+  const serverBody = {
+    storeInDocument: false,
+    notifyUser: false,
+    grouping: true,
+    formatName: "3MF",
+    resolution: "coarse",
+    unit: "METER",
+    allowFaultyParts: true,
+    configuration: "",
+    correlationId: "key",
+  };
+  const json = (body: unknown) => JSON.stringify(body);
+
+  it("allows a read of the API and returns the parsed address", () => {
+    expect(allowedOnshapeCall("GET", `${api}/documents/d/${D}/w/${W}/elements`)).toEqual({
+      method: "GET",
+      url: `${api}/documents/d/${D}/w/${W}/elements`,
+    });
+    // C11: dots and ids in the query are not path segments.
+    expect(
+      allowedOnshapeCall("GET", `${api}/documents?q=..&linkDocumentId=${D}&v=1.2`),
+    ).not.toBeNull();
+    expect(allowedOnshapeCall("GET", `${api}/users/sessioninfo`)).not.toBeNull();
+  });
+
+  it("C11: refuses a read that carries a body", () => {
+    expect(allowedOnshapeCall("GET", `${api}/users/sessioninfo`, "{}")).toBeNull();
+    expect(allowedOnshapeCall("GET", `${api}/users/sessioninfo`, "")).toBeNull();
+  });
+
+  it.each([
+    "https://evil.example/api/v17/users/sessioninfo",
+    "https://cad.onshape.com.evil.example/api/v17/users/sessioninfo",
+    "https://cad.onshape.com@evil.example/api/v17/users/sessioninfo",
+    "https://user:pass@cad.onshape.com/api/v17/users/sessioninfo",
+    "http://cad.onshape.com/api/v17/users/sessioninfo",
+    "https://cad.onshape.com:8443/api/v17/users/sessioninfo",
+    "https://team.onshape.com/api/v17/users/sessioninfo",
+  ])("C1: refuses another site: %s", (url) => {
+    expect(allowedOnshapeCall("GET", url)).toBeNull();
+  });
+
+  it.each([
+    "https://cad.onshape.com/api/users/sessioninfo",
+    "https://cad.onshape.com/api/v/users",
+    "https://cad.onshape.com/api/vx/users",
+    "https://cad.onshape.com/api/v16/users/sessioninfo",
+    "https://cad.onshape.com/api/v170/users/sessioninfo",
+    "https://cad.onshape.com/apix/v17/users",
+    "https://cad.onshape.com/api/v17",
+    "https://cad.onshape.com/signout",
+    "https://cad.onshape.com/",
+  ])("C2: refuses a path outside the API version the server calls: %s", (url) => {
+    expect(allowedOnshapeCall("GET", url)).toBeNull();
+  });
+
+  it.each([
+    "https://cad.onshape.com/api/../signout",
+    "https://cad.onshape.com/api/v17/../../signout",
+    "https://cad.onshape.com/api/%2e%2e/signout",
+    "https://cad.onshape.com/api/v17/%2E%2E/%2e%2e/signout",
+    "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout",
+    "https://cad.onshape.com/api/v17/..%5c..%5csignout",
+    "https://cad.onshape.com/api/v17/x%2f..%2f..%2f..%2fsignout",
+    "https://cad.onshape.com/api/v17/.%2fusers",
+    "https://cad.onshape.com\\@evil.example/api/v17/users",
+  ])("C3, C4: refuses traversal, plain or encoded: %s", (url) => {
+    expect(allowedOnshapeCall("GET", url)).toBeNull();
+  });
+
+  it("C3, C10: a traversal that stays inside the API is judged, and returned, as the parsed path", () => {
+    expect(allowedOnshapeCall("GET", `${api}/documents/../users/sessioninfo`)).toEqual({
+      method: "GET",
+      url: `${api}/users/sessioninfo`,
+    });
+  });
+
+  it("C5, C9: refuses broken encoding and text that is not an address, without throwing", () => {
+    expect(allowedOnshapeCall("GET", `${api}/users/%zz`)).toBeNull();
+    expect(allowedOnshapeCall("GET", `${api}/users/%`)).toBeNull();
+    expect(allowedOnshapeCall("GET", "")).toBeNull();
+    expect(allowedOnshapeCall("GET", "/api/v17/users/sessioninfo")).toBeNull();
+    expect(allowedOnshapeCall("GET", "not an address")).toBeNull();
+  });
+
+  it.each(["DELETE", "PUT", "PATCH", "HEAD", "OPTIONS", "get", "post", ""])(
+    "C6: refuses the method %s",
+    (method) => {
+      expect(allowedOnshapeCall(method, `${api}/documents/${D}`)).toBeNull();
+      expect(allowedOnshapeCall(method, exportPath(), json(serverBody))).toBeNull();
+    },
+  );
+
+  it("C7, C10: allows the export POSTs the server may send, and returns the body", () => {
+    for (const kind of ["assemblies", "partstudios"])
+      for (const version of ["w", "v"])
+        for (const end of ["translations", "export/gltf"])
+          expect(
+            allowedOnshapeCall("POST", exportPath(kind, version, end), json(serverBody)),
+          ).toEqual({
+            method: "POST",
+            url: exportPath(kind, version, end),
+            body: json(serverBody),
+          });
+    // A glTF export names no format.
+    const gltf = json({ storeInDocument: false, notifyUser: false });
+    expect(allowedOnshapeCall("POST", exportPath("assemblies", "w", "export/gltf"), gltf)).toEqual({
+      method: "POST",
+      url: exportPath("assemblies", "w", "export/gltf"),
+      body: gltf,
+    });
+  });
+
+  it.each([
+    `${api}/partstudios/d/${D}/w/${W}/e/${E}/features`,
+    `${api}/assemblies/d/${D}/w/${W}/e/${E}/export/gltf/extra`,
+    `${api}/assemblies/d/${D}/w/${W}/e/${E}/export/step`,
+    `${api}/assemblies/d/${D}/w/${W}/e/${E}/translations/../../x`,
+    `${api}/assemblies/d/${D}/w/${W}/e/${E}/translations/extra`,
+    `${api}/assemblies/d/${D}/w/${W}/e/${E}/translations?x=1`,
+    `${api}/assemblies/d/${D}/m/${W}/e/${E}/translations`,
+    `${api}/documents/d/${D}/w/${W}/e/${E}/translations`,
+    `${api}/documents`,
+    `${api}/assemblies/d/short/w/${W}/e/${E}/translations`,
+    `https://cad.onshape.com/api/v16/assemblies/d/${D}/w/${W}/e/${E}/translations`,
+  ])("C7: refuses POST anywhere else: %s", (url) => {
+    expect(allowedOnshapeCall("POST", url, json(serverBody))).toBeNull();
+  });
+
+  it.each([
+    ["stored in the document", json({ ...serverBody, storeInDocument: true })],
+    ["with no storeInDocument", json({ ...serverBody, storeInDocument: undefined })],
+    ["that emails the user", json({ ...serverBody, notifyUser: true })],
+    ["in another format", json({ ...serverBody, formatName: "STEP" })],
+    ["with no format", json({ ...serverBody, formatName: undefined })],
+    ["with storeInDocument as text", json({ ...serverBody, storeInDocument: "false" })],
+    ["that is an array", json([serverBody])],
+    ["that is null", "null"],
+    ["that is not JSON", "{storeInDocument:false"],
+  ])("C8: refuses an export body %s", (_name, body) => {
+    expect(allowedOnshapeCall("POST", exportPath(), body)).toBeNull();
+  });
+
+  it("C8: refuses an export with no body", () => {
+    expect(allowedOnshapeCall("POST", exportPath())).toBeNull();
+  });
+
+  it("C12: the server's check agrees with the tab's on each export", () => {
+    const path = new URL(exportPath()).pathname;
+    expect(allowedOnshapeExport(path, serverBody)).toBe(true);
+    expect(allowedOnshapeExport(path, { ...serverBody, notifyUser: true })).toBe(false);
+    expect(allowedOnshapeExport(path.replace("/translations", "/features"), serverBody)).toBe(
+      false,
+    );
   });
 });

@@ -33,12 +33,12 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
+import { allowedOnshapeCall } from "@cadsense/contracts/onshapeUrls";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import * as Effect from "effect/Effect";
 
 import { type Backend, startBackend } from "./backend.ts";
 
-import { allowedOnshapeCall } from "../src/onshape-relay.ts";
 import { ExtensionMessage, type HostMessage } from "../src/protocol.ts";
 
 /** Whether this runs on Windows, where sockets are named pipes. */
@@ -119,14 +119,14 @@ const sessionServer = NodeHttp.createServer((request, response) => {
   const chunks: Buffer[] = [];
   request.on("data", (chunk: Buffer) => chunks.push(chunk));
   request.on("end", () => {
-    const call = allowedOnshapeCall(request.method ?? "", url);
+    const body = Buffer.concat(chunks).toString("utf8");
+    const call = allowedOnshapeCall(request.method ?? "", url, body || undefined);
     if (!call) {
       // The address is the caller's text, so the log gets it as a JSON string, on one line.
       log(`refused onshape call: ${request.method} ${JSON.stringify(url.slice(0, 300))}`);
       return response.writeHead(502, { "x-cadsense-relay": "refused" }).end();
     }
     const id = nextOnshapeCallId++;
-    const body = Buffer.concat(chunks).toString("utf8");
     onshapeCalls.set(id, response);
     log(`onshape call ${id}: ${call.method} ${new URL(call.url).pathname}`);
     send({
@@ -134,7 +134,6 @@ const sessionServer = NodeHttp.createServer((request, response) => {
       id,
       ...call,
       accept: request.headers.accept ?? "application/json",
-      ...(body ? { body } : {}),
     });
   });
 });

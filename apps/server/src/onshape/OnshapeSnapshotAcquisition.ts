@@ -9,6 +9,7 @@ import {
   type OnshapeElementId,
   type OnshapeProjectSource,
   type ProjectId,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -30,7 +31,6 @@ import { cadTransferArtifacts } from "../cad/CadTransferArtifacts.ts";
 import { ServerConfig } from "../config.ts";
 import { normalizeCadGeometry, CadGeometryError } from "../cad/CadGeometry.ts";
 import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
 import { OnshapeConnections } from "./OnshapeConnections.ts";
 import {
   makeBulkAcquisition,

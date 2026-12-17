@@ -10,7 +10,7 @@
  *
  * - It reports which Onshape tab is open and whether the user is signed in.
  * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
- *   user's Onshape session, and no API key is needed. `allowedCall` decides which calls.
+ *   user's Onshape session, and no API key is needed. `allowedOnshapeCall` decides which calls.
  *
  * It connects as soon as the page shows a document tab, not at the first press of the button: the
  * desktop app in the toolbar's tab reads Onshape through this page too, with no sidebar open.
@@ -27,7 +27,12 @@
  * behind it. It then takes its button and sidebar away and stops (`extensionGone`).
  */
 import type { TabMessage, TabRequest } from "./session-state.ts";
-import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
+import {
+  allowedOnshapeCall,
+  ONSHAPE_API_BASE_PATH,
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
+  onshapeTabKey,
+} from "@cadsense/contracts/onshapeUrls";
 
 import { followStep, type FollowState } from "./tab-follow.ts";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
@@ -42,13 +47,6 @@ const loadingMarkCss = desktopLoadingMarkCss.replaceAll(
 );
 
 const extensionOrigin = new URL(chrome.runtime.getURL("")).origin;
-/**
- * The only calls that change anything at Onshape: starting an export of an assembly or part
- * studio. The same two endpoints the server allows (`readJson` in
- * `apps/server/src/onshape/OnshapeConnections.ts`).
- */
-const EXPORT_PATH =
-  /^\/api\/v\d+\/(?:assemblies|partstudios)\/d\/[0-9a-f]{24}\/[wv]\/[0-9a-f]{24}\/e\/[0-9a-f]{24}\/(?:export\/gltf|translations)$/;
 /**
  * The desktop app's color tokens, taken from `packages/ui/src/theme.css` when this script is built
  * (see `themeTokens` in `vite.config.ts`). A content script cannot load that stylesheet: it needs
@@ -189,33 +187,6 @@ const toBase64 = (bytes: Uint8Array) => {
   return btoa(binary);
 };
 
-/**
- * The address to fetch for a call the host asked for, or null when this page must refuse it. The
- * call runs with the user's Onshape session, so this is the check that counts: only Onshape's
- * versioned API, only reads, and the two export endpoints for POST. The address is parsed first,
- * so `/api/../signout` and `/api/%2e%2e/signout` are judged as `/signout`, which is refused. The
- * parsed address is the one fetched.
- */
-function allowedCall(method: string, raw: string): string | null {
-  if (!URL.canParse(raw)) return null;
-  const url = new URL(raw);
-  if (url.origin !== ONSHAPE_PUBLIC_STACK_ORIGIN || url.username || url.password) return null;
-  if (!/^\/api\/v\d+\//.test(url.pathname)) return null;
-  // An encoded slash hides a `..` from the parser. Onshape's server may still decode it.
-  const hidden = url.pathname.split("/").some((segment) => {
-    try {
-      return decodeURIComponent(segment)
-        .split(/[\\/]/)
-        .some((part) => part === "." || part === "..");
-    } catch {
-      return true;
-    }
-  });
-  if (hidden) return null;
-  if (method === "GET") return url.href;
-  return method === "POST" && EXPORT_PATH.test(url.pathname) ? url.href : null;
-}
-
 /** Makes one Onshape API call with this page's session and sends the answer back in pieces. */
 async function relay({ request }: TabRequest) {
   const failed = () =>
@@ -226,19 +197,21 @@ async function relay({ request }: TabRequest) {
       contentType: null,
       retryAfter: null,
     });
-  const url = allowedCall(request.method, request.url);
-  if (!url) return failed();
+  // The call runs with the user's Onshape session, so this is the check that counts. The
+  // address and body it returns are the ones it judged, and the ones sent.
+  const call = allowedOnshapeCall(request.method, request.url, request.body);
+  if (!call) return failed();
   try {
     // Onshape's own client echoes this cookie in a header on requests that change something.
     const xsrf = /(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)?.[1];
-    const response = await fetch(url, {
-      method: request.method,
+    const response = await fetch(call.url, {
+      method: call.method,
       headers: {
         Accept: request.accept,
-        ...(request.body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(call.body === undefined ? {} : { "Content-Type": "application/json" }),
         ...(xsrf ? { "X-XSRF-TOKEN": decodeURIComponent(xsrf) } : {}),
       },
-      ...(request.body === undefined ? {} : { body: request.body }),
+      ...(call.body === undefined ? {} : { body: call.body }),
     });
     const body = new Uint8Array(await response.arrayBuffer());
     toBackground({
@@ -271,10 +244,12 @@ function connect() {
   // Asked once per page load, not on every reconnect after the background's worker stopped:
   // signing in or out of Onshape loads the page again.
   if (signedIn !== null) return;
-  void fetch(`${ONSHAPE_PUBLIC_STACK_ORIGIN}/api/v17/users/sessioninfo`).then((response) => {
-    signedIn = response.status === 200;
-    report();
-  });
+  void fetch(`${ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_BASE_PATH}/users/sessioninfo`).then(
+    (response) => {
+      signedIn = response.status === 200;
+      report();
+    },
+  );
 }
 
 /**

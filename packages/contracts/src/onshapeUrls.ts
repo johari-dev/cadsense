@@ -1,6 +1,7 @@
 /**
  * Onshape's addresses, read the same way by the server, the web app and the browser extension:
- * which Onshape stack a link is on, and the ids in a tab's address.
+ * which Onshape stack a link is on, the ids in a tab's address, and which API calls may run with
+ * the user's Onshape session in a browser tab.
  *
  * This file has no runtime imports. The extension's content script bundles it into the Onshape
  * page, where effect would add about 57 kB. Import it there as `@cadsense/contracts/onshapeUrls`.
@@ -83,4 +84,88 @@ export function parseOnshapeTabUrl(url: string): OnshapeTabIds | null {
 export function onshapeTabKey(url: string): string | null {
   const ids = parseOnshapeTabUrl(url);
   return ids?.elementId ? `${ids.documentId}/${ids.workspaceId}/${ids.elementId}` : null;
+}
+
+/** The version of Onshape's REST API that Cadsense calls. Every call's path starts with it. */
+export const ONSHAPE_API_BASE_PATH = "/api/v17";
+
+const EXPORT_PATH = new RegExp(
+  `^${ONSHAPE_API_BASE_PATH}/(?:assemblies|partstudios)/d/[0-9a-f]{24}/[wv]/[0-9a-f]{24}/e/[0-9a-f]{24}/(?:export/gltf|translations)$`,
+);
+
+/**
+ * Whether a POST to `path` with the JSON `body` starts an export the way the server may: a glTF
+ * export or a 3MF translation of an assembly or part studio at a workspace or version, not stored
+ * in the document and with no notice to the user. Exports are the only calls Cadsense makes that
+ * change anything at Onshape, and they create an external file only. The server checks this
+ * before it sends a POST, and `allowedOnshapeCall` checks it again where a browser tab makes the
+ * call.
+ */
+export function allowedOnshapeExport(path: string, body: unknown): boolean {
+  return (
+    EXPORT_PATH.test(path) &&
+    typeof body === "object" &&
+    body !== null &&
+    (!path.endsWith("/translations") || ("formatName" in body && body.formatName === "3MF")) &&
+    "storeInDocument" in body &&
+    body.storeInDocument === false &&
+    "notifyUser" in body &&
+    body.notifyUser === false
+  );
+}
+
+/** A call `allowedOnshapeCall` allows: the parsed address and the body that were judged. */
+export interface AllowedOnshapeCall {
+  readonly method: "GET" | "POST";
+  readonly url: string;
+  /** JSON text. Only on a POST. */
+  readonly body?: string;
+}
+
+/** Whether a path segment hides `.` or `..`, plain, percent-encoded, or behind an encoded slash. */
+const hidesTraversal = (segment: string) => {
+  try {
+    return decodeURIComponent(segment)
+      .split(/[\\/]/)
+      .some((part) => part === "." || part === "..");
+  } catch {
+    // Broken encoding is refused: Onshape's server might decode it some other way.
+    return true;
+  }
+};
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The call a browser tab may make with the user's Onshape session for `method`, the address
+ * `raw` and the JSON text `body`, or null when it must be refused. It allows exactly what the
+ * server sends through a tab: a GET with no body of Onshape's API at `ONSHAPE_API_BASE_PATH` on
+ * cad.onshape.com, and the export POSTs of `allowedOnshapeExport`. The address is parsed first,
+ * so `/api/../signout` and `/api/%2e%2e/signout` are judged as `/signout`, which is refused.
+ * Send the returned address and body, not the ones passed in.
+ *
+ * The extension's host applies it before a call leaves for the browser, and the content script
+ * again in the Onshape page, where the call runs.
+ */
+export function allowedOnshapeCall(
+  method: string,
+  raw: string,
+  body?: string,
+): AllowedOnshapeCall | null {
+  if (!URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.origin !== ONSHAPE_PUBLIC_STACK_ORIGIN || url.username || url.password) return null;
+  if (!url.pathname.startsWith(`${ONSHAPE_API_BASE_PATH}/`)) return null;
+  if (url.pathname.split("/").some(hidesTraversal)) return null;
+  if (method === "GET") return body === undefined ? { method, url: url.href } : null;
+  if (method !== "POST" || body === undefined || url.search !== "") return null;
+  return allowedOnshapeExport(url.pathname, parseJson(body))
+    ? { method, url: url.href, body }
+    : null;
 }

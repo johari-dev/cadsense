@@ -8,6 +8,7 @@ import {
   type CadSnapshotManifest,
   type OnshapeConnectionId,
   type OnshapeProjectSource,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import {
   CadSceneBudgetError,
@@ -22,7 +23,7 @@ import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
 import { batchOnshapeGeometry } from "./OnshapeGeometryBatching.ts";
 import { CadSnapshotStore } from "../cad/CadSnapshotStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
-import { ONSHAPE_API_BASE_PATH, onshapeCallsMetered } from "./OnshapeApiPolicy.ts";
+import { onshapeCallsMetered } from "./OnshapeApiPolicy.ts";
 import {
   OnshapeConnections,
   type OnshapeReadRequest,

@@ -30,6 +30,8 @@ import {
   OnshapeRateLimitError,
   OnshapeRedirectError,
   OnshapeVerificationThrottledError,
+  ONSHAPE_API_BASE_PATH,
+  allowedOnshapeExport,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -44,7 +46,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
-import { MAX_ONSHAPE_DOWNLOAD_REDIRECTS, ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
+import { MAX_ONSHAPE_DOWNLOAD_REDIRECTS } from "./OnshapeApiPolicy.ts";
 import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
 import * as OnshapeTransport from "./OnshapeTransport.ts";
 
@@ -660,16 +662,9 @@ export const make = Effect.gen(function* () {
 
   const readJson: OnshapeConnectionsShape["readJson"] = Effect.fn("OnshapeConnections.readJson")(
     function* (input) {
-      // Export jobs create external files only; this adapter never edits the source document.
-      if (
-        input.method === "POST" &&
-        (!/^\/api\/v17\/(?:assemblies|partstudios)\/d\/[a-f0-9]{24}\/[wv]\/[a-f0-9]{24}\/e\/[a-f0-9]{24}\/(?:export\/gltf|translations)$/.test(
-          input.path,
-        ) ||
-          (input.path.endsWith("/translations") && input.body.formatName !== "3MF") ||
-          input.body.storeInDocument !== false ||
-          input.body.notifyUser !== false)
-      )
+      // The one POST is an export, which creates an external file only. The same rule is
+      // checked again where a browser tab makes the call (`allowedOnshapeCall`).
+      if (input.method === "POST" && !allowedOnshapeExport(input.path, input.body))
         return yield* new OnshapeNetworkError();
       const { host, access } = yield* resolveAccess(input);
       const body =
