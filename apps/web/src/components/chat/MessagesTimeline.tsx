@@ -1973,7 +1973,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
               aria-expanded={expanded}
               data-scroll-anchor-ignore
               onClick={() => setExpanded((value) => !value)}
-              className="-ml-1.5 h-7 rounded-md px-1.5 text-xs font-medium text-secondary-label hover:bg-muted/55 hover:text-message-foreground sm:text-xs"
+              className="-ml-1.5 h-7 rounded-md px-1.5 text-xs font-medium text-secondary-label hover:bg-muted/55 hover:text-message-foreground dense:text-xs"
             >
               {expanded ? "Show less" : "Show full message"}
             </Button>

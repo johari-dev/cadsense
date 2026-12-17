@@ -26,7 +26,7 @@ describe("button geometry tokens", () => {
     );
 
     expect(html).toContain("size-7");
-    expect(html).toContain("sm:size-6");
+    expect(html).toContain("dense:size-6");
   });
 
   it("owns shared compact and micro control geometry", () => {
@@ -45,8 +45,8 @@ describe("button geometry tokens", () => {
     expect(compact).toContain("h-7");
     expect(compact).toContain("rounded-md");
     expect(microLabel).toContain("text-[11px]");
-    expect(microLabel).toContain("sm:text-[11px]");
-    expect(microLabel).toContain("sm:[&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3");
+    expect(microLabel).toContain("dense:text-[11px]");
+    expect(microLabel).toContain("dense:[&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3");
     expect(micro).toContain("size-5");
     expect(micro).toContain("rounded-sm");
     expect(micro).toContain("text-muted-foreground");

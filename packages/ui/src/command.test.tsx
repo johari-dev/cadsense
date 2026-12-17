@@ -16,9 +16,9 @@ describe("command compact geometry", () => {
     expect(shellClass).toContain(
       "[&amp;_[data-slot=autocomplete-start-addon]]:ps-[calc(var(--command-shell-inset)+0.0625rem)]",
     );
-    expect(shellClass).not.toContain("sm:*:data-[slot=autocomplete-input]");
+    expect(shellClass).not.toContain("dense:*:data-[slot=autocomplete-input]");
     expect(inputClass).toContain(
-      "sm:*:data-[slot=autocomplete-input]:ps-[calc(var(--command-shell-inset)+1.5rem)]!",
+      "dense:*:data-[slot=autocomplete-input]:ps-[calc(var(--command-shell-inset)+1.5rem)]!",
     );
   });
 

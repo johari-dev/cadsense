@@ -105,7 +105,7 @@ export function ProviderModelSubmenu(props: {
                 value={model.slug}
                 disabled={Boolean(reason)}
                 title={reason ?? undefined}
-                className="group rounded-[10px] px-2 py-1.5 text-xs font-normal sm:text-xs"
+                className="group rounded-[10px] px-2 py-1.5 text-xs font-normal dense:text-xs"
               >
                 <span className="flex items-center gap-2">
                   <ProviderInstanceIcon

@@ -211,7 +211,7 @@ export function CadHierarchyTree({
           aria-label="Search CAD components"
           placeholder="Search parts"
           size="sm"
-          className="text-[13px] sm:text-[13px] [&_input]:ps-8"
+          className="text-[13px] dense:text-[13px] [&_input]:ps-8"
           value={search}
           disabled={disabled}
           onChange={(event) => {

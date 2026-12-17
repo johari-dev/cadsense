@@ -2238,7 +2238,7 @@ function ProjectSortMenu({
       </Tooltip>
       <MenuPopup align="end" side="bottom" className="min-w-52">
         <MenuGroup>
-          <div className="px-2 py-1 sm:text-xs font-medium text-muted-foreground">
+          <div className="px-2 py-1 dense:text-xs font-medium text-muted-foreground">
             Sort projects
           </div>
           <MenuRadioGroup
@@ -2249,7 +2249,7 @@ function ProjectSortMenu({
           >
             {(Object.entries(SIDEBAR_SORT_LABELS) as Array<[SidebarProjectSortOrder, string]>).map(
               ([value, label]) => (
-                <MenuRadioItem key={value} value={value} className="min-h-7 py-1 sm:text-xs">
+                <MenuRadioItem key={value} value={value} className="min-h-7 py-1 dense:text-xs">
                   {label}
                 </MenuRadioItem>
               ),
@@ -2257,7 +2257,7 @@ function ProjectSortMenu({
           </MenuRadioGroup>
         </MenuGroup>
         <MenuGroup>
-          <div className="px-2 pt-2 pb-1 sm:text-xs font-medium text-muted-foreground">
+          <div className="px-2 pt-2 pb-1 dense:text-xs font-medium text-muted-foreground">
             Sort threads
           </div>
           <MenuRadioGroup
@@ -2269,14 +2269,14 @@ function ProjectSortMenu({
             {(
               Object.entries(SIDEBAR_THREAD_SORT_LABELS) as Array<[SidebarThreadSortOrder, string]>
             ).map(([value, label]) => (
-              <MenuRadioItem key={value} value={value} className="min-h-7 py-1 sm:text-xs">
+              <MenuRadioItem key={value} value={value} className="min-h-7 py-1 dense:text-xs">
                 {label}
               </MenuRadioItem>
             ))}
           </MenuRadioGroup>
         </MenuGroup>
         <MenuGroup>
-          <div className="px-2 pt-2 pb-1 text-muted-foreground sm:text-xs font-medium">
+          <div className="px-2 pt-2 pb-1 text-muted-foreground dense:text-xs font-medium">
             Visible threads
           </div>
           <div className="px-2 py-1">
@@ -2290,14 +2290,14 @@ function ProjectSortMenu({
               step={1}
               value={threadPreviewCount}
             >
-              <NumberFieldGroup className="h-7 rounded-md sm:h-6.5">
+              <NumberFieldGroup className="h-7 rounded-md dense:h-6.5">
                 <NumberFieldDecrement
                   aria-label="Decrease visible thread count"
                   className="px-2 sm:px-2 [&_svg]:size-3.5"
                 />
                 <NumberFieldInput
                   aria-label="Visible thread count"
-                  className="h-7 w-9 grow-0 px-0 text-xs leading-7 sm:h-6.5 sm:leading-6.5"
+                  className="h-7 w-9 grow-0 px-0 text-xs leading-7 dense:h-6.5 dense:leading-6.5"
                   inputMode="numeric"
                   onKeyDownCapture={(event) => {
                     event.stopPropagation();
@@ -2500,7 +2500,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                       size="icon-xs"
                       variant="ghost-muted"
                       aria-label={newThreadTarget.label}
-                      className="size-7 [--control-icon-color:currentColor] text-icon-muted sm:size-7"
+                      className="size-7 [--control-icon-color:currentColor] text-icon-muted dense:size-7"
                       onClick={newThreadTarget.start}
                     />
                   }
@@ -2530,7 +2530,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                     variant="ghost-muted"
                     aria-label="Add project"
                     data-testid="sidebar-add-project-trigger"
-                    className="size-7 [--control-icon-color:currentColor] text-icon-muted sm:size-7"
+                    className="size-7 [--control-icon-color:currentColor] text-icon-muted dense:size-7"
                     onClick={openAddProject}
                   />
                 }

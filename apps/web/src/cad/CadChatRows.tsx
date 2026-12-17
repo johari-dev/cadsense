@@ -212,7 +212,7 @@ export function CadPublishedComments({
       {count > 0 || card.proposed.length > 0 ? (
         <Button
           variant="outline"
-          className="mt-3 h-8.5 w-full bg-transparent text-[0.8667rem] dark:bg-transparent sm:h-8.5 sm:text-[0.8667rem]"
+          className="mt-3 h-8.5 w-full bg-transparent text-[0.8667rem] dark:bg-transparent dense:h-8.5 dense:text-[0.8667rem]"
           onClick={() => openCadComments(threadRef)}
         >
           {unlisted > 0 ? `Show all ${count} in CAD` : "Open comments in CAD"}

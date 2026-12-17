@@ -16,6 +16,21 @@
 @custom-variant dark (&:is(.dark, .dark *));
 /* Window Controls Overlay: active when Electron exposes native titlebar control geometry. */
 @custom-variant wco (&:is(.wco, .wco *));
+/*
+ * Dense controls: the kit's compact desktop sizes for controls and their text. A control's base
+ * class is the touch size, and `dense:` switches to the compact one from Tailwind's `sm` width up,
+ * and at any width in the sidebar embed (embed/embedMode.ts), which frames the app narrower than
+ * `sm` but under a mouse. Use it for control size and type only. Layout keeps `sm:`, so the embed
+ * stays one column. `:where` keeps the embed branch at the specificity of the media one.
+ */
+@custom-variant dense {
+  @media (width >= 40rem) {
+    @slot;
+  }
+  &:where(html[data-embed="sidebar"] *) {
+    @slot;
+  }
+}
 
 :root {
   --app-scrollbar-width: 6px;

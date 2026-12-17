@@ -549,7 +549,7 @@ function ProviderRow({
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    className="size-7 text-muted-foreground hover:text-foreground sm:size-7"
+                    className="size-7 text-muted-foreground hover:text-foreground dense:size-7"
                     aria-label={`More ${option.label} settings`}
                   />
                 }

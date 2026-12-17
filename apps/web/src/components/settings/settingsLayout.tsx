@@ -131,7 +131,7 @@ export function useRelativeTimeTick(intervalMs = 1_000) {
  * are compact pills, so settings rows pass this as their `triggerClassName` to match.
  */
 export const SETTINGS_PICKER_TRIGGER_CLASS =
-  "h-8 min-h-8 min-w-0 max-w-none shrink-0 rounded-[var(--control-radius)] px-2.5 text-sm text-foreground/90 hover:text-foreground sm:h-8 sm:min-h-8 sm:text-sm";
+  "h-8 min-h-8 min-w-0 max-w-none shrink-0 rounded-[var(--control-radius)] px-2.5 text-sm text-foreground/90 hover:text-foreground dense:h-8 dense:min-h-8 dense:text-sm";
 
 export function SettingsSection({
   title,
