@@ -6,6 +6,11 @@
 // 5. A capture that outlives its preview saves anyway, or leaves its worker running.
 // 6. A saved thumbnail is captured again on a later render.
 // 7. A low-memory device loads a model just for a thumbnail.
+// 8. A model over the size budget takes a scene lease or loads geometry just for a thumbnail.
+// 9. The capture downloads geometry outside the panel's delivery and asset cache, so opening the
+//    panel afterwards downloads it all again.
+// 10. When the optimized transfer fails partway, the delivery's fallback cannot render because the
+//    worker pool closed its circuit on the failed attempt.
 import {
   AssetCadThumbnailNotFoundError,
   CadSnapshotId,
@@ -18,6 +23,7 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { reactHookHarness as hooks } from "../test/reactHookHarness";
 import type { CadSceneRenderer } from "./CadSceneRenderer";
+import type { CadAssetDeliveryOptions } from "./CadAssetDelivery";
 import type { CadBrowserPoolOptions } from "./CadBrowserWorkers";
 import type { CadRenderJob } from "./CadRendererPool";
 
@@ -27,6 +33,12 @@ const boundary = vi.hoisted(() => ({
   scene: vi.fn((_request: unknown) => "scene"),
   save: vi.fn(),
   createPool: vi.fn(),
+  // Stands in for the panel's delivery: geometry through `request`, then `load` renders with it.
+  deliver: vi.fn(async (options: CadAssetDeliveryOptions) => {
+    await options.load(async (hash) =>
+      (await options.request(`transfer?asset=${hash}`, options.signal)).arrayBuffer(),
+    );
+  }),
 }));
 vi.mock("react", async (original) => {
   const actual = await original<typeof import("react")>();
@@ -56,6 +68,7 @@ vi.mock("../state/session", async () => {
 });
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => boundary.save }));
 vi.mock("./CadBrowserWorkers", () => ({ createCadBrowserPool: boundary.createPool }));
+vi.mock("./CadAssetDelivery", () => ({ loadCadAssetDelivery: boundary.deliver }));
 vi.mock("./CadAppearance", () => ({
   readCadAppearance: () => ({ background: 0x212121, dark: true }),
 }));
@@ -64,7 +77,10 @@ vi.mock("./modelThumbnails", async (original) => ({
   overviewThumbnail: async () => "data:image/webp;base64,AAAA",
 }));
 
-import { useCapturedModelThumbnail } from "./modelThumbnailCapture";
+import {
+  BACKGROUND_CAPTURE_MAX_ASSET_BYTES,
+  useCapturedModelThumbnail,
+} from "./modelThumbnailCapture";
 import { saveModelThumbnail } from "./modelThumbnails";
 
 const environmentId = EnvironmentId.make("local");
@@ -102,8 +118,11 @@ const manifestOf = (snapshotId: CadSnapshotId) => ({
   dependencies: [],
 });
 
-/** A home preview of `snapshotId` with no CAD panel open, and the worker pool it would use. */
-const preview = (snapshotId: CadSnapshotId) => {
+/**
+ * A home preview of `snapshotId`, whose geometry is `assetBytes` long, with no CAD panel open, and
+ * the worker pool it would use.
+ */
+const preview = (snapshotId: CadSnapshotId, assetBytes = 1_000_000) => {
   const requests: Array<{ url: string; token: string | null }> = [];
   vi.stubGlobal(
     "fetch",
@@ -136,7 +155,12 @@ const preview = (snapshotId: CadSnapshotId) => {
   boundary.save.mockResolvedValue({ _tag: "Success" });
   const render = () => {
     hooks.beginRender();
-    return useCapturedModelThumbnail({ environmentId, threadId, projectId, snapshotId });
+    return useCapturedModelThumbnail({
+      environmentId,
+      threadId,
+      projectId,
+      snapshot: { snapshotId, assetBytes },
+    });
   };
   return { requests, jobs, dispose, finish, render };
 };
@@ -163,13 +187,16 @@ it("captures and saves a missing thumbnail in the background, with no viewer mou
     environmentId,
     input: { threadId, projectId, snapshotId },
   });
-  // Every read goes through the scene lease: the manifest first, then geometry by hash.
+  // Every read goes through the scene lease: the manifest first, then geometry through delivery.
   expect(home.requests).toEqual([
     {
       url: `http://server/api/cad-panel/${ticket.sceneId}?delivery=meshopt-bin-v1`,
       token: ticket.token,
     },
-    { url: `http://server/api/cad-panel/${ticket.sceneId}/${"a".repeat(64)}`, token: ticket.token },
+    {
+      url: `http://server/api/cad-panel/${ticket.sceneId}/transfer?asset=${"a".repeat(64)}`,
+      token: ticket.token,
+    },
   ]);
   // The fitted isometric overview of every part, not a camera the user left behind.
   expect(home.jobs).toHaveLength(1);
@@ -256,4 +283,88 @@ it("loads no CAD for a thumbnail on a low-memory device", async () => {
 
   expect(boundary.scene).not.toHaveBeenCalled();
   expect(boundary.createPool).not.toHaveBeenCalled();
+});
+
+it("loads nothing for a model over the background-capture budget", async () => {
+  const snapshotId = CadSnapshotId.make("00000000-0000-4000-8000-000000000016");
+  const home = preview(snapshotId, BACKGROUND_CAPTURE_MAX_ASSET_BYTES + 1);
+  boundary.thumbnail = missing(snapshotId);
+  boundary.lease = AsyncResult.success(ticket);
+
+  expect(home.render()).toBeNull();
+  await Promise.resolve();
+
+  expect(boundary.scene).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(boundary.createPool).not.toHaveBeenCalled();
+});
+
+it("loads geometry through the panel's delivery, keyed like the panel's asset cache", async () => {
+  const snapshotId = CadSnapshotId.make("00000000-0000-4000-8000-000000000017");
+  const home = preview(snapshotId, BACKGROUND_CAPTURE_MAX_ASSET_BYTES);
+  boundary.thumbnail = missing(snapshotId);
+  boundary.lease = AsyncResult.success(ticket);
+
+  home.render();
+  home.finish();
+  await vi.waitFor(() => expect(boundary.save).toHaveBeenCalledTimes(1));
+
+  // The CAD panel loads with this namespace, so it reads these assets from the browser's cache.
+  expect(boundary.deliver).toHaveBeenCalledTimes(1);
+  expect(boundary.deliver.mock.calls[0]![0]).toMatchObject({
+    assets: [],
+    namespace: { baseUrl: "http://server/", environmentId, snapshotId },
+  });
+});
+
+it("renders from the delivery's fallback after the optimized transfer fails", async () => {
+  const snapshotId = CadSnapshotId.make("00000000-0000-4000-8000-000000000018");
+  const home = preview(snapshotId);
+  // The real pool, which retries a failed capture once and then refuses that run.
+  const { createCadRendererPool } =
+    await vi.importActual<typeof import("./CadRendererPool")>("./CadRendererPool");
+  boundary.createPool.mockImplementation((options: CadBrowserPoolOptions) =>
+    createCadRendererPool({
+      isCurrent: options.isCurrent,
+      createWorker: async () => ({
+        mode: "offscreen",
+        dispose: () => {},
+        capture: async (job) => {
+          const signal = new AbortController().signal;
+          await options.readAsset(job.state.snapshotId, "a".repeat(64), signal);
+          return {
+            jobId: job.jobId,
+            snapshotId: job.state.snapshotId,
+            revision: job.state.revision,
+            pose: {
+              position: [1, 1, 1],
+              target: [0, 0, 0],
+              up: [0, 0, 1],
+              projection: "perspective",
+              zoom: 1,
+            },
+            png: new Blob(),
+          };
+        },
+      }),
+    }),
+  );
+  // Like `loadCadAssetDelivery`: a transfer that breaks, then the original GLB bundle.
+  boundary.deliver.mockImplementationOnce(async (options) => {
+    await options
+      .load(() => Promise.reject(new Error("CAD transfer asset order mismatch")))
+      .catch(() => {});
+    await options.load(async () => new ArrayBuffer(3));
+  });
+  boundary.thumbnail = missing(snapshotId);
+  boundary.lease = AsyncResult.success(ticket);
+
+  home.render();
+
+  await vi.waitFor(() =>
+    expect(boundary.save).toHaveBeenCalledWith({
+      environmentId,
+      input: { snapshotId, image: "data:image/webp;base64,AAAA" },
+    }),
+  );
 });

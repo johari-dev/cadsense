@@ -203,12 +203,11 @@ function ProjectModelPreview({
   readonly project: Project;
   readonly threadId: ThreadId | null;
 }) {
-  const snapshotId = project.cad?.roots.find((root) => root.current)?.current?.snapshotId;
   const thumbnail = useCapturedModelThumbnail({
     environmentId: project.environmentId,
     threadId,
     projectId: project.id,
-    snapshotId,
+    snapshot: project.cad?.roots.find((root) => root.current)?.current ?? undefined,
   });
   const modelName = singleCadModelName(project.cad);
 

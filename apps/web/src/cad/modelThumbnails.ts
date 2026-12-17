@@ -68,9 +68,16 @@ const pending = new Set<string>();
 const saved = new Set<string>();
 
 /**
- * Saves a square preview of the already loaded scene to the server, framed on the model rather
- * than on the user's camera. Call it only while `useModelThumbnail` reports the snapshot missing.
- * Never loads CAD itself; `useCapturedModelThumbnail` does that for previews with no panel open.
+ * Saves a square preview of the CAD panel's already loaded scene to the server, framed on the
+ * model rather than on the user's camera. Call it only while `useModelThumbnail` reports the
+ * snapshot missing.
+ *
+ * CAD loads just for a thumbnail in one place only: `useCapturedModelThumbnail`, for the home
+ * preview with no panel open. It does so only when the server has no thumbnail for the snapshot,
+ * the snapshot's geometry is at most BACKGROUND_CAPTURE_MAX_ASSET_BYTES, and the device is not
+ * memory constrained. It renders in a worker, loads geometry the way the panel does so the panel
+ * reuses it, and stops when the preview unmounts. Any other model keeps its placeholder until
+ * the panel shows it.
  */
 export function saveModelThumbnail(
   environmentId: string,
