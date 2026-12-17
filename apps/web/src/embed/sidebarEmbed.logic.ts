@@ -109,16 +109,3 @@ export function shouldOpenThread(input: {
   if (input.opening || input.failed) return false;
   return input.openedAttempt !== input.attempt || input.atIndex;
 }
-
-/**
- * The Comments tab's filter that shows the comment the chat asked for, or null while that
- * comment has not loaded.
- */
-export function filterForAsked(
-  asked: string,
-  comments: ReadonlyArray<{ readonly id: string; readonly state: string }>,
-): "open" | "reviewed" | null {
-  const comment = comments.find((candidate) => candidate.id === asked);
-  if (!comment) return null;
-  return comment.state === "open" ? "open" : "reviewed";
-}

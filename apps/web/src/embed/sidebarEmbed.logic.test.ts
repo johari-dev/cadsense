@@ -24,11 +24,6 @@
  * - It must not retry by itself after an open failed. The user asks with "Try again".
  * - "Try again" must open again, on the index or not.
  *
- * The comment the chat asked for (`filterForAsked`)
- * - A comment asked for before the comments loaded never switched the filter.
- * - A reviewed comment must show under Reviewed, an open one under Open.
- * - An id that is in neither list yet must wait, not pick a list.
- *
  * The tab's project (`findOnshapeTabProject`)
  * - An Onshape address in upper case never found its project: the server saves ids in lower case,
  *   and the address's own case was compared.
@@ -46,7 +41,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   bindingError,
-  filterForAsked,
   findOnshapeTabProject,
   fullTabTarget,
   isThreadRunning,
@@ -147,25 +141,6 @@ describe("shouldOpenThread", () => {
 
   it("opens again when the user asks to try again", () => {
     expect(shouldOpenThread({ ...opened, attempt: 1 })).toBe(true);
-  });
-});
-
-describe("filterForAsked", () => {
-  const comments = [
-    { id: "a", state: "open" },
-    { id: "b", state: "resolved" },
-    { id: "c", state: "dismissed" },
-  ] as const;
-
-  it("waits for a comment that has not loaded", () => {
-    expect(filterForAsked("a", [])).toBeNull();
-    expect(filterForAsked("z", comments)).toBeNull();
-  });
-
-  it("shows a reviewed comment under Reviewed and an open one under Open", () => {
-    expect(filterForAsked("a", comments)).toBe("open");
-    expect(filterForAsked("b", comments)).toBe("reviewed");
-    expect(filterForAsked("c", comments)).toBe("reviewed");
   });
 });
 

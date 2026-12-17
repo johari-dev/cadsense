@@ -4,8 +4,8 @@
  * kept for the frame's session, because routing rewrites the address. `?embed=off` clears it, for
  * a full tab opened from the sidebar, which would otherwise inherit the session.
  *
- * In this mode the app shows `SidebarEmbedShell`: tabs for the chat, the CAD comments and the
- * threads, in place of the desktop's three columns. `embedHost.ts` talks to the extension page
+ * In this mode the app shows `SidebarEmbedShell`: tabs for the chat, the model, the CAD comments
+ * and the threads, in place of the desktop's three columns. `embedHost.ts` talks to the extension page
  * around it, and `onshapeTabStore.ts` follows the Onshape tab it sits in.
  */
 import { readEmbedSearch } from "@cadsense/contracts";
