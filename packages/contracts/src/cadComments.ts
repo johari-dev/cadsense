@@ -5,6 +5,7 @@ import { CommandId, IsoDateTime, ProjectId, ThreadId, TurnId } from "./baseSchem
 import { CadViewState } from "./cadView.ts";
 import {
   FeatureScriptChanges,
+  FeatureScriptCheck,
   FeatureScriptCheckResult,
   NativeFeature,
 } from "./featurescriptCheck.ts";
@@ -68,9 +69,35 @@ export const CadCommentLink = Schema.Struct({
 /** Why a newer current snapshot invalidated a comment's targets. */
 export const CadCommentOutdatedReason = Schema.Literals(["removed", "moved", "geometry-changed"]);
 export type CadCommentOutdatedReason = typeof CadCommentOutdatedReason.Type;
+/**
+ * A fix option's checks read again on a newer revision of the model, after the student may have
+ * applied it. `reading` is as a person would type it (`10.1 mm`), null where the measure had no
+ * value there, such as a check that selects geometry the edit moved.
+ */
+export const CadCommentFixRecheck = Schema.Struct({
+  runId: Id,
+  checks: Schema.Array(
+    Schema.Struct({
+      label: Schema.String,
+      reading: Schema.NullOr(Schema.String),
+      passed: Schema.Boolean,
+    }),
+  ),
+});
+export type CadCommentFixRecheck = typeof CadCommentFixRecheck.Type;
+/** Rechecks of a comment's fix; empty when there's no fix or the revision couldn't be measured. */
+const FixRechecks = Schema.Array(CadCommentFixRecheck).pipe(
+  Schema.withDecodingDefault(Effect.succeed([])),
+);
 export const CadCommentOutdated = Schema.Struct({
   snapshotId: CadSnapshotId,
   reason: CadCommentOutdatedReason,
+  /**
+   * With `geometry-changed` on a comment with a fix: each option's checks read on the snapshot
+   * that outdated it, when the server could measure it (a local STEP project whose file is that
+   * revision). Tells the student whether the fix landed.
+   */
+  rechecks: FixRechecks,
 });
 export type CadCommentOutdated = typeof CadCommentOutdated.Type;
 /** An agent's evidence that a newer snapshot addressed the finding. Only the user resolves it. */
@@ -85,7 +112,15 @@ export type CadCommentProposal = typeof CadCommentProposal.Type;
  * A dialog field the student sets to add a step in Onshape, in the dialog's own words: the field's
  * label and the value as it shows there (`Radius`, `4 mm`; `Hollow`, `on`).
  */
-export const CadCommentFixInput = Schema.Struct({ label: Schema.String, value: Schema.String });
+export const CadCommentFixInput = Schema.Struct({
+  label: Schema.String,
+  value: Schema.String,
+  /**
+   * For a selection the student makes on the last step: its letter (`a`, `b`, ...), which the
+   * preview draws as a badge on the faces or edges to pick. Null for other inputs.
+   */
+  pick: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+});
 export type CadCommentFixInput = typeof CadCommentFixInput.Type;
 // Fixes stored before steps carried their inputs decode with none.
 const FixInputs = Schema.Array(CadCommentFixInput).pipe(
@@ -126,6 +161,8 @@ export const CadCommentFixOption = Schema.Struct({
   title: text(160),
   /** What choosing this option costs, when there are several. */
   tradeoff: Schema.NullOr(text(500)),
+  /** The one the agent would choose, when there are several; the card tags it and opens on it. */
+  recommended: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** The features to add, in order. Checks read the model just before the last one and after it. */
   steps: Schema.Array(CadCommentFixStep).check(Schema.isMinLength(1)),
   /**
@@ -142,6 +179,11 @@ export const CadCommentFixOption = Schema.Struct({
   ),
   status: Schema.Literals(["OK", "INFO", "WARNING"]),
   checks: Schema.Array(FeatureScriptCheckResult).check(Schema.isMinLength(1)),
+  /**
+   * The checks as the agent wrote them, in the order of `checks`, so a newer revision can be
+   * measured the same way (see {@link CadCommentFixRecheck}). Empty on fixes stored before.
+   */
+  measures: Schema.Array(FeatureScriptCheck).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   changes: Schema.NullOr(FeatureScriptChanges),
   image: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -314,10 +356,15 @@ export const CadCommentPublication = Schema.Union([
     /**
      * Previews (`runId` from cad_featurescript_preview) whose checks all passed, at least one of
      * them having failed before the fix. Several are a choice for the user: each needs its
-     * `tradeoff`, and each a different run.
+     * `tradeoff`, each a different run, and exactly one is `recommended`.
      */
     options: Schema.Array(
-      Schema.Struct({ runId: Id, title: text(160), tradeoff: Schema.optionalKey(text(500)) }),
+      Schema.Struct({
+        runId: Id,
+        title: text(160),
+        tradeoff: Schema.optionalKey(text(500)),
+        recommended: Schema.optionalKey(Schema.Boolean),
+      }),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
     /** Required with several options: what the user decides between them. */
     question: Schema.optionalKey(text(1000)),
@@ -469,7 +516,12 @@ export const CadCommentsOutdateCommand = Schema.Struct({
   threadId: ThreadId,
   snapshotId: CadSnapshotId,
   entries: Schema.Array(
-    Schema.Struct({ commentId: Id, reason: Schema.NullOr(CadCommentOutdatedReason) }),
+    Schema.Struct({
+      commentId: Id,
+      reason: Schema.NullOr(CadCommentOutdatedReason),
+      /** See {@link CadCommentOutdated}. */
+      rechecks: FixRechecks,
+    }),
   ),
 });
 export const CadCommentReviewCommand = Schema.Struct({
