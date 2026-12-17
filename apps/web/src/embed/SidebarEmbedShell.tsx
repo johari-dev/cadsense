@@ -1,9 +1,11 @@
 /**
  * The app's layout as a sidebar inside another page (see `embedMode.ts`): a header as tall as the
  * desktop's top bar, then one column with a tab for each entry of `TABS`. Chat is the routed chat
- * view, unchanged. Comments lists the active thread's CAD comments with the agent's picture of
- * each, to resolve, dismiss or discuss beside the model. Threads is the desktop's thread sidebar,
- * with the project first and every other project collapsed under it (`EmbedThreads`).
+ * view, unchanged. Model is the desktop's right panel (`EmbedPanelSlot`): the model over its
+ * comments, or a drawing or file a card opened. Comments lists the active thread's CAD comments
+ * with the agent's picture of each, read without the model (`EmbedComments`). Threads is the
+ * desktop's thread sidebar, with the project first and every other project collapsed under it
+ * (`EmbedThreads`).
  *
  * In an Onshape tab the project is that tab's document's (`useOnshapeTabProject`), from the first
  * render: the Threads tab and New thread never fall back to another project while the document
@@ -11,51 +13,32 @@
  *
  * The chat stays mounted under the other tabs, so its scroll position and draft survive a switch.
  */
-import { useAtomValue } from "@effect/atom-react";
-import type { AssetResource, CadComment, ScopedThreadRef } from "@cadsense/contracts";
+import type { ScopedThreadRef } from "@cadsense/contracts";
 import {
   scopeProjectRef,
   scopeThreadRef,
   scopedThreadKey,
 } from "@cadsense/client-runtime/environment";
 import { Button } from "@cadsense/ui/button";
-import { cn } from "@cadsense/ui/cn";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@cadsense/ui/tabs";
-import {
-  ArrowSquareOutIcon,
-  ChatCircleIcon,
-  CheckIcon,
-  GearSixIcon,
-  NotePencilIcon,
-  XIcon,
-} from "@cadsense/ui/icons";
+import { ArrowSquareOutIcon, GearSixIcon, NotePencilIcon, XIcon } from "@cadsense/ui/icons";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
-import { AsyncResult } from "effect/unstable/reactivity";
 import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { useAssetUrls } from "../assets/assetUrls";
-import { SeverityBadge } from "../cad/CadCommentsCard";
-import { useCadCommentReviewStore } from "../cad/cadCommentReviewStore";
+import { useCadComments } from "../cad/useCadComments";
 import { importCadStage } from "../components/onboarding/importCad.logic";
 import { settingsLocation } from "../components/settings/settingsLocation";
-import { useDiscussCadComment } from "../cad/useDiscussCadComment";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { newCommandId } from "../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
-import { cadPanelEnvironment } from "../state/cadPanel";
 import { useProject, useThreadShell, useThreadShells } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
-import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { EmbedComments } from "./EmbedComments";
 import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
+import { EmbedPanelSlot, EmbedPanelTitleSlot } from "./EmbedPanelSlot";
 import { nextBoundTab, onshapeTabName, shownOnshapeTab, tabKey } from "./onshapeTabStore";
 import { OnshapeTabBinding, useOnshapeTabProject } from "./OnshapeTabBinding";
-import {
-  filterForAsked,
-  fullTabTarget,
-  isThreadRunning,
-  projectThreadsNewestFirst,
-} from "./sidebarEmbed.logic";
+import { fullTabTarget, isThreadRunning, projectThreadsNewestFirst } from "./sidebarEmbed.logic";
 import { EmbedThreads } from "./EmbedThreads";
 
 /**
@@ -64,6 +47,7 @@ import { EmbedThreads } from "./EmbedThreads";
  */
 const TABS = [
   { value: "chat", label: "Chat" },
+  { value: "model", label: "Model" },
   { value: "comments", label: "Comments" },
   { value: "threads", label: "Threads" },
 ] as const;
@@ -104,29 +88,39 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     [shells, environmentId, projectId],
   );
 
-  // The desktop's right panel has no room here, so it stays closed whenever something opens it
-  // (a thread with CAD opens it on its own).
+  // The Model tab is the desktop's right panel (ChatView renders it into `EmbedPanelSlot`), so
+  // the tab shows exactly while the open thread's panel is open. Something in the thread opening
+  // the panel (a drawing or file card, "Open in model", "Open comments in CAD") shows the tab;
+  // leaving the tab closes it. A panel left open from before (an earlier visit, the desktop
+  // layout in another tab) closes instead of taking the user away from the chat.
+  const panelRef = useMemo(
+    () =>
+      routeThreadRef ??
+      (activeDraftThread
+        ? scopeThreadRef(activeDraftThread.environmentId, activeDraftThread.threadId)
+        : null),
+    [routeThreadRef, activeDraftThread],
+  );
+  const panelKey = panelRef ? scopedThreadKey(panelRef) : null;
   const panelOpen = useRightPanelStore(
-    (state) => selectThreadRightPanelState(state.byThreadKey, routeThreadRef).isOpen,
+    (state) => selectThreadRightPanelState(state.byThreadKey, panelRef).isOpen,
   );
+  const lastPanel = useRef({ key: panelKey, open: panelOpen });
   useEffect(() => {
-    if (panelOpen && routeThreadRef) useRightPanelStore.getState().close(routeThreadRef);
-  }, [panelOpen, routeThreadRef]);
-
-  // "Open comments in CAD" in the chat asks the CAD panel for its comments, or for one of them.
-  // Here the Comments tab answers: it takes the request and highlights that comment.
-  const threadKey = routeThreadRef ? scopedThreadKey(routeThreadRef) : null;
-  const request = useCadCommentReviewStore((state) =>
-    threadKey !== null && threadKey in state.pending ? (state.pending[threadKey]?.id ?? "") : null,
-  );
-  // Each ask counts, so asking for the same comment again shows it again.
-  const [asked, setAsked] = useState<AskedComment>({ id: null, ask: 0 });
-  useEffect(() => {
-    if (request === null || !routeThreadRef) return;
-    setAsked((last) => ({ id: request || null, ask: last.ask + 1 }));
-    setTab("comments");
-    useCadCommentReviewStore.getState().consume(routeThreadRef);
-  }, [request, routeThreadRef]);
+    const last = lastPanel.current;
+    lastPanel.current = { key: panelKey, open: panelOpen };
+    if (!panelRef) return;
+    const opened = last.key === panelKey && !last.open;
+    if (panelOpen && tab !== "model") {
+      if (opened) setTab("model");
+      else useRightPanelStore.getState().close(panelRef);
+    } else if (!panelOpen && tab === "model" && !opened) setTab("chat");
+  }, [panelRef, panelKey, panelOpen, tab]);
+  const selectTab = (next: Tab) => {
+    if (next === "model" && panelRef) useRightPanelStore.getState().show(panelRef);
+    setTab(next);
+  };
+  const modelShown = tab === "model" && panelOpen;
 
   const project = useProject(projectRef);
   // The shell, not the full thread: this shell is always mounted and must not re-render for
@@ -160,6 +154,9 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     comments: routeThreadRef ? <OpenCommentsCount threadRef={routeThreadRef} /> : null,
     threads: <TabCount count={threads.length} />,
   };
+  const documentName = boundTab
+    ? (boundTab.title ?? project?.title ?? onshapeTabName(boundTab))
+    : (project?.title ?? "Cadsense");
 
   return (
     <div
@@ -171,17 +168,25 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     >
       <header className="flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pr-2 pl-3">
         <img src="/app-icon.png" alt="" className="size-5.5 shrink-0 rounded-md" />
-        <div className="min-w-0 flex-1 leading-tight">
-          <div className="truncate text-sm font-medium text-foreground">
+        {modelShown ? (
+          // The Model tab's title row joins the header, so only the tabs sit above the model:
+          // the document's name, which gives up width first, then the scene picker, Sync and
+          // the brief (see EmbedPanelSlot).
+          <>
+            <h1 className="flex max-w-[45%] min-w-12 shrink-[3] basis-auto text-sm font-medium text-foreground">
+              <span className="truncate">{documentName}</span>
+            </h1>
+            <EmbedPanelTitleSlot className="flex h-full min-w-0 flex-auto items-center" />
+          </>
+        ) : (
+          <div className="min-w-0 flex-1 leading-tight">
             {/* In an Onshape tab the sidebar is about that tab's document, also while it imports. */}
-            {boundTab
-              ? (boundTab.title ?? project?.title ?? onshapeTabName(boundTab))
-              : (project?.title ?? "Cadsense")}
+            <div className="truncate text-sm font-medium text-foreground">{documentName}</div>
+            {activeShell ? (
+              <div className="truncate text-[11px] text-muted-foreground">{activeShell.title}</div>
+            ) : null}
           </div>
-          {activeShell ? (
-            <div className="truncate text-[11px] text-muted-foreground">{activeShell.title}</div>
-          ) : null}
-        </div>
+        )}
         <Button
           size="icon-xs"
           variant="ghost"
@@ -235,12 +240,20 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
         value={tab}
         onValueChange={(value: unknown) => {
           const next = TABS.find((candidate) => candidate.value === value);
-          if (next) setTab(next.value);
+          if (next) selectTab(next.value);
         }}
       >
+        {/* A compact row: with the 52 px header, 79 px of chrome sit above the model. */}
         <TabsList aria-label="Cadsense" className="pr-1.5 pl-2">
           {TABS.map(({ value, label }) => (
-            <TabsTab key={value} value={value} data-embed-tab={value}>
+            <TabsTab
+              key={value}
+              value={value}
+              data-embed-tab={value}
+              className="py-1"
+              // The model belongs to a thread.
+              disabled={value === "model" && !panelRef}
+            >
               {label}
               {counts[value]}
             </TabsTab>
@@ -291,15 +304,23 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
             </div>
           </TabsPanel>
           <TabsPanel
+            value="model"
+            data-embed-panel="model"
+            className="absolute inset-0 flex flex-col"
+          >
+            {/* Mounted only while the tab shows, so a hidden tab holds no CAD scene. */}
+            <EmbedPanelSlot className="flex min-h-0 flex-1 flex-col" />
+          </TabsPanel>
+          <TabsPanel
             value="comments"
             data-embed-panel="comments"
-            className="absolute inset-0 overflow-y-auto"
+            className="absolute inset-0 flex flex-col"
           >
-            {routeThreadRef ? (
-              <CommentsList
+            {routeThreadRef && activeShell ? (
+              <EmbedComments
                 threadRef={routeThreadRef}
-                asked={asked}
-                onDiscuss={() => setTab("chat")}
+                projectId={activeShell.projectId}
+                onDiscussed={() => setTab("chat")}
               />
             ) : (
               <EmptyNote>Comments appear here once a review publishes them.</EmptyNote>
@@ -330,217 +351,12 @@ const TabCount = ({ count }: { readonly count: number }) =>
     </span>
   ) : null;
 
-/** The comment the chat asked to see, and which ask this is. */
-interface AskedComment {
-  readonly id: string | null;
-  readonly ask: number;
-}
-
 const EmptyNote = ({ children }: { readonly children: ReactNode }) => (
   <p className="px-6 py-10 text-center text-[13px] text-muted-foreground">{children}</p>
 );
 
-/** The thread's comments, as the CAD panel reads them. */
-function useThreadComments(threadRef: ScopedThreadRef): ReadonlyArray<CadComment> {
-  const state = useAtomValue(
-    cadPanelEnvironment.comments({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
-    }),
-  );
-  return useMemo(
-    () =>
-      AsyncResult.isSuccess(state)
-        ? state.value.comments.map((comment) => ({
-            ...comment,
-            modelDescriptor: state.value.modelDescriptors[comment.modelKey] ?? "",
-          }))
-        : [],
-    [state],
-  );
-}
-
 /** The Comments tab's count: the thread's open comments. */
 function OpenCommentsCount({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const open = useThreadComments(threadRef).filter((comment) => comment.state === "open");
-  return <TabCount count={open.length} />;
-}
-
-function CommentsList(props: {
-  readonly threadRef: ScopedThreadRef;
-  /** The comment the chat asked to see, which gets a highlight. */
-  readonly asked: AskedComment;
-  readonly onDiscuss: () => void;
-}) {
-  const { threadRef } = props;
-  const { id: asked, ask } = props.asked;
-  const comments = useThreadComments(threadRef);
-  const [filter, setFilter] = useState<"open" | "reviewed">("open");
-  const lists = {
-    open: comments
-      .filter((comment) => comment.state === "open")
-      .toSorted((a, b) => a.number - b.number),
-    reviewed: comments.filter((comment) => comment.state !== "open"),
-  };
-  // Shows the asked comment's list once for each ask, as soon as that comment has loaded. The
-  // user's own choice of filter stays after that: later changes to the comments move nothing.
-  const shownAsk = useRef(0);
-  useEffect(() => {
-    if (!asked || shownAsk.current === ask) return;
-    const list = filterForAsked(asked, comments);
-    if (list === null) return;
-    shownAsk.current = ask;
-    setFilter(list);
-  }, [asked, ask, comments]);
-
-  // One picture per comment: the view the agent captured for its first point location.
-  const shown = lists[filter];
-  const captureIds = shown.map(
-    (comment) => comment.targets.find((target) => target.kind === "point")?.captureId ?? null,
-  );
-  const captureKey = captureIds.join(",");
-  const resources = useMemo(
-    (): AssetResource[] =>
-      captureKey
-        .split(",")
-        .filter(Boolean)
-        .map((captureId) => ({
-          _tag: "attachment",
-          attachmentId: `cad-${captureId}`,
-          fileName: "CAD capture.png",
-          mimeType: "image/png",
-        })),
-    [captureKey],
-  );
-  const urls = useAssetUrls(threadRef.environmentId, resources);
-  const pictureOf = (index: number) => {
-    const captureId = captureIds[index];
-    if (!captureId) return null;
-    return urls[captureIds.filter(Boolean).indexOf(captureId)] ?? null;
-  };
-
-  const review = useAtomCommand(cadPanelEnvironment.review, { reportFailure: false });
-  const discuss = useDiscussCadComment(threadRef);
-  const [failed, setFailed] = useState<string | null>(null);
-  const setState = async (comment: CadComment, state: CadComment["state"]) => {
-    setFailed(null);
-    const result = await review({
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        commentId: comment.id,
-        expectedVersion: comment.version,
-        state,
-        commandId: newCommandId(),
-      },
-    });
-    if (result._tag === "Failure") setFailed(comment.id);
-  };
-
-  return (
-    <div className="flex flex-col gap-2.5 p-3">
-      <div
-        className="flex items-center gap-1 text-[11.5px]"
-        role="tablist"
-        aria-label="Comment state"
-      >
-        {(["open", "reviewed"] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={filter === value}
-            className={cn(
-              "cursor-pointer rounded-md px-1.5 py-0.5 capitalize",
-              filter === value ? "font-semibold text-foreground" : "text-muted-foreground",
-            )}
-            onClick={() => setFilter(value)}
-          >
-            {value} {lists[value].length}
-          </button>
-        ))}
-      </div>
-      {shown.length === 0 ? (
-        <EmptyNote>
-          {filter === "open" ? "No open comments on this thread." : "Nothing reviewed yet."}
-        </EmptyNote>
-      ) : null}
-      {shown.map((comment, index) => {
-        const picture = pictureOf(index);
-        return (
-          <article
-            key={comment.id}
-            data-embed-comment={comment.number}
-            className={cn(
-              "overflow-hidden rounded-xl border bg-card",
-              comment.id === asked ? "border-ring" : "border-border",
-            )}
-          >
-            {picture ? (
-              <img
-                src={picture}
-                alt={`The agent's view of comment ${comment.number}`}
-                className="h-32 w-full bg-muted object-cover"
-              />
-            ) : null}
-            <div className="flex flex-col gap-1.5 px-3 pt-2.5 pb-2">
-              <h3 className="flex items-start gap-2 text-[13px] leading-snug font-semibold">
-                <span className="mt-px">
-                  <SeverityBadge comment={comment} />
-                </span>
-                {comment.title}
-              </h3>
-              <p className="text-[12.5px] leading-relaxed text-secondary-label whitespace-pre-wrap">
-                {comment.body}
-              </p>
-              <p className="truncate text-[11px] text-muted-foreground">
-                {comment.targets.map((target) => target.label).join(" · ")}
-              </p>
-              <div className="-ml-1.5 flex items-center gap-1">
-                {comment.state === "open" ? (
-                  <>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => void setState(comment, "resolved")}
-                    >
-                      <CheckIcon className="size-3.5" />
-                      Resolve
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => void setState(comment, "dismissed")}
-                    >
-                      Dismiss
-                    </Button>
-                  </>
-                ) : (
-                  <Button size="xs" variant="ghost" onClick={() => void setState(comment, "open")}>
-                    Reopen
-                  </Button>
-                )}
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    discuss(comment);
-                    props.onDiscuss();
-                  }}
-                >
-                  <ChatCircleIcon className="size-3.5" />
-                  Discuss
-                </Button>
-              </div>
-              {failed === comment.id ? (
-                <p role="alert" className="text-[11.5px] text-destructive">
-                  Could not update this comment. Try again.
-                </p>
-              ) : null}
-            </div>
-          </article>
-        );
-      })}
-    </div>
-  );
+  const { comments } = useCadComments(threadRef);
+  return <TabCount count={comments.filter((comment) => comment.state === "open").length} />;
 }
