@@ -2,161 +2,71 @@
 import LegalPage from "../components/LegalPage.astro";
 
 const sections = [
-  ["short-version", "The short version"],
   ["app", "What the app sends"],
-  ["site", "What the website collects"],
-  ["recipients", "Who receives it"],
-  ["turn-off", "Turning analytics off"],
-  ["retention", "How long it's kept"],
-  ["rights", "Your rights"],
-  ["about", "Who we are"],
+  ["site", "The website"],
+  ["recipients", "Who gets it"],
+  ["turn-off", "Turning it off"],
 ] as const;
 ---
 
 <LegalPage
   title="Privacy Policy · Cadsense"
-  description="What the Cadsense app and website collect, who receives it, and how to turn analytics off."
-  heading="Cadsense Privacy Policy"
-  lede="What the Cadsense app and website collect, who receives it, and how to turn it off."
+  description="What the Cadsense app and website collect, and how to turn it off."
+  heading="Privacy Policy"
+  lede="Cadsense is made by one developer. Here is everything the app and website collect."
   effectiveDate="2026-12-17"
   lastUpdated="2026-12-17"
   sections={sections}
 >
-  <section id="short-version">
-    <p class="section-number">01</p>
-    <h2>The short version</h2>
-    <ul>
-      <li>
-        The Cadsense app runs on your computer. You don't need an account, and your projects,
-        threads, and CAD files stay on your computer.
-      </li>
-      <li>
-        Unless you turn it off, the app sends anonymous usage counts and a few error reports. They
-        never include your prompts, agent responses, file names or contents, or CAD data.
-      </li>
-      <li>
-        When you use a coding agent or Onshape, the app talks to them directly. Your data doesn't pass
-        through us.
-      </li>
-      <li>We don't sell your information or use it for advertising or to train AI models.</li>
-    </ul>
-  </section>
-
   <section id="app">
-    <p class="section-number">02</p>
+    <p class="section-number">01</p>
     <h2>What the app sends</h2>
     <ul>
       <li>
-        <strong>Usage counts.</strong> Once a day, counts of things like agent turns, CAD imports, and
-        CAD preview runs and failures, with the app version, operating system, and processor type.
-        They are tied to a random ID created for your installation, not to you or any of your
-        accounts. We use them to see how many people use Cadsense and which features break.
+        <strong>Usage counts.</strong> A daily count of things like agent turns, CAD imports, and
+        preview runs, with the app version, OS, and CPU type. Each install gets a random ID.
       </li>
       <li>
-        <strong>Error reports.</strong> When the app hits an error, it may send a short report: the
-        kind of error, the message Cadsense's code logged with folder paths removed, and the names of
-        Cadsense's own code files involved. At most three a day.
+        <strong>Error reports.</strong> The error type and message, with folder paths removed. Up to
+        three a day.
       </li>
       <li>
-        <strong>Feedback notes.</strong> When you give a response a thumbs down, you can choose to
-        send us the note you wrote. The app only sends it if you tick the box.
-      </li>
-      <li>
-        <strong>Update checks.</strong> The app checks GitHub for new versions and downloads updates
-        from there, so GitHub sees your IP address.
+        <strong>Feedback notes.</strong> Sent only when you tick the box on a thumbs down.
       </li>
     </ul>
     <p>
-      We collect usage counts and error reports because we have a legitimate interest in knowing
-      whether Cadsense works. We collect feedback notes because you choose to send them.
+      Your prompts, files, and CAD data stay on your computer, or go straight to the coding agents
+      and Onshape when you use them.
     </p>
   </section>
 
   <section id="site">
-    <p class="section-number">03</p>
-    <h2>What the website collects</h2>
-    <p>
-      The cadsense.app website is hosted on Vercel, which logs standard request details such as
-      your IP address and browser. We use Vercel Web Analytics to count page views. It doesn't use
-      cookies.
-    </p>
+    <p class="section-number">02</p>
+    <h2>The website</h2>
+    <p>Vercel hosts the site and counts page views. There are no cookies.</p>
   </section>
 
   <section id="recipients">
-    <p class="section-number">04</p>
-    <h2>Who receives it</h2>
+    <p class="section-number">03</p>
+    <h2>Who gets it</h2>
     <ul>
+      <li><a href="https://posthog.com/privacy">PostHog</a> stores the app's usage counts, error reports, and feedback notes for a year.</li>
+      <li><a href="https://vercel.com/legal/privacy-notice">Vercel</a> hosts the website.</li>
       <li>
-        <strong>PostHog</strong> receives usage counts, error reports, and feedback notes. It sees
-        your IP address when the app sends them, and we set PostHog to discard it.{" "}<a
-          href="https://posthog.com/privacy">PostHog's privacy policy</a
-        >.
-      </li>
-      <li>
-        <strong>Vercel</strong> hosts the website and counts page views.{" "}<a
-          href="https://vercel.com/legal/privacy-notice">Vercel's privacy notice</a
-        >.
-      </li>
-      <li>
-        <strong>GitHub</strong> hosts the app's downloads and updates.{" "}<a
-          href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement"
-          >GitHub's privacy statement</a
-        >.
+        <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement"
+          >GitHub</a
+        > hosts downloads and updates.
       </li>
     </ul>
-    <p>
-      The coding agents, AI providers, and CAD services you set up, such as Codex, Claude Code, and
-      Onshape, get your prompts, files, and CAD data straight from your computer. Their own privacy
-      policies apply. We may also share information when the law requires it.
-    </p>
+    <p>We don't sell any of it or use it for ads or AI training.</p>
   </section>
 
   <section id="turn-off">
-    <p class="section-number">05</p>
-    <h2>Turning analytics off</h2>
+    <p class="section-number">04</p>
+    <h2>Turning it off</h2>
     <p>
-      Turn off <strong>Settings → General → Usage analytics</strong>. The app stops sending usage
-      counts and error reports, throws away anything it hasn't sent yet, and deletes your random ID.
-      If you turn it back on later, you get a new ID that can't be linked to the old one.
-    </p>
-    <p>
-      To turn analytics off for every installation on a computer, set the environment variable{" "}
-      <code>DO_NOT_TRACK=1</code> or <code>CADSENSE_TELEMETRY_ENABLED=false</code>. On macOS and
-      Linux, the app reads them from your shell profile, even when you open it from the Dock or a
-      launcher. On Windows, set them as user environment variables.
-    </p>
-  </section>
-
-  <section id="retention">
-    <p class="section-number">06</p>
-    <h2>How long it's kept</h2>
-    <p>
-      Usage counts, error reports, and feedback notes are kept for up to one year, then deleted.
-    </p>
-  </section>
-
-  <section id="rights">
-    <p class="section-number">07</p>
-    <h2>Your rights</h2>
-    <p>
-      Depending on where you live, you can ask to see, correct, or delete information we hold about
-      you, or object to how we use it. You can also complain to your data-protection authority.
-    </p>
-    <p>
-      Usage counts are tied only to a random ID, so we can't tell which events are yours. Turning
-      analytics off deletes that ID from your computer, and nothing new is sent.
-    </p>
-  </section>
-
-  <section id="about">
-    <p class="section-number">08</p>
-    <h2>Who we are</h2>
-    <p>
-      Cadsense is built and run by one independent developer, not a company. “We” on this page means
-      that developer.
-    </p>
-    <p>
-      If this policy changes, we'll post the new version here and update the dates at the top.
+      Turn off <strong>Settings → General → Usage analytics</strong>. This also deletes your random
+      ID. You can also set <code>DO_NOT_TRACK=1</code> in your environment.
     </p>
   </section>
 </LegalPage>

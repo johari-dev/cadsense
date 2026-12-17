@@ -4,146 +4,53 @@ import LegalPage from "../components/LegalPage.astro";
 const REPORT_URL = "https://github.com/johari-dev/cadsense/security/advisories/new";
 
 const sections = [
-  ["introduction", "Introduction"],
-  ["reporting", "Reporting security issues"],
-  ["safe-harbor", "Responsible research and safe harbor"],
-  ["practices", "How Cadsense handles your data"],
-  ["responsibilities", "Your responsibilities"],
-  ["updates", "Updates to this policy"],
+  ["reporting", "Reporting an issue"],
+  ["research", "Security research"],
+  ["data", "How your data is handled"],
 ] as const;
 ---
 
 <LegalPage
   title="Security Policy · Cadsense"
-  description="How to report a security issue in Cadsense, and how the app keeps your data on your computer."
-  heading="Cadsense Security Policy"
-  lede="How to report a vulnerability in Cadsense, how the app handles your data, and what you can do to keep your setup safe."
-  effectiveDate="2026-11-28"
-  lastUpdated="2026-11-28"
+  description="How to report a security issue in Cadsense."
+  heading="Security Policy"
+  lede="How to report a vulnerability, and how the app handles your data."
+  effectiveDate="2026-12-17"
+  lastUpdated="2026-12-17"
   sections={sections}
 >
-  <section id="introduction">
-    <p class="section-number">01</p>
-    <h2>Introduction</h2>
-    <p>
-      This policy covers the Cadsense desktop application for macOS, Windows, and Linux (the “App”)
-      and the Cadsense website at{" "}<a href="https://cadsense.app">https://cadsense.app</a> (the
-      “Site”). Cadsense is built and run by an independent developer, and “we” and “us” mean that
-      developer.
-    </p>
-    <p>
-      The App runs on your computer and talks directly to the coding agents, AI providers, and CAD
-      services you choose. There is no Cadsense server that holds your projects or CAD data. We are
-      responsible for the App’s code and the Site. We do not control the security of your computer,
-      your network, your accounts, or those providers.
-    </p>
-  </section>
-
   <section id="reporting">
+    <p class="section-number">01</p>
+    <h2>Reporting an issue</h2>
+    <p>
+      <a href={REPORT_URL}>Report it privately on GitHub</a>. Keep it private until a fix ships.
+      Include the app version, your platform, and steps to reproduce. Leave out any passwords or API
+      keys.
+    </p>
+  </section>
+
+  <section id="research">
     <p class="section-number">02</p>
-    <h2>Reporting security issues</h2>
+    <h2>Security research</h2>
     <p>
-      If you find a security vulnerability in Cadsense,{" "}<a href={REPORT_URL}
-        >report it privately on GitHub</a
-      >. Please do not open a public issue or disclose it publicly until we have had a reasonable
-      chance to fix it.
-    </p>
-    <p>Please include, when you can:</p>
-    <ul>
-      <li>A description of the issue and its impact;</li>
-      <li>The affected App version, platform, or part of the Site;</li>
-      <li>Steps to reproduce it, or a minimal proof of concept;</li>
-      <li>Relevant logs or screenshots, with secrets removed; and</li>
-      <li>Whether you want public credit.</li>
-    </ul>
-    <p>
-      Cadsense is maintained by one person, so we aim to reply within a week. We will keep you
-      updated on progress and coordinate disclosure once a fix is released.
+      Good-faith research is welcome. Test only on your own computer and accounts. Leave the website,
+      other people's data, and third-party services like Onshape and GitHub alone.
     </p>
   </section>
 
-  <section id="safe-harbor">
+  <section id="data">
     <p class="section-number">03</p>
-    <h2>Responsible research and safe harbor</h2>
-    <p>
-      We support good-faith security research. If you make a genuine effort to follow this policy,
-      avoid harm, respect privacy, and report findings promptly, we will treat your research as
-      authorized and will not take legal action against you for accidental, good-faith violations of
-      this policy.
-    </p>
-    <p>To stay within this safe harbor, you must:</p>
+    <h2>How your data is handled</h2>
     <ul>
-      <li>Test only on computers, accounts, and data you own or have permission to test;</li>
-      <li>Stop and report right away if you come across someone else’s data;</li>
-      <li>Avoid disrupting the Site, or damaging or deleting data;</li>
-      <li>Not use social engineering, phishing, physical attacks, or denial-of-service testing;</li>
-      <li>Not test third-party services, such as AI providers, Onshape, or GitHub; and</li>
-      <li>Give us reasonable time to fix the issue before public disclosure.</li>
-    </ul>
-    <p>
-      This safe harbor does not authorize breaking the law. Cadsense does not run a bug bounty.
-    </p>
-  </section>
-
-  <section id="practices">
-    <p class="section-number">04</p>
-    <h2>How Cadsense handles your data</h2>
-    <ul>
+      <li>Projects, threads, and CAD data are stored on your computer.</li>
+      <li>The app talks to coding agents and Onshape directly.</li>
+      <li>Onshape keys are stored in files only your user account can read.</li>
+      <li>Updates download from GitHub over HTTPS.</li>
       <li>
-        <strong>Your data stays on your computer.</strong> Projects, threads, CAD data, and settings
-        are stored locally. Agent and CAD requests go from your computer straight to the providers
-        you configure, not through us.
-      </li>
-      <li>
-        <strong>Credentials stay on your computer.</strong> Coding agents keep their own sign-ins.
-        The App stores your Onshape keys in files that only your user account can read, and never
-        sends them to us.
-      </li>
-      <li>
-        <strong>Minimal analytics.</strong> The App sends only the anonymous usage counts and error
-        reports described in our{" "}<a href="/privacy-policy">Privacy Policy</a>, over encrypted
-        connections, and you can turn them off.
-      </li>
-      <li>
-        <strong>Updates over HTTPS.</strong> The App downloads updates from GitHub Releases over
-        encrypted connections.
-      </li>
-      <li>
-        <strong>Open source.</strong> The App’s code is public on{" "}<a
-          href="https://github.com/johari-dev/cadsense">GitHub</a
-        >, so anyone can review how it works.
+        The app sends only the anonymous analytics in the{" "}<a href="/privacy-policy"
+          >Privacy Policy</a
+        >.
       </li>
     </ul>
-    <p>
-      No software is completely secure. These practices reduce risk but do not guarantee that the App
-      or the Site is free of vulnerabilities.
-    </p>
-  </section>
-
-  <section id="responsibilities">
-    <p class="section-number">05</p>
-    <h2>Your responsibilities</h2>
-    <p>Because the App runs on your computer, you play a large part in keeping it safe:</p>
-    <ul>
-      <li>Keep the App, your operating system, and your coding agents up to date;</li>
-      <li>Secure your computer, your network, and your backups;</li>
-      <li>Protect your AI-provider, Onshape, and GitHub credentials, and use two-factor sign-in where offered;</li>
-      <li>Give agents and integrations only the permissions they need;</li>
-      <li>Review commands, file changes, and CAD edits from agents before you apply them; and</li>
-      <li>Revoke any credential you think may have leaked.</li>
-    </ul>
-    <p>
-      Do not send passwords, API keys, or access tokens in a vulnerability report. Revoke any secret
-      that may have been exposed before you share evidence with us.
-    </p>
-  </section>
-
-  <section id="updates">
-    <p class="section-number">06</p>
-    <h2>Updates to this policy</h2>
-    <p>
-      We may update this policy as Cadsense changes. We will post revisions at this URL and update the
-      dates above.
-    </p>
   </section>
 </LegalPage>

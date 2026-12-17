@@ -2,239 +2,74 @@
 import LegalPage from "../components/LegalPage.astro";
 
 const sections = [
-  ["introduction", "Introduction"],
-  ["content", "Your content and providers"],
-  ["rights", "Open source and the Cadsense name"],
-  ["acceptable-use", "Acceptable use"],
-  ["availability", "Availability and changes"],
-  ["fees", "Fees"],
-  ["privacy", "Privacy"],
-  ["beta", "Early-stage software"],
-  ["disclaimers", "Disclaimers"],
-  ["liability", "Limitation of liability"],
-  ["indemnification", "Indemnification"],
-  ["third-parties", "Third-party services"],
-  ["feedback", "Feedback"],
-  ["miscellaneous", "Miscellaneous"],
-  ["changes", "Changes to these Terms"],
+  ["basics", "The basics"],
+  ["content", "Your content"],
+  ["output", "Check the output"],
+  ["warranty", "No warranty"],
+  ["liability", "Liability"],
+  ["changes", "Changes"],
 ] as const;
 ---
 
 <LegalPage
   title="Terms of Service · Cadsense"
-  description="The terms for using the Cadsense desktop app and website."
-  heading="Cadsense Terms of Service"
-  lede="These Terms cover your use of the Cadsense desktop application and the cadsense.app website."
-  effectiveDate="2026-11-28"
-  lastUpdated="2026-11-28"
+  description="The terms for using the Cadsense app and website."
+  heading="Terms of Service"
+  lede="By using the Cadsense app or website, you agree to these terms."
+  effectiveDate="2026-12-17"
+  lastUpdated="2026-12-17"
   sections={sections}
 >
-  <section id="introduction">
+  <section id="basics">
     <p class="section-number">01</p>
-    <h2>Introduction</h2>
+    <h2>The basics</h2>
     <p>
-      Cadsense is built and run by an independent developer, not a company. These Terms of Service
-      (the “Terms”) are an agreement between you and that developer (“we,” “us,” or “our”). They
-      cover your use of the Cadsense desktop application for macOS, Windows, and Linux (the “App”)
-      and the Cadsense website at{" "}<a href="https://cadsense.app">https://cadsense.app</a> (the
-      “Site”).
-    </p>
-    <p>
-      By using the App or the Site, you agree to these Terms. If you use them for an organization,
-      you confirm that you can agree on its behalf, and “you” includes the organization. If you do
-      not agree to these Terms, do not use the App or the Site.
-    </p>
-    <p>
-      You must be at least 13 years old to use the App or the Site. If the law where you live
-      requires a greater age to enter into these Terms, you must meet that requirement or have a
-      parent or legal guardian agree on your behalf.
+      Cadsense is free and made by one developer. Its code is on{" "}<a
+        href="https://github.com/johari-dev/cadsense">GitHub</a
+      >{" "}under the MIT License, which covers what you can do with it. The Cadsense name and logo
+      are ours.
     </p>
   </section>
 
   <section id="content">
     <p class="section-number">02</p>
-    <h2>Your content and providers</h2>
+    <h2>Your content</h2>
     <p>
-      The App helps you send prompts, files, CAD data, images, review comments, and instructions to
-      the coding agents, AI providers, and CAD services you choose, such as Codex, Claude Code, and
-      Onshape, and shows their responses, comments, file changes, and previews (together, “Your
-      Content”). You keep all rights you have in Your Content.
-    </p>
-    <p>
-      The App runs on your computer. Your Content stays there or goes straight to the providers you
-      configure. It does not pass through us, except for a feedback note you choose to send, as
-      described in our{" "}<a href="/privacy-policy">Privacy Policy</a>.
-    </p>
-    <p>
-      You confirm that you have the rights and permissions needed to use Your Content and to send it
-      to the providers you choose. You are responsible for reviewing those providers’ terms, privacy
-      practices, and data controls before using them with confidential, proprietary, regulated, or
-      personal information.
+      Your prompts, files, and CAD data are yours. The app sends them to the coding agents and CAD
+      services you set up, and their terms apply to that.
     </p>
   </section>
 
-  <section id="rights">
+  <section id="output">
     <p class="section-number">03</p>
-    <h2>Open source and the Cadsense name</h2>
+    <h2>Check the output</h2>
     <p>
-      The App’s source code is published on{" "}<a href="https://github.com/johari-dev/cadsense"
-        >GitHub</a
-      >{" "}under the MIT License. Your use, copying, modification, and distribution of that code are
-      governed by that license, and nothing in these Terms limits the rights it gives you.
-    </p>
-    <p>
-      The MIT License does not cover the Cadsense name, logo, or the Site’s design and text. You may
-      not use them in a way that suggests we made or endorse something we did not.
+      AI reviews and suggestions can be wrong. Check them before you build or manufacture anything,
+      and keep backups of your work.
     </p>
   </section>
 
-  <section id="acceptable-use">
+  <section id="warranty">
     <p class="section-number">04</p>
-    <h2>Acceptable use</h2>
-    <p>You may not use the App or the Site to:</p>
-    <ul>
-      <li>Violate applicable law or another person’s rights;</li>
-      <li>Attack, disrupt, or gain unauthorized access to the Site or another system;</li>
-      <li>Distribute malware or harmful content, except in authorized security work; or</li>
-      <li>Present output from a third-party agent as made or endorsed by us.</li>
-    </ul>
-    <p>
-      Security research must follow our{" "}<a href="/security-policy">Security Policy</a>.
-    </p>
-  </section>
-
-  <section id="availability">
-    <p class="section-number">05</p>
-    <h2>Availability and changes</h2>
-    <p>
-      We may add, change, or remove features, integrations, or supported platforms, and we may stop
-      working on the App. Downloads and updates may be unavailable because of maintenance, outages,
-      or events outside our control.
-    </p>
-    <p>
-      The App depends on software, networks, and providers that you configure or that third parties
-      run. We do not control their availability, compatibility, pricing, or behavior.
-    </p>
-  </section>
-
-  <section id="fees">
-    <p class="section-number">06</p>
-    <h2>Fees</h2>
-    <p>
-      The App and the Site are free. You are responsible for any charges from your coding-agent, AI,
-      and CAD providers and your network operator. If we ever add a paid feature, we will show its
-      price and terms before you buy it.
-    </p>
-  </section>
-
-  <section id="privacy">
-    <p class="section-number">07</p>
-    <h2>Privacy</h2>
-    <p>
-      Our{" "}<a href="/privacy-policy">Privacy Policy</a> explains what information the App and the
-      Site collect, who it is shared with, and how to turn usage analytics off. The providers you
-      choose handle information under their own terms and privacy policies.
-    </p>
-  </section>
-
-  <section id="beta">
-    <p class="section-number">08</p>
-    <h2>Early-stage software</h2>
-    <p>
-      Cadsense is early-stage software, and some features may be marked as nightly, preview, or
-      experimental. The App may be incomplete, change without notice, contain errors, or lose data.
-      Keep your own copies of important work, and review proposed file changes and CAD edits before
-      you apply them.
-    </p>
-  </section>
-
-  <section id="disclaimers">
-    <p class="section-number">09</p>
-    <h2>Disclaimers</h2>
+    <h2>No warranty</h2>
     <p class="legal-notice">
-      TO THE MAXIMUM EXTENT PERMITTED BY LAW, THE APP AND THE SITE ARE PROVIDED “AS IS” AND “AS
-      AVAILABLE,” WITHOUT WARRANTIES OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING WARRANTIES OF
-      MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT.
-    </p>
-    <p>
-      Coding agents and AI systems can produce incorrect, unsafe, or incomplete output, including CAD
-      reviews and suggestions. You are responsible for checking that output before you rely on it,
-      and especially before you build, manufacture, or use any part based on it.
-    </p>
-    <p>
-      Some jurisdictions do not allow certain warranty exclusions, so some of the above may not apply
-      to you.
+      THE APP AND WEBSITE ARE PROVIDED “AS IS,” WITHOUT WARRANTIES OF ANY KIND, TO THE MAXIMUM EXTENT
+      PERMITTED BY LAW.
     </p>
   </section>
 
   <section id="liability">
-    <p class="section-number">10</p>
-    <h2>Limitation of liability</h2>
+    <p class="section-number">05</p>
+    <h2>Liability</h2>
     <p class="legal-notice">
-      TO THE MAXIMUM EXTENT PERMITTED BY LAW, WE WILL NOT BE LIABLE FOR INDIRECT, INCIDENTAL,
-      SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR PUNITIVE DAMAGES, OR FOR LOST PROFITS, REVENUE, DATA,
-      GOODWILL, OR BUSINESS OPPORTUNITIES, ARISING FROM OR RELATED TO THE APP, THE SITE, OR THESE
-      TERMS.
-    </p>
-    <p>
-      To the maximum extent permitted by law, our total liability for all claims about the App, the
-      Site, or these Terms will not exceed $100. This applies whatever the legal theory. It does not
-      limit liability that cannot lawfully be limited.
-    </p>
-  </section>
-
-  <section id="indemnification">
-    <p class="section-number">11</p>
-    <h2>Indemnification</h2>
-    <p>
-      To the extent permitted by law, you will defend and hold us harmless from third-party claims,
-      damages, losses, and reasonable legal fees that arise from Your Content, your use of the App or
-      the Site in violation of these Terms or the law, or your infringement of another person’s
-      rights.
-    </p>
-  </section>
-
-  <section id="third-parties">
-    <p class="section-number">12</p>
-    <h2>Third-party services</h2>
-    <p>
-      The App connects to third-party coding agents, AI providers, CAD services, and GitHub. Your use
-      of those services is governed by their terms. We do not control them and are not responsible
-      for their content, security, availability, output, or data practices.
-    </p>
-    <p>
-      Third-party and open-source software included with the App is governed by its own license
-      notices.
-    </p>
-  </section>
-
-  <section id="feedback">
-    <p class="section-number">13</p>
-    <h2>Feedback</h2>
-    <p>
-      If you send us ideas, suggestions, or other feedback about Cadsense, you allow us to use it
-      without restriction or payment. This does not transfer ownership of Your Content.
-    </p>
-  </section>
-
-  <section id="miscellaneous">
-    <p class="section-number">14</p>
-    <h2>Miscellaneous</h2>
-    <p>
-      These Terms and the policies they link to are the whole agreement between you and us about the
-      App and the Site. If a provision is unenforceable, it will be changed as little as needed or
-      removed, and the rest stays in effect. If we don’t enforce a provision, we have not waived it.
-      We are not liable for delays or failures caused by events beyond our reasonable control.
+      TO THE MAXIMUM EXTENT PERMITTED BY LAW, WE ARE NOT LIABLE FOR ANY INDIRECT OR CONSEQUENTIAL
+      DAMAGES, OR LOST DATA OR PROFITS, FROM USING CADSENSE. OUR TOTAL LIABILITY IS CAPPED AT $100.
     </p>
   </section>
 
   <section id="changes">
-    <p class="section-number">15</p>
-    <h2>Changes to these Terms</h2>
-    <p>
-      We may update these Terms from time to time. We will post the updated Terms at this URL and
-      change the dates above. Changes apply from their effective date. If you keep using the App or
-      the Site after that date, you accept the updated Terms.
-    </p>
+    <p class="section-number">06</p>
+    <h2>Changes</h2>
+    <p>We may update these terms. The new version and date will be posted here.</p>
   </section>
 </LegalPage>
