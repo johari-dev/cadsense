@@ -11,7 +11,8 @@
  * Renders the import card (`EmbedSetup`: the import's progress, and the AI reviewer sign-in while
  * no provider is ready), "Review <tab>" for a followed tab with no project, the reason the
  * document could not be added with a way to try again, or nothing. The shell puts it in its Chat
- * tab, where it takes the chat's place.
+ * tab, where it takes the chat's place. It shows nothing while the user reads another model's
+ * thread opened from Threads (`showsOtherProjectThread`).
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -44,9 +45,11 @@ import { type OnshapeTab, onshapeTabName } from "./onshapeTabStore";
 import {
   bindingError,
   findOnshapeTabProject,
+  nextFoundThread,
   projectThreadsNewestFirst,
   shouldCreateProject,
   shouldOpenThread,
+  showsOtherProjectThread,
 } from "./sidebarEmbed.logic";
 
 /**
@@ -62,10 +65,12 @@ export function useOnshapeTabProject(tab: OnshapeTab | null) {
 export function OnshapeTabBinding(props: {
   readonly environmentId: EnvironmentId;
   readonly tab: OnshapeTab;
+  /** The routed thread or draft, with its project once known, or null. */
+  readonly routeThread: Parameters<typeof showsOtherProjectThread>[0]["routeThread"];
   /** The user pressed Review on a tab the sidebar followed to: the shell marks it asked. */
   readonly onReview: () => void;
 }) {
-  const { environmentId, tab, onReview } = props;
+  const { environmentId, tab, routeThread, onReview } = props;
   const threads = useThreadShells();
   const navigate = useNavigate();
   // The project list is complete, and the server can take a command.
@@ -193,6 +198,20 @@ export function OnshapeTabBinding(props: {
   const [chatShown, setChatShown] = useState(false);
   if (opened && (reopened || !reviewerNeeded) && !chatShown) setChatShown(true);
 
+  // A thread of another model that the user opened from Threads shows in the chat; the card comes
+  // back when the route is on this tab's own model again. The thread the route already showed
+  // when the binding started is the previous tab's, and stays covered.
+  const routeKey = routeThread?.key ?? null;
+  const [foundThread, setFoundThread] = useState(routeKey);
+  const found = nextFoundThread(foundThread, routeKey);
+  if (found !== foundThread) setFoundThread(found);
+  const otherThread = showsOtherProjectThread({
+    routeThread,
+    tabProject: project && { environmentId: project.environmentId, projectId: project.id },
+    foundThread: found,
+  });
+
+  if (otherThread) return null;
   const error = bindingError({
     isDocument,
     hasProject: project !== undefined,
@@ -223,7 +242,8 @@ export function OnshapeTabBinding(props: {
       </div>
     );
   // Until the document's own thread is open, this takes the chat's place (see "Sidebar embed" in
-  // index.css), so the chat of another model never shows under this document's name.
+  // index.css), so the chat of another model shows under this document's name only when the user
+  // picked it.
   if (chatShown || (opened && (reopened || !reviewerNeeded))) return null;
   if (!project && !asked) return <ReviewPrompt tab={tab} onReview={onReview} />;
   return <EmbedSetup environmentId={environmentId} project={project} />;

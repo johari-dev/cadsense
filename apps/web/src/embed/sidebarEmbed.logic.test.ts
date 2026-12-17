@@ -50,6 +50,17 @@
  * - Signed out, the first open was a dead end: the server's sign-in reason, with no way to sign in.
  * - "Existing downloaded CAD is unchanged." showed on a first import, where there is none.
  * - With CAD in, that sentence must stay. Any other reason must stay as the server wrote it.
+ *
+ * Another model's thread in an Onshape tab (`nextFoundThread`, `showsOtherProjectThread`)
+ * - Picking another model's thread in Threads changed the route, but the tab's import card kept
+ *   covering the chat, so the thread's messages never showed.
+ * - After the sidebar follows to another tab, the route still shows the previous tab's thread. That
+ *   thread must stay covered (by Review or the import card), not show under the new tab.
+ * - Picking that same previous thread on purpose, after another one, must show it.
+ * - A route with no thread (the index, settings) must not count as a pick.
+ * - The tab's own model must stay covered until its card is done: a thread or draft of it is no
+ *   other model's. The same project id in another environment is another model.
+ * - A thread whose project is not known yet must not uncover the chat.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -59,9 +70,11 @@ import {
   fullTabTarget,
   importFailureNote,
   isThreadRunning,
+  nextFoundThread,
   projectThreadsNewestFirst,
   shouldCreateProject,
   shouldOpenThread,
+  showsOtherProjectThread,
 } from "./sidebarEmbed.logic";
 
 describe("shouldCreateProject", () => {
@@ -301,5 +314,70 @@ describe("isThreadRunning", () => {
     expect(isThreadRunning({ session: null })).toBe(false);
     expect(isThreadRunning({})).toBe(false);
     expect(isThreadRunning(undefined)).toBe(false);
+  });
+});
+
+describe("nextFoundThread", () => {
+  it("keeps the thread the route showed when the binding started", () => {
+    expect(nextFoundThread("previous", "previous")).toBe("previous");
+  });
+
+  it("keeps it over a route with no thread", () => {
+    expect(nextFoundThread("previous", null)).toBe("previous");
+  });
+
+  it("drops it once another thread opens, and does not take it back", () => {
+    const after = nextFoundThread("previous", "picked");
+    expect(after).toBeNull();
+    expect(nextFoundThread(after, "previous")).toBeNull();
+  });
+});
+
+describe("showsOtherProjectThread", () => {
+  const tabProject = { environmentId: "env", projectId: "tab" };
+  const picked = {
+    routeThread: { key: "t", environmentId: "env", projectId: "local" },
+    tabProject,
+    foundThread: null,
+  };
+
+  it("shows a thread of another model the user opened", () => {
+    expect(showsOtherProjectThread(picked)).toBe(true);
+  });
+
+  it("shows it on a tab that has no model yet", () => {
+    expect(showsOtherProjectThread({ ...picked, tabProject: undefined })).toBe(true);
+  });
+
+  it("counts the same project id in another environment as another model", () => {
+    expect(
+      showsOtherProjectThread({
+        ...picked,
+        routeThread: { key: "t", environmentId: "env2", projectId: "tab" },
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps the previous tab's thread covered", () => {
+    expect(showsOtherProjectThread({ ...picked, foundThread: "t" })).toBe(false);
+  });
+
+  it("keeps the tab's own model covered", () => {
+    expect(
+      showsOtherProjectThread({
+        ...picked,
+        routeThread: { key: "t", environmentId: "env", projectId: "tab" },
+      }),
+    ).toBe(false);
+  });
+
+  it("uncovers nothing without a thread whose project is known", () => {
+    expect(showsOtherProjectThread({ ...picked, routeThread: null })).toBe(false);
+    expect(
+      showsOtherProjectThread({
+        ...picked,
+        routeThread: { key: "t", environmentId: "env", projectId: undefined },
+      }),
+    ).toBe(false);
   });
 });

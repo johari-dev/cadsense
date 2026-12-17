@@ -52,6 +52,41 @@ export function projectThreadsNewestFirst<
     .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+/**
+ * The thread the route already showed when a binding took up its tab, kept until the user opens
+ * another one. After the sidebar follows to a new tab, the route still shows the previous tab's
+ * thread, which is no thread the user picked for this tab. A route with no thread keeps it.
+ */
+export function nextFoundThread(found: string | null, routeThread: string | null): string | null {
+  return found !== null && routeThread !== null && routeThread !== found ? null : found;
+}
+
+/**
+ * Whether the routed thread is another model's, one the user opened while the sidebar is on this
+ * tab (from Threads): then the chat shows it instead of the tab's import card or Review prompt.
+ * The tab's own threads, and the thread left from the previous tab (`foundThread`), stay covered.
+ * A thread whose project is not known yet stays covered.
+ */
+export function showsOtherProjectThread(input: {
+  /** The routed thread or draft, or null while the route has none. */
+  readonly routeThread: {
+    readonly key: string;
+    readonly environmentId: string;
+    readonly projectId: string | undefined;
+  } | null;
+  readonly tabProject: { readonly environmentId: string; readonly projectId: string } | undefined;
+  readonly foundThread: string | null;
+}): boolean {
+  const { routeThread, tabProject } = input;
+  if (routeThread === null || routeThread.projectId === undefined) return false;
+  if (routeThread.key === input.foundThread) return false;
+  return (
+    tabProject === undefined ||
+    routeThread.environmentId !== tabProject.environmentId ||
+    routeThread.projectId !== tabProject.projectId
+  );
+}
+
 /** Whether the agent is working on a thread: its session is starting or running. */
 export const isThreadRunning = (
   thread: { readonly session?: { readonly status: string } | null } | null | undefined,

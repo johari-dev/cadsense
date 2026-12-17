@@ -125,6 +125,19 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     [routeThreadRef, activeDraftThread],
   );
   const panelKey = panelRef ? scopedThreadKey(panelRef) : null;
+  // The routed thread or draft and its own project (no default), for the Onshape tab's binding.
+  const routeThreadProjectId = activeThread?.projectId ?? activeDraftThread?.projectId;
+  const routeThread = useMemo(
+    () =>
+      panelRef && panelKey
+        ? {
+            key: panelKey,
+            environmentId: panelRef.environmentId,
+            projectId: routeThreadProjectId,
+          }
+        : null,
+    [panelRef, panelKey, routeThreadProjectId],
+  );
   const panelOpen = useRightPanelStore(
     (state) => selectThreadRightPanelState(state.byThreadKey, panelRef).isOpen,
   );
@@ -342,6 +355,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 key={tabKey(boundTab)}
                 environmentId={primaryEnvironmentId}
                 tab={boundTab}
+                routeThread={routeThread}
                 onReview={() => setBoundTab((tab) => tab && { ...tab, asked: true })}
               />
             ) : null}

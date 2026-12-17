@@ -41,6 +41,9 @@
  *   onshape-<width>.png  with --onshape-url: the sidebar dragged to 360, 420, 640 and 900 px
  *   onshape-threads-<width>.png  with --onshape-url: the Threads tab at 360 and 420 px, and
  *                  `-expanded` after the local model was expanded under the document's
+ *   onshape-other-thread.png with --onshape-url: the Chat tab on the local model's thread,
+ *                  picked in Threads, and onshape-own-model-again.png the import card once the
+ *                  route is back on the document's model
  *   onshape-followed.png with --onshape-url: the sidebar after Onshape moved to another tab,
  *                  with onshape-review-prompt.png its Review prompt, and onshape-reviewed.png
  *                  the import that Review started
@@ -571,6 +574,8 @@ const reviewPrompt = {
   projectBefore: "",
   projectAfterWait: "",
   importAfterClick: false,
+  /** The chat, still on the previous tab's thread, stayed under the prompt. */
+  chatCovered: false,
 };
 /** The Model tab's measurements at 420 and 360 px wide. */
 const modelLayout: Record<string, unknown> = {};
@@ -1648,6 +1653,56 @@ try {
         .getByRole("tab", { selected: true })
         .getAttribute("data-embed-tab")) === "chat" &&
       (await inTab.locator("body").evaluate(() => location.pathname)).endsWith(`/${localThread}`);
+    // The tab's import card took the chat's place even then, so the thread never showed. Its
+    // messages show, and the card comes back once the route is on this tab's model again: here
+    // a new thread of it from its row in Threads. Signed out, the card never goes by itself.
+    if (onshapeSignedOut) {
+      const otherShown = await inTab
+        .locator('[data-message-role="assistant"]')
+        .first()
+        .waitFor({ timeout: 30_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      checks["another model's thread picked in the Onshape sidebar shows, not the import card"] =
+        otherShown && (await inTab.locator("[data-embed-import]").count()) === 0;
+      await tab
+        .locator("#cadsense-poc-panel")
+        .screenshot({ path: NodePath.join(out, "onshape-other-thread.png"), timeout: 60_000 })
+        .catch(() => undefined);
+      await inTab.locator('[data-embed-tab="threads"]').click();
+      const ownHeader = inTab.locator(
+        `[data-embed-panel="threads"] [data-sidebar-project="${ownProject?.key ?? ""}"]`,
+      );
+      await ownHeader.hover();
+      await ownHeader.getByRole("button", { name: /^Create new thread in / }).click();
+      checks["back on the tab's own model, its import card covers the chat again"] = await inTab
+        .locator('[data-embed-panel="chat"] [data-embed-import]')
+        .waitFor({ timeout: 15_000 })
+        .then(
+          () => true,
+          () => false,
+        );
+      await tab
+        .locator("#cadsense-poc-panel")
+        .screenshot({ path: NodePath.join(out, "onshape-own-model-again.png"), timeout: 60_000 })
+        .catch(() => undefined);
+      // Back on the local thread, which the tab move below leaves on the route.
+      await inTab.locator('[data-embed-tab="threads"]').click();
+      if (!(await localThreadRow.isVisible()))
+        await inTab
+          .locator(
+            `[data-embed-panel="threads"] [data-sidebar-project="${localProject}"] > [data-sidebar="menu-button"]`,
+          )
+          .click();
+      await localThreadRow.locator('[data-testid^="thread-title-"]').click();
+      await inTab
+        .locator('[data-message-role="assistant"]')
+        .first()
+        .waitFor({ timeout: 30_000 })
+        .catch(() => undefined);
+    }
     await dragTo(480);
 
     // Onshape is a single-page app. Moving to another tab of the document changes the address
@@ -1726,7 +1781,10 @@ try {
       .locator("#cadsense-poc-panel")
       .screenshot({ path: NodePath.join(out, "onshape-review-prompt.png"), timeout: 60_000 })
       .catch(() => undefined);
+    // The route still shows the local model's thread from the previous tab. It stays covered.
+    reviewPrompt.chatCovered = !(await inTab.locator("[data-embed-chat]").isVisible());
     checks["a followed tab shows Review <tab> and adds no model until it is clicked"] =
+      reviewPrompt.chatCovered &&
       reviewPrompt.shown &&
       reviewPrompt.button === `Review ${otherName}` &&
       reviewPrompt.projectBefore === "" &&
