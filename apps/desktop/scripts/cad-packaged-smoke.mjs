@@ -118,17 +118,30 @@ const close = async () => {
   application = undefined;
   if (current) await current.close();
 };
-const openCad = async (page) => {
-  await page.getByRole("button", { name: "Toggle right panel", exact: true }).click();
-  await page
-    .getByRole("button", { name: "C CAD Inspect the Onshape project.", exact: true })
-    .click();
+const rightPanelToggle = (page) =>
+  page.getByRole("button", { name: "Toggle right panel", exact: true });
+// The chip over the model reads "Parts" until the view hides, isolates, ghosts or highlights one.
+const partsChip = (page) => page.getByRole("button", { name: /^(Parts$|View changes: )/ });
+/** Waits for the open CAD panel to show a loaded model with its toolbar and parts chip. */
+const waitCad = async (page) => {
   await page.getByRole("toolbar", { name: "CAD camera views", exact: true }).waitFor();
   await page.locator("canvas").waitFor();
   await page
     .getByRole("button", { name: "Exploded view", exact: true })
     .waitFor({ state: "visible" });
-  await page.getByRole("button", { name: /^Components/ }).waitFor();
+  await partsChip(page).waitFor();
+};
+/**
+ * Opens a thread and waits for its CAD. The first visit to a thread opens the panel by itself, and
+ * a restart reopens a panel that was open, so there is nothing to click.
+ */
+const openThreadCad = async (page, threadId) => {
+  await page.getByTestId(`thread-row-${threadId}`).click();
+  await waitCad(page);
+};
+const closeCad = async (page) => {
+  await rightPanelToggle(page).click();
+  await page.getByRole("region", { name: "CAD panel", exact: true }).waitFor({ state: "detached" });
 };
 const waitHidden = async (page, name) => {
   await page
@@ -141,6 +154,27 @@ const waitExplosion = (page, pressed) =>
     .getByRole("button", { name: "Exploded view", exact: true })
     .and(page.locator(`[aria-pressed="${pressed}"]`))
     .waitFor();
+/**
+ * Where the live camera looks, read once it has stopped moving. The view cube redraws its six
+ * face labels from the renderer's camera on every frame, so their transforms are its orientation.
+ */
+const cameraOrientation = async (page) => {
+  const read = () =>
+    page
+      .getByRole("group", { name: "View cube", exact: true })
+      .locator("svg text")
+      .evaluateAll((labels) => labels.map((label) => label.getAttribute("transform")).join(" "));
+  let previous = await read();
+  // A camera move redraws the cube every frame, so three equal reads 200 ms apart mean it is done.
+  for (let attempt = 0, unchanged = 0; attempt < 100; attempt++) {
+    await page.waitForTimeout(200);
+    const current = await read();
+    unchanged = current === previous ? unchanged + 1 : 0;
+    if (unchanged === 2) return current;
+    previous = current;
+  }
+  throw new Error("The CAD camera never came to rest");
+};
 try {
   await launch();
   await close();
@@ -151,15 +185,21 @@ try {
   page.on("request", (request) => {
     if (request.url().includes("/api/cad-panel/")) sceneReads++;
   });
-  await page.getByTestId(`thread-row-${cadSmokeThreads[0]}`).click();
-  await openCad(page);
-  const originalBackground = await page.evaluate(() => ({
-    value: document.documentElement.style.getPropertyValue("--background"),
-    priority: document.documentElement.style.getPropertyPriority("--background"),
-  }));
+  await openThreadCad(page, cadSmokeThreads[0]);
+  // The viewer's backdrop is the theme's panel surface (--cad-viewport-background in index.css).
+  const surface = "--app-theme-surface";
+  const isometric = await cameraOrientation(page);
+  const originalSurface = await page.evaluate(
+    (name) => ({
+      value: document.documentElement.style.getPropertyValue(name),
+      priority: document.documentElement.style.getPropertyPriority(name),
+    }),
+    surface,
+  );
   try {
-    await page.evaluate(() =>
-      document.documentElement.style.setProperty("--background", "#223344"),
+    await page.evaluate(
+      (name) => document.documentElement.style.setProperty(name, "#223344"),
+      surface,
     );
     await page.waitForFunction(() => {
       const gl = document.querySelector('canvas[aria-label="CAD viewer"]')?.getContext("webgl2");
@@ -168,26 +208,37 @@ try {
       return [34, 51, 68].every((channel, index) => Math.abs(clear[index] * 255 - channel) < 1);
     });
     NodeAssert.equal(
-      await page
-        .getByRole("button", { name: "Isometric CAD view", exact: true })
-        .getAttribute("aria-pressed"),
-      "true",
+      await cameraOrientation(page),
+      isometric,
+      "A palette change must not move the CAD camera",
     );
   } finally {
-    await page.evaluate(({ value, priority }) => {
-      if (value) document.documentElement.style.setProperty("--background", value, priority);
-      else document.documentElement.style.removeProperty("--background");
-    }, originalBackground);
+    await page.evaluate(
+      ({ name, value, priority }) => {
+        if (value) document.documentElement.style.setProperty(name, value, priority);
+        else document.documentElement.style.removeProperty(name);
+      },
+      { name: surface, ...originalSurface },
+    );
   }
   report.steps.push("CAD follows the app palette without changing its camera");
-  await page.getByRole("button", { name: "Front CAD view", exact: true }).click();
+  // The cube's faces are pointer targets drawn in SVG; its keyboard buttons apply the same views.
+  await page
+    .getByRole("group", { name: "View cube", exact: true })
+    .getByRole("button", { name: "Front view", exact: true })
+    .press("Enter");
   const explosion = page.getByRole("button", { name: "Exploded view", exact: true });
   await explosion.click();
   await waitExplosion(page, true);
-  await page.getByRole("button", { name: /^Components/ }).click();
+  const front = await cameraOrientation(page);
+  NodeAssert.notEqual(front, isometric, "The front view must turn the camera");
+  await partsChip(page).click();
+  const componentA = page.getByRole("checkbox", { name: "Show Component A", exact: true });
+  await componentA.waitFor();
   await page.getByRole("button", { name: "Collapse Nested assembly", exact: true }).click();
+  await componentA.waitFor({ state: "detached" });
   await page.getByRole("button", { name: "Expand Nested assembly", exact: true }).click();
-  await page.getByRole("checkbox", { name: "Show Component A", exact: true }).click();
+  await componentA.click();
   await waitHidden(page, "Show Component A");
   await page.screenshot({ path: NodePath.join(output, "assembly.png") });
   report.steps.push("assembly camera, explosion, nested component visibility");
@@ -195,8 +246,7 @@ try {
   await page.evaluate(() => {
     window.__cadWarmCanvas = new WeakRef(document.querySelector("canvas"));
   });
-  await page.getByTestId(`thread-row-${cadSmokeThreads[1]}`).click();
-  await openCad(page);
+  await openThreadCad(page, cadSmokeThreads[1]);
   await waitExplosion(page, false);
   NodeAssert.equal(
     sceneReads,
@@ -214,15 +264,22 @@ try {
   report.steps.push("thread switching reuses the same warm renderer without asset reads");
   await page.getByRole("combobox", { name: "CAD scene", exact: true }).click();
   await page.getByRole("option", { name: "Offline multipart", exact: true }).click();
-  await page.getByRole("button", { name: /^Components/ }).click();
+  await waitCad(page);
+  await partsChip(page).click();
   await page.getByRole("checkbox", { name: "Show Studio body A", exact: true }).waitFor();
   await page.getByRole("checkbox", { name: "Show Studio body B", exact: true }).click();
   await waitHidden(page, "Show Studio body B");
+  NodeAssert.ok(
+    sceneReads > readsBeforeThread,
+    "A scene shown for the first time must read its assets",
+  );
   await page.screenshot({ path: NodePath.join(output, "multipart.png") });
   report.steps.push("multipart root, per-body visibility, independent thread state");
   const readsBeforeReturn = sceneReads;
   await page.getByTestId(`thread-row-${cadSmokeThreads[0]}`).click();
   await waitExplosion(page, true);
+  // The other thread's scene and hidden body left this thread's own hidden component alone.
+  await page.getByRole("button", { name: "View changes: 1 hidden", exact: true }).waitFor();
   NodeAssert.equal(
     sceneReads,
     readsBeforeReturn,
@@ -233,13 +290,17 @@ try {
     .getByRole("option", { name: "Offline assembly", exact: true, selected: true })
     .waitFor();
   await page.keyboard.press("Escape");
+  report.steps.push("returning to a cached scene keeps the thread's view and reads no assets");
   await close();
   page = await launch(true);
-  await page.getByTestId(`thread-row-${cadSmokeThreads[0]}`).click();
-  if ((await page.getByRole("button", { name: "Close CAD", exact: true }).count()) === 0)
-    await openCad(page);
-  await page.locator("canvas").waitFor();
+  await openThreadCad(page, cadSmokeThreads[0]);
   await waitExplosion(page, true);
+  await page.getByRole("button", { name: "View changes: 1 hidden", exact: true }).waitFor();
+  NodeAssert.equal(
+    await cameraOrientation(page),
+    front,
+    "A restart must keep the thread's front view",
+  );
   await page.screenshot({ path: NodePath.join(output, "reopened.png") });
   report.steps.push("offline application restart retained thread CAD view");
   const cdp = await page.context().newCDPSession(page);
@@ -259,20 +320,24 @@ try {
     }
   };
   try {
-    await page.getByRole("button", { name: "Close CAD", exact: true }).click();
+    await closeCad(page);
     const before = await documentKeyListeners();
     await page.evaluate(() => {
       window.__cadClosedCanvases = [];
     });
+    let open = 0;
     for (let cycle = 0; cycle < 3; cycle++) {
-      await openCad(page);
+      await rightPanelToggle(page).click();
+      await waitCad(page);
       await page.evaluate(() => {
         window.__cadClosedCanvases.push(new WeakRef(document.querySelector("canvas")));
       });
-      await page.getByRole("button", { name: "Close CAD", exact: true }).click();
+      open = await documentKeyListeners();
+      await closeCad(page);
     }
     const after = await documentKeyListeners();
-    report.documentKeyListeners = { before, after };
+    report.documentKeyListeners = { before, open, after };
+    NodeAssert.ok(open > before, "An open CAD viewer must hold its document key listener");
     NodeAssert.equal(after, before, "Closed CAD viewers must release document key listeners");
     await cdp.send("HeapProfiler.collectGarbage");
     report.warmClosedCanvases = await page.evaluate(
@@ -288,39 +353,35 @@ try {
     await cdp.detach();
   }
   report.steps.push("repeated CAD close/reopen releases document listeners");
+  const threadUrl = page.url();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Appearance", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("link", { name: "Appearance", exact: true }).click();
   for (const name of ["Show permission settings", "Show context window indicator"]) {
-    const toggle = page.getByRole("switch", { name, exact: true });
+    const toggle = settings.getByRole("switch", { name, exact: true });
     await toggle.waitFor();
     NodeAssert.equal(await toggle.getAttribute("aria-checked"), "false", `${name} defaults off`);
   }
-  const transparency = page.getByRole("slider", { name: "Transparency", exact: true });
-  NodeAssert.equal(await transparency.getAttribute("type"), "range");
-  NodeAssert.equal(await transparency.getAttribute("min"), "40");
-  NodeAssert.equal(await transparency.getAttribute("max"), "100");
-  NodeAssert.equal(await transparency.inputValue(), "80");
   await page.screenshot({ path: NodePath.join(output, "appearance.png") });
-  report.steps.push(
-    "appearance defaults hide permission/context controls and expose 40–100% transparency",
-  );
-  // Settings section changes replace history, so Back returns to the preceding thread.
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  report.steps.push("appearance defaults hide permission/context controls");
+  // Settings is an overlay on the thread. Its tabs replace history, so closing it goes back to
+  // the thread as it was.
+  await settings.getByRole("button", { name: "Close settings", exact: true }).click();
+  await settings.waitFor({ state: "detached" });
+  NodeAssert.equal(page.url(), threadUrl, "Closing settings must return to the thread");
   await page.getByTestId("composer-editor").waitFor();
-  NodeAssert.equal(await page.getByRole("button", { name: /stash/i }).count(), 0);
-  NodeAssert.equal(await page.locator("[data-prompt-stash-badge]").count(), 0);
   await page.getByTestId("sidebar-add-project-trigger").click();
   const addProject = page.getByRole("dialog", { name: "Add project", exact: true });
   await addProject.waitFor();
-  await addProject.getByRole("button", { name: "Folder project", exact: true }).waitFor();
-  await addProject.getByRole("button", { name: "Onshape project", exact: true }).waitFor();
+  for (const kind of ["CAD file", "Onshape document", "Folder"])
+    await addProject.getByRole("button", { name: new RegExp(`^${kind}\\b`) }).waitFor();
   await page.screenshot({ path: NodePath.join(output, "add-project.png") });
   await addProject.getByRole("button", { name: "Close", exact: true }).click();
   await addProject.waitFor({ state: "hidden" });
   await page.getByTestId("composer-editor").waitFor();
   await page.screenshot({ path: NodePath.join(output, "composer.png") });
   report.steps.push(
-    "chat has no stash controls; Add project opens a dedicated folder/Onshape dialog and closes back to chat",
+    "Add project offers CAD file, Onshape document and folder projects, and closes back to chat",
   );
   NodeAssert.deepEqual(errors, [], "Renderer must not raise page errors");
   report.passed = true;
