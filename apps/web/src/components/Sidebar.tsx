@@ -17,7 +17,16 @@ import { onshapeProjectUrl } from "../lib/onshapeProjects";
 import { projectRemovalConfirmation, threadDeleteConfirmation } from "./confirmations";
 import { useAtomValue } from "@effect/atom-react";
 import { autoAnimate } from "@formkit/auto-animate";
-import React, { use, useCallback, useEffect, memo, useMemo, useRef, useState } from "react";
+import React, {
+  Fragment,
+  use,
+  useCallback,
+  useEffect,
+  memo,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   DndContext,
@@ -2393,6 +2402,18 @@ interface SidebarProjectsContentProps {
   projectsLength: number;
 }
 
+/** Heads the projects after the embed's own in its Threads tab, in the "Models" label's style. */
+function OtherProjectsLabel() {
+  return (
+    <li
+      data-embed-other-projects=""
+      className="px-2 pt-1 text-xs font-medium text-sidebar-muted-foreground/80"
+    >
+      Other models
+    </li>
+  );
+}
+
 const SidebarProjectsContent = memo(function SidebarProjectsContent(
   props: SidebarProjectsContentProps,
 ) {
@@ -2453,7 +2474,15 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     },
     [updateSettings],
   );
-  const embedded = use(ThreadSidebarEmbedContext) !== null;
+  const embed = use(ThreadSidebarEmbedContext);
+  const embedded = embed !== null;
+  // The embed lists its own project first and the rest under a label, when it has both.
+  const otherProjectsLabelIndex =
+    embed?.projectKey != null &&
+    sortedProjects[0]?.projectKey === embed.projectKey &&
+    sortedProjects.length > 1
+      ? 1
+      : null;
 
   return (
     <SidebarContent className="gap-0">
@@ -2492,7 +2521,8 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
         >
           <span className="text-xs font-medium text-sidebar-muted-foreground/80">Models</span>
           <div className="flex items-center gap-0.5">
-            {newThreadTarget ? (
+            {/* The embed's shell header has its own new-thread button. */}
+            {newThreadTarget && !embedded ? (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -2556,63 +2586,70 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                 items={sortedProjects.map((project) => project.projectKey)}
                 strategy={verticalListSortingStrategy}
               >
-                {sortedProjects.map((project) => (
-                  <SortableProjectItem key={project.projectKey} projectId={project.projectKey}>
-                    {(dragHandleProps) => (
-                      <SidebarProjectItem
-                        project={project}
-                        isThreadListExpanded={expandedThreadListsByProject.has(project.projectKey)}
-                        activeRouteThreadKey={
-                          activeRouteProjectKey === project.projectKey ? routeThreadKey : null
-                        }
-                        newThreadShortcutLabel={newThreadShortcutLabel}
-                        handleNewThread={handleNewThread}
-                        archiveThread={archiveThread}
-                        offerArchiveUndo={offerArchiveUndo}
-                        deleteThread={deleteThread}
-                        threadJumpLabelByKey={threadJumpLabelByKey}
-                        attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
-                        expandThreadListForProject={expandThreadListForProject}
-                        collapseThreadListForProject={collapseThreadListForProject}
-                        dragInProgressRef={dragInProgressRef}
-                        suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
-                        suppressProjectClickForContextMenuRef={
-                          suppressProjectClickForContextMenuRef
-                        }
-                        isManualProjectSorting={isManualProjectSorting}
-                        dragHandleProps={dragHandleProps}
-                      />
-                    )}
-                  </SortableProjectItem>
+                {sortedProjects.map((project, index) => (
+                  <Fragment key={project.projectKey}>
+                    {index === otherProjectsLabelIndex && <OtherProjectsLabel />}
+                    <SortableProjectItem projectId={project.projectKey}>
+                      {(dragHandleProps) => (
+                        <SidebarProjectItem
+                          project={project}
+                          isThreadListExpanded={expandedThreadListsByProject.has(
+                            project.projectKey,
+                          )}
+                          activeRouteThreadKey={
+                            activeRouteProjectKey === project.projectKey ? routeThreadKey : null
+                          }
+                          newThreadShortcutLabel={newThreadShortcutLabel}
+                          handleNewThread={handleNewThread}
+                          archiveThread={archiveThread}
+                          offerArchiveUndo={offerArchiveUndo}
+                          deleteThread={deleteThread}
+                          threadJumpLabelByKey={threadJumpLabelByKey}
+                          attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
+                          expandThreadListForProject={expandThreadListForProject}
+                          collapseThreadListForProject={collapseThreadListForProject}
+                          dragInProgressRef={dragInProgressRef}
+                          suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
+                          suppressProjectClickForContextMenuRef={
+                            suppressProjectClickForContextMenuRef
+                          }
+                          isManualProjectSorting={isManualProjectSorting}
+                          dragHandleProps={dragHandleProps}
+                        />
+                      )}
+                    </SortableProjectItem>
+                  </Fragment>
                 ))}
               </SortableContext>
             </SidebarMenu>
           </DndContext>
         ) : (
           <SidebarMenu ref={attachProjectListAutoAnimateRef} className="gap-2">
-            {sortedProjects.map((project) => (
-              <SidebarProjectListRow
-                key={project.projectKey}
-                project={project}
-                isThreadListExpanded={expandedThreadListsByProject.has(project.projectKey)}
-                activeRouteThreadKey={
-                  activeRouteProjectKey === project.projectKey ? routeThreadKey : null
-                }
-                newThreadShortcutLabel={newThreadShortcutLabel}
-                handleNewThread={handleNewThread}
-                archiveThread={archiveThread}
-                offerArchiveUndo={offerArchiveUndo}
-                deleteThread={deleteThread}
-                threadJumpLabelByKey={threadJumpLabelByKey}
-                attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
-                expandThreadListForProject={expandThreadListForProject}
-                collapseThreadListForProject={collapseThreadListForProject}
-                dragInProgressRef={dragInProgressRef}
-                suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
-                suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
-                isManualProjectSorting={isManualProjectSorting}
-                dragHandleProps={null}
-              />
+            {sortedProjects.map((project, index) => (
+              <Fragment key={project.projectKey}>
+                {index === otherProjectsLabelIndex && <OtherProjectsLabel />}
+                <SidebarProjectListRow
+                  project={project}
+                  isThreadListExpanded={expandedThreadListsByProject.has(project.projectKey)}
+                  activeRouteThreadKey={
+                    activeRouteProjectKey === project.projectKey ? routeThreadKey : null
+                  }
+                  newThreadShortcutLabel={newThreadShortcutLabel}
+                  handleNewThread={handleNewThread}
+                  archiveThread={archiveThread}
+                  offerArchiveUndo={offerArchiveUndo}
+                  deleteThread={deleteThread}
+                  threadJumpLabelByKey={threadJumpLabelByKey}
+                  attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
+                  expandThreadListForProject={expandThreadListForProject}
+                  collapseThreadListForProject={collapseThreadListForProject}
+                  dragInProgressRef={dragInProgressRef}
+                  suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
+                  suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
+                  isManualProjectSorting={isManualProjectSorting}
+                  dragHandleProps={null}
+                />
+              </Fragment>
             ))}
           </SidebarMenu>
         )}
@@ -3296,7 +3333,8 @@ export default function ThreadSidebar({
         attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
         projectsLength={projects.length}
       />
-      <SidebarChromeFooter />
+      {/* Its mark opens settings, which the embed's shell header already offers. */}
+      {embed ? null : <SidebarChromeFooter />}
     </ThreadSidebarEmbedContext>
   );
 }
