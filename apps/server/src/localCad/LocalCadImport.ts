@@ -67,6 +67,7 @@ import {
   reusableSolidWorksParts,
   type SolidWorksPartGeometry,
 } from "./SolidWorksImport.ts";
+import { isStubMesh } from "./StepShards.ts";
 export { LocalCadImportError } from "./LocalCadTessellation.ts";
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -437,6 +438,18 @@ const geometryFailure = (error: unknown) =>
         reason: error instanceof CadSceneBudgetError ? error.reason : "invalid-geometry",
       });
 
+/** One part's GLB, normalized and measured, ready to store. */
+const partGeometry = (mesh: LocalCadMesh, name: string) =>
+  Effect.gen(function* () {
+    const glb = yield* normalizeCadGeometry(localCadMeshGlb(mesh, name));
+    const complexity = yield* Effect.try({
+      try: () => measureCadGeometry(glb),
+      catch: geometryFailure,
+    });
+    return { name, glb, complexity };
+  });
+type PartGeometry = Effect.Success<ReturnType<typeof partGeometry>>;
+
 export const make = Effect.gen(function* () {
   const store = yield* CadSnapshotStore;
   const config = yield* Effect.serviceOption(ServerConfig);
@@ -600,10 +613,24 @@ export const make = Effect.gen(function* () {
       readonly meshes: ReadonlyMap<string, LocalCadMesh>;
       readonly previousAssets: readonly CadGeometryAsset[];
     };
+    // Part geometry built while later shards of a large STEP file still mesh. The loop below
+    // takes an entry only for the same mesh object and part name, and builds anything else itself.
+    const prepared = new Map<LocalCadMesh, PartGeometry>();
     if (file.format === "sldprt" || file.format === "sldasm") {
       built = yield* solidWorksDraft(context, files, rootName, latest);
     } else {
-      const model = yield* tessellateLocalCad(bytes, file.format).pipe(tessellators.withPermits(1));
+      const prepare = (shard: LocalCadModel) =>
+        Effect.gen(function* () {
+          const { draft, meshes } = buildLocalCadDraft(context, shard, rootName);
+          for (const part of draft.parts) {
+            const mesh = meshes.get(part.geometryKey)!;
+            if (isStubMesh(mesh) || prepared.has(mesh)) continue;
+            prepared.set(mesh, yield* partGeometry(mesh, part.metadata?.name ?? ""));
+          }
+        }).pipe(Effect.ignoreCause);
+      const model = yield* tessellateLocalCad(bytes, file.format, prepare).pipe(
+        tessellators.withPermits(1),
+      );
       built = {
         ...(yield* Effect.try({
           try: () => buildLocalCadDraft(context, model, rootName),
@@ -635,11 +662,9 @@ export const make = Effect.gen(function* () {
       }
       const mesh = meshes.get(part.geometryKey);
       if (!mesh) return yield* new LocalCadImportError({ reason: "unreadable" });
-      const glb = yield* normalizeCadGeometry(localCadMeshGlb(mesh, part.metadata?.name ?? ""));
-      const complexity = yield* Effect.try({
-        try: () => measureCadGeometry(glb),
-        catch: geometryFailure,
-      });
+      const name = part.metadata?.name ?? "";
+      const early = prepared.get(mesh);
+      const { glb, complexity } = early?.name === name ? early : yield* partGeometry(mesh, name);
       const asset = {
         geometryKey: part.geometryKey,
         ...(yield* store.putAsset(glb)),
