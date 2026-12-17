@@ -164,8 +164,5 @@ WSL host, or `CADSENSE_POC_HOME` if the launcher sets it.
 
 - `scripts/demo-video.ts` records the toolbar flow in headless Chromium with a drawn cursor, to
   `.cadsense/demos/<label>/`.
-- `scripts/open-bench.ts` and `scripts/mesh-compare.ts` time a first open and compare meshes with
-  `cadsense mcp`, through the relay socket of a host a browser already started
-  (`scripts/relay-socket.ts`, Unix sockets only).
 - `scripts/capture-window.ps1` saves pictures of one browser window on Windows, to make a
   time-lapse of a hand run.
