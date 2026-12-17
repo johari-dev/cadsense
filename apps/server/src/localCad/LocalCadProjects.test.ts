@@ -4,7 +4,6 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 import * as NodeZlib from "node:zlib";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -67,7 +66,7 @@ import * as SolidWorksBridge from "./SolidWorksBridge.ts";
 import { planSolidWorksFiles, readSolidWorksReferences } from "./SolidWorksFiles.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 
-const FIXTURE = NodeURL.fileURLToPath(new URL("./testFixtures/dm1-id-214.stp", import.meta.url));
+const FIXTURE = new URL("./testFixtures/dm1-id-214.stp", import.meta.url).pathname;
 const onshapeSource = Schema.decodeUnknownSync(OnshapeProjectSource)({
   connectionId: "00000000-0000-4000-8000-000000000001",
   host: "https://cad.onshape.com",

@@ -1,12 +1,8 @@
 import * as NodeModule from "node:module";
-import * as NodeOS from "node:os";
 import * as NodeWorkerThreads from "node:worker_threads";
 import { clip } from "@cadsense/shared/String";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
-
-import { isStubMesh, splitStepGeometry } from "./StepShards.ts";
 
 export type Rgb = readonly [number, number, number];
 
@@ -186,12 +182,10 @@ const isModel = (value: unknown): value is LocalCadModel =>
   value.meshes.every(isMesh);
 
 /**
- * Tessellates a whole STEP or IGES file with OpenCascade in one worker thread, so a large file
- * cannot stall the server. Interrupting the effect terminates the worker. The worker's heap is
- * capped at 2 GiB, which a STEP of about 45 MB fills, and the read is one thread, so
- * `tessellateLocalCad` splits large STEP files instead.
+ * Tessellates a STEP or IGES file with OpenCascade in a worker thread, so a large file cannot stall
+ * the server. Interrupting the effect terminates the worker.
  */
-export const tessellateWholeLocalCad = (bytes: Uint8Array, format: LocalCadFormat) =>
+export const tessellateLocalCad = (bytes: Uint8Array, format: LocalCadFormat) =>
   Effect.callback<LocalCadModel, LocalCadImportError>((resume) => {
     let settled = false;
     const settle = (result: Effect.Effect<LocalCadModel, LocalCadImportError>) => {
@@ -236,102 +230,3 @@ export const tessellateWholeLocalCad = (bytes: Uint8Array, format: LocalCadForma
     worker.once("exit", (code) => unreadable(`The worker exited with code ${code}.`));
     return Effect.promise(() => worker.terminate()).pipe(Effect.asVoid);
   });
-
-/** STEP files below this size tessellate whole: splitting them saves less than it costs. */
-const SHARD_MIN_BYTES = 8 * 1024 ** 2;
-/** About how many bytes of a STEP file each shard reads. */
-const SHARD_TARGET_BYTES = 4 * 1024 ** 2;
-/** Workers meshing one file at once. Each shard peaks under 1 GiB of occt heap. */
-const SHARD_WORKERS = Math.max(2, Math.min(8, NodeOS.availableParallelism() - 1));
-
-const sameBytes = (a: ArrayBufferView, b: ArrayBufferView) =>
-  Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(
-    Buffer.from(b.buffer, b.byteOffset, b.byteLength),
-  );
-
-/**
- * Joins the models of a file's shards (see `splitStepGeometry`) into the model one pass over the
- * whole file gives. Every shard has the same part tree and the same meshes in the same order, but
- * only its own bodies are real; the others are markers. Each mesh comes from the shard where it is
- * real. Returns null when the shards disagree about the tree or a mesh name, or when two shards
- * both hold different geometry for one mesh, so the caller falls back to the whole file.
- */
-export const mergeShardModels = (shards: readonly LocalCadModel[]): LocalCadModel | null => {
-  const [first] = shards;
-  if (!first) return null;
-  const tree = JSON.stringify(first.root);
-  if (
-    shards.some(
-      (shard) => shard.meshes.length !== first.meshes.length || JSON.stringify(shard.root) !== tree,
-    )
-  )
-    return null;
-  const meshes: LocalCadMesh[] = [];
-  for (let slot = 0; slot < first.meshes.length; slot += 1) {
-    const candidates = shards.map((shard) => shard.meshes[slot]!);
-    if (candidates.some((mesh) => mesh.name !== first.meshes[slot]!.name)) return null;
-    const real = candidates.find((mesh) => !isStubMesh(mesh));
-    // Geometry that is not a body, such as loose faces, is in every shard, and must be the same.
-    if (
-      candidates.some(
-        (other) =>
-          other !== real &&
-          !isStubMesh(other) &&
-          !(sameBytes(other.position, real!.position) && sameBytes(other.index, real!.index)),
-      )
-    )
-      return null;
-    // A body that no shard has real never meshed in any shard.
-    meshes.push(
-      real ?? {
-        ...first.meshes[slot]!,
-        faces: [],
-        position: new Float32Array(),
-        normal: null,
-        index: new Uint32Array(),
-      },
-    );
-  }
-  return { root: first.root, meshes };
-};
-
-/**
- * Tessellates a STEP or IGES file. A large STEP file is split by body and tessellated in parallel
- * workers, which is several times faster and stays under occt's 2 GiB heap. See `StepShards.ts`.
- * Any file the split cannot handle, or whose pieces do not merge, tessellates whole.
- *
- * `onShard` sees each shard's model as it finishes, while later shards still mesh, so a caller can
- * start work on the meshes that are real in it (`isStubMesh` is false). The merged model reuses
- * those mesh objects. It is not called for a file tessellated whole.
- */
-export const tessellateLocalCad = (
-  bytes: Uint8Array,
-  format: LocalCadFormat,
-  onShard: (shard: LocalCadModel) => Effect.Effect<void> = () => Effect.void,
-) => {
-  if (format !== "step" || bytes.byteLength < SHARD_MIN_BYTES)
-    return tessellateWholeLocalCad(bytes, format);
-  return Effect.suspend(() => {
-    const split = splitStepGeometry(bytes, Math.ceil(bytes.byteLength / SHARD_TARGET_BYTES));
-    if (!split) return tessellateWholeLocalCad(bytes, format);
-    return Effect.gen(function* () {
-      // `onShard` runs beside the remaining shards, not in a worker slot.
-      const hooks: Fiber.Fiber<void>[] = [];
-      const shards = yield* Effect.forEach(
-        split.shards,
-        (shard) =>
-          tessellateWholeLocalCad(shard, "step").pipe(
-            Effect.tap((model) =>
-              Effect.forkScoped(onShard(model)).pipe(Effect.map((hook) => hooks.push(hook))),
-            ),
-          ),
-        { concurrency: SHARD_WORKERS },
-      );
-      yield* Fiber.joinAll(hooks);
-      const merged = mergeShardModels(shards);
-      if (merged) return merged;
-      yield* Effect.logWarning("Local CAD shards did not merge; tessellating the whole file");
-      return yield* tessellateWholeLocalCad(bytes, format);
-    }).pipe(Effect.scoped);
-  });
-};
