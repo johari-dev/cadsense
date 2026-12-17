@@ -152,11 +152,11 @@ for (const folder of [home, NodePath.join(home, "app")]) {
 const context = await launch(home);
 
 /**
- * Sends one Onshape call to a host's session relay, as the server does. `status` is what the
- * relay answers with: 502 when the call was refused or no tab could make it. `refused` is true
- * when the host itself refused the call, and so sent it nowhere.
+ * Sends one Onshape call, with the JSON `body` if any, to a host's session relay, as the server
+ * does. `status` is what the relay answers with: 502 when the call was refused or no tab could
+ * make it. `refused` is true when the host itself refused the call, and so sent it nowhere.
  */
-const relayCall = (socketPath: string, method: string, url: string) =>
+const relayCall = (socketPath: string, method: string, url: string, body?: string) =>
   new Promise<{ readonly status: number; readonly refused: boolean }>((resolve) => {
     const request = NodeHttp.request(
       { socketPath, method, path: `/?url=${encodeURIComponent(url)}`, timeout: 30_000 },
@@ -170,7 +170,7 @@ const relayCall = (socketPath: string, method: string, url: string) =>
     );
     request.on("error", () => resolve({ status: 0, refused: false }));
     request.on("timeout", () => request.destroy());
-    request.end();
+    request.end(body);
   });
 
 /**
@@ -283,38 +283,55 @@ try {
   // call the host lets through also ends in 502: `refused` is what tells the two apart.
   const socket = /relay at (.+)$/m.exec(NodeFS.readFileSync(hostLog, "utf8"))?.[1] ?? "";
   const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
-  const mustRefuse = [
-    ["GET", "https://cad.onshape.com/api/../signout"],
-    ["GET", "https://cad.onshape.com/api/%2e%2e/signout"],
-    ["GET", "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout"],
-    ["GET", "https://cad.onshape.com/api/v17/../../signout"],
-    ["GET", "https://cad.onshape.com/api/users/sessioninfo"],
-    ["GET", "https://cad.onshape.com.example/api/v17/users/sessioninfo"],
-    ["GET", "https://example.com/api/v17/users/sessioninfo"],
-    ["DELETE", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
-    ["PUT", `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}`],
-    ["POST", `https://cad.onshape.com/api/v17/partstudios/${documentPath}/features`],
-    ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/export/gltf/../../x`],
-  ] as const;
+  const translations = `https://cad.onshape.com/api/v17/assemblies/${documentPath}/translations`;
+  // An export's body as the server sends it (`OnshapeBulkAcquisition.ts`, trimmed).
+  const exportBody = { storeInDocument: false, notifyUser: false, formatName: "3MF" };
+  type RelayCall = { readonly method: string; readonly url: string; readonly body?: string };
+  const mustRefuse: ReadonlyArray<RelayCall> = [
+    { method: "GET", url: "https://cad.onshape.com/api/../signout" },
+    { method: "GET", url: "https://cad.onshape.com/api/%2e%2e/signout" },
+    { method: "GET", url: "https://cad.onshape.com/api/v17/..%2f..%2f..%2fsignout" },
+    { method: "GET", url: "https://cad.onshape.com/api/v17/../../signout" },
+    { method: "GET", url: "https://cad.onshape.com/api/users/sessioninfo" },
+    { method: "GET", url: "https://cad.onshape.com.example/api/v17/users/sessioninfo" },
+    { method: "GET", url: "https://example.com/api/v17/users/sessioninfo" },
+    { method: "DELETE", url: `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}` },
+    { method: "PUT", url: `https://cad.onshape.com/api/v17/documents/${"a".repeat(24)}` },
+    {
+      method: "POST",
+      url: `https://cad.onshape.com/api/v17/partstudios/${documentPath}/features`,
+      body: JSON.stringify(exportBody),
+    },
+    {
+      method: "POST",
+      url: `https://cad.onshape.com/api/v17/assemblies/${documentPath}/export/gltf/../../x`,
+      body: JSON.stringify(exportBody),
+    },
+    // An export the server never sends: one that stores its result in the document, or has no body.
+    {
+      method: "POST",
+      url: translations,
+      body: JSON.stringify({ ...exportBody, storeInDocument: true }),
+    },
+    { method: "POST", url: translations },
+  ];
   const logBefore = NodeFS.readFileSync(hostLog, "utf8");
   const answers: Array<Awaited<ReturnType<typeof relayCall>>> = [];
-  for (const [method, url] of mustRefuse) answers.push(await relayCall(socket, method, url));
+  for (const { method, url, body } of mustRefuse)
+    answers.push(await relayCall(socket, method, url, body));
   // Calls the host must let through. With no tab to make them, they end in 502, not refused.
-  const mayPass = [
-    ["GET", `https://cad.onshape.com/api/v17/documents/${documentPath}/elements`],
-    ["POST", `https://cad.onshape.com/api/v17/assemblies/${documentPath}/translations`],
-  ] as const;
+  const mayPass: ReadonlyArray<RelayCall> = [
+    { method: "GET", url: `https://cad.onshape.com/api/v17/documents/${documentPath}/elements` },
+    { method: "POST", url: translations, body: JSON.stringify(exportBody) },
+  ];
   const passed: typeof answers = [];
-  for (const [method, url] of mayPass) passed.push(await relayCall(socket, method, url));
+  for (const { method, url, body } of mayPass)
+    passed.push(await relayCall(socket, method, url, body));
+  const describeCall = (call: RelayCall, answer: (typeof answers)[number] | undefined) =>
+    `${answer?.status} ${answer?.refused ? "refused" : "passed on"} ${call.method} ${call.url}${call.body ? ` ${call.body}` : ""}`;
   relayRefusals = [
-    ...mustRefuse.map(
-      ([method, url], index) =>
-        `${answers[index]?.status} ${answers[index]?.refused ? "refused" : "passed on"} ${method} ${url}`,
-    ),
-    ...mayPass.map(
-      ([method, url], index) =>
-        `${passed[index]?.status} ${passed[index]?.refused ? "refused" : "passed on"} ${method} ${url}`,
-    ),
+    ...mustRefuse.map((call, index) => describeCall(call, answers[index])),
+    ...mayPass.map((call, index) => describeCall(call, passed[index])),
   ];
   // The host logs `onshape call <id>: …` for each call it sends on, and `refused onshape call`
   // for each it does not.
