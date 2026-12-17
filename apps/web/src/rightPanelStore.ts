@@ -67,6 +67,8 @@ interface RightPanelStoreState {
   /** Drops Files state once the thread has no workspace to browse. */
   reconcileFiles: (ref: ScopedThreadRef, workspaceAvailable: boolean) => void;
   close: (ref: ScopedThreadRef) => void;
+  /** Opens the panel on the section it last showed. */
+  show: (ref: ScopedThreadRef) => void;
   toggleVisibility: (ref: ScopedThreadRef) => void;
   removeThread: (ref: ScopedThreadRef) => void;
 }
@@ -170,6 +172,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           ),
         close: (ref) =>
           update(ref, (current) => (current.isOpen ? { ...current, isOpen: false } : current)),
+        show: (ref) =>
+          update(ref, (current) => (current.isOpen ? current : { ...current, isOpen: true })),
         toggleVisibility: (ref) =>
           update(ref, (current) => ({ ...current, isOpen: !current.isOpen })),
         removeThread: (ref) =>

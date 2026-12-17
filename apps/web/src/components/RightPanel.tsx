@@ -1,5 +1,6 @@
 import { ArrowLeftIcon, XIcon as X } from "@cadsense/ui/icons";
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { platform } from "~/platform";
 import type { RightPanelSection } from "~/rightPanelStore";
@@ -51,6 +52,11 @@ interface RightPanelProps {
    * render its scene picker there instead of in a row of its own.
    */
   titleSlotRef?: (node: HTMLElement | null) => void;
+  /**
+   * In "embedded" mode (the sidebar embed's Model tab), the place in the sidebar's header where
+   * the title row's content renders, so the panel has no row of its own above its section.
+   */
+  titleHost?: HTMLElement | null;
   /** Closes the browser page on screen. Offered while Browser is the section on screen. */
   onCloseBrowser: () => void;
   children: ReactNode;
@@ -73,7 +79,7 @@ const SECTION_LABEL = {
  */
 export function RightPanel(props: RightPanelProps) {
   const ownsDesktopTitleBar = platform.kind === "desktop" && props.mode === "inline";
-  const atHome = props.section !== null && props.section === props.home;
+  const title = <RightPanelTitle {...props} ownsDesktopTitleBar={ownsDesktopTitleBar} />;
   // A maximized inline panel is an inspection: the app sidebar hides.
   const holdsInspection = props.mode === "inline" && props.maximized === true;
   useEffect(
@@ -91,89 +97,29 @@ export function RightPanel(props: RightPanelProps) {
       {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
       {...(props.defaultWidth !== undefined ? { defaultWidth: props.defaultWidth } : {})}
     >
-      <div
-        className={cn(
-          "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
-          // The sheet overlays from the viewport top, so its title row keeps
-          // the titlebar's height: a compact row re-centers the layout
-          // controls a few pixels higher and the cluster jumps on open.
-          props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
-          // Over the CAD scene, the row takes the scene's backdrop so bar and model read as one.
-          props.section === "cad" && "bg-(--cad-viewport-background)",
-          ownsDesktopTitleBar && "wco:pr-[calc(var(--workspace-native-controls-inset)+6rem)]",
-          props.mode === "inline" && props.maximized && RIGHT_PANEL_TITLEBAR_INSET_CLASS,
-        )}
-        data-right-panel-header
-      >
+      {props.mode === "embedded" ? (
+        props.titleHost ? (
+          createPortal(title, props.titleHost)
+        ) : null
+      ) : (
         <div
           className={cn(
-            "flex h-full min-w-0 flex-1 items-center gap-1",
-            ownsDesktopTitleBar && "drag-region",
+            "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 pl-2",
+            // The sheet overlays from the viewport top, so its title row keeps
+            // the titlebar's height: a compact row re-centers the layout
+            // controls a few pixels higher and the cluster jumps on open.
+            props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
+            // Over the CAD scene, the row takes the scene's backdrop so bar and model read as one.
+            props.section === "cad" && "bg-(--cad-viewport-background)",
+            ownsDesktopTitleBar && "wco:pr-[calc(var(--workspace-native-controls-inset)+6rem)]",
+            props.mode === "inline" && props.maximized && RIGHT_PANEL_TITLEBAR_INSET_CLASS,
           )}
+          data-right-panel-header
         >
-          {props.section === "cad" && atHome ? (
-            <>
-              {/* In a narrow panel the title gives up width before the CAD chip beside it, but
-                  no further than w-16: a flex item's automatic minimum is min(width, text), so the
-                  span (not the h2) clips, and short titles keep their natural width. */}
-              {props.projectTitle ? (
-                <h2 className="flex w-16 max-w-[50%] shrink-[3] basis-[content] pl-2 text-sm font-medium">
-                  <span className="truncate">{props.projectTitle}</span>
-                </h2>
-              ) : null}
-              <div
-                ref={props.titleSlotRef}
-                className={cn(
-                  "flex min-w-0 flex-auto items-center",
-                  props.projectTitle ? "pl-1.5" : "pl-1",
-                )}
-              />
-            </>
-          ) : props.section !== null ? (
-            <>
-              {props.home !== null && !atHome ? (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="min-w-0 text-muted-foreground hover:text-foreground"
-                    aria-label={`Back to ${props.homeLabel}`}
-                    onClick={props.onBack}
-                  >
-                    <ArrowLeftIcon className="size-3.5" />
-                    <span className="truncate">{props.homeLabel}</span>
-                  </Button>
-                  <span aria-hidden className="text-muted-foreground/60 text-sm">
-                    /
-                  </span>
-                </>
-              ) : null}
-              <h2 className={cn("shrink-0 px-1 text-sm font-medium", atHome && "pl-2")}>
-                {SECTION_LABEL[props.section]}
-              </h2>
-            </>
-          ) : null}
-          {props.section === "browser" ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    aria-label="Close browser page"
-                    className="text-muted-foreground hover:text-foreground"
-                    size="icon-xs"
-                    variant="ghost"
-                    onClick={props.onCloseBrowser}
-                  />
-                }
-              >
-                <X className="size-3.5" />
-              </TooltipTrigger>
-              <TooltipPopup>Close browser page</TooltipPopup>
-            </Tooltip>
-          ) : null}
+          {title}
+          {props.layoutControls}
         </div>
-        {props.layoutControls}
-      </div>
+      )}
       <div className="flex min-h-0 flex-1 flex-col" data-right-panel-section-content>
         {props.section === null ? (
           <div className="flex flex-1 items-center justify-center p-6 text-center text-muted-foreground text-xs">
@@ -184,5 +130,80 @@ export function RightPanel(props: RightPanelProps) {
         )}
       </div>
     </PreviewPanelShell>
+  );
+}
+
+/** The title row's content: the home section's title and slot, or Back and the section's name. */
+function RightPanelTitle(props: RightPanelProps & { ownsDesktopTitleBar: boolean }) {
+  const atHome = props.section !== null && props.section === props.home;
+  const { ownsDesktopTitleBar } = props;
+  return (
+    <div
+      className={cn(
+        "flex h-full min-w-0 flex-1 items-center gap-1",
+        ownsDesktopTitleBar && "drag-region",
+      )}
+    >
+      {props.section === "cad" && atHome ? (
+        <>
+          {/* In a narrow panel the title gives up width before the CAD chip beside it, but
+                  no further than w-16: a flex item's automatic minimum is min(width, text), so the
+                  span (not the h2) clips, and short titles keep their natural width. */}
+          {props.projectTitle ? (
+            <h2 className="flex w-16 max-w-[50%] shrink-[3] basis-[content] pl-2 text-sm font-medium">
+              <span className="truncate">{props.projectTitle}</span>
+            </h2>
+          ) : null}
+          <div
+            ref={props.titleSlotRef}
+            className={cn(
+              "flex min-w-0 flex-auto items-center",
+              props.projectTitle ? "pl-1.5" : "pl-1",
+            )}
+          />
+        </>
+      ) : props.section !== null ? (
+        <>
+          {props.home !== null && !atHome ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="min-w-0 text-muted-foreground hover:text-foreground"
+                aria-label={`Back to ${props.homeLabel}`}
+                onClick={props.onBack}
+              >
+                <ArrowLeftIcon className="size-3.5" />
+                <span className="truncate">{props.homeLabel}</span>
+              </Button>
+              <span aria-hidden className="text-muted-foreground/60 text-sm">
+                /
+              </span>
+            </>
+          ) : null}
+          <h2 className={cn("shrink-0 px-1 text-sm font-medium", atHome && "pl-2")}>
+            {SECTION_LABEL[props.section]}
+          </h2>
+        </>
+      ) : null}
+      {props.section === "browser" ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                aria-label="Close browser page"
+                className="text-muted-foreground hover:text-foreground"
+                size="icon-xs"
+                variant="ghost"
+                onClick={props.onCloseBrowser}
+              />
+            }
+          >
+            <X className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipPopup>Close browser page</TooltipPopup>
+        </Tooltip>
+      ) : null}
+    </div>
   );
 }

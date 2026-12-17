@@ -55,7 +55,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { flushSync } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -252,6 +252,8 @@ import {
 } from "../lib/attachmentUploadQueue";
 import { sanitizeThreadErrorMessage } from "~/rpc/transportError";
 import { RightPanelSheet } from "./RightPanelSheet";
+import { isSidebarEmbed } from "../embed/embedMode";
+import { useEmbedPanelSlot } from "../embed/EmbedPanelSlot";
 import { previewEnvironment } from "../state/preview";
 import { clampFileAttachmentUploadBytes } from "@cadsense/client-runtime/state/attachments";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -854,6 +856,8 @@ function ChatViewContent(props: ChatViewProps) {
     selectThreadPreviewMiniPlayer(state.byThreadKey, activeThreadRef),
   );
   const rightPanelOpen = rightPanelState.isOpen;
+  // In the sidebar embed, the Model tab's places for the panel, while that tab shows.
+  const embedPanelSlot = useEmbedPanelSlot();
   // Each chat keeps its own panel state, so moving between chats snaps the panel to the new chat's.
   const rightPanelPresence = usePanelPresence(rightPanelOpen, routeThreadKey);
   useEffect(() => {
@@ -3849,6 +3853,10 @@ function ChatViewContent(props: ChatViewProps) {
             draft={!isServerThread}
             fullscreen={rightPanelMaximized}
             titleSlot={cadTitleSlot}
+            // The Onshape sidebar's Model tab: the model over its comments, and Discuss
+            // leaves the tab for the chat.
+            stacked={isSidebarEmbed}
+            {...(isSidebarEmbed ? { onDiscussed: closePreviewPanel } : {})}
           />
         ) : cadAvailable ? (
           <CadFilePrompt project={activeProject} />
@@ -3924,7 +3932,8 @@ function ChatViewContent(props: ChatViewProps) {
     },
     onCloseBrowser: closeBrowserPage,
     titleSlotRef: setCadTitleSlot,
-    projectTitle: activeProject?.title,
+    // The sidebar's header already names the document.
+    projectTitle: isSidebarEmbed ? undefined : activeProject?.title,
   };
 
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
@@ -4226,8 +4235,14 @@ function ChatViewContent(props: ChatViewProps) {
                   threadRef={activeThreadRef}
                   runId={!latestTurnSettled ? (activeLatestTurn?.turnId ?? null) : null}
                   inPanel={rightPanelOpen && rightPanelSection === "cad"}
-                  panelPresent={rightPanelPresence.present && rightPanelSection === "cad"}
+                  // The sidebar's Model tab has no closing animation to wait for.
+                  panelPresent={
+                    (isSidebarEmbed ? rightPanelOpen : rightPanelPresence.present) &&
+                    rightPanelSection === "cad"
+                  }
                   bottomInset={isDraftHeroState ? 0 : composerOverlayHeight}
+                  // A thread's first view stays on the sidebar's Chat tab.
+                  autoOpen={!isSidebarEmbed}
                 />
               </Suspense>
             ) : null}
@@ -4237,7 +4252,20 @@ function ChatViewContent(props: ChatViewProps) {
         {/* end horizontal flex container */}
       </div>
 
-      {!shouldUseRightPanelSheet && rightPanelPresence.present && activeThreadRef ? (
+      {/* The Onshape sidebar shows the panel as its Model tab (embed/EmbedPanelSlot.tsx): the
+          title row in the sidebar's header, the section under its tabs. */}
+      {isSidebarEmbed && embedPanelSlot.panel && rightPanelOpen && activeThreadRef
+        ? createPortal(
+            <RightPanel mode="embedded" titleHost={embedPanelSlot.title} {...rightPanelHeaderProps}>
+              {rightPanelContent}
+            </RightPanel>,
+            embedPanelSlot.panel,
+          )
+        : null}
+      {!isSidebarEmbed &&
+      !shouldUseRightPanelSheet &&
+      rightPanelPresence.present &&
+      activeThreadRef ? (
         <RightPanel
           // CAD threads get a wider panel with its own remembered width. The width is
           // read on mount, so remount only when a thread with CAD swaps in for one without.
@@ -4262,7 +4290,10 @@ function ChatViewContent(props: ChatViewProps) {
           builds the window drag area in DOM order and ignores z-index, so a no-drag
           control placed before a drag-region header stays a title-bar drag target. */}
       {!shouldUseRightPanelSheet || !rightPanelOpen ? panelLayoutControls : null}
-      {shouldUseRightPanelSheet && rightPanelPresence.present && activeThreadRef ? (
+      {!isSidebarEmbed &&
+      shouldUseRightPanelSheet &&
+      rightPanelPresence.present &&
+      activeThreadRef ? (
         <RightPanelSheet
           open={rightPanelOpen}
           onClose={closePreviewPanel}
