@@ -828,15 +828,25 @@ try {
     .catch(() => undefined);
   const desktopCube = await frame
     .locator('[role="group"][aria-label="View cube"]')
+    .filter({ visible: true })
+    .first()
     .evaluate((group) => {
       const home = group.querySelector('[aria-label="Reset view to isometric"]');
       const cube = group.querySelector(":scope > svg");
+      const homeBox = home?.getBoundingClientRect();
+      const cubeBox = cube?.getBoundingClientRect();
       return {
         viewport: group.closest(".\\@container\\/cad-overlay")?.clientWidth ?? 0,
+        groups: document.querySelectorAll('[role="group"][aria-label="View cube"]').length,
+        home: homeBox ? [homeBox.left, homeBox.right, homeBox.top] : null,
+        cube: cubeBox ? [cubeBox.left, cubeBox.right, cubeBox.top] : null,
+        // Beside: the home button ends left of the cube (a pixel of rounding allowed).
         beside:
-          home !== null &&
-          cube !== null &&
-          home.getBoundingClientRect().right <= cube.getBoundingClientRect().left,
+          homeBox !== undefined &&
+          cubeBox !== undefined &&
+          homeBox.width > 0 &&
+          cubeBox.width > 0 &&
+          homeBox.right <= cubeBox.left + 1,
       };
     });
   density.cube.desktop = desktopCube;
@@ -1730,7 +1740,7 @@ try {
         otherShown && (await inTab.locator("[data-embed-import]").count()) === 0;
       // The header names the model the thread is on, not the Onshape document.
       checks["while another model's thread shows, the sidebar header names that model"] = (
-        await inTab.locator("[data-embed-shell] header").innerText()
+        await inTab.locator("[data-embed-shell] > header").innerText()
       ).includes(NodePath.basename(modelDir));
       await tab
         .locator("#cadsense-poc-panel")
