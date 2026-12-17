@@ -29,6 +29,23 @@ export const onshapeTabName = (tab: OnshapeTab) => tab.title ?? "Onshape documen
 /** Names a tab of a document: the same for two addresses of it, whatever else they hold. */
 export const tabKey = (tab: OnshapeTab) => onshapeTabKey(tab.url) ?? tab.url;
 
+/**
+ * The tab the sidebar is on after the page shows `shown`, and whether that is a move to another
+ * tab. The sidebar follows the page: at once to a new name for its own tab, and to another tab
+ * unless the agent is working on the open thread (`running`). Then it stays, and the shell asks
+ * the user instead.
+ */
+export function nextBoundTab(
+  bound: OnshapeTab | null,
+  shown: OnshapeTab | null,
+  running: boolean,
+): { readonly tab: OnshapeTab | null; readonly moved: boolean } {
+  if (!shown) return { tab: bound, moved: false };
+  // The same tab again only brings a new name for it: Onshape named it late, or the user renamed it.
+  if (bound !== null && tabKey(shown) === tabKey(bound)) return { tab: shown, moved: false };
+  return running ? { tab: bound, moved: false } : { tab: shown, moved: true };
+}
+
 export interface OnshapeTabStore {
   /** The tab the Onshape page shows now. Null outside an Onshape sidebar. */
   readonly read: () => OnshapeTab | null;

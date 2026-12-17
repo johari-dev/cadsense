@@ -15,7 +15,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EmbedWindow } from "./embedHost";
-import { createOnshapeTabStore } from "./onshapeTabStore";
+import { createOnshapeTabStore, nextBoundTab } from "./onshapeTabStore";
 
 const HOST = "chrome-extension://hijgapdckifoollegoihmjnlghhmbjoi";
 const tabUrl = (element: string) =>
@@ -147,5 +147,38 @@ describe("createOnshapeTabStore", () => {
       expect(createOnshapeTabStore(win, true).read()?.url).toBe(tabUrl("c"));
       expect(listeners).toHaveLength(0);
     }
+  });
+});
+
+/**
+ * Ways `nextBoundTab`, the sidebar's follow-or-ask policy, could fail:
+ *
+ * 10. A new name for the bound tab is dropped while the agent works, so the header keeps the old.
+ * 11. The sidebar moves to another tab while the agent works on the open thread.
+ * 12. It does not move, or does not say it moved, when the agent is idle.
+ * 13. The same tab at another address (case, query) counts as a move.
+ * 14. A page with no tab unbinds the sidebar.
+ */
+describe("nextBoundTab", () => {
+  const bound = { url: tabUrl("c"), title: "A" };
+  const other = { url: tabUrl("d"), title: "B" };
+
+  it("10, 13: takes a new name for the bound tab at once, also while the agent works", () => {
+    const renamed = { url: `${tabUrl("c").replace("/e/c", "/e/C")}?x=1`, title: "A2" };
+    for (const running of [false, true])
+      expect(nextBoundTab(bound, renamed, running)).toEqual({ tab: renamed, moved: false });
+  });
+
+  it("11: stays on its tab while the agent works", () => {
+    expect(nextBoundTab(bound, other, true)).toEqual({ tab: bound, moved: false });
+  });
+
+  it("12: moves to another tab when the agent is idle, and says so", () => {
+    expect(nextBoundTab(bound, other, false)).toEqual({ tab: other, moved: true });
+    expect(nextBoundTab(null, other, false)).toEqual({ tab: other, moved: true });
+  });
+
+  it("14: keeps its tab when the page shows none", () => {
+    expect(nextBoundTab(bound, null, false)).toEqual({ tab: bound, moved: false });
   });
 });

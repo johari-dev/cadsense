@@ -47,9 +47,14 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
-import { onshapeTabName, shownOnshapeTab, tabKey } from "./onshapeTabStore";
+import { nextBoundTab, onshapeTabName, shownOnshapeTab, tabKey } from "./onshapeTabStore";
 import { OnshapeTabBinding, useOnshapeTabProject } from "./OnshapeTabBinding";
-import { filterForAsked, fullTabTarget } from "./sidebarEmbed.logic";
+import {
+  filterForAsked,
+  fullTabTarget,
+  isThreadRunning,
+  projectThreadsNewestFirst,
+} from "./sidebarEmbed.logic";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 
 /**
@@ -94,15 +99,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
 
   const shells = useThreadShells();
   const threads = useMemo(
-    () =>
-      shells
-        .filter(
-          (thread) =>
-            thread.environmentId === environmentId &&
-            thread.projectId === projectId &&
-            thread.archivedAt === null,
-        )
-        .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    () => projectThreadsNewestFirst(shells, { environmentId, projectId }),
     [shells, environmentId, projectId],
   );
 
@@ -136,18 +133,13 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   const activeShell = useThreadShell(routeThreadRef);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
 
-  const running =
-    activeShell?.session?.status === "running" || activeShell?.session?.status === "starting";
+  const running = isThreadRunning(activeShell);
   useEffect(
     () =>
       shownOnshapeTab.subscribe(() => {
-        const next = shownOnshapeTab.read();
-        if (!next) return;
-        // The same tab again only brings a new name for it: Onshape named it late, or the user
-        // renamed it.
-        const same = boundTab !== null && tabKey(next) === tabKey(boundTab);
-        if (same || !running) setBoundTab(next);
-        if (!same && !running) setTab("chat");
+        const next = nextBoundTab(boundTab, shownOnshapeTab.read(), running);
+        setBoundTab(next.tab);
+        if (next.moved) setTab("chat");
       }),
     [running, boundTab],
   );
@@ -327,9 +319,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 key={thread.id}
                 title={thread.title}
                 updatedAt={thread.updatedAt}
-                running={
-                  thread.session?.status === "running" || thread.session?.status === "starting"
-                }
+                running={isThreadRunning(thread)}
                 active={thread.id === routeThreadRef?.threadId}
                 threadRef={scopeThreadRef(thread.environmentId, thread.id)}
                 onOpen={() => setTab("chat")}

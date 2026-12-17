@@ -38,7 +38,12 @@ import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { OnshapeTab } from "./onshapeTabStore";
-import { bindingError, findOnshapeTabProject, shouldOpenThread } from "./sidebarEmbed.logic";
+import {
+  bindingError,
+  findOnshapeTabProject,
+  projectThreadsNewestFirst,
+  shouldOpenThread,
+} from "./sidebarEmbed.logic";
 
 /**
  * The project of an Onshape tab's document, once it has one. The one answer to "which project is
@@ -131,14 +136,7 @@ export function OnshapeTabBinding(props: {
       return;
     openedAttempt.current = attempt;
     opening.current = true;
-    const latest = threads
-      .filter(
-        (thread) =>
-          thread.environmentId === projectRef.environmentId &&
-          thread.projectId === projectRef.projectId &&
-          thread.archivedAt === null,
-      )
-      .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    const latest = projectThreadsNewestFirst(threads, projectRef)[0];
     void (
       latest
         ? navigate({

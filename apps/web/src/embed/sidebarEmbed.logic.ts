@@ -28,6 +28,36 @@ export function findOnshapeTabProject<
 }
 
 /**
+ * A project's threads the sidebar lists and opens: not archived, newest first. A project with
+ * no id yet has none.
+ */
+export function projectThreadsNewestFirst<
+  Thread extends {
+    readonly environmentId: string;
+    readonly projectId: string;
+    readonly archivedAt: string | null;
+    readonly updatedAt: string;
+  },
+>(
+  threads: ReadonlyArray<Thread>,
+  project: { readonly environmentId: string | undefined; readonly projectId: string | undefined },
+): Thread[] {
+  return threads
+    .filter(
+      (thread) =>
+        thread.environmentId === project.environmentId &&
+        thread.projectId === project.projectId &&
+        thread.archivedAt === null,
+    )
+    .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Whether the agent is working on a thread: its session is starting or running. */
+export const isThreadRunning = (
+  thread: { readonly session?: { readonly status: string } | null } | null | undefined,
+) => thread?.session?.status === "running" || thread?.session?.status === "starting";
+
+/**
  * Where "Open in a full tab" goes: the open thread, or from a draft the project's latest
  * (`projectThreads` is newest first). A draft lives in this frame's storage only, so a full tab
  * asked for one would land on the most recent model's chat. With no thread to open it is the

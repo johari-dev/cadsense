@@ -34,6 +34,13 @@
  *   and the address's own case was compared.
  * - Another tab or workspace of the same document must not count as this tab's project.
  * - A link that names no tab must find the project of the document's workspace, not one of a tab.
+ *
+ * The project's threads (`projectThreadsNewestFirst`) and the running flag (`isThreadRunning`)
+ * - Archived threads, threads of another project, or of the same project id in another
+ *   environment, must not be listed or opened.
+ * - The newest must come first: the binding opens it, and a full tab from a draft opens it.
+ * - A project with no id yet must list nothing, not every thread with no project.
+ * - A starting session counts as running, so a move made while a turn starts still asks first.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -42,6 +49,8 @@ import {
   filterForAsked,
   findOnshapeTabProject,
   fullTabTarget,
+  isThreadRunning,
+  projectThreadsNewestFirst,
   shouldOpenThread,
 } from "./sidebarEmbed.logic";
 
@@ -190,5 +199,51 @@ describe("findOnshapeTabProject", () => {
       findOnshapeTabProject(projects, `https://cad.onshape.com/documents/${D}/w/${W}`)?.id,
     ).toBe("workspace");
     expect(findOnshapeTabProject(projects, "https://example.com/")).toBeUndefined();
+  });
+});
+
+describe("projectThreadsNewestFirst", () => {
+  const shell = (
+    id: string,
+    updatedAt: string,
+    more: { environmentId?: string; projectId?: string; archivedAt?: string } = {},
+  ) => ({
+    id,
+    environmentId: more.environmentId ?? "env",
+    projectId: more.projectId ?? "p",
+    archivedAt: more.archivedAt ?? null,
+    updatedAt,
+  });
+  const shells = [
+    shell("old", "2026-01-01"),
+    shell("new", "2026-03-01"),
+    shell("archived", "2026-04-01", { archivedAt: "2026-04-02" }),
+    shell("other project", "2026-05-01", { projectId: "q" }),
+    shell("other environment", "2026-05-01", { environmentId: "env2" }),
+  ];
+
+  it("lists the project's unarchived threads, newest first", () => {
+    const listed = projectThreadsNewestFirst(shells, { environmentId: "env", projectId: "p" });
+    expect(listed.map(({ id }) => id)).toEqual(["new", "old"]);
+  });
+
+  it("lists nothing for a project with no id yet", () => {
+    expect(
+      projectThreadsNewestFirst(shells, { environmentId: "env", projectId: undefined }),
+    ).toEqual([]);
+    expect(projectThreadsNewestFirst(shells, { environmentId: undefined, projectId: "p" })).toEqual(
+      [],
+    );
+  });
+});
+
+describe("isThreadRunning", () => {
+  it("counts a starting or running session, and nothing else", () => {
+    expect(isThreadRunning({ session: { status: "running" } })).toBe(true);
+    expect(isThreadRunning({ session: { status: "starting" } })).toBe(true);
+    expect(isThreadRunning({ session: { status: "ready" } })).toBe(false);
+    expect(isThreadRunning({ session: null })).toBe(false);
+    expect(isThreadRunning({})).toBe(false);
+    expect(isThreadRunning(undefined)).toBe(false);
   });
 });
