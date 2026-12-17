@@ -19,6 +19,7 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import { extensionCompanionEnabled } from "../extension/extensionCompanion.ts";
 import * as DesktopServerRuntimeFile from "../extension/DesktopServerRuntimeFile.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
@@ -219,9 +220,13 @@ export const layer = Layer.effect(
       //
       // The runtime file tells the browser extension's host where this server is. It is
       // written first, so a slow window does not hold it back, and withdrawn when the server
-      // stops. Only the primary is published: the extension attaches to one server.
+      // stops. Only the primary is published: the extension attaches to one server. Opt-in
+      // for now (`extensionCompanionEnabled`): it puts the server's token on disk.
       onReady: (httpBaseUrl, bearerToken) =>
-        serverRuntimeFile.publish({ httpUrl: httpBaseUrl.href, token: bearerToken }).pipe(
+        (extensionCompanionEnabled()
+          ? serverRuntimeFile.publish({ httpUrl: httpBaseUrl.href, token: bearerToken })
+          : Effect.void
+        ).pipe(
           Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
           Effect.catch((error) =>
             logBackendPoolWarning("failed to open main window after backend readiness", {

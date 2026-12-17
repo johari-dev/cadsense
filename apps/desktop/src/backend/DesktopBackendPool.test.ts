@@ -184,6 +184,16 @@ describe("DesktopBackendPool", () => {
   it.effect("publishes the primary server when it is ready and withdraws it when it stops", () =>
     Effect.scoped(
       Effect.gen(function* () {
+        // Publishing is opt-in (`extensionCompanionEnabled`).
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            process.env.CADSENSE_REGISTER_EXTENSION_HOST = "1";
+          }),
+          () =>
+            Effect.sync(() => {
+              delete process.env.CADSENSE_REGISTER_EXTENSION_HOST;
+            }),
+        );
         const labelRef = yield* Ref.make("Windows");
         const events: Array<string> = [];
         const windowOpened = yield* Deferred.make<void>();
