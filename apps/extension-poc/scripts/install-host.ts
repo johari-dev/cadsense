@@ -185,8 +185,8 @@ function installForWindowsFromWsl() {
   const windowsDir = `${runWindows("cmd.exe", ["/c", "echo %LOCALAPPDATA%"])}\\CadsenseExtensionPoc`;
   // A browser may start host.bat with a PATH that lacks System32, or as a 32-bit process that only
   // sees the 64-bit wsl.exe under Sysnative. stderr is dropped: a shared log file would be locked
-  // by the first host and stop a second panel's host from starting. To see why a host exits, run
-  // the file in a terminal.
+  // by the first host and stop a second panel's host from starting. To see why a host exits, read
+  // `host.log` in its data folder.
   return registerOnWindows(
     windowsDir,
     run("wslpath", [windowsDir]),

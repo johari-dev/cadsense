@@ -147,6 +147,8 @@ const onOnshapeAnswer = (
     log(`onshape call ${message.id} answered ${message.status}`);
     if (message.status === 0) {
       onshapeCalls.delete(message.id);
+      // A tab that closed mid-body: the status already went out, so cut the body short.
+      if (response.headersSent) return response.destroy();
       return response.writeHead(502).end();
     }
     return response.writeHead(message.status, {

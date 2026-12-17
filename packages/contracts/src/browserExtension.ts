@@ -1,9 +1,10 @@
 /**
  * What the desktop app and the browser extension's native messaging host agree on.
  *
- * The desktop app owns the one Cadsense server. At launch it registers the native messaging host
- * with the installed browsers, and while its server is ready it publishes where that server is in
- * `<baseDir>/runtime/server.json`, so the host can attach to it instead of starting its own.
+ * The desktop app can register the native messaging host with the installed browsers (opt-in for
+ * now), and while its server is ready it publishes where that server is in
+ * `<baseDir>/runtime/server.json`. Nothing reads that file yet: the host starts its own server.
+ * The plan is for the host to attach to the desktop's server through it.
  */
 import * as Schema from "effect/Schema";
 

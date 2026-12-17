@@ -107,6 +107,11 @@ function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
   );
 }
 
+/** To the Onshape page this sidebar sits in, if it sits in one. */
+const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }>) => {
+  if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_PUBLIC_STACK_ORIGIN);
+};
+
 status.replaceChildren(loadingMark());
 const answer = (await chrome.runtime.sendMessage({ type: "open_backend" })) as BackendAnswer;
 if (answer.ok) {
@@ -116,10 +121,6 @@ if (answer.ok) {
   // this page's own: the route to open the app at.
   app.src = embeddedAppUrl({ server: server.href, search: location.search, token: answer.token });
   let loaded = false;
-  /** To the Onshape page this sidebar sits in, if it sits in one. */
-  const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }>) => {
-    if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_PUBLIC_STACK_ORIGIN);
-  };
   app.addEventListener("load", () => {
     loaded = true;
     status.hidden = true;
@@ -157,5 +158,7 @@ if (answer.ok) {
 } else {
   status.replaceChildren(failureCard(answer));
   document.body.dataset.backend = "error";
+  // The Onshape page keeps the frame hidden until the sidebar says it has drawn: the card has.
+  toPage({ cadsensePanel: "ready" });
   document.body.dataset.backendReason = answer.reason;
 }

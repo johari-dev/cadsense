@@ -1,7 +1,7 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- these are extension ports, which take no target origin */
 /**
  * PROTOTYPE. The content script for cad.onshape.com. On an assembly or part studio tab it adds a
- * Cadsense logo button, which opens the extension's sidebar (`panel.html`) docked at the right edge
+ * Cadsense logo button, which opens the extension's sidebar (`desktop.html`) docked at the right edge
  * of the Onshape page. The sidebar slides in at once with a loading shell, and its page fades in
  * over the shell when it has drawn. Its left edge drags to resize it, and the width is kept. While
  * it is open it follows the page to other tabs and documents (`follow`). On a document tab it
@@ -253,7 +253,7 @@ function setWidth(next: number) {
 /** Onshape resizes its 3D view on the resize event, once the sidebar has finished moving. */
 const resizeOnshape = () => window.dispatchEvent(new Event("resize"));
 
-/** Builds the sidebar: the shell shows at once, and the frame loads `panel.html` behind it. */
+/** Builds the sidebar: the shell shows at once, and the frame loads `desktop.html` behind it. */
 function createPanel() {
   const box = document.createElement("div");
   box.id = "cadsense-poc-panel";

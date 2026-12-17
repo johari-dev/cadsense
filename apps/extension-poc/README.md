@@ -146,15 +146,13 @@ WSL host, or `CADSENSE_POC_HOME` if the launcher sets it.
 - **"Cadsense desktop isn't installed".** The browser found no host manifest. Check that the
   install wrote it for this browser, and that the extension was loaded from this repo's build (its
   ID comes from the manifest `key`).
-- **"Cadsense desktop stopped before it answered".** The host started and exited. Run its launcher
-  in a terminal to see why. `run-host.sh` prints errors. `host.bat` sends them to `nul`, so run its
-  node command by hand without `2>nul`.
+- **"Cadsense desktop stopped before it answered".** The host started and exited. `host.log` in its
+  data folder says why. To see errors from before the log opens, run its launcher in a terminal:
+  `run-host.sh` prints them, and for `host.bat` run its node command by hand without `2>nul`.
 - **"Cadsense desktop is installed, but its server did not start".** The card shows the reason.
   `host.log` has the server's output. "Another Cadsense host ... holds ..." means another browser's
   host owns the data folder and its server does not answer. Close that browser, or delete the lock
   file the message names.
-- **The Onshape sidebar shows only its loading mark.** With no server, the sidebar never shows its
-  card. Click the toolbar button to see it.
 - **The import fails with "Sign in to Onshape".** Sign in on cad.onshape.com in this browser, then
   click Try again.
 - **An Onshape call fails with a 502.** Look in `host.log`. "refused onshape call" means the call

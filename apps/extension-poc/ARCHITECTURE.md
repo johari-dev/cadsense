@@ -123,8 +123,8 @@ and `CADSENSE_TELEMETRY_ENABLED=false`.
   from `process.env` before anything spawns. Agents and their tools never see the relay socket.
 - In `http.ts`, a server bound to loopback answers 421 to a request whose Host is a DNS name other
   than `localhost` (DNS rebinding). The app's HTML responses send
-  `frame-ancestors 'self' chrome-extension: https://*.onshape.com`, so the extension and the
-  Onshape page may frame them.
+  `frame-ancestors 'self' chrome-extension://<this extension's ID> https://*.onshape.com`, so only
+  this extension's pages and the Onshape page may frame them.
 
 ### Web app in embed mode (`apps/web/src/embed`)
 
@@ -276,10 +276,7 @@ brings back the Cadsense button.
   connection are all fixed to that origin, so enterprise Onshape hosts are unsupported.
 - The end-to-end run uses a fresh, signed-out profile. Signed-in Onshape import and review, and
   private documents, are not covered.
-- With no host, the Onshape sidebar keeps its loading mark. `desktop.html` shows its card, but only
-  a loaded app tells the page to show the frame. The toolbar page shows the card.
 - Two browsers on one data folder share one server. Its Onshape calls go through the browser whose
   host started it.
-- A tab that closes mid-call does not fail the call. The server waits until its deadline.
 - Onshape's API terms do not clearly allow automated calls through a browser session. Check them
   before shipping this.

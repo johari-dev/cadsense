@@ -34,8 +34,14 @@ import {
   type TabRequest,
 } from "./protocol.ts";
 
-/** Onshape tabs whose content script has connected, by tab id. */
-const tabs = new Map<number, { readonly port: chrome.runtime.Port; info: TabInfo }>();
+/**
+ * Onshape tabs whose content script has connected, by tab id, with the ids of the Onshape calls
+ * each is making.
+ */
+const tabs = new Map<
+  number,
+  { readonly port: chrome.runtime.Port; info: TabInfo; readonly calls: Set<number> }
+>();
 let host: chrome.runtime.Port | null = null;
 
 const toHost = (message: ExtensionMessage) => host?.postMessage(message);
@@ -57,6 +63,7 @@ function onHostMessage(message: HostMessage) {
           `No Onshape tab shows the document of ${new URL(message.url).pathname}. The call goes through the signed-in tab "${chosen.tab.info.title}".`,
         );
       const { type: _type, ...request } = message;
+      chosen.tab.calls.add(message.id);
       return chosen.tab.port.postMessage({ type: "fetch", request } satisfies TabRequest);
     }
     case "backend":
@@ -99,18 +106,25 @@ function connectHost() {
 function onTabConnected(port: chrome.runtime.Port) {
   const tabId = port.sender?.tab?.id;
   if (tabId === undefined) return;
-  const entry = { port, info: { url: null, title: "", signedIn: null } as TabInfo };
+  const info: TabInfo = { url: null, title: "", signedIn: null };
+  const entry = { port, info, calls: new Set<number>() };
   tabs.set(tabId, entry);
   port.onDisconnect.addListener(() => {
     if (tabs.get(tabId) === entry) tabs.delete(tabId);
+    // A tab closed mid-call: its calls fail now, not at the server's deadline.
+    for (const id of entry.calls)
+      toHost({ type: "onshape_response", id, status: 0, contentType: null, retryAfter: null });
+    entry.calls.clear();
   });
   port.onMessage.addListener((message: TabMessage) => {
     if (message.type === "tab") {
       entry.info = message.tab;
     } else if (message.type === "fetched") {
+      if (message.status === 0) entry.calls.delete(message.id);
       const { type: _type, ...answer } = message;
       toHost({ type: "onshape_response", ...answer });
     } else {
+      if (message.last) entry.calls.delete(message.id);
       const { type: _type, ...chunk } = message;
       toHost({ type: "onshape_chunk", ...chunk });
     }

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Cadsense extension PoC",
   "version": "0.0.1",
-  "description": "PROTOTYPE. Reviews the open Onshape tab with the local Claude Code CLI and the Cadsense tools.",
+  "description": "Opens Cadsense beside your Onshape document, using your Onshape sign-in.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2UkntRVTo/o3NKzoloYBX6f0BKC1VwBycuIYZheSlHsLVapuXrM+4n2h54m/7RCdkV1Rid6oF94b16OlO2cEbJNtIHhQf0hzOFsMQho6fPDAca9UrQeX6Cl6v4nv1JmpKhnptvpMmwlkm6oHGeC7kesYm7tGekc69HT9udO+FHpc++l9cLi9uwGgf+R9joapQgaob28k1NbxfVCi5cj31iZeX1WkYIljU/HaJ0OEvj9YPCpgiNkBSZIfPniFcyIyJw9B35FURvG5/13ezkH1xxIGwap34I1p2zlC4Jy0eVPQq1BEH+C4VvJyvKPJvLHb2MiDHCp6P8B6s1L6I6mSCQIDAQAB",
   "permissions": ["nativeMessaging", "storage"],
   "action": {
