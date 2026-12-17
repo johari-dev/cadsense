@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@cadsense/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@cadsense/ui/empty";
-import { readShownOnshapeTab } from "../embed/embedMode";
+import { shownOnshapeTab } from "../embed/onshapeTabStore";
 import { needsOnboarding } from "../components/onboarding/importCad.logic";
 import { Onboarding } from "../components/onboarding/Onboarding";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -66,7 +66,7 @@ function IndexDraftLanding() {
   useEffect(() => {
     // The sidebar in an Onshape tab opens that tab's document itself (`OnshapeTabBinding`).
     // Forwarding to the most recent project here would race it and could win.
-    if (readShownOnshapeTab() !== null) return;
+    if (shownOnshapeTab.read() !== null) return;
     if (landing !== "draft" || mostRecentProject === null || startingRef.current) {
       return;
     }

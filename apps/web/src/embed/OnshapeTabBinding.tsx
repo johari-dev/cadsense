@@ -37,7 +37,7 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../state/server";
 import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
-import type { OnshapeTab } from "./embedMode";
+import type { OnshapeTab } from "./onshapeTabStore";
 import { bindingError, findOnshapeTabProject, shouldOpenThread } from "./sidebarEmbed.logic";
 
 /**

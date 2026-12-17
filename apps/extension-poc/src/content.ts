@@ -85,15 +85,16 @@ squeeze.textContent = SQUEEZE_CSS;
  * Empty off a document's tab.
  */
 const boundTo = () => onshapeTabKey(location.href) ?? "";
-/**
- * The sidebar's page: `desktop.html`, which frames the desktop's web app from the real Cadsense
- * server in its one-column layout, bound to this tab's document. An Onshape title is
- * "Document | Tab"; the tab's name becomes the model's.
- */
+/** The name of the tab this page shows. An Onshape title is "Document | Tab". */
 const tabTitle = () => {
   const at = document.title.indexOf(" | ");
   return at < 0 ? document.title : document.title.slice(at + 3);
 };
+/**
+ * The sidebar's page: `desktop.html`, which frames the desktop's web app from the real Cadsense
+ * server in its one-column layout, bound to this tab's document. The tab's name becomes the
+ * model's.
+ */
 const panelUrl = () =>
   chrome.runtime.getURL(
     `desktop.html?${sidebarEmbedSearch({ url: location.href, title: tabTitle() })}`,

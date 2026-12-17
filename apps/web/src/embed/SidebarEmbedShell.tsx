@@ -46,15 +46,8 @@ import { useProject, useThreadShell, useThreadShells } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
-import {
-  closeSidebar,
-  tabKey,
-  onshapeTabName,
-  openInFullTab,
-  reportSidebarReady,
-  readShownOnshapeTab,
-  subscribeShownOnshapeTab,
-} from "./embedMode";
+import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
+import { onshapeTabName, shownOnshapeTab, tabKey } from "./onshapeTabStore";
 import { OnshapeTabBinding, useOnshapeTabProject } from "./OnshapeTabBinding";
 import { filterForAsked, fullTabTarget } from "./sidebarEmbed.logic";
 import { formatRelativeTimeLabel } from "../timestampFormat";
@@ -80,7 +73,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
 
   // The Onshape tab the sidebar is on (`boundTab`) follows the tab the page shows (`shownTab`).
   // While the agent works on the open thread it stays, and the user is asked instead.
-  const shownTab = useSyncExternalStore(subscribeShownOnshapeTab, readShownOnshapeTab);
+  const shownTab = useSyncExternalStore(shownOnshapeTab.subscribe, shownOnshapeTab.read);
   const [boundTab, setBoundTab] = useState(shownTab);
   const boundProject = useOnshapeTabProject(boundTab);
 
@@ -147,8 +140,8 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     activeShell?.session?.status === "running" || activeShell?.session?.status === "starting";
   useEffect(
     () =>
-      subscribeShownOnshapeTab(() => {
-        const next = readShownOnshapeTab();
+      shownOnshapeTab.subscribe(() => {
+        const next = shownOnshapeTab.read();
         if (!next) return;
         // The same tab again only brings a new name for it: Onshape named it late, or the user
         // renamed it.

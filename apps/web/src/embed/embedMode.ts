@@ -5,17 +5,10 @@
  * a full tab opened from the sidebar, which would otherwise inherit the session.
  *
  * In this mode the app shows `SidebarEmbedShell`: tabs for the chat, the CAD comments and the
- * threads, in place of the desktop's three columns.
+ * threads, in place of the desktop's three columns. `embedHost.ts` talks to the extension page
+ * around it, and `onshapeTabStore.ts` follows the Onshape tab it sits in.
  */
-import {
-  fullTabSearch,
-  ONSHAPE_PUBLIC_STACK_ORIGIN,
-  onshapeTabKey,
-  readEmbedSearch,
-  SidebarEmbedMessage,
-} from "@cadsense/contracts";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
+import { readEmbedSearch } from "@cadsense/contracts";
 
 const STORAGE_KEY = "cadsense:embed";
 
@@ -36,120 +29,3 @@ export const isSidebarEmbed = readSidebarEmbed();
 
 // Styles for the mode hang off this attribute (see "Sidebar embed" in index.css).
 if (isSidebarEmbed) document.documentElement.dataset.embed = "sidebar";
-
-/**
- * The extension page that frames this app (`desktop.html`), when one does. This app has no
- * extension APIs, so it talks to that page with messages, to and from this origin only. Chrome
- * lists a frame's ancestors, nearest first.
- */
-const hostOrigin = (() => {
-  if (typeof window === "undefined" || window.parent === window) return null;
-  const origin = window.location.ancestorOrigins?.[0];
-  return origin?.startsWith("chrome-extension://") ? origin : null;
-})();
-
-/** Whether the extension has put this sidebar inside an Onshape page, which can show and hide it. */
-const inOnshapePage =
-  hostOrigin !== null && window.location.ancestorOrigins?.[1] === ONSHAPE_PUBLIC_STACK_ORIGIN;
-
-/**
- * Tells the Onshape page about its sidebar, through the extension page between them: "ready" once
- * the sidebar has drawn, so the page swaps its loading mark for this frame, and "close" to hide
- * the sidebar, which only that page can do.
- */
-function tellOnshapePage(message: "ready" | "close") {
-  if (inOnshapePage && hostOrigin)
-    window.parent.postMessage({ cadsensePanel: message } satisfies SidebarEmbedMessage, hostOrigin);
-}
-export const reportSidebarReady = () => tellOnshapePage("ready");
-/** Hides the sidebar. Null where nothing can: the sidebar layout in a tab of its own. */
-export const closeSidebar = inOnshapePage ? () => tellOnshapePage("close") : null;
-
-/**
- * Opens a route of the app in a tab of its own. Framed by the extension, it asks that page to
- * open the tab, which passes the server's token again: a tab opened from here would not get this
- * frame's session storage, which the browser partitions under the page around it. For the same
- * reason `path` must be a route the server knows, a thread and not a draft: drafts live in this
- * frame's storage (`fullTabTarget` in `sidebarEmbed.logic.ts` picks it).
- */
-export function openInFullTab(path: string) {
-  if (hostOrigin)
-    window.parent.postMessage({ cadsenseOpenTab: path } satisfies SidebarEmbedMessage, hostOrigin);
-  else window.open(`${path}?${fullTabSearch()}`, "_blank");
-}
-
-export interface OnshapeTab {
-  readonly url: string;
-  /**
-   * The tab's name. Null while Onshape has not named it: the page moved to the tab and its title
-   * is still the previous tab's. The name follows in a second message for the same tab.
-   */
-  readonly title: string | null;
-}
-
-/** A tab's name to show, with a stand-in until Onshape has named it. */
-export const onshapeTabName = (tab: OnshapeTab) => tab.title ?? "Onshape document";
-
-/** Names a tab of a document: the same for two addresses of it, whatever else they hold. */
-export const tabKey = (tab: OnshapeTab) => onshapeTabKey(tab.url) ?? tab.url;
-
-const TAB_KEY = "cadsense:embed-onshape-tab";
-const decodeEmbedMessage = Schema.decodeUnknownOption(SidebarEmbedMessage);
-
-/**
- * The Onshape tab the sidebar sits in: its address and title, from `?onshape=<url>&title=<title>`
- * on the frame's first address. Kept for the session like the mode itself.
- */
-function readOnshapeTab(): OnshapeTab | null {
-  if (!isSidebarEmbed) return null;
-  const first = readEmbedSearch(window.location.search).onshapeTab;
-  const asked = first && { url: first.url, title: first.title || "Onshape document" };
-  try {
-    if (asked) {
-      window.sessionStorage.setItem(TAB_KEY, JSON.stringify(asked));
-      return asked;
-    }
-    const kept: unknown = JSON.parse(window.sessionStorage.getItem(TAB_KEY) ?? "null");
-    return typeof kept === "object" &&
-      kept !== null &&
-      "url" in kept &&
-      typeof kept.url === "string" &&
-      "title" in kept &&
-      (typeof kept.title === "string" || kept.title === null)
-      ? { url: kept.url, title: kept.title }
-      : null;
-  } catch {
-    return asked;
-  }
-}
-
-/**
- * The tab the Onshape page shows now. Onshape is a single-page app, so the user moves between
- * tabs and documents with no page load. The extension then sends the new tab here
- * (`cadsenseTab`), and `SidebarEmbedShell` decides when the sidebar follows. It sends the same
- * tab again when its name changes, and with an empty name when Onshape has not named it yet.
- */
-let shownOnshapeTab = readOnshapeTab();
-const tabListeners = new Set<() => void>();
-
-export const readShownOnshapeTab = () => shownOnshapeTab;
-export function subscribeShownOnshapeTab(listener: () => void) {
-  tabListeners.add(listener);
-  return () => void tabListeners.delete(listener);
-}
-
-// Listens from the first script on, so a move made while the app starts is not missed.
-if (isSidebarEmbed && hostOrigin)
-  window.addEventListener("message", (event: MessageEvent<unknown>) => {
-    if (event.source !== window.parent || event.origin !== hostOrigin) return;
-    const message = Option.getOrNull(decodeEmbedMessage(event.data));
-    if (message === null || !("cadsenseTab" in message)) return;
-    const tab = message.cadsenseTab;
-    shownOnshapeTab = { url: tab.url, title: tab.title || null };
-    try {
-      window.sessionStorage.setItem(TAB_KEY, JSON.stringify(shownOnshapeTab));
-    } catch {
-      // Storage can be unavailable. A reload then returns to the frame's first tab.
-    }
-    for (const listener of tabListeners) listener();
-  });
