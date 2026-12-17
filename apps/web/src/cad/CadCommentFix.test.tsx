@@ -606,14 +606,14 @@ const read = (edge: [string | null, boolean], gap: [string | null, boolean]) => 
 it("tells from the new revision's readings whether the fix landed", () => {
   const both = fix(options2);
   // Only a geometry change re-reads the fix.
-  expect(fixRecheckOutcome(both, null, 0)).toBeNull();
-  expect(fixRecheckOutcome(both, outdated([], "moved"), 0)).toBeNull();
+  expect(fixRecheckOutcome(both, null, 0, null)).toBeNull();
+  expect(fixRecheckOutcome(both, outdated([], "moved"), 0, null)).toBeNull();
   // Every check of option A passes there: A landed, proved by the check that failed before.
   const landed = outdated([
     { runId: "1-a", checks: read(["10.1 mm", true], ["29.9 mm", true]) },
     { runId: "1-b", checks: read(["2.1 mm", false], ["37.9 mm", true]) },
   ]);
-  expect(fixRecheckOutcome(both, landed, 1)).toEqual({
+  expect(fixRecheckOutcome(both, landed, 1, null)).toEqual({
     kind: "landed",
     index: 0,
     proofs: [{ label: "Hole to edge", before: "2.1 mm", reading: "10.1 mm" }],
@@ -624,6 +624,7 @@ it("tells from the new revision's readings whether the fix landed", () => {
       both,
       outdated([{ runId: "1-a", checks: read(["10.1 mm", true], ["4 mm", false]) }]),
       0,
+      null,
     ),
   ).toEqual({ kind: "unmeasured" });
   // Measured, and the proving check still reads as before.
@@ -632,16 +633,18 @@ it("tells from the new revision's readings whether the fix landed", () => {
       both,
       outdated([{ runId: "1-b", checks: read(["2.1 mm", false], ["37.9 mm", true]) }]),
       1,
+      null,
     ),
   ).toEqual({ kind: "missing", label: "Hole to edge", reading: "2.1 mm" });
   // No rechecks (Onshape, a file not exported again), no reading, or checks that don't line up
   // with the option's: the student is asked.
-  expect(fixRecheckOutcome(both, outdated([]), 0)).toEqual({ kind: "unmeasured" });
+  expect(fixRecheckOutcome(both, outdated([]), 0, null)).toEqual({ kind: "unmeasured" });
   expect(
     fixRecheckOutcome(
       both,
       outdated([{ runId: "1-a", checks: read([null, false], [null, false]) }]),
       0,
+      null,
     ),
   ).toEqual({ kind: "unmeasured" });
   expect(
@@ -657,8 +660,27 @@ it("tells from the new revision's readings whether the fix landed", () => {
         },
       ]),
       0,
+      null,
     ),
   ).toEqual({ kind: "unmeasured" });
+});
+
+/**
+ * Failure mode: a fix the agent built on the new revision, for a comment that revision already
+ * outdated, read against the rechecks of an older fix (none match its runs) and shown stale.
+ */
+it("reads no outcome for a fix built on the revision on screen", () => {
+  const earlier = "aaaaaaaaaaaaaaaaaaaaaaaa";
+  const base = { path: "bracket.step", sha256: "f".repeat(64), revision: earlier };
+  // Option B ran on the revision shown (`shown`), A on the one before it.
+  const onShown = fix([option({ ...options2[0]!, base }), options2[1]!]);
+  expect(fixRecheckOutcome(onShown, outdated([]), 0, shown)).toBeNull();
+  // Shown on the earlier revision's model, or with no model, it's an older fix: the card asks.
+  const before = { root: { microversionId: earlier } } as CadSnapshotManifest;
+  const onBefore = fix([option({ ...options2[0]!, base }), option({ ...options2[1]!, base })]);
+  expect(fixRecheckOutcome(onBefore, outdated([]), 0, shown)).toEqual({ kind: "unmeasured" });
+  expect(fixRecheckOutcome(onBefore, outdated([]), 0, before)).toBeNull();
+  expect(fixRecheckOutcome(onShown, outdated([]), 0, null)).toEqual({ kind: "unmeasured" });
 });
 
 const changedCard = (outcome: CadFixRecheckOutcome, selected = 0) => {
@@ -703,7 +725,7 @@ it("says which check the new revision still fails, and keeps the steps open", ()
     label: "Hole to edge",
     reading: "2.1 mm",
   });
-  expect(all).toContain("Hole to edge is still 2.1 mm");
+  expect(all).toContain("Hole to edge: still 2.1 mm");
   expect(all).toContain("this fix is not in the new revision. The steps below still apply.");
   expect(folded).toBeUndefined();
   expect(all).not.toContain("The fix is in your new revision");

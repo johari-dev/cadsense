@@ -54,15 +54,20 @@ export type CadFixRecheckOutcome =
   | { readonly kind: "unmeasured" };
 
 /**
- * Reads `outdated`'s rechecks against `fix`. Null unless a geometry change outdated the comment.
+ * Reads `outdated`'s rechecks against `fix`. Null unless a geometry change outdated the comment,
+ * and null for a fresh fix: one whose option ran on the revision `shown` (see `fixLinesUpWith`),
+ * as when the agent built it on the new revision after that revision outdated the comment. Its
+ * rechecks belong to an older fix, if any, so they say nothing about this one.
  * For `missing`, the `selected` option's proving check comes first: its steps are the ones shown.
  */
 export function fixRecheckOutcome(
   fix: CadCommentFixValue,
   outdated: CadCommentOutdated | null | undefined,
   selected: number,
+  shown: CadSnapshotManifest | null,
 ): CadFixRecheckOutcome | null {
   if (outdated?.reason !== "geometry-changed") return null;
+  if (fix.options.some((option) => fixLinesUpWith(option, shown))) return null;
   // Each option's checks beside their new readings. A recheck re-runs the option's measures, in
   // the order of its checks; a label that differs there doesn't line up, and counts as unread.
   const reread = fix.options.map((option) => {
@@ -124,6 +129,18 @@ export const fixLinesUpWith = (
   manifest !== null &&
   option.base?.revision != null &&
   option.base.revision === manifest.root.microversionId;
+
+/**
+ * Whether `comment`, from an earlier revision, belongs with the revision `snapshotId` on screen:
+ * it's open, has a fix, and that revision outdated its geometry and re-measured the fix. The
+ * student applied the fix and synced, so whether it landed belongs in Open, not History, and
+ * selecting it stays on this revision. Its targets are on the old geometry, so it has no pins.
+ */
+export const carriedOnto = (comment: CadComment, snapshotId: string | null | undefined) =>
+  comment.state === "open" &&
+  Boolean(comment.fix) &&
+  comment.outdated?.reason === "geometry-changed" &&
+  comment.outdated.snapshotId === snapshotId;
 
 /** A length or angle as Onshape's dialog shows it: `4 mm`, `30°`. */
 const QUANTITY = /^-?\d+(\.\d+)?\s?(mm|cm|m|in|ft|deg|rad|°)$/;
@@ -297,7 +314,7 @@ function FixRevisionBlock(props: CadFixRevisionProps) {
       >
         <p className="flex items-center gap-1.5 font-semibold text-foreground">
           <XIcon aria-hidden className="size-3.5 shrink-0 text-destructive-foreground" />
-          {outcome.label} is still {outcome.reading}
+          {outcome.label}: still {outcome.reading}
         </p>
         <p className="text-[12px] leading-4 text-secondary-label">
           The model changed, but this fix is not in the new revision. The steps below still apply.

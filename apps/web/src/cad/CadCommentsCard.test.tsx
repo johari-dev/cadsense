@@ -812,3 +812,186 @@ it("opens a fix on its recommended option, and on the one a new revision shows l
   );
   expect(chat.composer.focusAtEnd).toHaveBeenCalled();
 });
+
+/**
+ * An earlier revision's comment whose fix the revision on screen re-measured. Failure modes: it
+ * sits in History while Open reads 0, so the student never sees the fix landed; it shows in Open
+ * and History both; selecting it jumps the view back to the previous revision, away from the
+ * model it was measured on; its row names parts that aren't on the model shown, or draws pins
+ * there; resolving it leaves the Open count where it was; Keep open on one revision hiding the
+ * outcome a later revision measures.
+ */
+it("carries a fix re-measured on the revision shown into Open, and keeps the view there", async () => {
+  vi.stubGlobal("requestAnimationFrame", () => 1);
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  const { CadCommentFix, carriedOnto } = await import("./CadCommentFix");
+  const manifest = {
+    rootId: "root",
+    root: { microversionId: "bbbbbbbbbbbbbbbbbbbbbbbb" },
+    nodes: [],
+    parts: [],
+    assets: [],
+    dependencies: [],
+  } as unknown as CadSnapshotManifest;
+  const threadRef = {
+    environmentId: EnvironmentId.make("test"),
+    threadId: ThreadId.make("thread"),
+  };
+  const remeasured = (snapshotId: string) => ({
+    snapshotId,
+    reason: "geometry-changed",
+    rechecks: [{ runId: "a", checks: [{ label: "Hole wall", reading: "11 mm", passed: true }] }],
+  });
+  const comment = (id: string, number: number, overrides: Record<string, unknown> = {}) =>
+    ({
+      id,
+      number,
+      state: "open",
+      version: 0,
+      severity: "concern",
+      snapshotId: "snap-1",
+      modelDescriptor: "old-model",
+      title: `Finding ${number}`,
+      body: "Body",
+      targets: [{ kind: "part", occurrenceId: "plate", label: "Plate <1>" }],
+      ...overrides,
+    }) as unknown as CadComment;
+  const fix = {
+    options: [
+      {
+        runId: "a",
+        title: "Move the hole",
+        tradeoff: null,
+        recommended: false,
+        steps: [],
+        base: { path: "plate.step", sha256: "f".repeat(64), revision: "a".repeat(24) },
+        status: "OK",
+        checks: [
+          {
+            label: "Hole wall",
+            before: "3 mm",
+            after: "11 mm",
+            passedBefore: false,
+            passed: true,
+            failure: null,
+          },
+        ],
+        measures: [],
+        changes: null,
+        image: null,
+        model: "model-a",
+      },
+    ],
+    question: null,
+    turnId: "turn",
+    createdAt: "",
+  };
+  const current = comment("current", 1, {
+    snapshotId: "snap-2",
+    modelDescriptor: cadCommentModelDescriptor(manifest),
+  });
+  const carried = comment("carried", 2, { fix, outdated: remeasured("snap-2") });
+  const comments = [
+    current,
+    carried,
+    // No fix, or outdated by another revision: these stay in History.
+    comment("old", 3, { outdated: remeasured("snap-2") }),
+    comment("elsewhere", 4, { fix, outdated: remeasured("snap-3") }),
+  ];
+  const choose = vi.fn();
+  const props = {
+    threadRef,
+    comments,
+    captureViews: {},
+    manifest,
+    displayedSnapshotId: "snap-2",
+    renderer: { current: null },
+    open: true,
+    setOpen() {},
+    selection: null as { id: string; target: "all"; request: number } | null,
+    clearSelection() {},
+    choose,
+    historical: false,
+    back() {},
+  };
+  const render = (overrides: Partial<typeof props> = {}) => {
+    hooks.beginRender();
+    return elements(CadCommentsCard({ ...props, ...overrides }));
+  };
+  const rows = (tree: ReturnType<typeof render>) =>
+    tree.filter((element) => element.type === "article").map((element) => element.key);
+  // A filter tab: its trigger's children are the label and the count; its button is `render`.
+  const tab = (tree: ReturnType<typeof render>, label: string) => {
+    const trigger = tree.find(
+      (element) => Array.isArray(element.props.children) && element.props.children[0] === label,
+    )!;
+    const [, count] = trigger.props.children as [string, React.ReactElement<{ children: number }>];
+    const button = trigger.props.render as React.ReactElement<{ onClick: () => void }>;
+    return { count: count.props.children, press: button.props.onClick };
+  };
+  // Open lists it beside the current revision's comment, and counts it.
+  const opened = render();
+  expect(rows(opened)).toEqual(["current", "carried"]);
+  expect(tab(opened, "Open").count).toBe(2);
+  expect(tab(opened, "History").count).toBe(2);
+  // Its row says where it's from instead of naming a part on another model.
+  const carriedRow = opened.find((element) => element.key === "carried")!;
+  const rowText = elements(carriedRow.props.children as ReactNode)
+    .map((element) => element.props.children)
+    .filter((child) => typeof child === "string");
+  expect(rowText).toContain("From the previous revision");
+  expect(rowText).not.toContain("Plate");
+  // No pins: its targets are on the old geometry.
+  expect(opened.some((element) => element.props["data-comment"] === "carried")).toBe(false);
+  // History holds the rest, without it.
+  tab(opened, "History").press();
+  expect(rows(render())).toEqual(["old", "elsewhere"]);
+  tab(render(), "Open").press();
+
+  // Selecting goes through the panel's `choose`, which keeps a carried comment on the revision
+  // on screen (`carriedOnto`), as it does for the current revision's comments.
+  const row = (tree: ReturnType<typeof render>, id: string) =>
+    elements(tree.find((element) => element.key === id)!.props.children as ReactNode).find(
+      (element) => element.props["aria-expanded"] !== undefined,
+    )!;
+  (row(render(), "carried").props.onClick as () => void)();
+  expect(choose).toHaveBeenLastCalledWith(carried, "all");
+  expect(carriedOnto(carried, "snap-2")).toBe(true);
+  expect(carriedOnto(comments[2]!, "snap-2")).toBe(false);
+  (row(render(), "current").props.onClick as () => void)();
+  expect(choose).toHaveBeenLastCalledWith(current, "all");
+
+  // Expanded, it shows whether the fix landed, in Open.
+  const shown = render({ selection: { id: "carried", target: "all", request: 2 } });
+  expect(rows(shown)).toContain("carried");
+  const fixProps = shown.find((element) => element.type === CadCommentFix)!.props as Parameters<
+    typeof CadCommentFix
+  >[0];
+  expect(fixProps.revision?.outcome.kind).toBe("landed");
+
+  // Keep open hides it for this revision only: a later revision that re-measures asks again.
+  fixProps.revision!.onKeepOpen();
+  const kept = render({ selection: { id: "carried", target: "all", request: 2 } });
+  expect(
+    (kept.find((element) => element.type === CadCommentFix)!.props as typeof fixProps).revision,
+  ).toBeFalsy();
+  const later = render({
+    comments: [comment("carried", 2, { fix, outdated: remeasured("snap-3") })],
+    displayedSnapshotId: "snap-3",
+    selection: { id: "carried", target: "all", request: 2 },
+  });
+  expect(
+    (later.find((element) => element.type === CadCommentFix)!.props as typeof fixProps).revision
+      ?.outcome.kind,
+  ).toBe("landed");
+
+  // Resolved, it leaves Open and is found in History.
+  hooks.reset();
+  const resolved = render({
+    comments: comments.map((c) => (c === carried ? { ...c, state: "resolved" } : c)),
+  });
+  expect(rows(resolved)).toEqual(["current"]);
+  expect(tab(resolved, "Open").count).toBe(1);
+  expect(tab(resolved, "History").count).toBe(3);
+});

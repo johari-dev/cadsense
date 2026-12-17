@@ -7,6 +7,7 @@ import {
   CadCommentError,
   CadCommentPublication,
   CadCommentPublicationKind,
+  projectSource,
   CadCommentsListInput,
   type CadCommentsListResult,
   CadCommentsPublishInput,
@@ -269,6 +270,8 @@ export const make = Effect.gen(function* () {
       const model = yield* query.getCommandReadModel();
       const project = model.projects.find((p) => p.id === projectId && p.deletedAt === null);
       if (!project?.cad) return;
+      // Only a local STEP project's revision is a file the server can read and measure.
+      const local = projectSource(project).kind === "local-cad";
       const threads = new Set(
         model.threads
           .filter((t) => t.projectId === projectId && t.deletedAt === null)
@@ -319,7 +322,7 @@ export const make = Effect.gen(function* () {
         revision: string,
       ) {
         const rechecks: CadCommentFixRecheck[] = [];
-        if (Option.isNone(previews)) return rechecks;
+        if (Option.isNone(previews) || !local) return rechecks;
         for (const option of fix.options) {
           const scope = option.steps.at(-1);
           if (!option.base || option.measures.length === 0 || !scope) continue;
@@ -380,6 +383,7 @@ export const make = Effect.gen(function* () {
           const remeasure =
             reason === "geometry-changed" &&
             comment.outdated?.snapshotId !== current &&
+            local &&
             measurable(comment.fix);
           if (reason === (comment.outdated?.reason ?? null) && !remeasure) continue;
           const rechecks =

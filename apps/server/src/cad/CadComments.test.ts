@@ -23,6 +23,7 @@ import {
   TurnId,
   type OrchestrationCommand,
   type OrchestrationEvent,
+  LocalCadFilePath,
 } from "@cadsense/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -2178,9 +2179,15 @@ it.effect("rechecks a fix on the revision the student re-exported after applying
         projections.getCommandReadModel().pipe(
           Effect.map((model) => ({
             ...model,
-            projects: model.projects.map((p) =>
-              p.id === projectId ? { ...p, workspaceRoot: workspace } : p,
-            ),
+            projects: model.projects.map((p) => {
+              if (p.id !== projectId) return p;
+              const { onshapeSource: _onshape, ...rest } = p;
+              return {
+                ...rest,
+                workspaceRoot: workspace,
+                localCadSource: { filePath: LocalCadFilePath.make("plate.step") },
+              };
+            }),
           })),
         ),
     });

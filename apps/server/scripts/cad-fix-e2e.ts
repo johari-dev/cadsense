@@ -10,9 +10,11 @@
  *      cad_hierarchy, two whole-part findings by cad_comments_publish, and real native
  *      FeatureScript previews with checks. A `fillet` (R4 mm on the plate's top left edge) becomes a
  *      one-option fix. Two `moveFace` runs on the hole (Translate it inward, or Offset its wall to
- *      shrink it) become a two-option fix with a question and tradeoffs. Before that, a
- *      `propose-fix` citing a run whose only check already passed is refused with
- *      checks-prove-nothing and attaches nothing. No provider runs, so the turn ids are made up.
+ *      shrink it) become a two-option fix with a question, tradeoffs, and B recommended. Before
+ *      that, a `propose-fix` citing a run whose only check already passed is refused with
+ *      checks-prove-nothing, and the two options with no recommendation are refused with
+ *      recommendation-required; neither attaches anything. No provider runs, so the turn ids are
+ *      made up.
  *   3. Headless Chromium opens the chat and reads it: the refused fix as a note that a fix was not
  *      attached (never "A finding was not published"), and no preview card listing zero changes.
  *      It opens the fillet comment and reads the fix card: the
@@ -24,11 +26,19 @@
  *      inside the viewport, and that with the toolbar's Section popover open, and then the parts
  *      list, the banner's Hide control can still be clicked (or the popover is drawn over it and
  *      can itself be used). It ends the preview from the banner's own Hide control.
- *   4. It opens the hole comment: both options (A, B) with the question and tradeoffs, option A's
- *      Move face step and checks, A previewed, then B chosen (its step, its checks, a canvas that
- *      differs from A's), and Hide from the card.
+ *   4. It opens the hole comment: both options (A, B) with the question and tradeoffs, opened on
+ *      B, the one tagged Recommended. It chooses A: its Move face step with pick badges a and b on
+ *      the selection fields, its checks, A previewed, and on Current the teal picks on the model
+ *      with lettered badges and the banner's hint, which With fix hides. Then B chosen (its step,
+ *      its checks, a canvas that differs from A's), and Hide from the card.
  *   5. With B still chosen, the tools replace that fix with a one-option fix. The card shows the
  *      new option, and Preview draws it.
+ *   6. The fix applied by hand: plate.step is written again with the hole moved 8 mm inward, and
+ *      the CAD panel's "Sync changes" imports it. The hole comment says the fix is in the new
+ *      revision with the edge distance's before and new readings, and its "Resolve comment"
+ *      resolves it. Both comments are on the previous revision, so the card lists them under
+ *      History. The fillet comment, whose fix the new revision lacks, says its check is still
+ *      failing and keeps its steps open.
  *
  *   node apps/server/scripts/cad-fix-e2e.ts --out .cadsense/e2e/cad-fix-$(date +%s)
  *
@@ -36,10 +46,13 @@
  *
  *   NN-*.png        a screenshot after each step, one per window width among them
  *   canvas-*.png    the CAD canvas alone: before, with the fix, and on Current; for the hole,
- *                   before, option A, option B, and the fix that replaced them
- *   seed.json       what the tools returned: the findings, the preview runs, the refusal, the
+ *                   before, option A, option A on Current (its picks), option B, and the fix that
+ *                   replaced them
+ *   seed.json       what the tools returned: the findings, the preview runs, the refusals, the
  *                   fix receipts, and the fixes as stored
  *   replaced.json   the receipt of the one-option fix that replaced the hole's, and it as stored
+ *   rechecked.json  both comments as stored after the new revision was synced
+ *   revision-2.step the plate with the fix applied, copied over plate.step for step 6
  *   web.log         the dev runner's Vite output
  *   summary.json    the checks, with the pixel differences between the canvas shots
  *
@@ -154,11 +167,25 @@ const OPTION_B = {
   },
   reading: /3 mm\s*→\s*7 mm/,
 };
-/** The one-option fix that later replaces A and B. */
+/** The one-option fix that later replaces A and B; step 6 applies it to the plate by hand. */
 const REPLACEMENT = {
   title: "Move the hole 8 mm away from the right edge",
   parameters: translateHole(8),
+  /** The edge distance on the plate with it applied: the hole at x = 81 mm. */
+  reading: /3 mm\s*→\s*11 mm/,
 };
+/** The plate's part name in both revisions of plate.step. */
+const PART_NAME = "Plate";
+/** The hole's center before any fix, and with REPLACEMENT applied by hand (x, in mm). */
+const HOLE_X = 89;
+const MOVED_HOLE_X = HOLE_X - 8;
+/** Option A's selection fields, each with the pick letter the card and the model show. */
+const OPTION_A_PICKS = [
+  { label: "Faces to move", pick: "a" },
+  { label: "Direction", pick: "b" },
+];
+/** The picks' teal, as `PICK_TEAL` in CadFixChange.ts and the card's badge. */
+const PICK_TEAL = "rgb(94, 234, 212)";
 /** Window widths the banner must stay clear of the comments card at; the height stays 900. */
 const WINDOW_WIDTHS = [1920, 1440, 1280, 1024] as const;
 /** The share of pixels that must differ for two canvas shots to count as different pictures. */
@@ -205,10 +232,10 @@ const decodePublishResult = Schema.decodeUnknownSync(
 
 /**
  * Writes the model under review to `path` as STEP: the corpus plate (x 0..100, y 0..60, z 0..10 mm)
- * with a 16 mm through hole at x = 89, y = 30 mm, so its wall is 3 mm from the right edge. Made by
- * the local FeatureScript runtime, since the corpus has no part with a hole.
+ * with a 16 mm through hole at x = `holeX`, y = 30 mm; at HOLE_X its wall is 3 mm from the right
+ * edge. Made by the local FeatureScript runtime, since the corpus has no part with a hole.
  */
-const writeHoledPlate = async (path: string) => {
+const writeHoledPlate = async (path: string, holeX: number) => {
   const runtime = await FeatureScriptRuntime.withGeometry();
   const module = runtime.load(
     "holed-plate.fs",
@@ -219,7 +246,7 @@ export const holedPlate = defineFeature(function(context is Context, id is Id, d
     precondition {}
     {
         fCuboid(context, id + "plate", { "corner1" : vector(0, 0, 0) * millimeter, "corner2" : vector(100, 60, 10) * millimeter });
-        fCylinder(context, id + "tool", { "topCenter" : vector(89, 30, 12) * millimeter, "bottomCenter" : vector(89, 30, -2) * millimeter, "radius" : 8 * millimeter });
+        fCylinder(context, id + "tool", { "topCenter" : vector(${holeX}, 30, 12) * millimeter, "bottomCenter" : vector(${holeX}, 30, -2) * millimeter, "radius" : 8 * millimeter });
         opBoolean(context, id + "cut", { "tools" : qCreatedBy(id + "tool", EntityType.BODY), "targets" : qCreatedBy(id + "plate", EntityType.BODY), "operationType" : BooleanOperationType.SUBTRACTION });
     });
 `,
@@ -230,12 +257,18 @@ export const holedPlate = defineFeature(function(context is Context, id is Id, d
     : [];
   if (!run.oc || solids.length !== 1)
     throw new Error(`The holed plate did not build: ${run.features[0]?.status}`);
-  NodeFS.writeFileSync(
-    path,
+  const step = Buffer.from(
     writeStep(
       run.oc,
       solids.map((solid) => solid.shape),
     ),
+  ).toString("latin1");
+  // OCCT names the part "Open CASCADE STEP translator 8.0 <n>", counting exports in this process.
+  // A CAD program keeps a part's name when it exports it again, so both revisions name it "Plate".
+  NodeFS.writeFileSync(
+    path,
+    step.replaceAll(/Open CASCADE STEP translator [\d.]+ \d+/g, PART_NAME),
+    "latin1",
   );
 };
 
@@ -470,6 +503,21 @@ const seedFix = Effect.gen(function* () {
           },
         ])).results[0];
         const fixAfterRefusal = (yield* storedComment(holeCommentId))?.fix ?? null;
+        // Both options, but neither marked as the one the agent would choose.
+        const unrecommended = (yield* publish(version, [
+          {
+            kind: "propose-fix",
+            publicationKey: "move-or-shrink-hole-unrecommended",
+            inspectedSnapshotId: snapshotId,
+            commentId: holeCommentId,
+            question: HOLE_QUESTION,
+            options: [
+              { runId: optionA.runId, title: OPTION_A.title, tradeoff: OPTION_A.tradeoff },
+              { runId: optionB.runId, title: OPTION_B.title, tradeoff: OPTION_B.tradeoff },
+            ],
+          },
+        ])).results[0];
+        const fixAfterUnrecommended = (yield* storedComment(holeCommentId))?.fix ?? null;
 
         const fixes = yield* publish(version, [
           {
@@ -487,7 +535,12 @@ const seedFix = Effect.gen(function* () {
             question: HOLE_QUESTION,
             options: [
               { runId: optionA.runId, title: OPTION_A.title, tradeoff: OPTION_A.tradeoff },
-              { runId: optionB.runId, title: OPTION_B.title, tradeoff: OPTION_B.tradeoff },
+              {
+                runId: optionB.runId,
+                title: OPTION_B.title,
+                tradeoff: OPTION_B.tradeoff,
+                recommended: true,
+              },
             ],
           },
         ]);
@@ -501,6 +554,8 @@ const seedFix = Effect.gen(function* () {
           previews: { fillet, optionA, optionB, replacement, guardOnly },
           refusal: refusal ?? null,
           fixAfterRefusal,
+          unrecommended: unrecommended ?? null,
+          fixAfterUnrecommended,
           fixResult: fixes.results[0] ?? null,
           holeFixResult: fixes.results[1] ?? null,
         };
@@ -584,11 +639,66 @@ const pixelDifference = async (page: Page, a: Buffer, b: Buffer) => {
   return share;
 };
 
+/** A box in a canvas shot, in its pixels. */
+interface PixelBox {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * How many pixels of a PNG shot, inside `box` when given, are the picks' teal: the pure color
+ * of their edges, or their translucent fill over the gray model. Green and blue each well above
+ * red, which neither the gray model, the dark background nor the fix's amber is.
+ */
+const tealPixels = async (page: Page, png: Buffer, box?: PixelBox) => {
+  const count = await page.evaluate(`(async () => {
+    const image = new Image();
+    image.src = "data:image/png;base64," + ${JSON.stringify(png.toString("base64"))};
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext("2d");
+    context.drawImage(image, 0, 0);
+    const box = ${JSON.stringify(box ?? null)} ?? { x: 0, y: 0, width: image.width, height: image.height };
+    const x0 = Math.max(0, Math.round(box.x)), y0 = Math.max(0, Math.round(box.y));
+    const x1 = Math.min(image.width, Math.round(box.x + box.width));
+    const y1 = Math.min(image.height, Math.round(box.y + box.height));
+    if (x1 <= x0 || y1 <= y0) return 0;
+    const data = context.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    let teal = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+      if (g - r > 25 && b - r > 20 && Math.abs(g - b) < 60) teal++;
+    }
+    return teal;
+  })()`);
+  if (typeof count !== "number") throw new Error(`The teal count returned ${count}`);
+  return count;
+};
+
+/**
+ * Waits until the local import that `sync` started has finished and the project's root has a
+ * current snapshot other than `previousSnapshotId`; dies when it failed.
+ */
+const waitForNewSnapshot = (projectId: ProjectId, previousSnapshotId: string) =>
+  Effect.gen(function* () {
+    const query = yield* ProjectionSnapshotQuery;
+    for (let waited = 0; ; waited++) {
+      if (waited > 240) return yield* Effect.die("The new revision never imported");
+      yield* Effect.sleep("250 millis");
+      const cad = Option.getOrUndefined(yield* query.getProjectShellById(projectId))?.cad;
+      const current = cad?.roots.find((root) => root.current)?.current;
+      if (cad && !cad.operation && current && current.snapshotId !== previousSnapshotId)
+        return current;
+    }
+  });
+
 await runE2e(out, async (run) => {
   const serverPort = await freePort();
   const [webUrl] = await Promise.all([
     startWeb(serverPort, run.defer),
-    writeHoledPlate(NodePath.join(folder, stepName)),
+    writeHoledPlate(NodePath.join(folder, stepName), HOLE_X),
   ]);
   const runtime = await startServer(serverPort, webUrl);
   run.defer(() => runtime.dispose());
@@ -611,7 +721,28 @@ await runE2e(out, async (run) => {
       checks: seed.previews.guardOnly.checks,
     },
   );
+  run.check(
+    "a two-option propose-fix with none recommended is refused, and attaches nothing",
+    seed.unrecommended?.reason === "recommendation-required" &&
+      seed.unrecommended.commentId === undefined &&
+      seed.fixAfterUnrecommended === null,
+    { unrecommended: seed.unrecommended, fixAfterUnrecommended: seed.fixAfterUnrecommended },
+  );
   const [holeA, holeB] = seed.holeFix?.options ?? [];
+  run.check(
+    "the hole's fix stores B as the one recommended option",
+    holeA?.recommended === false && holeB?.recommended === true,
+    { a: holeA?.recommended, b: holeB?.recommended },
+  );
+  run.check(
+    "option A's selection fields carry pick letters a and b, its other fields none",
+    JSON.stringify(
+      holeA?.steps[0]?.inputs.flatMap((input) =>
+        input.pick ? [{ label: input.label, pick: input.pick }] : [],
+      ),
+    ) === JSON.stringify(OPTION_A_PICKS),
+    { inputs: holeA?.steps[0]?.inputs },
+  );
   run.check(
     "the hole's fix holds two Move face options, a question, and a tradeoff for each",
     seed.holeFix?.options.length === 2 &&
@@ -705,15 +836,21 @@ await runE2e(out, async (run) => {
   }))`);
   const chatText = await page.locator("body").innerText();
   run.check(
-    "the chat says the refused fix was not attached, and why, not that a finding failed",
+    "the chat says each refused fix was not attached, and why, not that a finding failed",
     Array.isArray(refusals) &&
-      refusals.length === 1 &&
-      refusals[0].kind === "fix" &&
+      refusals.length === 2 &&
+      refusals.every(
+        (note: { kind: string; color: string; headingColor: string }) =>
+          note.kind === "fix" &&
+          // A note in the card's quiet text color, not the heading's.
+          note.color !== note.headingColor,
+      ) &&
       refusals[0].text.startsWith(
         "A fix was not attached: its checks already passed before the fix",
       ) &&
-      // A note in the card's quiet text color, not the heading's.
-      refusals[0].color !== refusals[0].headingColor &&
+      refusals[1].text.startsWith(
+        "A fix was not attached: it offered several options without saying which it would choose",
+      ) &&
       !/was not published|the server rejected it/.test(chatText) &&
       chatText.includes("Wrote 2 comments, suggested 2 fixes"),
     { refusals },
@@ -1020,12 +1157,48 @@ await runE2e(out, async (run) => {
       textB.includes(OPTION_B.tradeoff),
     { textA, textB, holeCardText },
   );
+  const tagged = await options
+    .getByRole("button")
+    .filter({ hasText: "Recommended" })
+    .allInnerTexts();
   run.check(
-    "option A is the one shown first",
-    (await optionA.getAttribute("aria-pressed")) === "true" &&
-      (await optionB.getAttribute("aria-pressed")) === "false",
+    "the card opens on B, the one option tagged Recommended",
+    (await optionA.getAttribute("aria-pressed")) === "false" &&
+      (await optionB.getAttribute("aria-pressed")) === "true" &&
+      tagged.length === 1 &&
+      tagged[0]!.includes(OPTION_B.title),
+    { tagged },
   );
+
+  await step("option-a-chosen", async () => {
+    await optionA.click();
+    await stepsList.filter({ hasText: "Translate" }).waitFor({ timeout: 10_000 });
+    return { card: (await fixCard.innerText()).split("\n").filter(Boolean) };
+  });
   const stepsA = flat(await stepsList.innerText());
+  // Each dialog field of the step: the pick badge before its label, if any, and the badge's color.
+  // A string, since this script type-checks without the DOM library.
+  const fieldsA: unknown = await page.evaluate(`[
+    ...document.querySelectorAll('[aria-label="Suggested fix"] [aria-label="Steps in Onshape"] dt'),
+  ].map((field) => {
+      const badge = field.querySelector("span");
+      return {
+        label: field.lastChild?.textContent ?? "",
+        pick: badge?.textContent ?? null,
+        color: badge ? getComputedStyle(badge).backgroundColor : null,
+      };
+    })`);
+  const badgesA = Array.isArray(fieldsA)
+    ? fieldsA.flatMap((field: { label: string; pick: string | null; color: string | null }) =>
+        field.pick ? [field] : [],
+      )
+    : [];
+  run.check(
+    "option A's Faces to move and Direction rows carry teal badges a and b, its other rows none",
+    JSON.stringify(badgesA.map(({ label, pick }) => ({ label, pick }))) ===
+      JSON.stringify(OPTION_A_PICKS) && badgesA.every((badge) => badge.color === PICK_TEAL),
+    { fieldsA },
+  );
   run.check(
     "option A's step reads as Onshape's Move face dialog, set to Translate by 5 mm",
     /Move face /.test(stepsA) &&
@@ -1056,6 +1229,69 @@ await runE2e(out, async (run) => {
     "previewing option A names it in the banner and moves the hole on the canvas",
     (await banner.innerText()).includes(OPTION_A.title) && changeA > CHANGED_HOLE_PIXELS,
     { bannerText: await banner.innerText(), changedPixels: changeA },
+  );
+
+  // What to select in Onshape: drawn in teal on the model as it is, never over the fix.
+  const pickBadges = panel.locator("[data-cad-fix-pick]");
+  const visiblePicks = async () => {
+    const shown: string[] = [];
+    for (const badge of await pickBadges.all())
+      if (await badge.isVisible())
+        shown.push((await badge.getAttribute("data-cad-fix-pick")) ?? "");
+    return shown.toSorted();
+  };
+  const picksOverFix = await visiblePicks();
+  await step("option-a-current-picks", async () => {
+    await compare.getByRole("button", { name: "Current" }).click();
+    await banner.filter({ hasText: "Your CAD as it is" }).waitFor({ timeout: 10_000 });
+    await pickBadges.first().waitFor({ state: "visible", timeout: 10_000 });
+    await shootCanvas("hole-a-current");
+    return { banner: await banner.innerText(), picks: await visiblePicks() };
+  });
+  const picksOnCurrent = await visiblePicks();
+  const currentBanner = await banner.innerText();
+  // Around badge a: from above it to below the face it points at, in the canvas shot's pixels.
+  const [badgeBox, canvasBox] = [
+    await panel.locator('[data-cad-fix-pick="a"]').boundingBox(),
+    await canvas.boundingBox(),
+  ];
+  const nearA =
+    badgeBox && canvasBox
+      ? {
+          x: badgeBox.x - canvasBox.x + badgeBox.width / 2 - 60,
+          y: badgeBox.y - canvasBox.y - 20,
+          width: 120,
+          height: badgeBox.height + 100,
+        }
+      : undefined;
+  const teal = {
+    current: await tealPixels(page, shots["hole-a-current"]!),
+    currentNearA: nearA ? await tealPixels(page, shots["hole-a-current"]!, nearA) : 0,
+    withFix: await tealPixels(page, shots["hole-a"]!),
+    before: await tealPixels(page, shots["hole-before"]!),
+  };
+  run.check(
+    "on Current the picks' badges a and b show, and the banner names the teal",
+    JSON.stringify(picksOnCurrent) === JSON.stringify(["a", "b"]) &&
+      currentBanner.includes("Teal: pick in Onshape"),
+    { picksOnCurrent, currentBanner },
+  );
+  run.check(
+    "on Current the model draws the picks in teal, at badge a; With fix and the model before draw none",
+    teal.currentNearA > 50 && teal.withFix < 10 && teal.before < 10,
+    { teal, nearA, badgeBox, canvasBox },
+  );
+  await step("option-a-back-to-fix", async () => {
+    await compare.getByRole("button", { name: "With fix" }).click();
+    await banner.filter({ hasText: "Not in your CAD" }).waitFor({ timeout: 10_000 });
+    await poll(async () => ((await visiblePicks()).length === 0 ? true : undefined), 5_000, 100);
+  });
+  const picksBackOnFix = await visiblePicks();
+  const fixBanner = await banner.innerText();
+  run.check(
+    "With fix hides the pick badges and the teal hint",
+    picksOverFix.length === 0 && picksBackOnFix.length === 0 && !fixBanner.includes("Teal"),
+    { picksOverFix, picksBackOnFix, fixBanner },
   );
 
   await step("option-b-chosen", async () => {
@@ -1159,6 +1395,128 @@ await runE2e(out, async (run) => {
       changedFromBefore: replacementVsBefore,
       changedFromB: replacementVsB,
     },
+  );
+
+  // The student applies the replacement in their CAD and exports the plate again over plate.step.
+  const revision2 = NodePath.join(out, "revision-2.step");
+  await writeHoledPlate(revision2, MOVED_HOLE_X);
+  await step("new-revision-synced", async (page) => {
+    await fixCard.getByRole("button", { name: "Hide preview" }).click();
+    await compare.waitFor({ state: "detached", timeout: 10_000 });
+    NodeFS.copyFileSync(revision2, NodePath.join(folder, stepName));
+    // The panel asks whether the file changed when the window comes back into focus.
+    await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+    // The header's Sync, beside the model's name, not in the CAD panel's region.
+    const sync = page.getByRole("button", { name: "Sync changes" });
+    await sync.waitFor({ timeout: 15_000 });
+    await sync.click();
+    const head = await runtime.runPromise(waitForNewSnapshot(seed.projectId, seed.snapshotId));
+    return { head };
+  });
+  // The comments as the server annotates them on the new revision.
+  const rechecked = await waitFor(
+    "the server to recheck both fixes on the new revision",
+    () =>
+      runtime
+        .runPromise(
+          Effect.all({
+            hole: storedComment(seed.holeCommentId),
+            fillet: storedComment(seed.commentId),
+          }),
+        )
+        .then((both) =>
+          both.hole?.outdated?.reason === "geometry-changed" &&
+          both.fillet?.outdated?.reason === "geometry-changed"
+            ? both
+            : undefined,
+        ),
+    30_000,
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(out, "rechecked.json"),
+    `${JSON.stringify(rechecked, null, 2)}\n`,
+  );
+  const holeRecheck = rechecked.hole?.outdated?.rechecks ?? [];
+  run.check(
+    "the server measured the hole's fix on the new revision: the edge distance passes at 11 mm",
+    holeRecheck.length === 1 &&
+      holeRecheck[0]!.runId === seed.previews.replacement.runId &&
+      holeRecheck[0]!.checks[0]?.passed === true &&
+      holeRecheck[0]!.checks[0]?.reading === "11 mm",
+    { outdated: rechecked.hole?.outdated },
+  );
+
+  const landed = fixCard.getByRole("status").filter({ hasText: "The fix is in your new revision" });
+  await step("fix-landed", async () => {
+    await landed.waitFor({ timeout: 30_000 });
+    return { card: (await fixCard.innerText()).split("\n").filter(Boolean) };
+  });
+  const landedText = flat(await landed.innerText());
+  run.check(
+    "the hole comment says the fix is in the new revision, with the edge distance's old and new readings",
+    landedText.includes(EDGE_DISTANCE.label) &&
+      REPLACEMENT.reading.test(landedText) &&
+      landedText.includes("Measured on the new revision. Passes.") &&
+      (await landed.getByRole("button", { name: "Resolve comment" }).isVisible()) &&
+      (await landed.getByRole("button", { name: "Keep open" }).isVisible()),
+    { landedText },
+  );
+
+  // The tabs' labels with their counts, as "Open 0".
+  const tabs = async () =>
+    flat(await commentsCard.getByRole("group", { name: "Show comments" }).innerText());
+  const tabsBeforeResolve = await tabs();
+  await step("fix-landed-resolved", async () => {
+    await landed.getByRole("button", { name: "Resolve comment" }).click();
+    await waitFor(
+      "the hole comment to be resolved",
+      () =>
+        runtime
+          .runPromise(storedComment(seed.holeCommentId))
+          .then((stored) => (stored?.state === "resolved" ? true : undefined)),
+      15_000,
+    );
+    await landed.waitFor({ state: "detached", timeout: 10_000 });
+    return { tabs: await tabs() };
+  });
+  // Both comments target the plate's previous revision, so the card lists them under History,
+  // resolved or not; Open and Reviewed list the revision on screen (CadCommentsCard's `lists`).
+  const historyTab = commentsCard.getByRole("button", { name: /^History/ });
+  const tabsAfterResolve = await tabs();
+  run.check(
+    "Resolve comment resolves the hole comment and closes the block; History still lists it",
+    (await historyTab.getAttribute("aria-pressed")) === "true" &&
+      (await commentsCard
+        .locator("button[aria-expanded]")
+        .filter({ hasText: HOLE_TITLE })
+        .isVisible()) &&
+      !(await fixCard.getByRole("button", { name: "Resolve comment" }).isVisible()),
+    { tabsBeforeResolve, tabsAfterResolve },
+  );
+
+  // The fillet was never applied: its check still fails on the new revision.
+  const filletRecheck = rechecked.fillet?.outdated?.rechecks ?? [];
+  run.check(
+    "the server measured the fillet's fix on the new revision: no rounded face yet",
+    filletRecheck.length === 1 &&
+      filletRecheck[0]!.checks[0]?.passed === false &&
+      filletRecheck[0]!.checks[0]?.reading === "0",
+    { outdated: rechecked.fillet?.outdated },
+  );
+  const missing = fixCard.getByRole("status").filter({ hasText: "is still" });
+  await step("fix-missing", async () => {
+    await commentsCard.locator("button[aria-expanded]").filter({ hasText: FINDING_TITLE }).click();
+    await missing.waitFor({ timeout: 30_000 });
+    return { card: (await fixCard.innerText()).split("\n").filter(Boolean) };
+  });
+  const missingText = flat(await missing.innerText());
+  run.check(
+    "the fillet comment says its check is still failing, and keeps the steps to apply open",
+    missingText.startsWith(`${ROUNDED.label} is still 0`) &&
+      missingText.includes("this fix is not in the new revision") &&
+      (await stepsList.isVisible()) &&
+      flat(await stepsList.innerText()).includes("Radius 4 mm"),
+    { missingText },
   );
   run.check("the page logged no errors", pageErrors.length === 0, { pageErrors });
 });
