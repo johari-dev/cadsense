@@ -6,6 +6,8 @@
  * for the end-to-end number. Prints one JSON line:
  *
  *   node apps/server/scripts/local-cad-phase-profile.ts --file path/to/model.step [--workers 8]
+ *
+ * --workers above `OCCT_WORKER_PERMITS` still waits on the server-wide worker cap.
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

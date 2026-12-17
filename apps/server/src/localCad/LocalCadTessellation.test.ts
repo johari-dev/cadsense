@@ -2,12 +2,23 @@
 // Sharded tessellation is checked against the whole file through the real occt workers: a
 // large STEP file is split by body (see StepShards.ts), each shard is tessellated, and the merge
 // must give exactly the model that one pass over the whole file gives.
+//
+// Ways a failed shard could break an import that works whole, which the fallback tests cover:
+// 1. One shard that occt rejects fails the whole import, though the file imports whole.
+// 2. The import returns the shards that did finish, so parts go missing, instead of the whole file.
+// 3. The fallback runs but nothing says which shard failed or why.
+// 4. A file over the split threshold never reaches the shard path, so the fallback is untested.
+// Not covered here: a shard that fills occt's 2 GiB heap. Filling it takes a minute and 2 GiB;
+// `tessellateStepShard` turns it into the same failure as case 1.
 import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Logger from "effect/Logger";
 import {
   mergeShardModels,
+  tessellateLocalCad,
+  tessellateStepShard,
   tessellateWholeLocalCad,
   type LocalCadModel,
 } from "./LocalCadTessellation.ts";
@@ -94,5 +105,71 @@ it.effect("does not split what it cannot split safely", () =>
     );
     // An unterminated statement is not guessed at.
     assert.isNull(splitStepGeometry(Buffer.from(text.replace("ENDSEC;\nEND-ISO", "END-ISO")), 3));
+  }),
+);
+
+/**
+ * The fixture grown past the 8 MiB split threshold by comment lines, which occt skips and the
+ * split leaves out of every shard, so it still splits into one shard per solid. occt rejects a
+ * single 8 MiB comment, so the padding is many short ones.
+ */
+const largeFixture = () => {
+  const text = NodeFS.readFileSync(FIXTURE, "latin1");
+  const padding = `/* ${"x".repeat(76)} */\n`.repeat((8 * 1024 ** 2) / 80);
+  return Buffer.from(text.replace("DATA;\n", `DATA;\n${padding}`), "latin1");
+};
+
+/** Runs `effect` and returns what it logged as warnings, as JSON. */
+const withWarnings = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    const warnings: string[] = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn") warnings.push(JSON.stringify(message));
+    });
+    const value = yield* effect.pipe(
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+    );
+    return { value, warnings };
+  });
+
+it.effect("falls back to the whole file when occt rejects one shard", () =>
+  Effect.gen(function* () {
+    const bytes = largeFixture();
+    const whole = yield* tessellateWholeLocalCad(bytes, "step");
+    const tessellated: number[] = [];
+    const run = (failing: number | null) =>
+      withWarnings(
+        tessellateLocalCad(bytes, "step", {
+          // The real shard and worker, except that shard `failing` loses everything after its
+          // DATA keyword, which occt rejects as it would a shard it cannot parse.
+          tessellateShard: (shard, index) => {
+            tessellated.push(index);
+            const cut = Buffer.from(shard).indexOf("DATA;") + "DATA;".length;
+            return tessellateStepShard(index === failing ? shard.subarray(0, cut) : shard);
+          },
+        }),
+      );
+
+    // Case 4: the file takes the shard path, and with no failure the shards merge silently.
+    const merged = yield* run(null);
+    assert.deepStrictEqual(tessellated.toSorted(), [0, 1, 2]);
+    assert.deepStrictEqual(merged.warnings, []);
+    assertSameModel(merged.value, whole);
+
+    // Cases 1 and 2: the import still succeeds, with every part of the whole file.
+    const fallback = yield* run(1);
+    assertSameModel(fallback.value, whole);
+    // Case 3: the log names the shard, then the worker's reason.
+    assert.isTrue(
+      fallback.warnings.some(
+        (warning) =>
+          warning.includes("Local CAD shard failed; tessellating the whole file") &&
+          warning.includes('"shard":1'),
+      ),
+      fallback.warnings.join("\n"),
+    );
+    assert.isTrue(
+      fallback.warnings.some((warning) => warning.includes("Local CAD tessellation failed")),
+    );
   }),
 );

@@ -6,18 +6,21 @@
  * import reports the whole part tree with zero triangles, after about 70 s.
  *
  * Each shard keeps all the file's structure (products, placements, colors, names) and the geometry
- * of only some bodies. Every other body becomes a tiny marker of the same kind, a solid for a solid
- * and a shell for a surface, so each shard yields the same part tree and the same meshes in the
- * same order as the whole file. `mergeShardModels` takes each
+ * of only some solids. Every other solid becomes a tiny marker solid, so each shard yields the same
+ * part tree and the same meshes in the same order as the whole file. `mergeShardModels` takes each
  * mesh from the shard where its body is real, and `isStubMesh` tells the marker from a real body.
  * Bodies are packed by size, so shards take about the same time.
  */
 
-/** Top-level geometry that occt turns into meshes. Anything else stays in every shard. */
+/**
+ * Solids, which occt turns into one mesh each, so one marker solid stands in for one. Anything else
+ * stays in every shard. That includes surface models (`SHELL_BASED_SURFACE_MODEL`): occt makes a
+ * mesh per shell of one and sometimes per face, so no marker matches its mesh count, and a 2015
+ * SolidWorks drivetrain export with five of them never merged.
+ */
 const BODY_TYPES: ReadonlySet<string> = new Set([
   "MANIFOLD_SOLID_BREP",
   "BREP_WITH_VOIDS",
-  "SHELL_BASED_SURFACE_MODEL",
   "FACETED_BREP",
   "FACETED_BREP_WITH_VOIDS",
 ]);
@@ -350,10 +353,13 @@ const CONVERSION_UNIT_METRES: Readonly<Record<string, number>> = { INCH: 0.0254,
 const lengthUnitMetres = (entities: StepEntities) => {
   const { text, start, end, refOffset, refs } = entities;
   const statementOf = (row: number) => text.slice(start[row], end[row]);
+  // STEP allows whitespace between any two tokens: SolidWorks writes `LENGTH_UNIT ( )` and
+  // `SI_UNIT ( $, .METRE. )`, Onshape `LENGTH_UNIT()`.
+  const isLengthUnit = (statement: string) => /LENGTH_UNIT\s*\(\s*\)/.test(statement);
   const unitOf = (statement: string) => {
-    const prefix = /SI_UNIT\(\s*(\$|\.[A-Z]+\.)\s*,\s*\.METRE\.\s*\)/.exec(statement)?.[1];
+    const prefix = /SI_UNIT\s*\(\s*(\$|\.[A-Z]+\.)\s*,\s*\.METRE\.\s*\)/.exec(statement)?.[1];
     if (prefix) return SI_PREFIX_METRES[prefix] ?? null;
-    const conversion = /CONVERSION_BASED_UNIT\(\s*'([A-Z]+)'/i.exec(statement)?.[1];
+    const conversion = /CONVERSION_BASED_UNIT\s*\(\s*'([A-Z]+)'/i.exec(statement)?.[1];
     return CONVERSION_UNIT_METRES[conversion?.toUpperCase() ?? ""] ?? null;
   };
   const units = new Set<number | null>();
@@ -364,8 +370,7 @@ const lengthUnitMetres = (entities: StepEntities) => {
     if (!statementOf(row).includes("GLOBAL_UNIT_ASSIGNED_CONTEXT")) continue;
     for (let ref = refOffset[row]!; ref < refOffset[row + 1]!; ref += 1) {
       const target = refs[ref]!;
-      if (target >= 0 && statementOf(target).includes("LENGTH_UNIT()"))
-        units.add(unitOf(statementOf(target)));
+      if (target >= 0 && isLengthUnit(statementOf(target))) units.add(unitOf(statementOf(target)));
     }
   }
   const [unit] = units;
@@ -463,14 +468,7 @@ export const splitStepGeometry = (bytes: Uint8Array, shardCount: number): StepSh
     }
     const pieces = [text.slice(0, entities.dataStart), "\n"];
     for (let row = 0; row < count; row += 1) {
-      if (isStub[row])
-        pieces.push(
-          `#${id[row]}=${
-            typeName[type[row]!] === "SHELL_BASED_SURFACE_MODEL"
-              ? `SHELL_BASED_SURFACE_MODEL('',(#${stub.shell}))`
-              : `MANIFOLD_SOLID_BREP('',#${stub.shell})`
-          };\n`,
-        );
+      if (isStub[row]) pieces.push(`#${id[row]}=MANIFOLD_SOLID_BREP('',#${stub.shell});\n`);
       else if (owner[row] === -1 || reached[row] === shard)
         pieces.push(text.slice(start[row], end[row]), "\n");
     }
