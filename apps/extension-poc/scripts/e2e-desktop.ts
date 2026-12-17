@@ -33,6 +33,8 @@
  *                  -resolved), each tab at 360 and 420 (-<tab>-<width>), a part drawing
  *                  in the Model tab (-drawing, and -drawing-360), and the header's thread
  *                  menu (-thread-menu)
+ *   sidebar-run-chat.png  the sidebar's chat while the agent works on the CAD, with
+ *                  desktop-run-floating.png the desktop layout at that moment, its view floating
  *   sidebar-threads-<width>.png  the sidebar layout's Threads tab at 360 and 420 px wide
  *   sidebar-settings-scrolled.png  its settings with the page tabs scrolled to the end
  *   full-tab.png   the tab that "Open in a full tab" in the sidebar opened, on the same thread
@@ -577,6 +579,11 @@ const reviewPrompt = {
   /** The chat, still on the previous tab's thread, stayed under the prompt. */
   chatCovered: false,
 };
+/**
+ * Whether a floating CAD view showed over the chat while an agent worked: in the sidebar (never)
+ * and in the desktop layout with its model panel closed (as before), during the sidebar's run.
+ */
+const floatingView = { sidebar: false, desktop: false, desktopPanelClosed: false };
 /** The Model tab's measurements at 420 and 360 px wide. */
 const modelLayout: Record<string, unknown> = {};
 let pinToView = {
@@ -1235,6 +1242,30 @@ try {
   // phone as narrow gets a new line and loses the focus.
   const sent = sidebar.locator('[data-message-role="user"]');
   const sentBefore = await sent.count();
+  // The desktop layout shows the same thread. With its model panel closed, the agent's CAD work
+  // floats a view over its chat, as before. The sidebar has the Model tab for that, so a view
+  // floating over its 420 px chat covered the chat's cards. Each frame notes whether one showed.
+  const floatingSelector = 'section[aria-label="Floating CAD preview"]';
+  if ((await frame.locator("[data-preview-panel-mode]").count()) > 0)
+    await frame
+      .getByRole("button", { name: /^Toggle right panel/ })
+      .first()
+      .click()
+      .catch(() => undefined);
+  floatingView.desktopPanelClosed = await frame
+    .locator("[data-preview-panel-mode]")
+    .waitFor({ state: "detached", timeout: 10_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  for (const view of [frame, sidebar])
+    await view.locator("body").evaluate((body, selector) => {
+      const note = () => {
+        if (body.querySelector(selector)) body.dataset.e2eFloatingSeen = "";
+      };
+      new MutationObserver(note).observe(body, { childList: true, subtree: true });
+    }, floatingSelector);
   await seeded.click();
   // The agent's part drawing is the chat card the Model tab is checked with below.
   await seeded.pressSequentially(" Make a part drawing of one bolt, and reply in one sentence.", {
@@ -1251,6 +1282,14 @@ try {
     (await sidebar
       .locator('[data-chat-composer-surface="true"]')
       .evaluate((surface) => surface.contains(document.activeElement)));
+  // Once the desktop floats its view, the agent is at work on the CAD, and the sidebar's chat
+  // shows its tool rows with nothing over them.
+  await frame
+    .locator(floatingSelector)
+    .waitFor({ timeout: 300_000 })
+    .catch(() => undefined);
+  await side.screenshot({ path: NodePath.join(out, "sidebar-run-chat.png") });
+  await page.screenshot({ path: NodePath.join(out, "desktop-run-floating.png") });
 
   // A drawing card from the chat opens in the Model tab, with the panel's Back row (in the
   // shell's header) to the model. The card opens itself once when it arrives.
@@ -1260,6 +1299,14 @@ try {
     () => true,
     () => false,
   );
+  const floatingSeen = (view: Frame | FrameLocator) =>
+    view.locator("body").evaluate((body) => "e2eFloatingSeen" in body.dataset);
+  floatingView.sidebar = await floatingSeen(sidebar);
+  floatingView.desktop = await floatingSeen(frame);
+  checks["the agent's CAD work floats no view over the sidebar's chat"] =
+    drawing.arrived && !floatingView.sidebar;
+  checks["with its model panel closed, the desktop still floats the view over its chat"] =
+    floatingView.desktopPanelClosed && floatingView.desktop;
   if (drawing.arrived) {
     await side.waitForTimeout(1_000);
     drawing.openedOnArrival = (await selectedTab()) === "model";
@@ -1896,6 +1943,7 @@ finish(checks, {
   slowTitle,
   onshapeProjects,
   reviewPrompt,
+  floatingView,
   headerMenu,
   threadsTab,
   reloadErrors,

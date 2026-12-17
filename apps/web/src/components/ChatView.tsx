@@ -4241,8 +4241,8 @@ function ChatViewContent(props: ChatViewProps) {
                     rightPanelSection === "cad"
                   }
                   bottomInset={isDraftHeroState ? 0 : composerOverlayHeight}
-                  // A thread's first view stays on the sidebar's Chat tab.
-                  autoOpen={!isSidebarEmbed}
+                  // The sidebar's Model tab holds the model: the chat stays clear of it.
+                  modelTab={isSidebarEmbed}
                 />
               </Suspense>
             ) : null}
