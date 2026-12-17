@@ -25,6 +25,7 @@ export function CadAutoPreview({
   inPanel,
   panelPresent,
   bottomInset,
+  autoOpen = true,
 }: {
   project: Project;
   threadRef: ScopedThreadRef;
@@ -32,6 +33,11 @@ export function CadAutoPreview({
   inPanel: boolean;
   panelPresent: boolean;
   bottomInset: number;
+  /**
+   * Whether a thread's first view opens its CAD panel. False where the panel is a tab of its
+   * own (the Onshape sidebar), which would take the user away from the chat.
+   */
+  autoOpen?: boolean;
 }) {
   const state = useAtomValue(
     cadPanelEnvironment.watch({
@@ -45,12 +51,12 @@ export function CadAutoPreview({
   );
   useLayoutEffect(() => {
     const key = scopedThreadKey(threadRef);
-    if (autoOpenedThreads.has(key)) return;
+    if (!autoOpen || autoOpenedThreads.has(key)) return;
     if (!data?.view || !project.cad?.roots.some((root) => root.current)) return;
     autoOpenedThreads.add(key);
     const panels = useRightPanelStore.getState();
     if (!panels.byThreadKey[key]) panels.open(threadRef, "cad");
-  }, [data?.view, project.cad?.roots, threadRef]);
+  }, [autoOpen, data?.view, project.cad?.roots, threadRef]);
   const activityTurn = data?.agentActivityTurnId ?? null;
   const noticeRun = runId ?? activityTurn;
   useLayoutEffect(() => {

@@ -66,11 +66,11 @@ import {
   type CadCommentsCardProps,
 } from "./CadCommentsCard";
 import { holdInspection } from "../components/sidebarInspection";
+import { useCadComments } from "./useCadComments";
 
 const decodeManifest = Schema.decodeUnknownSync(CadSnapshotManifest);
 // Threads with click-to-draw mode on, so the mode outlives the scene remounting.
 const clickModeThreads = new Set<string>();
-const EMPTY_CAPTURE_VIEWS: CadCommentsCardProps["captureViews"] = {};
 /**
  * Overlay chrome fits and comment focus keep the model clear of: the parts chip along the top,
  * the camera toolbar along the bottom, and a floating comments card (12px from the right edge)
@@ -153,6 +153,7 @@ export function CadScene({
   framing,
   lockStatus = null,
   localView = false,
+  stacked = false,
 }: {
   threadRef: ScopedThreadRef;
   projectId: ProjectId;
@@ -170,6 +171,8 @@ export function CadScene({
   lockStatus?: ReactNode;
   /** The viewer moves locally while the saved view is locked; see CadCameraToolbar. */
   localView?: boolean;
+  /** The comments column sits below the viewport at any width; see CadPanel's `stacked`. */
+  stacked?: boolean;
 }) {
   const sceneAtom = cadPanelEnvironment.scene({
     environmentId: threadRef.environmentId,
@@ -187,7 +190,8 @@ export function CadScene({
   // The docked comments column, mounted while the scene is wide enough to dock (hidden while the
   // card is closed), so the card can portal into it from the moment it opens.
   const [dock, setDock] = useState<HTMLElement | null>(null);
-  const [dockable, setDockable] = useState(false);
+  const [wideEnough, setWideEnough] = useState(false);
+  const dockable = stacked || wideEnough;
   const sceneRow = useRef<HTMLDivElement>(null);
   const cardFloating = commentsCard.open && !dock;
   const latest = useRef({ view, disabled, onChange, compact, cardFloating });
@@ -253,19 +257,23 @@ export function CadScene({
   }, [cardFloating, compact, disabled, onChange, view]);
   useLayoutEffect(() => {
     const row = sceneRow.current;
-    if (compact || !row) return;
-    const measure = () => setDockable(row.getBoundingClientRect().width >= DOCK_MIN_WIDTH);
+    if (compact || stacked || !row) return;
+    const measure = () => setWideEnough(row.getBoundingClientRect().width >= DOCK_MIN_WIDTH);
     const observer = new ResizeObserver(measure);
     observer.observe(row);
     measure();
     return () => observer.disconnect();
-  }, [compact]);
+  }, [compact, stacked]);
   const docked = commentsCard.open && dock !== null;
   // Docked comments are an inspection: the app sidebar hides. The hold re-renders the app
   // layout synchronously, so the slide (and the width this panel takes back from it) starts
   // animating in the same frame as the dock column. The canvas follows every
-  // frame of that animation through its ResizeObserver below.
-  useLayoutEffect(() => (docked ? holdInspection("cad-comments-docked") : undefined), [docked]);
+  // frame of that animation through its ResizeObserver below. A stacked list always shows, so
+  // it is the panel's layout, not an inspection.
+  useLayoutEffect(
+    () => (docked && !stacked ? holdInspection("cad-comments-docked") : undefined),
+    [docked, stacked],
+  );
   // A layout effect, so the card's focus (a passive effect) already frames clear of the card it
   // just opened. Closing the card ends its review afterwards, which recenters the model.
   useLayoutEffect(() => {
@@ -485,11 +493,15 @@ export function CadScene({
     <div className={`flex min-h-0 flex-1 ${fullscreen ? "flex-row" : "flex-col"}`}>
       {/* The wrapper holds the viewer's minimum height so the strip never pushes it over the tree. */}
       <div className={`flex ${compact ? "min-h-0" : "min-h-48"} min-w-0 flex-1 flex-col`}>
-        {/* The viewport and, when docked, the comments column beside it. Viewport overlays stay
-            inside the viewport, so they follow its narrower width. */}
-        <div ref={sceneRow} className="flex min-h-0 min-w-0 flex-1">
+        {/* The viewport and, when docked, the comments column beside it (below it when stacked).
+            Viewport overlays stay inside the viewport, so they follow its smaller size. */}
+        <div
+          ref={sceneRow}
+          className={`flex min-h-0 min-w-0 flex-1 ${stacked ? "flex-col" : ""}`}
+          data-cad-stacked={stacked || undefined}
+        >
           <div
-            className={`relative min-h-0 min-w-0 flex-1 overflow-hidden bg-background ${disabled ? "cursor-not-allowed" : ""}`}
+            className={`relative min-w-0 overflow-hidden bg-background ${stacked ? "min-h-40 shrink-0 basis-2/5" : "min-h-0 flex-1"} ${disabled ? "cursor-not-allowed" : ""}`}
           >
             <div
               ref={canvas}
@@ -627,7 +639,20 @@ export function CadScene({
               </div>
             )}
           </div>
-          {dockable &&
+          {stacked && !compact ? (
+            // Below the viewport, the list always shows and takes the height the model leaves.
+            <aside
+              aria-label="Comments panel"
+              data-open
+              className="flex min-h-0 flex-1 flex-col border-t"
+            >
+              <div
+                ref={setDock}
+                className="flex min-h-0 flex-1 flex-col bg-popover text-popover-foreground"
+              />
+            </aside>
+          ) : (
+            dockable &&
             !compact && (
               // The column animates its width (CadPanel.css); its content keeps the full width
               // from the first frame, rides the column's moving left edge, and is clipped, so it
@@ -644,7 +669,8 @@ export function CadScene({
                   className="flex h-full flex-col border-l bg-popover text-popover-foreground"
                 />
               </aside>
-            )}
+            )
+          )}
         </div>
       </div>
     </div>
@@ -659,6 +685,8 @@ export function CadPanel({
   compact = false,
   titleSlot = null,
   onOpenComments,
+  stacked = false,
+  onDiscussed,
 }: {
   project: Project;
   threadRef: ScopedThreadRef;
@@ -669,6 +697,13 @@ export function CadPanel({
   /** The right panel's title row. The scene picker renders there when given, else in its own row. */
   titleSlot?: HTMLElement | null;
   onOpenComments?: (target?: { id: string; target: CadCommentLocation }) => void;
+  /**
+   * The model on top and the comments list always open below it, for a narrow, tall panel (the
+   * Onshape sidebar). Tapping a row moves the camera to that comment, as a pin does.
+   */
+  stacked?: boolean;
+  /** Runs after Discuss has put a comment in the composer, such as to show the chat. */
+  onDiscussed?: () => void;
 }) {
   const state = useAtomValue(
     cadPanelEnvironment.watch({
@@ -676,25 +711,7 @@ export function CadPanel({
       input: { threadId: threadRef.threadId, projectId: project.id },
     }),
   );
-  const commentState = useAtomValue(
-    cadPanelEnvironment.comments({
-      environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId },
-    }),
-  );
-  const comments = useMemo(
-    () =>
-      AsyncResult.isSuccess(commentState)
-        ? commentState.value.comments.map((c) => ({
-            ...c,
-            modelDescriptor: commentState.value.modelDescriptors[c.modelKey] ?? "",
-          }))
-        : [],
-    [commentState],
-  );
-  const captureViews = AsyncResult.isSuccess(commentState)
-    ? commentState.value.captureViews
-    : EMPTY_CAPTURE_VIEWS;
+  const { comments, captureViews } = useCadComments(threadRef);
   const renderer = useRef<CadSceneRenderer | null>(null);
   const reviewKey = scopedThreadKey(threadRef);
   const { commentsOpen, selection, historicalView, savedCurrent, localFraming, localView } =
@@ -993,7 +1010,7 @@ export function CadPanel({
               comments,
               captureViews,
               renderer,
-              open: commentsOpen,
+              open: stacked || commentsOpen,
               setOpen: setCommentsOpen,
               selection,
               clearSelection,
@@ -1001,9 +1018,12 @@ export function CadPanel({
               historical: !!historicalView,
               back,
               floating: compact,
+              closable: !stacked,
+              onDiscussed,
             }}
             fullscreen={fullscreen}
             compact={compact}
+            stacked={stacked}
             onChange={(next) => void change(next)}
           />
         </>
@@ -1054,6 +1074,7 @@ export function CadPanel({
           historical={false}
           back={back}
           floating={compact}
+          onDiscussed={onDiscussed}
         />
       )}
     </section>
