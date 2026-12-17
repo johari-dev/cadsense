@@ -156,6 +156,7 @@ async function pageWithoutServer(home: string | null, picture: string) {
         .getAttribute("href", { timeout: 1_000 })
         .catch(() => null),
       loadingMarks: await page.locator("#status .loading-mark").count(),
+      buttons: await page.locator("#status .card button").allInnerTexts(),
     };
   } finally {
     await browser.close();
@@ -483,6 +484,9 @@ try {
     missing.title === "Cadsense desktop isn't installed" &&
     missing.link !== null &&
     missing.loadingMarks === 0;
+  // In a tab of its own the card offers Try again, and no Close: there is no sidebar to close.
+  checks["the no-host card offers Try again"] =
+    missing.buttons.includes("Try again") && !missing.buttons.includes("Close");
   // The host starts, and its server cannot: its data folder `app` is a file.
   const brokenHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-broken-"));
   NodeFS.writeFileSync(NodePath.join(brokenHome, "app"), "");

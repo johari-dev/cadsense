@@ -69,10 +69,11 @@ The page the toolbar button opens, and the page the sidebar frames.
 - Shows the desktop's loading mark, asks the background for the server, then frames the web app
   from it with the token in the URL fragment (`embeddedAppUrl`).
 - With no server it shows a card instead:
-  - "Cadsense desktop isn't installed", with a "Get Cadsense desktop" link (a placeholder address
-    for now).
+  - "Cadsense desktop isn't installed", with a "Get Cadsense desktop" link to the site's download
+    page.
   - "Cadsense desktop is installed, but its server did not start", with the host's reason.
   - "Cadsense desktop stopped before it answered".
+  - Each card has Try again, and in the Onshape sidebar also Close, so a card never traps the page.
 - Passes sidebar messages between the Onshape page and the app. It checks each message's source
   window and origin.
 

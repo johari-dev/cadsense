@@ -27,8 +27,8 @@ import type { BackendAnswer } from "./protocol.ts";
 /** The desktop app's color tokens, from `packages/ui/src/theme.css` (see `vite.config.ts`). */
 declare const __CADSENSE_THEME_TOKENS__: string;
 
-/** Where to get Cadsense desktop. TODO: the real download address. */
-const DESKTOP_DOWNLOAD_URL = "https://cadsense.app/";
+/** Where to get Cadsense desktop: the marketing site's download page. */
+const DESKTOP_DOWNLOAD_URL = "https://cadsense.johari-dev.com/download";
 
 const style = document.createElement("style");
 style.textContent = `${desktopLoadingMarkCss}
@@ -41,6 +41,9 @@ html,body{margin:0;height:100%;background:var(--app-theme-canvas);color:var(--ap
 #status .card h1{margin:0;font-size:15px;font-weight:600;color:var(--app-theme-text)}
 #status .card p{margin:0;line-height:1.5;overflow-wrap:anywhere}
 #status .card a{color:var(--app-theme-accent-text)}
+#status .card .actions{display:flex;gap:8px;justify-content:center;margin-top:4px}
+#status .card button{font:inherit;font-size:12.5px;padding:5px 12px;border-radius:8px;border:1px solid var(--app-theme-border);background:transparent;color:var(--app-theme-text);cursor:pointer}
+#status .card button:focus-visible{outline:2px solid var(--app-theme-focus);outline-offset:2px}
 #app{position:fixed;inset:0;width:100%;height:100%;border:0}`;
 document.head.append(style);
 
@@ -67,7 +70,11 @@ function loadingMark() {
   return mark;
 }
 
-/** A plain card in place of the loading mark: a title, one line, and a link if there is one. */
+/**
+ * A plain card in place of the loading mark: a title, one line, a link if there is one, and the
+ * actions: Try again reloads this page; Close, in the Onshape sidebar only, closes the sidebar so
+ * the card never traps the page.
+ */
 function card(
   title: string,
   line: string,
@@ -88,6 +95,21 @@ function card(
     anchor.rel = "noreferrer";
     box.append(anchor);
   }
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "Try again";
+  retry.addEventListener("click", () => location.reload());
+  actions.append(retry);
+  if (window.parent !== window) {
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "Close";
+    close.addEventListener("click", () => toPage({ cadsensePanel: "close" }));
+    actions.append(close);
+  }
+  box.append(actions);
   return box;
 }
 
@@ -100,10 +122,13 @@ function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
       { text: "Get Cadsense desktop", href: DESKTOP_DOWNLOAD_URL },
     );
   if (failure.reason === "server_failed")
-    return card("Cadsense desktop is installed, but its server did not start", failure.message);
+    return card(
+      "Cadsense desktop is installed, but its server did not start",
+      `The reason is in host.log, in the extension's data folder. ${failure.message}`,
+    );
   return card(
     "Cadsense desktop stopped before it answered",
-    `Reload this page to try again. ${failure.message}`,
+    `The reason is in host.log, in the extension's data folder. ${failure.message}`,
   );
 }
 
