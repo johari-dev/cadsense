@@ -33,6 +33,7 @@
  *                  -resolved), each tab at 360 and 420 (-<tab>-<width>), and a part drawing
  *                  in the Model tab (-drawing)
  *   sidebar-threads-<width>.png  the sidebar layout's Threads tab at 360 and 420 px wide
+ *   sidebar-settings-scrolled.png  its settings with the page tabs scrolled to the end
  *   full-tab.png   the tab that "Open in a full tab" in the sidebar opened, on the same thread
  *   onshape-sidebar.png  with --onshape-url: the sidebar in the Onshape page after the agent answered
  *   onshape-threads.png  with --onshape-url: the sidebar's Threads tab on that document
@@ -61,7 +62,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
-import { chromium, type Frame, type FrameLocator, type Page } from "playwright-core";
+import { chromium, type Frame, type FrameLocator, type Locator, type Page } from "playwright-core";
 
 import { extensionId, installForUserDataDir } from "./install-host.ts";
 
@@ -440,6 +441,38 @@ const threadsTabOverflow = (sidebar: FrameLocator) =>
     );
   });
 
+/**
+ * A control's computed text size and rendered height in px, and in rem (to the nearest 1/8),
+ * since the app scales its root font size: Tailwind's `text-sm` is 0.875rem and `h-8` 2rem.
+ */
+const controlSize = (control: Locator) =>
+  control.evaluate((element) => {
+    const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    const fontSize = Number.parseFloat(getComputedStyle(element).fontSize);
+    const height = element.getBoundingClientRect().height;
+    const rem = (px: number) => Math.round((px / root) * 8) / 8;
+    return { fontSize, height, root, fontRem: rem(fontSize), heightRem: rem(height) };
+  });
+
+/**
+ * How many square px of the camera toolbar the view cube and its home button cover in a Model
+ * panel. 0 when they keep clear; -1 when one is missing.
+ */
+const cubeOverToolbar = (panel: Locator) =>
+  panel.evaluate((root) => {
+    const box = (selector: string) => root.querySelector(selector)?.getBoundingClientRect();
+    const bar = box('[role="toolbar"][aria-label="CAD camera views"]');
+    const cover = (part: DOMRect | undefined) =>
+      part && bar
+        ? Math.max(0, Math.min(part.right, bar.right) - Math.max(part.left, bar.left)) *
+          Math.max(0, Math.min(part.bottom, bar.bottom) - Math.max(part.top, bar.top))
+        : -1;
+    return {
+      home: cover(box('[aria-label="Reset view to isometric"]')),
+      cube: cover(box('[role="group"][aria-label="View cube"] > svg')),
+    };
+  });
+
 /** The id of a thread row in the desktop's thread sidebar (`data-testid="thread-row-<id>"`). */
 const rowThreadId = async (row: ReturnType<FrameLocator["locator"]>) =>
   ((await row.locator('[data-testid^="thread-row-"]').getAttribute("data-testid")) ?? "").slice(
@@ -479,6 +512,19 @@ const threadsTab = {
 // The sidebar's Model and Comments tabs (see the checks that fill these).
 let desktopPanelOpen = false;
 let threadTitle = "";
+/**
+ * The kit's "View diagnostics" button (a default-size kit button) on the desktop at 1280 and
+ * 600 px, and in the sidebar at 420; the settings tab row in the sidebar; the Threads tab's
+ * desktop-only chrome; and how much of the camera toolbar the view cube covers.
+ */
+const density = {
+  desktop: null as Awaited<ReturnType<typeof controlSize>> | null,
+  narrowDesktop: null as Awaited<ReturnType<typeof controlSize>> | null,
+  sidebar: null as Awaited<ReturnType<typeof controlSize>> | null,
+  tabRow: { scrollWidth: 0, clientWidth: 0, fadeAfter: false, scrolledFadeBefore: false },
+  threads: { footers: -1, newThreadButtons: -1, otherLabel: false },
+  cube: {} as Record<string, unknown>,
+};
 /** The Model tab's measurements at 420 and 360 px wide. */
 const modelLayout: Record<string, unknown> = {};
 let pinToView = {
@@ -697,6 +743,45 @@ try {
   // The desktop layout opened the model beside the chat on the thread's first view, and keeps
   // that in storage the sidebar layout below shares.
   desktopPanelOpen = (await frame.locator("[data-preview-panel-mode]").count()) > 0;
+  // In the desktop's model panel the view cube keeps its home button beside it. Only a viewport
+  // as narrow as the browser sidebar's stacks them.
+  const desktopCube = await frame
+    .locator('[role="group"][aria-label="View cube"]')
+    .evaluate((group) => {
+      const home = group.querySelector('[aria-label="Reset view to isometric"]');
+      const cube = group.querySelector(":scope > svg");
+      return {
+        viewport: group.closest(".\\@container\\/cad-overlay")?.clientWidth ?? 0,
+        beside:
+          home !== null &&
+          cube !== null &&
+          home.getBoundingClientRect().right <= cube.getBoundingClientRect().left,
+      };
+    });
+  density.cube.desktop = desktopCube;
+  checks["the desktop's view cube keeps its home button beside it"] = desktopCube.beside;
+
+  // The kit's controls at the desktop's own widths, which the sidebar's must match: compact from
+  // 640 px up, touch-sized in a narrower window.
+  await frame.getByRole("button", { name: "Settings", exact: true }).first().click();
+  // By CSS, not role: under 640 px the model panel's sheet hides the rest from the role tree.
+  const desktopSettings = frame.locator('[role="dialog"][aria-label="Settings"]');
+  const desktopButton = desktopSettings.locator('[data-slot="button"]', {
+    hasText: "View diagnostics",
+  });
+  await desktopButton.waitFor({ timeout: 30_000 });
+  density.desktop = await controlSize(desktopButton);
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.waitForTimeout(400);
+  density.narrowDesktop = await controlSize(desktopButton);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.waitForTimeout(400);
+  await desktopSettings.locator('[aria-label="Close settings"]').click();
+  await desktopSettings.waitFor({ state: "detached", timeout: 10_000 });
+  checks["the desktop's kit buttons are compact (text-sm, h-8) from 640 px up"] =
+    density.desktop.fontRem === 0.875 && density.desktop.heightRem === 2;
+  checks["the desktop's kit buttons stay touch-sized (text-base, h-9) in a 600 px window"] =
+    density.narrowDesktop.fontRem === 1 && density.narrowDesktop.heightRem === 2.25;
 
   // The same server and data in the sidebar layout, at the Onshape sidebar's width.
   const side = await context.newPage();
@@ -727,6 +812,17 @@ try {
     threadMenu &&
     (await sideRow.locator('[data-testid^="thread-archive-"]').isVisible()) &&
     sideProjects[0]?.expanded === true;
+  // The shell's header has the new-thread and settings buttons. The desktop's own (the models
+  // header's new-thread button, the footer's app mark that opens settings) stay out of the tab.
+  const threadsChrome = await sidebar.locator("[data-embed-shell]").evaluate((shell) => ({
+    footers: shell.querySelectorAll('[data-embed-panel="threads"] [data-sidebar="footer"]').length,
+    newThreadButtons: [...shell.querySelectorAll('button[aria-label^="New thread"]')].filter(
+      (button) => button.checkVisibility(),
+    ).length,
+  }));
+  density.threads = { ...density.threads, ...threadsChrome };
+  checks["the Threads tab has no desktop footer, and the sidebar one New thread button"] =
+    threadsChrome.footers === 0 && threadsChrome.newThreadButtons === 1;
   for (const width of [360, 420] as const) {
     await side.setViewportSize({ width, height: 900 });
     await side.waitForTimeout(400);
@@ -798,7 +894,34 @@ try {
   const settingsBox = await settings.boundingBox();
   checks["the gear opens settings, inside the sidebar's width"] =
     settingsBox !== null && settingsBox.x >= 0 && settingsBox.x + settingsBox.width <= 420;
+  // The sidebar is narrower than 640 px, but under a mouse: its kit buttons take the desktop's
+  // compact size, not a phone's.
+  density.sidebar = await controlSize(
+    settings.locator('[data-slot="button"]', { hasText: "View diagnostics" }),
+  );
+  checks["a kit button in the sidebar at 420 px matches the desktop's (text-sm, h-8)"] =
+    density.desktop !== null &&
+    density.sidebar.fontRem === 0.875 &&
+    density.sidebar.fontSize === density.desktop.fontSize &&
+    density.sidebar.height === density.desktop.height;
+  // The page tabs run past the modal's width. They scroll, with a fade at each edge that has
+  // more tabs past it.
+  const tabRow = settings.locator("[data-settings-tab-row]");
+  const fadeShows = (edge: string) =>
+    settings.locator(`[data-settings-tab-fade="${edge}"]`).isVisible();
+  const rowWidths = await tabRow.evaluate((row) => ({
+    scrollWidth: row.scrollWidth,
+    clientWidth: row.clientWidth,
+  }));
+  const fadeAfter = await fadeShows("after");
   await side.screenshot({ path: NodePath.join(out, "sidebar-settings.png") });
+  await tabRow.evaluate((row) => row.scrollTo({ left: row.scrollWidth }));
+  await side.waitForTimeout(300);
+  const scrolledFadeBefore = (await fadeShows("before")) && !(await fadeShows("after"));
+  density.tabRow = { ...rowWidths, fadeAfter, scrolledFadeBefore };
+  checks["the settings tab row scrolls in the sidebar, with a fade where more tabs are"] =
+    rowWidths.scrollWidth > rowWidths.clientWidth && fadeAfter && scrolledFadeBefore;
+  await side.screenshot({ path: NodePath.join(out, "sidebar-settings-scrolled.png") });
   await sidebar.getByRole("button", { name: "Close settings" }).click();
   await settings.waitFor({ state: "detached", timeout: 10_000 });
 
@@ -861,6 +984,7 @@ try {
     at420.list.height > 200 &&
     Math.abs(at420.viewport.height - 270) <= 30;
   await side.screenshot({ path: NodePath.join(out, "sidebar-model-420.png") });
+  density.cube["420"] = await cubeOverToolbar(modelPanel);
 
   // Tapping a row moves the camera to that comment. The pins follow the camera, so a moved pin
   // shows it; the canvas alone (the overlays hidden) shows it too when the pin was centered.
@@ -898,6 +1022,11 @@ try {
   await side.waitForTimeout(600);
   modelLayout["360"] = await measureModel();
   await side.screenshot({ path: NodePath.join(out, "sidebar-model-360.png") });
+  density.cube["360"] = await cubeOverToolbar(modelPanel);
+  checks["the view cube and its home button keep clear of the camera toolbar at 360 and 420"] = [
+    density.cube["360"],
+    density.cube["420"],
+  ].every((cover) => JSON.stringify(cover) === JSON.stringify({ home: 0, cube: 0 }));
   await side.setViewportSize({ width: 420, height: 760 });
 
   // A long unbroken title wraps in the list instead of running out of it (a QA run found titles
@@ -1333,6 +1462,28 @@ try {
     checks["the Onshape Threads tab lists the other models collapsed under it"] =
       otherProjects.length > 0 &&
       otherProjects.every((project) => !project.expanded && project.note === "");
+    // A label heads them, between this document's model and the first of them.
+    density.threads.otherLabel = await inTab
+      .locator('[data-embed-panel="threads"]')
+      .evaluate((panel) => {
+        const labels = panel.querySelectorAll("[data-embed-other-projects]");
+        const projects = panel.querySelectorAll("[data-sidebar-project]");
+        const label = labels[0];
+        const first = projects[0];
+        const second = projects[1];
+        const follows = (a: Node, b: Node) =>
+          Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+        return (
+          labels.length === 1 &&
+          label !== undefined &&
+          first !== undefined &&
+          second !== undefined &&
+          follows(first, label) &&
+          follows(label, second)
+        );
+      });
+    checks["an Other models label heads the other models in the Onshape Threads tab"] =
+      density.threads.otherLabel;
     for (const width of [360, 420] as const) {
       await dragTo(width);
       threadsTab.overflow[`onshape ${width}`] = await threadsTabOverflow(inTab);
@@ -1539,6 +1690,7 @@ finish(checks, {
   desktopPanelOpen,
   threadTitle,
   modelLayout,
+  density,
   pinToView,
   commentsTab,
   drawing,
