@@ -22,10 +22,13 @@
  *   answer.png     after the agent answered
  *   sidebar-*.png  the same thread in the sidebar layout: its chat, its Comments tab, after
  *                  Resolve, its settings, and its chat at 360, 420, 640 and 900 px wide
+ *   sidebar-threads-<width>.png  the sidebar layout's Threads tab at 360 and 420 px wide
  *   full-tab.png   the tab that "Open in a full tab" in the sidebar opened, on the same thread
  *   onshape-sidebar.png  with --onshape-url: the sidebar in the Onshape page after the agent answered
  *   onshape-threads.png  with --onshape-url: the sidebar's Threads tab on that document
  *   onshape-<width>.png  with --onshape-url: the sidebar dragged to 360, 420, 640 and 900 px
+ *   onshape-threads-<width>.png  with --onshape-url: the Threads tab at 360 and 420 px, and
+ *                  `-expanded` after the local model was expanded under the document's
  *   onshape-followed.png with --onshape-url: the sidebar after Onshape moved to another tab
  *   onshape-full-tab.png with --onshape-url: the full tab opened from the sidebar in the Onshape page
  *   failed-N.png   each open tab, when the run stopped early
@@ -191,11 +194,60 @@ async function openFullTab(sidebar: FrameLocator): Promise<Page> {
   return full;
 }
 
-/** Whether the desktop's models column shows in a sidebar, which has tabs in its place. */
+/**
+ * Whether the desktop's models column shows in a sidebar, which has tabs in its place. The
+ * Threads tab's own copy of the column (`data-embed-threads`) does not count.
+ */
 const modelsColumnShows = async (sidebar: FrameLocator) =>
   (await sidebar
-    .locator('[data-slot="sidebar"]:visible, [data-slot="sidebar-container"]:visible')
+    .locator(
+      '[data-slot="sidebar"]:not([data-embed-threads]):visible, [data-slot="sidebar-container"]:visible',
+    )
     .count()) > 0;
+
+/**
+ * The projects in a sidebar's Threads tab, in order: each one's key, whether it shows its
+ * threads, and the note beside its name.
+ */
+const threadsTabProjects = (sidebar: FrameLocator) =>
+  sidebar.locator('[data-embed-panel="threads"] [data-sidebar-project]').evaluateAll((rows) =>
+    rows.map((row) => ({
+      key: row.getAttribute("data-sidebar-project") ?? "",
+      expanded: row.getAttribute("data-expanded") === "true",
+      note: row.querySelector("[data-sidebar-project-note]")?.textContent ?? "",
+    })),
+  );
+
+/** The thread rows under one project of a sidebar's Threads tab. */
+const projectThreadRows = (sidebar: FrameLocator, projectKey: string) =>
+  sidebar.locator(
+    `[data-embed-panel="threads"] li:has([data-sidebar-project="${projectKey}"]) [data-thread-item]`,
+  );
+
+/**
+ * How many pixels of a sidebar's Threads tab reach past its right edge, or scroll sideways, in
+ * the tab or the page. 0 when it fits.
+ */
+const threadsTabOverflow = (sidebar: FrameLocator) =>
+  sidebar.locator('[data-embed-panel="threads"]').evaluate((panel) => {
+    const edge = panel.getBoundingClientRect().right;
+    const reach = Math.max(
+      edge,
+      ...[...panel.querySelectorAll("*")].map((element) => element.getBoundingClientRect().right),
+    );
+    const page = document.documentElement;
+    return Math.max(
+      Math.round(reach - edge),
+      panel.scrollWidth - panel.clientWidth,
+      page.scrollWidth - page.clientWidth,
+    );
+  });
+
+/** The id of a thread row in the desktop's thread sidebar (`data-testid="thread-row-<id>"`). */
+const rowThreadId = async (row: ReturnType<FrameLocator["locator"]>) =>
+  ((await row.locator('[data-testid^="thread-row-"]').getAttribute("data-testid")) ?? "").slice(
+    "thread-row-".length,
+  );
 
 const SIDEBAR_WIDTHS = [360, 420, 640, 900] as const;
 
@@ -220,6 +272,13 @@ let headerHeight = 0;
 let draggedWidths: Record<string, number> = {};
 let slowTitle = { stayedOld: false, headerWhileUnnamed: "" };
 let onshapeProjects = { first: "", followed: "" };
+// The Threads tab's projects in the plain sidebar layout and in the Onshape page, and how far
+// it overflowed at each width.
+const threadsTab = {
+  side: [] as Awaited<ReturnType<typeof threadsTabProjects>>,
+  onshape: [] as Awaited<ReturnType<typeof threadsTabProjects>>,
+  overflow: {} as Record<string, number>,
+};
 const reloadErrors: string[] = [];
 try {
   // No native host registered: the page says so. It must not wait on a host that never answers.
@@ -393,9 +452,46 @@ try {
   await side.goto(`chrome-extension://${extensionId}/desktop.html?embed=sidebar`);
   await side.waitForSelector('body[data-backend="ready"]', { timeout: 120_000 });
   const sidebar = side.frameLocator("#app");
+  // The Threads tab is the desktop's own thread sidebar, its rows with their menu and archive
+  // button, the open thread's model first and expanded. It fits the sidebar at 360 and 420 px.
   await sidebar.locator('[data-embed-tab="threads"]').click({ timeout: 60_000 });
-  await sidebar.locator("[data-embed-thread]").first().click();
+  const sideRow = sidebar.locator('[data-embed-panel="threads"] [data-thread-item]').first();
+  await sideRow.waitFor({ timeout: 60_000 });
+  await sideRow.click({ button: "right" });
+  const threadMenu = await sidebar
+    .getByRole("button", { name: "Rename thread" })
+    .waitFor({ timeout: 10_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  await side.keyboard.press("Escape");
+  const sideProjects = await threadsTabProjects(sidebar);
+  threadsTab.side = sideProjects;
+  checks[
+    "the Threads tab is the desktop's thread sidebar, a row with its menu and archive button"
+  ] =
+    threadMenu &&
+    (await sideRow.locator('[data-testid^="thread-archive-"]').isVisible()) &&
+    sideProjects[0]?.expanded === true;
+  for (const width of [360, 420] as const) {
+    await side.setViewportSize({ width, height: 900 });
+    await side.waitForTimeout(400);
+    threadsTab.overflow[`sidebar ${width}`] = await threadsTabOverflow(sidebar);
+    await side.screenshot({ path: NodePath.join(out, `sidebar-threads-${width}.png`) });
+  }
+  checks["the Threads tab fits the sidebar at 360 and 420 px"] =
+    threadsTab.overflow["sidebar 360"] === 0 && threadsTab.overflow["sidebar 420"] === 0;
+  // Choosing a thread shows it in the Chat tab.
+  const sideThread = await rowThreadId(sideRow);
+  await sideRow.locator('[data-testid^="thread-title-"]').click();
   await sidebar.locator('[data-message-role="assistant"]').first().waitFor({ timeout: 60_000 });
+  checks["choosing a thread in the Threads tab shows it in the Chat tab"] =
+    (await sidebar
+      .getByRole("tablist", { name: "Cadsense" })
+      .getByRole("tab", { selected: true })
+      .getAttribute("data-embed-tab")) === "chat" &&
+    (await sidebar.locator("body").evaluate(() => location.pathname)).endsWith(`/${sideThread}`);
   checks["the sidebar layout opens the thread from its Threads tab"] = true;
   await side.screenshot({ path: NodePath.join(out, "sidebar-chat.png") });
 
@@ -531,6 +627,17 @@ try {
     sideRoute.length > 1;
   checks["the full tab has the desktop layout, not the sidebar's"] =
     (await fullApp.locator("[data-embed-shell]").count()) === 0;
+  // The desktop's models column is as it was: beside the chat, with its own header, its resize
+  // rail and its toggle, every model expanded and none marked as a tab's.
+  const desktopColumn = fullApp.locator("[data-app-sidebar]");
+  checks["the full tab's models column is the desktop's, unchanged by the sidebar's Threads tab"] =
+    (await desktopColumn.isVisible()) &&
+    (await desktopColumn.locator('[data-sidebar="header"]').count()) === 1 &&
+    (await fullApp.locator('[data-sidebar="rail"]').count()) === 1 &&
+    (await fullApp.locator("[data-sidebar-control]").count()) === 1 &&
+    (await desktopColumn.locator("[data-sidebar-project]").count()) > 0 &&
+    (await desktopColumn.locator('[data-sidebar-project][data-expanded="false"]').count()) === 0 &&
+    (await fullApp.locator("[data-sidebar-project-note], [data-embed-threads]").count()) === 0;
   await full.screenshot({ path: NodePath.join(out, "full-tab.png") });
   await full.close();
 
@@ -633,15 +740,15 @@ try {
       );
     if (onshapeSignedOut) {
       // The document has a model but no CAD yet. A new thread would be an empty draft, the
-      // Threads tab lists this document's threads (none), not the local model's from earlier,
-      // and the import step belongs to the Chat tab.
+      // Threads tab shows this document's threads (none), not the local model's from earlier,
+      // which stays collapsed, and the import step belongs to the Chat tab.
       checks["New thread is off until the document's CAD is in"] = await inTab
         .getByRole("button", { name: "New thread" })
         .isDisabled();
       await inTab.locator('[data-embed-tab="threads"]').click();
       await inTab.locator('[data-embed-panel="threads"]').waitFor({ timeout: 10_000 });
       checks["the Threads tab lists only the document's threads while it is set up"] =
-        (await inTab.locator("[data-embed-thread]").count()) === 0;
+        (await inTab.locator('[data-embed-panel="threads"] [data-thread-item]').count()) === 0;
       const importShows = () => inTab.locator("[data-embed-import]").isVisible();
       const onThreads = await importShows();
       await tab
@@ -733,6 +840,85 @@ try {
       !(await resizing());
     checks["the sidebar in Onshape has no models column at any dragged width"] =
       columnInOnshapeAt.length === 0;
+
+    // The Threads tab in the Onshape page: this document's model first, expanded and marked as
+    // this tab's, and every other model collapsed under it, one click from its threads. Those
+    // archive from their row, and open in the Chat tab. The tab fits the sidebar at 360 and 420.
+    await inTab.locator('[data-embed-tab="threads"]').click();
+    await inTab
+      .locator('[data-embed-panel="threads"] [data-sidebar-project]')
+      .first()
+      .waitFor({ timeout: 30_000 });
+    threadsTab.onshape = await threadsTabProjects(inTab);
+    const [ownProject, ...otherProjects] = threadsTab.onshape;
+    checks["the Onshape Threads tab lists this document's model first, expanded, as this tab's"] =
+      ownProject !== undefined &&
+      ownProject.key.endsWith(onshapeProjects.first) &&
+      ownProject.expanded &&
+      ownProject.note === "This tab";
+    checks["the Onshape Threads tab lists the other models collapsed under it"] =
+      otherProjects.length > 0 &&
+      otherProjects.every((project) => !project.expanded && project.note === "");
+    for (const width of [360, 420] as const) {
+      await dragTo(width);
+      threadsTab.overflow[`onshape ${width}`] = await threadsTabOverflow(inTab);
+      await tab
+        .locator("#cadsense-poc-panel")
+        .screenshot({ path: NodePath.join(out, `onshape-threads-${width}.png`), timeout: 60_000 })
+        .catch(() => undefined);
+    }
+    checks["the Onshape Threads tab fits the sidebar at 360 and 420 px"] =
+      threadsTab.overflow["onshape 360"] === 0 && threadsTab.overflow["onshape 420"] === 0;
+    // The local model from earlier, with its thread.
+    const localProject = otherProjects.at(-1)?.key ?? "";
+    await inTab
+      .locator(
+        `[data-embed-panel="threads"] [data-sidebar-project="${localProject}"] > [data-sidebar="menu-button"]`,
+      )
+      .click();
+    const localRow = projectThreadRows(inTab, localProject).first();
+    checks["one click on a collapsed model shows its threads"] = await localRow
+      .waitFor({ timeout: 10_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    // The rows fade in.
+    await tab.waitForTimeout(400);
+    await tab
+      .locator("#cadsense-poc-panel")
+      .screenshot({ path: NodePath.join(out, "onshape-threads-expanded.png"), timeout: 60_000 })
+      .catch(() => undefined);
+    const localThread = await rowThreadId(localRow);
+    const localThreadRow = inTab.locator(
+      `[data-embed-panel="threads"] [data-testid="thread-row-${localThread}"]`,
+    );
+    // A thread whose turn still runs has no archive button until the turn ends.
+    await inTab
+      .locator(`[data-testid="thread-archive-${localThread}"]`)
+      .click({ timeout: 300_000 });
+    const archivedGone = await localThreadRow.waitFor({ state: "detached", timeout: 15_000 }).then(
+      () => true,
+      () => false,
+    );
+    await inTab.getByRole("button", { name: "Undo" }).click({ timeout: 10_000 });
+    const undoneBack = await localThreadRow.waitFor({ timeout: 15_000 }).then(
+      () => true,
+      () => false,
+    );
+    checks["archiving from a thread row archives it, and Undo brings it back"] =
+      archivedGone && undoneBack;
+    await localThreadRow.locator('[data-testid^="thread-title-"]').click();
+    await inTab
+      .locator('[data-embed-tab="chat"][aria-selected="true"]')
+      .waitFor({ timeout: 10_000 })
+      .catch(() => undefined);
+    checks["choosing another model's thread in the Onshape sidebar opens it in the Chat tab"] =
+      (await inTab
+        .getByRole("tablist", { name: "Cadsense" })
+        .getByRole("tab", { selected: true })
+        .getAttribute("data-embed-tab")) === "chat" &&
+      (await inTab.locator("body").evaluate(() => location.pathname)).endsWith(`/${localThread}`);
     await dragTo(480);
 
     // Onshape is a single-page app. Moving to another tab of the document changes the address
@@ -879,6 +1065,7 @@ const summary = {
   draggedWidths,
   slowTitle,
   onshapeProjects,
+  threadsTab,
   reloadErrors,
   pageErrors,
   frameUrl,
