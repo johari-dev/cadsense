@@ -170,7 +170,9 @@ function RightPanelTitle(props: RightPanelProps & { ownsDesktopTitleBar: boolean
               <Button
                 variant="ghost"
                 size="sm"
-                className="min-w-0 text-muted-foreground hover:text-foreground"
+                // Shrinks (the kit's buttons do not) so its label truncates in a tight row,
+                // such as the Onshape sidebar's header.
+                className="min-w-0 shrink text-muted-foreground hover:text-foreground"
                 aria-label={`Back to ${props.homeLabel}`}
                 onClick={props.onBack}
               >
