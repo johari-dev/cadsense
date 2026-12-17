@@ -83,6 +83,8 @@ export function ProviderSignIn({
   const interact = useAtomCommand(serverEnvironment.providerSignIn, { reportFailure: false });
   const [prompt, setPrompt] = useState<ProviderSignInPrompt | null>();
   const [error, setError] = useState<string>();
+  // The browser refused to open the sign-in page on its own (a popup blocker).
+  const [autoOpenBlocked, setAutoOpenBlocked] = useState(false);
   const [code, setCode] = useState("");
   const [sending, setSending] = useState(false);
   const name = storageKey(environmentId, instanceId);
@@ -96,18 +98,17 @@ export function ProviderSignIn({
       const next = result._tag === "Success" ? result.value : null;
       setPrompt(next);
       // Claude's helper captured the browser launch. Codex already opened its own. A browser tab
-      // cannot open a page from here: its popup blocker only allows a click, so the button and
-      // the copyable link below are the way in.
+      // may block this open, as it was not a click: then the button and the link below are the
+      // way in.
       const attempt = pending.get(name);
       if (
-        !platform.shell.openExternalNeedsUserGesture &&
         attempt?.local &&
         attempt.key === key &&
         next?.kind === "browser" &&
         account === "Claude"
       ) {
         pending.delete(name);
-        void platform.shell.openExternal(next.url).catch(() => undefined);
+        void platform.shell.openExternal(next.url).catch(() => setAutoOpenBlocked(true));
       }
     });
     return () => {
@@ -161,8 +162,11 @@ export function ProviderSignIn({
       </div>
     );
   const browser = prompt.kind === "browser";
-  // Where the page already opened itself, the button is a retry and the link is a fallback.
-  const openedAutomatically = browser && !platform.shell.openExternalNeedsUserGesture;
+  // Where the page already opened itself, the button is a retry. A browser tab always offers the
+  // link too: it can't tell whether its own open reached the user.
+  const openedAutomatically = browser && !autoOpenBlocked;
+  const showLink =
+    !openedAutomatically || error !== undefined || platform.shell.openExternalNeedsUserGesture;
   return (
     <div className="max-w-sm text-sm">
       <p>
@@ -195,7 +199,7 @@ export function ProviderSignIn({
           <ArrowSquareOutIcon className="size-3.5" aria-hidden />
           {browser ? "Open sign-in page" : `Open ${account}`}
         </Button>
-        {!openedAutomatically || error ? <CopyButton value={prompt.url} label="Copy link" /> : null}
+        {showLink ? <CopyButton value={prompt.url} label="Copy link" /> : null}
         {cancel}
       </div>
       {prompt.kind === "pasteCode" ? (
