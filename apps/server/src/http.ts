@@ -1,6 +1,7 @@
 import Mime from "@effect/platform-node/Mime";
 import {
   BROWSER_EXTENSION_ID,
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
@@ -51,10 +52,11 @@ const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const DESKTOP_RENDERER_ORIGINS = ["cadsense://app", "cadsense-dev://app"];
 /**
- * Who may frame the web app: itself, the Cadsense extension's pages, and Onshape, because the
- * extension's sidebar frames the app from inside an Onshape tab and every ancestor must match.
+ * Who may frame the web app: itself, the Cadsense extension's pages, and cad.onshape.com, because
+ * the extension's sidebar frames the app from inside an Onshape tab and every ancestor must match.
+ * The extension runs only on cad.onshape.com (its manifest), so no other Onshape host may.
  */
-export const APP_FRAME_ANCESTORS_POLICY = `frame-ancestors 'self' chrome-extension://${BROWSER_EXTENSION_ID} https://*.onshape.com`;
+export const APP_FRAME_ANCESTORS_POLICY = `frame-ancestors 'self' chrome-extension://${BROWSER_EXTENSION_ID} ${ONSHAPE_PUBLIC_STACK_ORIGIN}`;
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
 // Types a browser may render as a document if a proxy strips the disposition

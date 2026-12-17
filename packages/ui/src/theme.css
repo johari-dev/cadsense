@@ -22,6 +22,10 @@
  * and at any width in the sidebar embed (embed/embedMode.ts), which frames the app narrower than
  * `sm` but under a mouse. Use it for control size and type only. Layout keeps `sm:`, so the embed
  * stays one column. `:where` keeps the embed branch at the specificity of the media one.
+ *
+ * Tailwind emits custom variants after its breakpoints, so a `dense:` class beats any `sm:`,
+ * `md:` or `lg:` class on the same property, and tailwind-merge keeps both. To override a kit
+ * control's size from outside, use `dense:` too, not a breakpoint.
  */
 @custom-variant dense {
   @media (width >= 40rem) {
