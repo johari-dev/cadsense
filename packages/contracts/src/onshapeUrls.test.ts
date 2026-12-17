@@ -23,7 +23,7 @@
  * C4. It misses an encoded `..` (`%2e%2e`), or one hidden behind an encoded slash or backslash.
  * C5. Broken percent-encoding throws, or passes unjudged.
  * C6. It allows a method that changes something: DELETE, PUT, PATCH, or a method in another case.
- * C7. It allows POST anywhere but the two exports the server may start (glTF, and a translation),
+ * C7. It allows POST anywhere but the one export the server may start (a 3MF translation),
  *     or to one of those addresses with more path or a query after it.
  * C8. It allows an export with a body the server never sends: one that stores the result in the
  *     document, emails the user, translates to another format than 3MF, is not JSON, or is
@@ -239,21 +239,18 @@ describe("allowedOnshapeCall", () => {
   it("C7, C10: allows the export POSTs the server may send, and returns the body", () => {
     for (const kind of ["assemblies", "partstudios"])
       for (const version of ["w", "v"])
-        for (const end of ["translations", "export/gltf"])
-          expect(
-            allowedOnshapeCall("POST", exportPath(kind, version, end), json(serverBody)),
-          ).toEqual({
-            method: "POST",
-            url: exportPath(kind, version, end),
-            body: json(serverBody),
-          });
-    // A glTF export names no format.
+        expect(
+          allowedOnshapeCall("POST", exportPath(kind, version, "translations"), json(serverBody)),
+        ).toEqual({
+          method: "POST",
+          url: exportPath(kind, version, "translations"),
+          body: json(serverBody),
+        });
+    // The server never starts a glTF export.
     const gltf = json({ storeInDocument: false, notifyUser: false });
-    expect(allowedOnshapeCall("POST", exportPath("assemblies", "w", "export/gltf"), gltf)).toEqual({
-      method: "POST",
-      url: exportPath("assemblies", "w", "export/gltf"),
-      body: gltf,
-    });
+    expect(allowedOnshapeCall("POST", exportPath("assemblies", "w", "export/gltf"), gltf)).toBe(
+      null,
+    );
   });
 
   it.each([

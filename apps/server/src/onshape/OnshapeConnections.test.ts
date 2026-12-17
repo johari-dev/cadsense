@@ -957,7 +957,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
   };
 
   it.effect(
-    "signs an external glTF export as POST and rejects document-writing export options",
+    "signs an external 3MF translation as POST and rejects other exports and document-writing options",
     () => {
       const harness = makeMemoryHarness();
       return Effect.gen(function* () {
@@ -967,12 +967,13 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         const exportRequest = {
           connectionId: saved.connectionId,
           host: target.host,
-          path: `/api/v17/assemblies/d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}/export/gltf`,
+          path: `/api/v17/assemblies/d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}/translations`,
           query: "",
           method: "POST" as const,
           body: {
             storeInDocument: false,
             notifyUser: false,
+            formatName: "3MF",
             advancedParams: { configuration: "Length=10 mm;Color=Red+Blue" },
           },
         };
@@ -991,16 +992,18 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
           query: "",
         });
         assert.equal(request.headers.Authorization, expected.Authorization);
-        const threeMfRequest = {
-          ...exportRequest,
-          path: exportRequest.path.replace("/export/gltf", "/translations"),
-          body: { storeInDocument: false, notifyUser: false, formatName: "3MF" },
-        };
-        yield* connections.readJson(threeMfRequest);
-        assert.deepEqual(
-          yield* decodeJson(harness.state.requests.at(-1)!.body),
-          threeMfRequest.body,
-        );
+        const threeMfRequest = exportRequest;
+        // The server never starts a glTF export, so the rule refuses one before anything is sent.
+        const beforeGltf = harness.state.requests.length;
+        const gltfExport = yield* connections
+          .readJson({
+            ...exportRequest,
+            path: exportRequest.path.replace("/translations", "/export/gltf"),
+            body: { storeInDocument: false, notifyUser: false },
+          })
+          .pipe(Effect.exit);
+        assert.equal(gltfExport._tag, "Failure");
+        assert.equal(harness.state.requests.length, beforeGltf);
         const beforeRejectedFormat = harness.state.requests.length;
         const rejectedFormat = yield* connections
           .readJson({ ...threeMfRequest, body: { ...threeMfRequest.body, formatName: "STEP" } })

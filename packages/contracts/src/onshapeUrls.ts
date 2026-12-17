@@ -90,12 +90,12 @@ export function onshapeTabKey(url: string): string | null {
 export const ONSHAPE_API_BASE_PATH = "/api/v17";
 
 const EXPORT_PATH = new RegExp(
-  `^${ONSHAPE_API_BASE_PATH}/(?:assemblies|partstudios)/d/[0-9a-f]{24}/[wv]/[0-9a-f]{24}/e/[0-9a-f]{24}/(?:export/gltf|translations)$`,
+  `^${ONSHAPE_API_BASE_PATH}/(?:assemblies|partstudios)/d/[0-9a-f]{24}/[wv]/[0-9a-f]{24}/e/[0-9a-f]{24}/translations$`,
 );
 
 /**
- * Whether a POST to `path` with the JSON `body` starts an export the way the server may: a glTF
- * export or a 3MF translation of an assembly or part studio at a workspace or version, not stored
+ * Whether a POST to `path` with the JSON `body` starts an export the way the server may: a 3MF
+ * translation of an assembly or part studio at a workspace or version, not stored
  * in the document and with no notice to the user. Exports are the only calls Cadsense makes that
  * change anything at Onshape, and they create an external file only. The server checks this
  * before it sends a POST, and `allowedOnshapeCall` checks it again where a browser tab makes the
@@ -106,7 +106,8 @@ export function allowedOnshapeExport(path: string, body: unknown): boolean {
     EXPORT_PATH.test(path) &&
     typeof body === "object" &&
     body !== null &&
-    (!path.endsWith("/translations") || ("formatName" in body && body.formatName === "3MF")) &&
+    "formatName" in body &&
+    body.formatName === "3MF" &&
     "storeInDocument" in body &&
     body.storeInDocument === false &&
     "notifyUser" in body &&
