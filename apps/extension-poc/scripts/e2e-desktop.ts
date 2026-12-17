@@ -795,6 +795,11 @@ try {
   desktopPanelOpen = (await frame.locator("[data-preview-panel-mode]").count()) > 0;
   // In the desktop's model panel the view cube keeps its home button beside it. Only a viewport
   // as narrow as the browser sidebar's stacks them.
+  // The cube draws its SVG once the model has loaded, which can trail the panel itself.
+  await frame
+    .locator('[role="group"][aria-label="View cube"] > svg')
+    .waitFor({ state: "visible", timeout: 30_000 })
+    .catch(() => undefined);
   const desktopCube = await frame
     .locator('[role="group"][aria-label="View cube"]')
     .evaluate((group) => {
