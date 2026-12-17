@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
+import { isSidebarEmbed } from "../embed/embedMode";
 import { platform } from "../platform";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
@@ -227,28 +228,32 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
       onOpenChange={handleSidebarOpenChange}
       style={sidebarProviderStyle}
     >
-      <Sidebar
-        side="left"
-        // Collapsing hides the sidebar entirely, so its full-height edge never meets the
-        // window controls: they sit on the page's title bar instead.
-        collapsible="offcanvas"
-        data-app-sidebar=""
-        className="border-r border-border bg-sidebar text-sidebar-foreground"
-        resizable={{
-          maxWidth: sidebarMaximumWidth,
-          minWidth: THREAD_SIDEBAR_MIN_WIDTH,
-          shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
-            nextWidth <= currentWidth ||
-            wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
-          storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-          onResize: setSidebarWidth,
-        }}
-      >
-        <ThreadSidebar />
-        <SidebarRail onDoubleClick={resetSidebarWidth} />
-      </Sidebar>
+      {/* The sidebar embed shows the sidebar in its Threads tab (`embed/EmbedThreads.tsx`), which
+          stands in for the mobile sheet: this provider's open state is that tab's. */}
+      {isSidebarEmbed ? null : (
+        <Sidebar
+          side="left"
+          // Collapsing hides the sidebar entirely, so its full-height edge never meets the
+          // window controls: they sit on the page's title bar instead.
+          collapsible="offcanvas"
+          data-app-sidebar=""
+          className="border-r border-border bg-sidebar text-sidebar-foreground"
+          resizable={{
+            maxWidth: sidebarMaximumWidth,
+            minWidth: THREAD_SIDEBAR_MIN_WIDTH,
+            shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
+              nextWidth <= currentWidth ||
+              wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
+            storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+            onResize: setSidebarWidth,
+          }}
+        >
+          <ThreadSidebar />
+          <SidebarRail onDoubleClick={resetSidebarWidth} />
+        </Sidebar>
+      )}
       {children}
-      <SidebarControl />
+      {isSidebarEmbed ? null : <SidebarControl />}
     </SidebarProvider>
   );
 }

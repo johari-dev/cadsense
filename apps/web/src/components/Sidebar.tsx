@@ -17,7 +17,7 @@ import { onshapeProjectUrl } from "../lib/onshapeProjects";
 import { projectRemovalConfirmation, threadDeleteConfirmation } from "./confirmations";
 import { useAtomValue } from "@effect/atom-react";
 import { autoAnimate } from "@formkit/auto-animate";
-import React, { useCallback, useEffect, memo, useMemo, useRef, useState } from "react";
+import React, { use, useCallback, useEffect, memo, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   DndContext,
@@ -73,11 +73,7 @@ import {
   useThreadShellsForProjectRefs,
 } from "../state/entities";
 import { useAtomCommand } from "../state/use-atom-command";
-import {
-  legacyProjectCwdPreferenceKey,
-  resolveProjectExpanded,
-  useUiStateStore,
-} from "../uiStateStore";
+import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
@@ -174,7 +170,13 @@ import {
   ThreadStatusPill,
 } from "./Sidebar.logic";
 import { sortThreads } from "../lib/threadSort";
+import { Badge } from "@cadsense/ui/badge";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import {
+  resolveSidebarProjectExpanded,
+  type ThreadSidebarEmbed,
+  ThreadSidebarEmbedContext,
+} from "./sidebar/threadSidebarEmbed";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useIsMobile } from "~/hooks/useMediaQuery";
 import { useClientSettings, useUpdateClientSettings } from "~/hooks/useSettings";
@@ -947,9 +949,16 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   sidebarThreadByKeyRef.current = sidebarThreadByKey;
   const projectThreads = sidebarThreads;
   const projectPreferenceKeys = useMemo(() => projectExpansionPreferenceKeys(project), [project]);
+  const embed = use(ThreadSidebarEmbedContext);
   const projectExpanded = useUiStateStore((state) =>
-    resolveProjectExpanded(state.projectExpandedById, projectPreferenceKeys),
+    resolveSidebarProjectExpanded(
+      state.projectExpandedById,
+      projectPreferenceKeys,
+      project.projectKey,
+      embed,
+    ),
   );
+  const embedNote = embed?.projectKey === project.projectKey ? embed.note : null;
   const threadLastVisitedAts = useUiStateStore(
     useShallow((state) =>
       projectThreads.map(
@@ -1886,7 +1895,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   return (
     <>
-      <div className="group/project-header relative">
+      <div
+        className="group/project-header relative"
+        data-sidebar-project={project.projectKey}
+        data-expanded={projectExpanded}
+      >
         <SidebarMenuButton
           ref={isManualProjectSorting ? dragHandleProps?.setActivatorNodeRef : undefined}
           className={`h-auto min-h-12 pr-2 group-hover/project-header:bg-sidebar-row-hover group-hover/project-header:text-sidebar-foreground ${
@@ -1904,9 +1917,25 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
               name gives them room only while they show, so it uses the full row otherwise. */}
           <span className="flex min-w-0 flex-1 items-center gap-2 group-focus-within/project-header:me-12 group-hover/project-header:me-12 max-sm:me-12">
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-sidebar-foreground">
-                {project.displayName}
-              </span>
+              {embedNote ? (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-sm font-semibold text-sidebar-foreground">
+                    {project.displayName}
+                  </span>
+                  <Badge
+                    className="shrink-0 rounded-full px-1.5 text-muted-foreground"
+                    data-sidebar-project-note=""
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {embedNote}
+                  </Badge>
+                </span>
+              ) : (
+                <span className="block truncate text-sm font-semibold text-sidebar-foreground">
+                  {project.displayName}
+                </span>
+              )}
               {modelName ? (
                 <Tooltip>
                   <TooltipTrigger
@@ -2424,6 +2453,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     },
     [updateSettings],
   );
+  const embedded = use(ThreadSidebarEmbedContext) !== null;
 
   return (
     <SidebarContent className="gap-0">
@@ -2453,8 +2483,13 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
       <LocalSecondaryStatus />
       <SidebarGroup className="px-2 py-2">
         {/* Full width from the first frame of the open animation, so the new-thread button
-            slides to its final spot instead of the half-open sidebar's. */}
-        <div className="mb-1 flex items-center justify-between pl-2 pr-1.5 md:w-[calc(var(--sidebar-width)-1rem-1px)]">
+            slides to its final spot instead of the half-open sidebar's. The embed's sidebar
+            does not animate, and is as wide as its frame. */}
+        <div
+          className={`mb-1 flex items-center justify-between pl-2 pr-1.5 ${
+            embedded ? "" : "md:w-[calc(var(--sidebar-width)-1rem-1px)]"
+          }`}
+        >
           <span className="text-xs font-medium text-sidebar-muted-foreground/80">Models</span>
           <div className="flex items-center gap-0.5">
             {newThreadTarget ? (
@@ -2590,7 +2625,14 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
   );
 });
 
-export default function ThreadSidebar() {
+/**
+ * The models column: each project with its threads. `AppSidebarLayout` mounts it on the desktop.
+ * With `embed` it fills the sidebar embed's Threads tab instead (see `ThreadSidebarEmbed`), under
+ * the shell's own header.
+ */
+export default function ThreadSidebar({
+  embed = null,
+}: { readonly embed?: ThreadSidebarEmbed | null } = {}) {
   const projects = useProjects();
   const sidebarThreads = useThreadShells();
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
@@ -2660,6 +2702,14 @@ export default function ThreadSidebar() {
       primaryEnvironmentId,
     });
   }, [orderedProjects, primaryEnvironmentId]);
+  const embedContext = useMemo(() => {
+    if (!embed) return null;
+    const physicalKey = embed.projectRef ? scopedProjectKey(embed.projectRef) : null;
+    return {
+      projectKey: physicalKey ? (physicalToLogicalKey.get(physicalKey) ?? physicalKey) : null,
+      note: embed.note,
+    };
+  }, [embed, physicalToLogicalKey]);
   const projectPhysicalKeyByScopedRef = useMemo(
     () =>
       new Map(
@@ -2846,7 +2896,7 @@ export default function ThreadSidebar() {
         projectId: (physicalToLogicalKey.get(physicalKey) ?? physicalKey) as ProjectId,
       };
     });
-    return sortProjectsForSidebar(
+    const sorted = sortProjectsForSidebar(
       sortableProjects,
       sortableThreads,
       sidebarProjectSortOrder,
@@ -2854,7 +2904,16 @@ export default function ThreadSidebar() {
       const resolvedProject = sidebarProjectByKey.get(project.id);
       return resolvedProject ? [resolvedProject] : [];
     });
+    // The embed's own project leads, whatever the sort order.
+    const embedProjectKey = embedContext?.projectKey ?? null;
+    return embedProjectKey === null
+      ? sorted
+      : sorted.toSorted(
+          (a, b) =>
+            Number(b.projectKey === embedProjectKey) - Number(a.projectKey === embedProjectKey),
+        );
   }, [
+    embedContext,
     sidebarProjectSortOrder,
     physicalToLogicalKey,
     projectPhysicalKeyByScopedRef,
@@ -2873,9 +2932,11 @@ export default function ThreadSidebar() {
           ),
           sidebarThreadSortOrder,
         );
-        const projectExpanded = resolveProjectExpanded(
+        const projectExpanded = resolveSidebarProjectExpanded(
           projectExpandedById,
           projectExpansionPreferenceKeys(project),
+          project.projectKey,
+          embedContext,
         );
         const activeThreadKey = routeThreadKey ?? undefined;
         const pinnedCollapsedThread =
@@ -2902,6 +2963,7 @@ export default function ThreadSidebar() {
         );
       }),
     [
+      embedContext,
       sidebarThreadSortOrder,
       sidebarThreadPreviewCount,
       expandedThreadListsByProject,
@@ -3152,6 +3214,8 @@ export default function ThreadSidebar() {
     (project: SidebarProjectSnapshot) => {
       const member = project.memberProjects[0];
       if (!member) return;
+      // Like the project row's own new-thread button: the new thread shows in the sheet's place.
+      if (isMobile) setOpenMobile(false);
       void (async () => {
         const result = await settlePromise(() =>
           handleNewThread(scopeProjectRef(member.environmentId, member.id)),
@@ -3168,7 +3232,7 @@ export default function ThreadSidebar() {
         }
       })();
     },
-    [handleNewThread],
+    [handleNewThread, isMobile, setOpenMobile],
   );
   const newThreadProject =
     sortedProjects.find((project) => project.projectKey === activeRouteProjectKey) ??
@@ -3185,11 +3249,12 @@ export default function ThreadSidebar() {
   );
 
   return (
-    <>
+    <ThreadSidebarEmbedContext value={embedContext}>
       {prewarmedSidebarThreadRefs.map((threadRef) => (
         <SidebarThreadDetailPrewarmer key={scopedThreadKey(threadRef)} threadRef={threadRef} />
       ))}
-      <SidebarChromeHeader isElectron={platform.kind === "desktop"} />
+      {/* The embed's shell has the header. This one's toggle has no sheet to open there. */}
+      {embed ? null : <SidebarChromeHeader isElectron={platform.kind === "desktop"} />}
 
       <SidebarProjectsContent
         showArm64IntelBuildWarning={showArm64IntelBuildWarning}
@@ -3232,6 +3297,6 @@ export default function ThreadSidebar() {
         projectsLength={projects.length}
       />
       <SidebarChromeFooter />
-    </>
+    </ThreadSidebarEmbedContext>
   );
 }

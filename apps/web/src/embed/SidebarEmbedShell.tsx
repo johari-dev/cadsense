@@ -2,7 +2,8 @@
  * The app's layout as a sidebar inside another page (see `embedMode.ts`): a header as tall as the
  * desktop's top bar, then one column with a tab for each entry of `TABS`. Chat is the routed chat
  * view, unchanged. Comments lists the active thread's CAD comments with the agent's picture of
- * each, to resolve, dismiss or discuss beside the model. Threads lists the project's threads.
+ * each, to resolve, dismiss or discuss beside the model. Threads is the desktop's thread sidebar,
+ * with the project first and every other project collapsed under it (`EmbedThreads`).
  *
  * In an Onshape tab the project is that tab's document's (`useOnshapeTabProject`), from the first
  * render: the Threads tab and New thread never fall back to another project while the document
@@ -55,7 +56,7 @@ import {
   isThreadRunning,
   projectThreadsNewestFirst,
 } from "./sidebarEmbed.logic";
-import { formatRelativeTimeLabel } from "../timestampFormat";
+import { EmbedThreads } from "./EmbedThreads";
 
 /**
  * The shell's tabs, in the order they show. A new tab is an entry here, a panel for it in
@@ -307,24 +308,13 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
           <TabsPanel
             value="threads"
             data-embed-panel="threads"
-            className="absolute inset-0 overflow-y-auto p-2"
+            className="absolute inset-0 flex flex-col"
           >
-            {threads.length === 0 ? (
-              <EmptyNote>
-                {projectRef ? "No threads yet." : "Threads appear here once this document is open."}
-              </EmptyNote>
-            ) : null}
-            {threads.map((thread) => (
-              <ThreadRow
-                key={thread.id}
-                title={thread.title}
-                updatedAt={thread.updatedAt}
-                running={isThreadRunning(thread)}
-                active={thread.id === routeThreadRef?.threadId}
-                threadRef={scopeThreadRef(thread.environmentId, thread.id)}
-                onOpen={() => setTab("chat")}
-              />
-            ))}
+            <EmbedThreads
+              projectRef={projectRef}
+              note={boundTab ? "This tab" : null}
+              onClose={() => setTab("chat")}
+            />
           </TabsPanel>
         </div>
       </Tabs>
@@ -552,40 +542,5 @@ function CommentsList(props: {
         );
       })}
     </div>
-  );
-}
-
-function ThreadRow(props: {
-  readonly title: string;
-  readonly updatedAt: string;
-  readonly running: boolean;
-  readonly active: boolean;
-  readonly threadRef: ScopedThreadRef;
-  readonly onOpen: () => void;
-}) {
-  const navigate = useNavigate();
-  return (
-    <button
-      type="button"
-      data-embed-thread
-      aria-current={props.active ? "true" : undefined}
-      className={cn(
-        "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-accent",
-        props.active && "bg-accent",
-      )}
-      onClick={() => {
-        props.onOpen();
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(props.threadRef),
-        });
-      }}
-    >
-      {props.running ? <span className="size-1.5 shrink-0 rounded-full bg-info" /> : null}
-      <span className="min-w-0 flex-1 truncate">{props.title}</span>
-      <span className="shrink-0 text-[11px] text-muted-foreground">
-        {formatRelativeTimeLabel(props.updatedAt)}
-      </span>
-    </button>
   );
 }
