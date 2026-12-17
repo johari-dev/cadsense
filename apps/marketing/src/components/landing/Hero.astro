@@ -1,6 +1,8 @@
 ---
-// The landing page's headline block: the pitch, the two calls to action, what Cadsense works with,
-// and the app window. It sits on top of HeroWave, so it carries its own shadow for readability.
+// The landing page's headline block: the pitch, the two calls to action, the app window, and what
+// Cadsense works with under it. It sits on top of HeroWave, so it carries its own shadow for
+// readability. The spacing is kept tight so the top of the app window shows on a laptop's first
+// screen (about 245 px of it at 1440x790).
 import { LAUNCH_POST_PATH } from "../../lib/site";
 import WorksWith from "../WorksWith.astro";
 import DownloadLink from "./DownloadLink.astro";
@@ -23,8 +25,6 @@ import DownloadLink from "./DownloadLink.astro";
     <a class="button" href="#tour">Watch a review</a>
   </div>
 
-  <WorksWith class="works" />
-
   <div class="tray">
     <img
       src="/landing/app-review.webp"
@@ -36,13 +36,15 @@ import DownloadLink from "./DownloadLink.astro";
       alt="Cadsense with Onshape and STEP projects in the sidebar, a review of a note intake in the chat, and the intake open in the viewer with its review comments pinned to the parts"
     />
   </div>
+
+  <WorksWith class="works" />
 </section>
 
 <style>
   .hero {
     position: relative;
     z-index: 1;
-    padding: 86px 24px 0;
+    padding: 40px 24px 0;
     text-align: center;
   }
 
@@ -54,7 +56,7 @@ import DownloadLink from "./DownloadLink.astro";
     position: absolute;
     z-index: -1;
     left: 50%;
-    top: 120px;
+    top: 64px;
     width: min(700px, 88vw);
     height: 400px;
     translate: -50% 0;
@@ -95,7 +97,7 @@ import DownloadLink from "./DownloadLink.astro";
   }
 
   h1 {
-    margin: 34px auto 0;
+    margin: 24px auto 0;
     max-width: 15em;
     font-size: clamp(2.5rem, 4.15vw, 4.75rem);
     font-weight: 500;
@@ -116,18 +118,12 @@ import DownloadLink from "./DownloadLink.astro";
     flex-wrap: wrap;
     justify-content: center;
     gap: 12px;
-    margin-top: 34px;
-  }
-
-  .works {
-    justify-content: center;
     margin-top: 28px;
   }
 
-  /* Pushed down from the copy so the art has room to fade out above the app window. */
   .tray {
     max-width: 1192px;
-    margin: 118px auto 0;
+    margin: 48px auto 0;
     padding: 10px;
     border: 1px solid var(--divide);
     border-radius: var(--round-panel);
@@ -141,9 +137,14 @@ import DownloadLink from "./DownloadLink.astro";
     border-radius: var(--round-card);
   }
 
+  .works {
+    justify-content: center;
+    margin-top: 32px;
+  }
+
   @media (max-width: 900px) {
     .hero {
-      padding-top: 56px;
+      padding-top: 28px;
     }
 
     h1 br {
@@ -155,7 +156,7 @@ import DownloadLink from "./DownloadLink.astro";
     }
 
     .tray {
-      margin-top: 64px;
+      margin-top: 32px;
       padding: 6px;
       border-radius: var(--round-card);
     }
