@@ -7,11 +7,16 @@
  * first.
  *
  *   node scripts/e2e-desktop.ts [--out <dir>] [--file <cad file>] [--prompt <text>]
- *                               [--onshape-url <public Onshape tab url>]
+ *                               [--onshape-url <public Onshape tab url>] [--first-run-only]
  *
  * Before that it checks what the page shows with no server (no native host registered, and a host
  * whose server cannot start), and that the host's Onshape relay refuses calls it must not pass
  * on. Those are sent straight to the relay's socket, as the server sends its calls.
+ *
+ * With --onshape-url it first runs the sidebar as a new user would: a second browser and server
+ * with no AI provider ready (Codex on an empty home, Claude turned off). The import card must
+ * offer the reviewer sign-in, up to its link, and drop it once a provider is ready. It never
+ * finishes a sign-in. --first-run-only stops after that part.
  *
  * Keeps under --out (default `.cadsense/e2e-desktop/<timestamp>`):
  *
@@ -31,6 +36,13 @@
  *                  `-expanded` after the local model was expanded under the document's
  *   onshape-followed.png with --onshape-url: the sidebar after Onshape moved to another tab
  *   onshape-full-tab.png with --onshape-url: the full tab opened from the sidebar in the Onshape page
+ *   first-run-desktop.png    with --onshape-url: the desktop's setup screen with no provider ready,
+ *                            and first-run-desktop-picker.png its reviewer picker
+ *   first-run-<width>.png    with --onshape-url: the sidebar's import card with its reviewer step,
+ *                            at 360 and 420 px, once the tab shows as signed out of Onshape
+ *   first-run-sign-in-<width>.png  the same card once Codex's sign-in link is up
+ *   first-run-ready.png      the card once a provider is ready, with no reviewer step
+ *   first-run-home/          the first-run host's data, and the empty provider homes
  *   failed-N.png   each open tab, when the run stopped early
  *   summary.json   pass or fail for each check, and the server calls the app made
  *   home/          the host's data, with the server's under app/
@@ -62,6 +74,8 @@ const { values } = NodeUtil.parseArgs({
      * layout bound to that document, and the agent reads it through the tab with no API key.
      */
     "onshape-url": { type: "string" },
+    /** Runs only the first-run sidebar check, which needs --onshape-url. */
+    "first-run-only": { type: "boolean", default: false },
     /** The model to pick in the composer, by its name in the picker. */
     model: { type: "string", default: "Opus 5.5" },
   },
@@ -143,6 +157,161 @@ async function pageWithoutServer(home: string | null, picture: string) {
   } finally {
     await browser.close();
   }
+}
+
+/** Drags an open sidebar's left edge until the sidebar is `width` px wide, in a 1440 px tab. */
+async function dragSidebar(tab: Page, width: number) {
+  const handle = await tab.locator("#cadsense-poc-panel .cadsense-handle").boundingBox();
+  if (!handle) throw new Error("The sidebar has no resize handle.");
+  await tab.mouse.move(handle.x + handle.width / 2, 450);
+  await tab.mouse.down();
+  await tab.mouse.move(1440 - width, 450, { steps: 12 });
+  await tab.mouse.up();
+  await tab.waitForTimeout(300);
+}
+
+/**
+ * The Onshape sidebar as a new user first sees it, on a browser and server of its own, with no AI
+ * provider ready: Codex reads an empty home, and Claude, which also reads an empty home, starts
+ * turned off. The import card must show the reviewer step, say the signed-out tab is signed out of
+ * Onshape, start Codex's sign-in up to its link (never opened), and drop the step once a provider
+ * is ready. Turning Claude on makes it ready the way the main run's Claude is, through this
+ * process's environment, so no real provider home is used. The desktop's setup screen on the same
+ * server shows its own reviewer step, as before. Returns its checks, and what it saw.
+ */
+async function firstRunInSidebar(onshapeUrl: string) {
+  const checks: Record<string, boolean> = {};
+  const seen = { onshapeSignIn: "", pageErrors: [] as string[] };
+  const firstHome = NodePath.join(out, "first-run-home");
+  const emptyHomes = {
+    claudeAgent: NodePath.join(firstHome, "empty-claude"),
+    codex: NodePath.join(firstHome, "empty-codex"),
+  };
+  for (const folder of Object.values(emptyHomes)) NodeFS.mkdirSync(folder, { recursive: true });
+  // The server's settings, in the data folder the host gives it (`app/`). The server watches it.
+  const settingsPath = NodePath.join(firstHome, "app", "userdata", "settings.json");
+  const writeSettings = (claudeEnabled: boolean) =>
+    NodeFS.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        providers: {
+          claudeAgent: { enabled: claudeEnabled, homePath: emptyHomes.claudeAgent },
+          codex: { homePath: emptyHomes.codex },
+        },
+      }),
+    );
+  NodeFS.mkdirSync(NodePath.dirname(settingsPath), { recursive: true });
+  writeSettings(false);
+  const browser = await launch(firstHome);
+  try {
+    const page = browser.pages()[0] ?? (await browser.newPage());
+    page.on("pageerror", (error) => seen.pageErrors.push(error.message));
+    await page.goto(`chrome-extension://${extensionId}/desktop.html`);
+    await page.waitForSelector('body[data-backend="ready"]', { timeout: 120_000 });
+    const desktop = page.frameLocator("#app");
+    // With Codex installed on this machine the step resumes it, at its sign-in; with neither, it
+    // opens on the picker. "Choose a different AI" leads from the first to the second.
+    const desktopStep = desktop.locator('section[aria-label="Connect an AI reviewer"]');
+    const picker = desktopStep.getByRole("button", { name: "Start free with ChatGPT" });
+    const other = desktopStep.getByRole("button", { name: "Choose a different AI" });
+    await picker.or(other).first().waitFor({ timeout: 120_000 });
+    await page.screenshot({ path: NodePath.join(out, "first-run-desktop.png") });
+    if (await other.isVisible()) await other.click();
+    await picker.waitFor({ timeout: 10_000 });
+    checks["with no provider ready, the desktop's setup opens on its reviewer step, as before"] =
+      (await desktopStep.getAttribute("aria-current")) === "step" &&
+      (await desktopStep.getByRole("button", { name: "Use Claude" }).isVisible()) &&
+      (await desktopStep.getByRole("button", { name: "Compare test results" }).isVisible());
+    // The picker slides in.
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: NodePath.join(out, "first-run-desktop-picker.png") });
+
+    const tab = await browser.newPage();
+    await tab.setViewportSize({ width: 1440, height: 900 });
+    await tab.goto(onshapeUrl, { waitUntil: "domcontentloaded" });
+    await tab.waitForFunction(() => document.title.includes(" | "), null, { timeout: 120_000 });
+    await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
+    await tab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
+    const panel = tab.locator("#cadsense-poc-panel");
+    const inTab = tab.frameLocator("#cadsense-poc-panel iframe").frameLocator("#app");
+    const card = inTab.locator("[data-embed-import]");
+    const reviewer = card.locator('[data-embed-step="reviewer"]');
+    await reviewer.waitFor({ timeout: 120_000 });
+    checks["with no provider ready, the sidebar's import card has the reviewer step"] =
+      (await reviewer.getByText("Sign in to a reviewer").isVisible()) &&
+      (await reviewer.getByRole("button", { name: "Sign in to Claude" }).isVisible()) &&
+      (await reviewer.getByRole("button", { name: "Sign in to Codex" }).isVisible());
+
+    // Only the download tells whether the tab is signed in. This profile never signed in.
+    const onshapeStep = card.locator('[data-embed-step="onshape-sign-in"]');
+    await card
+      .locator('[data-embed-step="onshape-sign-in"]:not([data-state="unknown"])')
+      .waitFor({ timeout: 900_000 });
+    const onshapeText = (await onshapeStep.innerText()).trim();
+    seen.onshapeSignIn = `${await onshapeStep.getAttribute("data-state")}: ${onshapeText}`;
+    checks["the import card's Onshape step says the tab is signed out"] =
+      (await onshapeStep.getAttribute("data-state")) === "signedOut" &&
+      /signed out/i.test(onshapeText);
+    checks["the reviewer step stays while the import waits on Onshape"] =
+      await reviewer.isVisible();
+    for (const width of [360, 420]) {
+      await dragSidebar(tab, width);
+      await panel.screenshot({ path: NodePath.join(out, `first-run-${width}.png`) });
+    }
+
+    // Codex's sign-in, up to its link. The link is never opened.
+    await reviewer.getByRole("button", { name: "Sign in to Codex" }).click();
+    await reviewer.getByRole("button", { name: "Copy link" }).waitFor({ timeout: 120_000 });
+    checks["Sign in to Codex starts its sign-in, with the link to open and Copy link"] =
+      await reviewer.getByRole("button", { name: /^Open (sign-in page|ChatGPT)$/ }).isVisible();
+    for (const width of [360, 420]) {
+      await dragSidebar(tab, width);
+      await reviewer.scrollIntoViewIfNeeded();
+      await panel.screenshot({ path: NodePath.join(out, `first-run-sign-in-${width}.png`) });
+    }
+    await reviewer.getByRole("button", { name: "Cancel" }).click();
+
+    // A provider becomes ready: Claude is turned on.
+    writeSettings(true);
+    const dropped = await reviewer.waitFor({ state: "detached", timeout: 180_000 }).then(
+      () => true,
+      () => false,
+    );
+    checks["once a provider is ready the reviewer step goes, and the import card stays"] =
+      dropped && (await onshapeStep.isVisible());
+    await panel.screenshot({ path: NodePath.join(out, "first-run-ready.png") });
+  } catch (cause) {
+    checks["the first run finished"] = false;
+    console.error(cause);
+    for (const [index, open] of browser.pages().entries())
+      await open
+        .screenshot({ path: NodePath.join(out, `first-run-failed-${index}.png`), timeout: 30_000 })
+        .catch(() => {});
+  } finally {
+    await browser.close();
+  }
+  checks["the first run's desktop page had no script errors"] = seen.pageErrors.length === 0;
+  return { checks, seen };
+}
+
+/** Writes `summary.json`, prints each check, and fails the run when one failed. */
+function finish(checks: Record<string, boolean>, summary: Record<string, unknown>) {
+  NodeFS.writeFileSync(
+    NodePath.join(out, "summary.json"),
+    JSON.stringify({ checks, ...summary }, null, 2),
+  );
+  for (const [check, passed] of Object.entries(checks))
+    console.log(passed ? "pass" : "FAIL", check);
+  console.log(out);
+  process.exitCode = Object.values(checks).every(Boolean) ? 0 : 1;
+}
+
+const firstRun = values["onshape-url"] ? await firstRunInSidebar(values["onshape-url"]) : null;
+if (values["first-run-only"]) {
+  finish(firstRun?.checks ?? { "--first-run-only has --onshape-url": false }, {
+    firstRun: firstRun?.seen ?? null,
+  });
+  process.exit();
 }
 
 // The host's data folder as an older host left it, open to other users. The host closes it.
@@ -251,7 +420,7 @@ const rowThreadId = async (row: ReturnType<FrameLocator["locator"]>) =>
 
 const SIDEBAR_WIDTHS = [360, 420, 640, 900] as const;
 
-const checks: Record<string, boolean> = {};
+const checks: Record<string, boolean> = { ...firstRun?.checks };
 const pageErrors: string[] = [];
 const serverCalls: string[] = [];
 let frameUrl = "";
@@ -760,6 +929,13 @@ try {
       checks["the import step shows in the Chat tab only"] =
         !onThreads && !onComments && (await importShows());
       checks["a signed-out tab is told to sign in to Onshape"] = true;
+      const onshapeStep = inTab.locator('[data-embed-import] [data-embed-step="onshape-sign-in"]');
+      checks["the import card's Onshape step says the tab is signed out"] =
+        (await onshapeStep.getAttribute("data-state")) === "signedOut" &&
+        /signed out/i.test(await onshapeStep.innerText());
+      // This run's server has a provider signed in.
+      checks["with a provider ready, the import card has no reviewer step"] =
+        (await inTab.locator('[data-embed-import] [data-embed-step="reviewer"]').count()) === 0;
       // Signed out, the document never imports, so its chat never opens: the route stays put.
       checks["the sidebar does not open the most recent model's chat in place of the tab's"] =
         inTabRoute === "/";
@@ -1048,8 +1224,8 @@ try {
 checks["the page had no script errors"] = pageErrors.length === 0;
 checks["every server call was authorized"] =
   serverCalls.length > 0 && serverCalls.every((call) => !call.startsWith("401"));
-const summary = {
-  checks,
+finish(checks, {
+  firstRun: firstRun?.seen ?? null,
   answer: answerText,
   onshapeAnswer,
   onshapeCalls,
@@ -1070,8 +1246,4 @@ const summary = {
   pageErrors,
   frameUrl,
   serverCalls: [...new Set(serverCalls)],
-};
-NodeFS.writeFileSync(NodePath.join(out, "summary.json"), JSON.stringify(summary, null, 2));
-for (const [check, passed] of Object.entries(checks)) console.log(passed ? "pass" : "FAIL", check);
-console.log(out);
-process.exitCode = Object.values(checks).every(Boolean) ? 0 : 1;
+});
