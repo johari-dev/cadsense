@@ -25,7 +25,6 @@ const documents = [
     <div class="frame legal-index">
       <header>
         <h1>Legal</h1>
-        <p class="lede">Policies and terms for Cadsense, in one place.</p>
       </header>
 
       <nav class="documents" aria-label="Legal documents">
@@ -55,25 +54,18 @@ const documents = [
   }
 
   h1 {
-    margin: 0 0 18px;
+    margin: 0;
     font-size: clamp(2.4rem, 5vw, 3.4rem);
     font-weight: 500;
     line-height: 1.04;
     letter-spacing: -0.045em;
   }
 
-  .lede {
-    margin: 0;
-    font-size: 18px;
-    line-height: 1.6;
-    color: var(--text-2);
-  }
-
   .documents {
     display: grid;
     gap: 8px;
     max-width: 860px;
-    margin-top: 56px;
+    margin-top: 40px;
   }
 
   .document {
