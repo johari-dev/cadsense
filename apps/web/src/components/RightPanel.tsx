@@ -75,7 +75,8 @@ const SECTION_LABEL = {
  * (CAD, or Files on projects without CAD) shows its own title there; CAD renders its scene
  * picker into the row through `titleSlotRef`. Any other section takes over the
  * panel when something opens it (a file link, the agents row, a browser page) and the
- * row offers a way back home.
+ * row offers a way back home. In "embedded" mode (the Onshape sidebar's Model tab) the row's
+ * content renders into `titleHost`, in the sidebar's header, instead of a row of its own.
  */
 export function RightPanel(props: RightPanelProps) {
   const ownsDesktopTitleBar = platform.kind === "desktop" && props.mode === "inline";
