@@ -120,6 +120,8 @@ export function OnshapeTabBinding(props: {
   const openedAttempt = useRef(-1);
   const opening = useRef(false);
   const [opened, setOpened] = useState(false);
+  // Whether the thread it opened already existed: then the user has history to read.
+  const [reopened, setReopened] = useState(false);
   useEffect(() => {
     if (
       !projectRef ||
@@ -147,7 +149,10 @@ export function OnshapeTabBinding(props: {
         : startThread(projectRef)
     )
       .then(
-        () => setOpened(true),
+        () => {
+          setReopened(latest !== undefined);
+          setOpened(true);
+        },
         () => setOpenError("Cadsense could not open a thread for this document."),
       )
       .finally(() => {
@@ -155,12 +160,12 @@ export function OnshapeTabBinding(props: {
       });
   }, [projectRef, imported, ready, threads, navigate, startThread, attempt, atIndex, openError]);
 
-  // The card also stays, over the open thread, while no AI reviewer is ready, so the composer it
-  // covers can run once it goes. Once gone it stays gone: a provider that drops out later shows
-  // in the chat's own provider banner.
+  // Over a new thread, the card also stays while no AI reviewer is ready, so the composer it covers
+  // can run once it goes. A reopened thread shows at once, with its history: there the chat's own
+  // provider banner asks for the sign-in. Once gone the card stays gone.
   const reviewerNeeded = useReviewerNeeded(environmentId);
   const [chatShown, setChatShown] = useState(false);
-  if (opened && !reviewerNeeded && !chatShown) setChatShown(true);
+  if (opened && (reopened || !reviewerNeeded) && !chatShown) setChatShown(true);
 
   const error = bindingError({
     isDocument,
@@ -193,6 +198,6 @@ export function OnshapeTabBinding(props: {
     );
   // Until the document's own thread is open, this takes the chat's place (see "Sidebar embed" in
   // index.css), so the chat of another model never shows under this document's name.
-  if (chatShown || (opened && !reviewerNeeded)) return null;
+  if (chatShown || (opened && (reopened || !reviewerNeeded))) return null;
   return <EmbedSetup environmentId={environmentId} project={project} />;
 }
