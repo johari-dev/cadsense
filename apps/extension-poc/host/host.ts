@@ -11,9 +11,10 @@
  * - On `open_backend` it starts the real Cadsense server, or attaches to the one another host
  *   already runs on the same data directory, and answers with its address and token. See
  *   `backend.ts`.
- * - It is the server's session relay. The server's `OnshapeTransport` sends each Onshape call to
- *   a local socket here (CADSENSE_ONSHAPE_SESSION_SOCKET). The host passes it to the background
- *   as `onshape_request`, a tab signed in to Onshape makes it, and the tab's answer goes back.
+ * - It is the server's session relay (`relay.ts`). The server's `OnshapeTransport` sends each
+ *   Onshape call to a local socket here, with a secret. The host passes it to the background as
+ *   `onshape_request`, a tab signed in to Onshape makes it, and the tab's answer goes back. The
+ *   socket's path and the secret go to the server in its bootstrap envelope on standard input.
  *
  * stdout carries native messages only, so logs go to `host.log` in the data directory, a file only
  * this user can read.
@@ -25,19 +26,20 @@
  *                       Without it: %LOCALAPPDATA%\CadsenseExtensionPoc\home on Windows, and
  *                       `~/.cadsense-extension-poc` elsewhere.
  *
- * The relay socket is a Unix socket in a temporary folder, or a named pipe on Windows.
+ * The relay socket is a Unix socket in a temporary folder, or a named pipe on Windows. Its path
+ * is easy to find. The secret is what keeps other programs out.
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
-import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
-import { allowedOnshapeCall } from "@cadsense/contracts/onshapeUrls";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import * as Effect from "effect/Effect";
 
 import { type Backend, startBackend } from "./backend.ts";
+import { makeRelay } from "./relay.ts";
 
 import { ExtensionMessage, type HostMessage } from "../src/protocol.ts";
 
@@ -98,73 +100,17 @@ const send = (message: HostMessage) => {
 
 // --- Onshape through the browser session --------------------------------------------------------
 
-/** Onshape calls from the server that no tab has answered yet. */
-const onshapeCalls = new Map<number, NodeHttp.ServerResponse>();
-/** Body bytes received so far for each of those calls, for the log. */
-const onshapeBytes = new Map<number, number>();
-let nextOnshapeCallId = 1;
+/** The session relay. Only the server this host started knows its secret. See `relay.ts`. */
+const relay = makeRelay({ send, log });
 
 /**
- * The session relay. Receives each Onshape call from the server's `OnshapeTransport` as
- * `<method> /?url=<Onshape URL>` (see `apps/server/src/onshape/OnshapeSessionRelay.ts`)
- * and sends it to the background. `onOnshapeAnswer` writes the tab's answer back as the response.
- *
- * A call `allowedOnshapeCall` refuses goes nowhere and is answered 502, with the header
- * `x-cadsense-relay: refused` to tell it from a call a tab could not make. The tab checks each
- * call again. This check is here too so that a compromised or mistaken caller on this socket
- * cannot reach the user's Onshape session through a background or content script that is wrong.
+ * For the end-to-end run only (`scripts/e2e-desktop.ts`), which sends calls to the relay the way
+ * the server does and so must know the secret the server gets. It puts the secret in this
+ * process's environment, which other processes of the user can read, so a real launcher never
+ * sets it.
  */
-const sessionServer = NodeHttp.createServer((request, response) => {
-  const url = new URL(request.url ?? "/", "http://host").searchParams.get("url") ?? "";
-  const chunks: Buffer[] = [];
-  request.on("data", (chunk: Buffer) => chunks.push(chunk));
-  request.on("end", () => {
-    const body = Buffer.concat(chunks).toString("utf8");
-    const call = allowedOnshapeCall(request.method ?? "", url, body || undefined);
-    if (!call) {
-      // The address is the caller's text, so the log gets it as a JSON string, on one line.
-      log(`refused onshape call: ${request.method} ${JSON.stringify(url.slice(0, 300))}`);
-      return response.writeHead(502, { "x-cadsense-relay": "refused" }).end();
-    }
-    const id = nextOnshapeCallId++;
-    onshapeCalls.set(id, response);
-    log(`onshape call ${id}: ${call.method} ${new URL(call.url).pathname}`);
-    send({
-      type: "onshape_request",
-      id,
-      ...call,
-      accept: request.headers.accept ?? "application/json",
-    });
-  });
-});
-
-const onOnshapeAnswer = (
-  message: Extract<ExtensionMessage, { type: "onshape_response" | "onshape_chunk" }>,
-) => {
-  const response = onshapeCalls.get(message.id);
-  if (!response) return;
-  if (message.type === "onshape_response") {
-    log(`onshape call ${message.id} answered ${message.status}`);
-    if (message.status === 0) {
-      onshapeCalls.delete(message.id);
-      // A tab that closed mid-body: the status already went out, so cut the body short.
-      if (response.headersSent) return response.destroy();
-      return response.writeHead(502).end();
-    }
-    return response.writeHead(message.status, {
-      ...(message.contentType ? { "content-type": message.contentType } : {}),
-      ...(message.retryAfter ? { "retry-after": message.retryAfter } : {}),
-    });
-  }
-  const bytes = Buffer.from(message.data, "base64");
-  onshapeBytes.set(message.id, (onshapeBytes.get(message.id) ?? 0) + bytes.length);
-  response.write(bytes);
-  if (!message.last) return;
-  log(`onshape call ${message.id} body: ${onshapeBytes.get(message.id)} bytes`);
-  onshapeBytes.delete(message.id);
-  onshapeCalls.delete(message.id);
-  response.end();
-};
+const e2eRelaySecret = process.env.CADSENSE_POC_E2E_RELAY_SECRET;
+if (e2eRelaySecret) log("the relay secret comes from CADSENSE_POC_E2E_RELAY_SECRET (e2e only)");
 
 // --- The Cadsense server ------------------------------------------------------------------------
 
@@ -181,9 +127,16 @@ let backend: Promise<Backend> | null = null;
 const openBackend = async (earlier: Promise<Backend> | null) => {
   const current = await earlier?.catch(() => null);
   if (current && (await current.alive())) return current;
+  // A new secret for each server, accepted before the server starts, so it is in place for its
+  // first call. It lives in this process and goes to the server on its standard input, never in
+  // an environment or a file. The earlier server's secret stops working, and that server has
+  // stopped. When `startBackend` attaches to another host's server instead, that server uses
+  // the other host's relay, and no one holds this secret.
+  const secret = e2eRelaySecret || NodeCrypto.randomBytes(32).toString("base64url");
+  relay.useSecret(secret);
   return startBackend({
     baseDir: NodePath.join(cadsenseHome, "app"),
-    sessionSocket: sessionSocketPath,
+    relay: { socket: sessionSocketPath, secret },
     log: (chunk) => logFile.write(chunk),
   });
 };
@@ -197,7 +150,7 @@ const report = (what: string, cause: unknown) =>
   log(`${what}: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
 
 const onExtensionMessage = (message: ExtensionMessage) => {
-  if (message.type !== "open_backend") return onOnshapeAnswer(message);
+  if (message.type !== "open_backend") return relay.answer(message);
   backend = openBackend(backend);
   backend.then(
     ({ httpUrl, token }) => {
@@ -219,8 +172,7 @@ const shutdown = () => {
     (started) => started.stop(),
     () => {},
   );
-  sessionServer.close();
-  for (const response of onshapeCalls.values()) response.destroy();
+  relay.close();
   NodeFS.rmSync(workDir, { recursive: true, force: true });
   logFile.end(() => process.exit(0));
 };
@@ -251,4 +203,4 @@ process.stdin.on("end", shutdown);
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
 
-sessionServer.listen(sessionSocketPath, () => log(`host started, relay at ${sessionSocketPath}`));
+relay.server.listen(sessionSocketPath, () => log(`host started, relay at ${sessionSocketPath}`));

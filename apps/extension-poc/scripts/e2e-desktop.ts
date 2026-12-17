@@ -10,8 +10,10 @@
  *                               [--onshape-url <public Onshape tab url>] [--first-run-only]
  *
  * Before that it checks what the page shows with no server (no native host registered, and a host
- * whose server cannot start), and that the host's Onshape relay refuses calls it must not pass
- * on. Those are sent straight to the relay's socket, as the server sends its calls.
+ * whose server cannot start), and that the host's Onshape relay refuses calls without its secret
+ * and calls it must not pass on. Those are sent straight to the relay's socket, as the server
+ * sends its calls. Only the server learns a real host's secret, so this run fixes it with the
+ * host's e2e-only `CADSENSE_POC_E2E_RELAY_SECRET` in the launcher it writes.
  *
  * With --onshape-url it first runs the sidebar as a new user would: a second browser and server
  * with no AI provider ready (Codex on an empty home, Claude turned off). The import card must
@@ -52,6 +54,7 @@
  *
  * Exits non-zero when a check fails.
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -113,11 +116,13 @@ NodeFS.copyFileSync(NodePath.resolve(packageDir, values.file), modelFile);
 const dist = NodePath.join(packageDir, "dist");
 /**
  * A headless Chromium with the built extension, on a new profile. With `home`, the native host is
- * registered for that profile and keeps its data there. Without, no host is registered.
+ * registered for that profile and keeps its data there. Without, no host is registered. With
+ * `relaySecret`, the host's relay takes that secret (see `host/host.ts`), so this run can call it
+ * as the server does.
  */
-const launch = (home: string | null) => {
+const launch = (home: string | null, relaySecret?: string) => {
   const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-profile-"));
-  if (home !== null) installForUserDataDir(profile, home);
+  if (home !== null) installForUserDataDir(profile, home, relaySecret);
   return chromium.launchPersistentContext(profile, {
     executablePath: findChromium(),
     headless: true,
@@ -325,28 +330,47 @@ for (const folder of [home, NodePath.join(home, "app")]) {
   NodeFS.mkdirSync(folder, { recursive: true });
   NodeFS.chmodSync(folder, openMode);
 }
-const context = await launch(home);
+/**
+ * The relay's secret for this run. A real host makes a new one for each server and gives it only
+ * to that server, on its standard input. This run sends calls to the relay itself, as the server
+ * does, so it fixes the secret through the host's e2e-only variable instead.
+ */
+const relaySecret = NodeCrypto.randomBytes(32).toString("base64url");
+const context = await launch(home, relaySecret);
 
 /**
  * Sends one Onshape call, with the JSON `body` if any, to a host's session relay, as the server
- * does. `status` is what the relay answers with: 502 when the call was refused or no tab could
- * make it. `refused` is true when the host itself refused the call, and so sent it nowhere.
+ * does: with `secret` in `x-cadsense-relay-secret`, if given. `status` is what the relay answers
+ * with. `verdict` is the relay's own `x-cadsense-relay` header, when the host answered itself:
+ * `unauthorized` (no or wrong secret) and `refused` (a call it must not pass on) went nowhere,
+ * and `no-tab` went to the browser, which had no Onshape tab for it.
  */
-const relayCall = (socketPath: string, method: string, url: string, body?: string) =>
-  new Promise<{ readonly status: number; readonly refused: boolean }>((resolve) => {
+const relayCall = (
+  socketPath: string,
+  call: { readonly method: string; readonly url: string; readonly body?: string },
+  secret: string | null = relaySecret,
+) =>
+  new Promise<{ readonly status: number; readonly verdict: string | null }>((resolve) => {
     const request = NodeHttp.request(
-      { socketPath, method, path: `/?url=${encodeURIComponent(url)}`, timeout: 30_000 },
+      {
+        socketPath,
+        method: call.method,
+        path: `/?url=${encodeURIComponent(call.url)}`,
+        headers: secret === null ? {} : { "x-cadsense-relay-secret": secret },
+        timeout: 30_000,
+      },
       (response) => {
         response.resume();
+        const verdict = response.headers["x-cadsense-relay"];
         resolve({
           status: response.statusCode ?? 0,
-          refused: response.headers["x-cadsense-relay"] === "refused",
+          verdict: typeof verdict === "string" ? verdict : null,
         });
       },
     );
-    request.on("error", () => resolve({ status: 0, refused: false }));
+    request.on("error", () => resolve({ status: 0, verdict: null }));
     request.on("timeout", () => request.destroy());
-    request.end(body);
+    request.end(call.body);
   });
 
 /**
@@ -537,7 +561,8 @@ try {
 
   // What the host's relay will not pass on, whoever asks. Each call goes in where the server's
   // do, at the relay's socket, which the host names in its log. No Onshape tab is open, so a
-  // call the host lets through also ends in 502: `refused` is what tells the two apart.
+  // call the host lets through comes back `no-tab` from the browser. A call it stops itself
+  // comes back `unauthorized` or `refused`.
   const socket = /relay at (.+)$/m.exec(NodeFS.readFileSync(hostLog, "utf8"))?.[1] ?? "";
   const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
   const translations = `https://cad.onshape.com/api/v17/assemblies/${documentPath}/translations`;
@@ -572,33 +597,59 @@ try {
     },
     { method: "POST", url: translations },
   ];
-  const logBefore = NodeFS.readFileSync(hostLog, "utf8");
-  const answers: Array<Awaited<ReturnType<typeof relayCall>>> = [];
-  for (const { method, url, body } of mustRefuse)
-    answers.push(await relayCall(socket, method, url, body));
-  // Calls the host must let through. With no tab to make them, they end in 502, not refused.
+  // Calls the host must let through, with the secret. With no tab to make them, the browser
+  // answers that it has none.
   const mayPass: ReadonlyArray<RelayCall> = [
     { method: "GET", url: `https://cad.onshape.com/api/v17/documents/${documentPath}/elements` },
     { method: "POST", url: translations, body: JSON.stringify(exportBody) },
   ];
-  const passed: typeof answers = [];
-  for (const { method, url, body } of mayPass)
-    passed.push(await relayCall(socket, method, url, body));
-  const describeCall = (call: RelayCall, answer: (typeof answers)[number] | undefined) =>
-    `${answer?.status} ${answer?.refused ? "refused" : "passed on"} ${call.method} ${call.url}${call.body ? ` ${call.body}` : ""}`;
+  // What another program on this machine that found the socket would send: an allowed read
+  // with no secret, or with a guessed one.
+  const withoutSecret = [
+    { call: mayPass[0]!, secret: null },
+    { call: mayPass[0]!, secret: "a-guessed-secret" },
+    { call: mayPass[0]!, secret: relaySecret.slice(0, -1) },
+  ];
+  type RelayAnswer = Awaited<ReturnType<typeof relayCall>>;
+  const describeCall = (call: RelayCall, answer: RelayAnswer | undefined) =>
+    `${answer?.status} ${answer?.verdict ?? "passed on"} ${call.method} ${call.url}${call.body ? ` ${call.body}` : ""}`;
+
+  let logBefore = NodeFS.readFileSync(hostLog, "utf8");
+  const unauthorized: RelayAnswer[] = [];
+  for (const { call, secret } of withoutSecret)
+    unauthorized.push(await relayCall(socket, call, secret));
+  // The host logs `refused relay request …` for each call without the secret, and
+  // `onshape call <id>: …` for each it sends on.
+  let logged = NodeFS.readFileSync(hostLog, "utf8").slice(logBefore.length);
+  checks["the host's relay refuses a call without its secret, before any tab"] =
+    socket !== "" &&
+    unauthorized.every((answer) => answer.status === 502 && answer.verdict === "unauthorized") &&
+    (logged.match(/refused relay request without the right secret/g) ?? []).length ===
+      withoutSecret.length &&
+    !/onshape call \d+: /.test(logged);
+
+  logBefore = NodeFS.readFileSync(hostLog, "utf8");
+  const answers: RelayAnswer[] = [];
+  for (const call of mustRefuse) answers.push(await relayCall(socket, call));
+  const passed: RelayAnswer[] = [];
+  for (const call of mayPass) passed.push(await relayCall(socket, call));
   relayRefusals = [
+    ...withoutSecret.map(
+      ({ call, secret }, index) =>
+        `${describeCall(call, unauthorized[index])}, ${secret === null ? "no secret" : "a wrong secret"}`,
+    ),
     ...mustRefuse.map((call, index) => describeCall(call, answers[index])),
     ...mayPass.map((call, index) => describeCall(call, passed[index])),
   ];
   // The host logs `onshape call <id>: …` for each call it sends on, and `refused onshape call`
   // for each it does not.
-  const logged = NodeFS.readFileSync(hostLog, "utf8").slice(logBefore.length);
+  logged = NodeFS.readFileSync(hostLog, "utf8").slice(logBefore.length);
   checks["the host's relay refuses a traversal address, DELETE, and POST outside the exports"] =
     socket !== "" &&
-    answers.every((answer) => answer.status === 502 && answer.refused) &&
+    answers.every((answer) => answer.status === 502 && answer.verdict === "refused") &&
     (logged.match(/refused onshape call/g) ?? []).length === mustRefuse.length;
-  checks["the host's relay passes on a read and an export"] =
-    passed.every((answer) => answer.status === 502 && !answer.refused) &&
+  checks["the host's relay passes on a read and an export, and says when no tab can take them"] =
+    passed.every((answer) => answer.status === 503 && answer.verdict === "no-tab") &&
     (logged.match(/onshape call \d+: /g) ?? []).length === mayPass.length;
 
   // Add the CAD file as a model through the setup screen, as a person would.
@@ -1099,11 +1150,10 @@ try {
         tabRequests.push(`${request.method()} ${request.url()}`);
     });
     const mark = `cadsense-e2e-${Date.now()}`;
-    const read = await relayCall(
-      socket,
-      "GET",
-      `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
-    );
+    const read = await relayCall(socket, {
+      method: "GET",
+      url: `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
+    });
     checks["an Onshape read goes through the tab before its Cadsense button is pressed"] =
       read.status >= 200 &&
       read.status < 300 &&
@@ -1206,10 +1256,12 @@ try {
       checks["the agent answers about the Onshape document"] =
         /\d/.test(onshapeAnswer) && (await inTab.locator('[role="alert"]').count()) === 0;
     }
-    // The host logs each Onshape call it relays to the tab, and the tab's answer.
+    // The host logs each Onshape call it relays to the tab, and the tab's answer. The server's
+    // calls carry the secret it got in its bootstrap envelope, so the host refused none.
     const relayed = NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
     onshapeCalls = (relayed.match(/onshape call \d+ answered \d+/g) ?? []).length;
-    checks["the server's Onshape calls went through the tab"] = onshapeCalls > 0;
+    checks["the server's Onshape calls went through the tab"] =
+      onshapeCalls > 0 && !relayed.includes("refused relay request");
     await tab
       .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
       .catch(() => undefined);

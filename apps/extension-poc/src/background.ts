@@ -57,6 +57,7 @@ function onHostMessage(message: HostMessage) {
           status: 0,
           contentType: null,
           retryAfter: null,
+          noTab: true,
         });
       if (chosen.fallback)
         console.warn(

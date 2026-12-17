@@ -1,4 +1,3 @@
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -8,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
 import { MAX_ASSEMBLY_EXPORT_BYTES } from "../cad/CadGeometry.ts";
+import { ServerConfig } from "../config.ts";
 import { relayFetch } from "./OnshapeSessionRelay.ts";
 
 export interface OnshapeTransportRequest<E = never, R = never> {
@@ -45,7 +45,7 @@ export const OnshapeRequestMetrics = Context.Reference<OnshapeApiMetrics | undef
 );
 /**
  * How long `layer` waits for a GET that is not a binary download. A direct call to Onshape gets 15
- * seconds. `layerBrowserSessionFromEnvironment` raises it for calls it relays to a browser tab.
+ * seconds. `layerBrowserSessionFromConfig` raises it for calls it relays to a browser tab.
  */
 const ReadDeadline = Context.Reference<Duration.Input>(
   "@cadsense/server/onshape/OnshapeTransport/ReadDeadline",
@@ -67,10 +67,13 @@ const responseContentType = (header: string | undefined): string | null => {
     : null;
 };
 
-/** Deliberately contains no underlying exception or request data. */
+/**
+ * Deliberately contains no underlying exception or request data. `no-browser-tab` comes only from
+ * the browser session transport, when the browser has no Onshape tab to make the call.
+ */
 export class OnshapeTransportFailure extends Schema.TaggedErrorClass<OnshapeTransportFailure>()(
   "OnshapeTransportFailure",
-  { reason: Schema.optionalKey(Schema.Literals(["too-large", "timeout"])) },
+  { reason: Schema.optionalKey(Schema.Literals(["too-large", "timeout", "no-browser-tab"])) },
 ) {}
 const isTransportFailure = Schema.is(OnshapeTransportFailure);
 
@@ -219,26 +222,38 @@ export const OnshapeBrowserSessionTransport = Context.Reference<
 
 /**
  * The browser session transport of this process: the same limits and metrics as `layer`, with each
- * request relayed to the socket CADSENSE_ONSHAPE_SESSION_SOCKET names and given the longer
- * `RELAYED_READ_DEADLINE`. The browser extension's host sets the socket. Without it there is no
- * browser session transport.
+ * request relayed, with its secret, to the relay `ServerConfig.onshapeSessionRelay` names, and
+ * given the longer `RELAYED_READ_DEADLINE`. The browser extension's host puts the relay in the
+ * bootstrap envelope. Without it there is no browser session transport.
+ *
+ * A call the relay had no Onshape tab for fails with reason `no-browser-tab`.
  */
-export const layerBrowserSessionFromEnvironment = Layer.effect(
+export const layerBrowserSessionFromConfig = Layer.effect(
   OnshapeBrowserSessionTransport,
   Effect.gen(function* () {
-    const socket = yield* Config.string("CADSENSE_ONSHAPE_SESSION_SOCKET").pipe(Config.option);
-    if (Option.isNone(socket)) return Option.none();
+    const { onshapeSessionRelay: relay } = yield* ServerConfig;
+    if (relay === undefined) return Option.none();
     const direct = yield* OnshapeTransport;
-    const fetch = relayFetch(socket.value);
     return Option.some(
       OnshapeTransport.of({
         execute: (request) =>
-          direct
-            .execute(request)
-            .pipe(
-              Effect.provideService(FetchHttpClient.Fetch, fetch),
+          Effect.suspend(() => {
+            // Per call, so one call's missing tab never fails another.
+            let noTab = false;
+            return direct.execute(request).pipe(
+              Effect.provideService(
+                FetchHttpClient.Fetch,
+                relayFetch(relay, () => {
+                  noTab = true;
+                }),
+              ),
               Effect.provideService(ReadDeadline, RELAYED_READ_DEADLINE),
-            ),
+              Effect.filterOrFail(
+                () => !noTab,
+                () => new OnshapeTransportFailure({ reason: "no-browser-tab" }),
+              ),
+            );
+          }),
       }),
     );
   }),

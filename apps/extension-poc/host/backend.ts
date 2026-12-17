@@ -2,7 +2,7 @@
  * PROTOTYPE. Starts the real Cadsense server, the same backend the desktop app runs, for the
  * extension's pages to use. They load the desktop's web app from it.
  *
- *   const backend = await startBackend({ baseDir, sessionSocket, log });
+ *   const backend = await startBackend({ baseDir, relay: { socket, secret }, log });
  *   backend.httpUrl  // http://127.0.0.1:<port>/
  *   backend.token    // the bearer token the server requires on every call
  *   backend.alive()  // whether that server still answers; start another when it does not
@@ -21,7 +21,9 @@
  * - A data directory only this user can open.
  * - The server's lifetime. It stops when this process exits, however that happens. See
  *   `server-lifeline.ts`.
- * - Routing the server's Onshape calls through the browser session relay at `sessionSocket`.
+ * - Routing the server's Onshape calls through the browser session relay. Its socket and secret
+ *   go in the bootstrap envelope, never in the server's environment, which other processes of
+ *   the same user can read in `/proc/<pid>/environ`.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -32,6 +34,7 @@ import * as NodeReadline from "node:readline";
 import * as NodeStream from "node:stream";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
+import type { DesktopBackendBootstrap, OnshapeSessionRelayBootstrap } from "@cadsense/contracts";
 
 import {
   claimServerLock,
@@ -112,8 +115,8 @@ const ready = async (
 export async function startBackend(options: {
   /** The server's data directory. */
   readonly baseDir: string;
-  /** The browser session relay the server sends its Onshape calls to. */
-  readonly sessionSocket: string;
+  /** The browser session relay the server sends its Onshape calls to, and its secret. */
+  readonly relay: OnshapeSessionRelayBootstrap;
   /** Where the server's own output goes. */
   readonly log: (chunk: Buffer) => void;
 }): Promise<Backend> {
@@ -151,11 +154,7 @@ export async function startBackend(options: {
         "0",
       ],
       {
-        env: {
-          ...process.env,
-          CADSENSE_ONSHAPE_SESSION_SOCKET: options.sessionSocket,
-          CADSENSE_TELEMETRY_ENABLED: "false",
-        },
+        env: { ...process.env, CADSENSE_TELEMETRY_ENABLED: "false" },
         // The fourth pipe is the lifeline. This process never closes it, so it closes exactly when
         // this process is gone, and the server stops itself then. "overlapped" is "pipe" except
         // on Windows, where a plain pipe is synchronous in the child: the read the lifeline
@@ -171,10 +170,15 @@ export async function startBackend(options: {
     started.stdout.on("data", options.log);
     started.stderr.on("data", options.log);
     // The desktop's bootstrap envelope: one JSON line, then end of input. The server reads it with
-    // plain reads, which fail on an open pipe that has nothing more to give.
-    started.stdin.end(
-      `${JSON.stringify({ port, host: "127.0.0.1", desktopBootstrapToken: server.token })}\n`,
-    );
+    // plain reads, which fail on an open pipe that has nothing more to give. A pipe, unlike the
+    // command line or the environment, is not readable by other processes.
+    const envelope = {
+      port,
+      host: "127.0.0.1",
+      desktopBootstrapToken: server.token,
+      onshapeSessionRelay: options.relay,
+    } satisfies DesktopBackendBootstrap;
+    started.stdin.end(`${JSON.stringify(envelope)}\n`);
     // A server that stops on its own frees the directory for the next start.
     started.once("exit", () => releaseServerLock(options.baseDir));
     await ready(server, started, lifeline);

@@ -8,6 +8,7 @@ import {
   OnshapeInvalidCredentialsError,
   OnshapeProjectSource,
   OnshapeRateLimitError,
+  OnshapeResponseError,
   ProjectId,
   type OrchestrationCommand,
   type OrchestrationProjectShell,
@@ -312,6 +313,13 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
         yield* reasonOf({ onshapeFails: missing }),
         "Choose an available Onshape connection",
       );
+      // The extension's host had no Onshape tab to make the call. The network is fine.
+      const noTab = yield* reasonOf({
+        onshapeFails: new OnshapeResponseError({ reason: "no-browser-tab" }),
+        browserSession: true,
+      });
+      assert.include(noTab, "Open the document in Onshape in this browser, then try again.");
+      assert.notInclude(noTab, "network");
     }),
   );
   it.effect("persists a server-provided retry deadline without scheduling another request", () =>

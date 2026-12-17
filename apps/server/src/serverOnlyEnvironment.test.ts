@@ -1,24 +1,25 @@
 /**
- * The server's environment carries variables that give access to things an agent must not reach,
- * such as the socket that relays calls through the user's signed-in Onshape tab. Every process the
- * server starts runs code an agent controls, or runs with a shell an agent can use.
+ * The server's environment carries variables an agent must not use, such as the descriptor the
+ * desktop sends the bootstrap envelope on. Every process the server starts runs code an agent
+ * controls, or runs with a shell an agent can use.
  *
  * Ways this can fail:
  * - A process spawned with no `env` at all inherits the variable from `process.env`.
  * - A process spawned with a partial `env` that extends the server's inherits it.
  * - A provider environment built from the default base (`mergeProviderInstanceEnvironment`,
  *   `makeClaudeEnvironment`) copies it, with or without instance variables on top.
- * - Only the Onshape socket is removed and the other server-only names stay.
  * - The filter removes too much: PATH, the Cadsense settings agents and their tools read, or a
  *   variable the user set on a provider instance.
- * - The server loses the value too, so the browser session stops working.
+ * - The server loses the value too, so it cannot read its bootstrap envelope.
+ *
+ * The browser session relay's socket and secret are not here: they come in the bootstrap envelope,
+ * never the environment, which other processes of the same user can read.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProcessRunner from "./processRunner.ts";
@@ -27,7 +28,6 @@ import { mergeProviderInstanceEnvironment } from "./provider/ProviderInstanceEnv
 import * as ServerOnlyEnvironment from "./serverOnlyEnvironment.ts";
 
 const SERVER_ONLY = {
-  CADSENSE_ONSHAPE_SESSION_SOCKET: "/tmp/cadsense-test-onshape-session.sock",
   CADSENSE_BOOTSTRAP_FD: "3",
 };
 const KEPT = {
@@ -91,10 +91,7 @@ describe("server-only environment", () => {
         expect(environments.instance.OPENROUTER_API_KEY).toBe("sk-or-test");
         expect(environments.claude.OPENROUTER_API_KEY).toBe("sk-or-test");
 
-        // The server still reads what it took, the way OnshapeTransport and the CLI read it.
-        expect(yield* Config.string("CADSENSE_ONSHAPE_SESSION_SOCKET").pipe(Config.option)).toEqual(
-          Option.some(SERVER_ONLY.CADSENSE_ONSHAPE_SESSION_SOCKET),
-        );
+        // The server still reads what it took, the way the CLI reads it.
         expect(yield* Config.int("CADSENSE_BOOTSTRAP_FD")).toBe(3);
         expect(yield* Config.string("CADSENSE_HOME")).toBe(KEPT.CADSENSE_HOME);
       }).pipe(Effect.provide(ServerOnlyEnvironment.layer));

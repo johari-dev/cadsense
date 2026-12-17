@@ -56,7 +56,7 @@ The service worker. It holds the one native messaging port.
   disconnects every other port.
 - Sends each `onshape_request` from the host to one tab, chosen by `relayTab` in
   `src/onshape-relay.ts`. It picks a tab that shows the called document, else a signed-in tab. With
-  neither it answers status 0. A call that
+  neither it answers status 0 with `noTab`. A call that
   names no document goes to any tab, a signed-in one first.
 - Opens a full tab of the app when the sidebar asks (`open_desktop_tab`). The new tab is
   `desktop.html?embed=off&path=<route>`, so it gets the token again.
@@ -79,7 +79,7 @@ The page the toolbar button opens, and the page the sidebar frames.
 
 ### Native host (`host/`)
 
-`host.ts`, `backend.ts`, `server-lock.ts` and `server-lifeline.ts`.
+`host.ts`, `backend.ts`, `relay.ts`, `server-lock.ts` and `server-lifeline.ts`.
 
 Chrome starts the host when the background calls `connectNative`. It lives as long as that port.
 
@@ -94,10 +94,19 @@ Chrome starts the host when the background calls `connectNative`. It lives as lo
 - The server gets a lifeline pipe on fd 3. When the host process goes away for any reason, the
   pipe closes and the server stops itself. The same pipe carries `listening <port>`, so the host
   sends the token only after it knows the server holds the port.
-- Runs the Onshape relay, an HTTP server on a Unix socket in a fresh temp folder, or a named pipe
-  on Windows. The server sends each Onshape call there as `<method> /?url=<Onshape URL>`. The host
-  checks it with `allowedOnshapeCall`, sends it to the background as `onshape_request`, and writes
-  the tab's answer back. A refused call gets 502 with `x-cadsense-relay: refused`.
+- Runs the Onshape relay (`relay.ts`), an HTTP server on a Unix socket in a fresh temp folder, or
+  a named pipe on Windows. The server sends each Onshape call there as
+  `<method> /?url=<Onshape URL>`, with the relay's secret in `x-cadsense-relay-secret`. The host
+  makes a new random secret for each server it starts, and sends it with the socket's path in the
+  bootstrap envelope on the server's stdin.
+- For each call, the relay first compares the secret (SHA-256 of each side, then
+  `timingSafeEqual`). A call without the right secret gets 502 with
+  `x-cadsense-relay: unauthorized`, goes nowhere, and is logged. Then it checks the call with
+  `allowedOnshapeCall`. A refused call gets 502 with `x-cadsense-relay: refused`. An allowed call
+  goes to the background as `onshape_request`, and the tab's answer goes back. When the browser
+  has no Onshape tab for it, the answer is 503 with `x-cadsense-relay: no-tab`.
+- A call the server stops waiting for (its 60 second deadline, or the server went away) is
+  forgotten when its request closes. A tab's late answer to it is dropped.
 - Writes `<home>/host.log`, with the server's stdout and stderr in it. stdout is the native
   messaging channel, so nothing else may write there.
 - The data folder (`<home>`) is `CADSENSE_POC_HOME` if the launcher sets it, else
@@ -106,13 +115,18 @@ Chrome starts the host when the background calls `connectNative`. It lives as lo
 
 ### Server (`apps/server`)
 
-The same server the desktop app runs. The host starts it with `CADSENSE_ONSHAPE_SESSION_SOCKET`
-and `CADSENSE_TELEMETRY_ENABLED=false`.
+The same server the desktop app runs. The host starts it with `CADSENSE_TELEMETRY_ENABLED=false`
+and a bootstrap envelope on stdin that holds its port, its token and `onshapeSessionRelay` (the
+relay's socket and secret).
 
-- `CADSENSE_ONSHAPE_SESSION_SOCKET` turns on the browser-session transport
-  (`OnshapeTransport.layerBrowserSessionFromEnvironment`). It sends requests through the relay
-  (`OnshapeSessionRelay.ts`) with the same size limits and metrics as a direct call. A relayed read
-  gets 60 seconds instead of 15, because the answer crosses the host and a busy tab.
+- `onshapeSessionRelay` turns on the browser-session transport
+  (`OnshapeTransport.layerBrowserSessionFromConfig`). It sends requests through the relay
+  (`OnshapeSessionRelay.ts`), with the secret on each, and with the same size limits and metrics
+  as a direct call. A relayed read gets 60 seconds instead of 15, because the answer crosses the
+  host and a busy tab. A server started without it has no browser-session transport.
+- A relay answer of `no-tab` fails the call as `OnshapeResponseError` with reason
+  `no-browser-tab`. The import shows "Open the document in Onshape in this browser, then try
+  again." instead of the network message.
 - The connection id decides how a call travels, not the process. Only the built-in connection
   `BROWSER_SESSION_ONSHAPE_CONNECTION_ID` uses the relay. The server creates its row at startup
   when it has a relay, and hides it when it has none. Every API-key connection still signs its
@@ -120,8 +134,8 @@ and `CADSENSE_TELEMETRY_ENABLED=false`.
   removed.
 - `OnshapeConnections.readJson` refuses any POST that is not an allowed export
   (`allowedOnshapeExport`), before it chooses a transport.
-- `serverOnlyEnvironment.ts` removes `CADSENSE_ONSHAPE_SESSION_SOCKET` and `CADSENSE_BOOTSTRAP_FD`
-  from `process.env` before anything spawns. Agents and their tools never see the relay socket.
+- `serverOnlyEnvironment.ts` removes `CADSENSE_BOOTSTRAP_FD` from `process.env` before anything
+  spawns. Nothing about the relay is in the server's environment.
 - In `http.ts`, a server bound to loopback answers 421 to a request whose Host is a DNS name other
   than `localhost` (DNS rebinding). The app's HTML responses send
   `frame-ancestors 'self' chrome-extension://<this extension's ID> https://*.onshape.com`, so only
@@ -204,8 +218,19 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 - **Only Onshape pages make Onshape calls.** The background accepts tab ports only from
   `https://cad.onshape.com`.
 - **A loopback server answers only loopback names.** The Host check stops a DNS-rebinding page.
-- **Agents do not get the relay.** The server removes the socket variable from its environment
-  before it starts any child. Anything that can open the socket acts as the user in Onshape.
+- **The relay answers only the server the host started.** Its socket's path is easy to find in
+  the temp folder, so the path protects nothing. Each call must carry the secret the host made for
+  that server. The host keeps the secret in memory and gives it to the server on the server's
+  stdin, a pipe. It is never in an environment (any process of the same user can read
+  `/proc/<pid>/environ`), on a command line, or in a file. A call without it never reaches a tab.
+- **This does not stop a program that runs as the user.** Such a program can still read the
+  browser profile, with its Onshape cookies. It can read the server's token in
+  `<home>/app/extension-host.lock` and ask the server to import any document the user can open.
+  It can edit the host's launcher. The secret closes the relay socket, not those.
+- **The end-to-end run's secret is not secret.** `scripts/e2e-desktop.ts` sets the host's
+  `CADSENSE_POC_E2E_RELAY_SECRET` in the launcher it writes, so it can call the relay as the server
+  does. That puts the secret in a file and in the host's environment. A real launcher never sets
+  it.
 - **The host trusts a server only after a token proof.** It never sends the token to a port until
   the server it started has reported that port, and it reuses another host's server only after
   `provesToken`.

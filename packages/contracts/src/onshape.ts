@@ -297,12 +297,18 @@ export class OnshapeVerificationThrottledError extends Schema.TaggedErrorClass<O
 
 export class OnshapeResponseError extends Schema.TaggedErrorClass<OnshapeResponseError>()(
   "OnshapeResponseError",
-  { reason: Schema.Literals(["too-large", "timeout"]) },
+  /** `no-browser-tab`: a browser session call found no Onshape tab in the browser to make it. */
+  { reason: Schema.Literals(["too-large", "timeout", "no-browser-tab"]) },
 ) {
   override get message(): string {
-    return this.reason === "too-large"
-      ? "The Onshape response exceeds the supported download size."
-      : "The Onshape request timed out.";
+    switch (this.reason) {
+      case "too-large":
+        return "The Onshape response exceeds the supported download size.";
+      case "timeout":
+        return "The Onshape request timed out.";
+      case "no-browser-tab":
+        return "Open the document in Onshape in this browser, then try again.";
+    }
   }
 }
 

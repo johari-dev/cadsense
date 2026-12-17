@@ -1167,8 +1167,6 @@ export const layer = Layer.effect(OnshapeConnections, make);
 export const layerLive = layer.pipe(
   Layer.provide(OnshapeRequestSigner.layer),
   Layer.provide(
-    OnshapeTransport.layerBrowserSessionFromEnvironment.pipe(
-      Layer.provideMerge(OnshapeTransport.layer),
-    ),
+    OnshapeTransport.layerBrowserSessionFromConfig.pipe(Layer.provideMerge(OnshapeTransport.layer)),
   ),
 );

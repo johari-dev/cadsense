@@ -68,12 +68,16 @@ const hostManifest = (path: string) =>
     2,
   );
 
-/** The variables the host reads, as `host/host.ts` documents them. Unset ones are left out. */
-function hostEnvironment(home?: string) {
+/**
+ * The variables the host reads, as `host/host.ts` documents them. Unset ones are left out.
+ * `e2eRelaySecret` is for the end-to-end run's launcher only: see `host.ts`.
+ */
+function hostEnvironment(home?: string, e2eRelaySecret?: string) {
   return Object.entries({
     CADSENSE_POC_HOME: home,
     // Where Playwright keeps the headless Chromium that draws the agent's pictures.
     PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+    CADSENSE_POC_E2E_RELAY_SECRET: e2eRelaySecret,
   }).flatMap(([name, value]) => (value ? [[name, value] as const] : []));
 }
 
@@ -110,8 +114,10 @@ export const batSet = (name: string, value: string) => {
  * `host/host.ts` documents. `home` is the host's data directory; without it the host uses its
  * default.
  */
-function writeLauncher(launcher: string, home?: string) {
-  const environment = hostEnvironment(home).map(([name, value]) => `${name}=${shellQuote(value)}`);
+function writeLauncher(launcher: string, home?: string, e2eRelaySecret?: string) {
+  const environment = hostEnvironment(home, e2eRelaySecret).map(
+    ([name, value]) => `${name}=${shellQuote(value)}`,
+  );
   const command = [process.execPath, NodePath.join(packageDir, "host", "host.ts")].map(shellQuote);
   NodeFS.mkdirSync(NodePath.dirname(launcher), { recursive: true });
   NodeFS.writeFileSync(launcher, `#!/bin/sh\n${[...environment, "exec", ...command].join(" ")}\n`, {
@@ -123,14 +129,16 @@ function writeLauncher(launcher: string, home?: string) {
 /**
  * Registers the host for a Chromium on Linux that runs with `--user-data-dir <userDataDir>`. The
  * launcher lives in that directory too, so each profile can have its own `home`.
+ * `e2eRelaySecret` fixes the relay's secret, so the end-to-end run can call the relay as the
+ * server does. Only that run passes it.
  */
-export function installForUserDataDir(userDataDir: string, home?: string) {
+export function installForUserDataDir(userDataDir: string, home?: string, e2eRelaySecret?: string) {
   const directory = NodePath.join(userDataDir, "NativeMessagingHosts");
   NodeFS.mkdirSync(directory, { recursive: true });
   const path = NodePath.join(directory, `${HOST_NAME}.json`);
   NodeFS.writeFileSync(
     path,
-    hostManifest(writeLauncher(NodePath.join(userDataDir, "run-host.sh"), home)),
+    hostManifest(writeLauncher(NodePath.join(userDataDir, "run-host.sh"), home, e2eRelaySecret)),
   );
   return path;
 }

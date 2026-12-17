@@ -204,6 +204,8 @@ const failureReason = (
         detail = "Could not reach Onshape. Check your network connection.";
         break;
       case "OnshapeResponseError":
+        // Its message says what to do. For `no-browser-tab`, a browser session call that found no
+        // Onshape tab, that is to open the document in this browser, not to check the network.
         detail = error.message;
         break;
     }

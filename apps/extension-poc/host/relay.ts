@@ -1,0 +1,136 @@
+/**
+ * PROTOTYPE. The host's session relay: an HTTP server on a local socket that the Cadsense server
+ * sends its Onshape calls to, and that passes each one to the background for a tab to make with
+ * the user's Onshape cookies.
+ *
+ *   const relay = makeRelay({ send, log });
+ *   relay.server.listen(socketPath);
+ *   relay.useSecret(secret);   // the secret of the server this host started
+ *   relay.answer(message);     // a tab's `onshape_response` or `onshape_chunk`
+ *   relay.close();
+ *
+ * The protocol is `apps/server/src/onshape/OnshapeSessionRelay.ts`'s: `<method> /?url=<Onshape URL>`
+ * with the secret in `x-cadsense-relay-secret`. An answer the relay gives itself names why in
+ * `x-cadsense-relay`:
+ *
+ * - `unauthorized` (502): the secret was missing or wrong. Checked first, before the body is read,
+ *   so such a call never reaches a tab. Until `useSecret`, every call is refused.
+ * - `refused` (502): `allowedOnshapeCall` refused the call. The tab checks each call again. This
+ *   check is here too so that a mistaken caller cannot reach the user's Onshape session through a
+ *   background or content script that is wrong.
+ * - `no-tab` (503): the browser had no Onshape tab to take the call.
+ *
+ * A call the server stops waiting for, at its deadline or because it went away, is forgotten. A
+ * tab's late answer to it is dropped.
+ */
+import * as NodeCrypto from "node:crypto";
+import * as NodeHttp from "node:http";
+import { allowedOnshapeCall } from "@cadsense/contracts/onshapeUrls";
+
+import type { ExtensionMessage, OnshapeRequest } from "../src/protocol.ts";
+
+const SECRET_HEADER = "x-cadsense-relay-secret";
+const VERDICT_HEADER = "x-cadsense-relay";
+
+type OnshapeAnswer = Extract<ExtensionMessage, { type: "onshape_response" | "onshape_chunk" }>;
+
+/** Hashed first, so the comparison takes the same time whatever the lengths. */
+const digest = (value: string) => NodeCrypto.createHash("sha256").update(value).digest();
+
+export function makeRelay(options: {
+  /** Sends a call on to the background. */
+  readonly send: (request: OnshapeRequest) => void;
+  /** One line for `host.log`. */
+  readonly log: (line: string) => void;
+}) {
+  const { send, log } = options;
+  let secret: Buffer | null = null;
+  /** Calls no tab has fully answered yet, with the body bytes received so far, for the log. */
+  const calls = new Map<number, { readonly response: NodeHttp.ServerResponse; bytes: number }>();
+  let nextId = 1;
+
+  const holdsSecret = (header: string | string[] | undefined) =>
+    secret !== null &&
+    typeof header === "string" &&
+    NodeCrypto.timingSafeEqual(digest(header), secret);
+
+  const server = NodeHttp.createServer((request, response) => {
+    if (!holdsSecret(request.headers[SECRET_HEADER])) {
+      log(`refused relay request without the right secret: ${request.method}`);
+      return response.writeHead(502, { [VERDICT_HEADER]: "unauthorized" }).end();
+    }
+    const url = new URL(request.url ?? "/", "http://host").searchParams.get("url") ?? "";
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const call = allowedOnshapeCall(request.method ?? "", url, body || undefined);
+      if (!call) {
+        // The address is the caller's text, so the log gets it as a JSON string, on one line.
+        log(`refused onshape call: ${request.method} ${JSON.stringify(url.slice(0, 300))}`);
+        return response.writeHead(502, { [VERDICT_HEADER]: "refused" }).end();
+      }
+      const id = nextId++;
+      calls.set(id, { response, bytes: 0 });
+      // A call that ends normally is forgotten before its response ends, so this finds it only
+      // when the server stopped waiting first.
+      response.once("close", () => {
+        if (calls.delete(id)) log(`onshape call ${id} dropped: the server stopped waiting`);
+      });
+      log(`onshape call ${id}: ${call.method} ${new URL(call.url).pathname}`);
+      send({
+        type: "onshape_request",
+        id,
+        ...call,
+        accept: request.headers.accept ?? "application/json",
+      });
+    });
+  });
+
+  /** Writes a tab's answer back to the server. An answer to a call no longer waiting is dropped. */
+  const answer = (message: OnshapeAnswer) => {
+    const call = calls.get(message.id);
+    if (!call) return;
+    const { response } = call;
+    if (message.type === "onshape_response") {
+      log(
+        `onshape call ${message.id} answered ${message.status}${message.noTab ? " (no tab)" : ""}`,
+      );
+      if (message.status === 0) {
+        calls.delete(message.id);
+        // A tab that closed mid-body: the status already went out, so cut the body short.
+        if (response.headersSent) return response.destroy();
+        if (message.noTab) return response.writeHead(503, { [VERDICT_HEADER]: "no-tab" }).end();
+        return response.writeHead(502).end();
+      }
+      return response.writeHead(message.status, {
+        ...(message.contentType ? { "content-type": message.contentType } : {}),
+        ...(message.retryAfter ? { "retry-after": message.retryAfter } : {}),
+      });
+    }
+    const bytes = Buffer.from(message.data, "base64");
+    call.bytes += bytes.length;
+    response.write(bytes);
+    if (!message.last) return;
+    log(`onshape call ${message.id} body: ${call.bytes} bytes`);
+    calls.delete(message.id);
+    response.end();
+  };
+
+  return {
+    server,
+    answer,
+    /**
+     * Accepts calls that carry `value` from now on, and no other secret. The host makes one for
+     * each server it starts and hands it over in the bootstrap envelope.
+     */
+    useSecret: (value: string) => {
+      secret = digest(value);
+    },
+    close: () => {
+      server.close();
+      for (const { response } of calls.values()) response.destroy();
+      calls.clear();
+    },
+  };
+}

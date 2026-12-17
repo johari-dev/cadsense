@@ -10,11 +10,13 @@ import * as Layer from "effect/Layer";
  * This is a denylist because agents and their tools need the rest of the environment: PATH, HOME,
  * provider API keys, and Cadsense settings such as CADSENSE_HOME and CADSENSE_CHROMIUM_PATH. Add
  * a name here when the server starts to receive something that grants access.
+ *
+ * Removing a name hides it from children, not from other processes: any process of the same user
+ * can still read the server's starting environment in `/proc/<pid>/environ`. So a secret never
+ * comes in the environment. The browser session relay's socket and secret come in the bootstrap
+ * envelope on a pipe (`ServerConfig.onshapeSessionRelay`), as the server's own token does.
  */
 export const SERVER_ONLY_ENVIRONMENT_NAMES = [
-  // The socket that relays HTTP calls through the user's signed-in Onshape tab. Anything that can
-  // open it acts as the user in Onshape.
-  "CADSENSE_ONSHAPE_SESSION_SOCKET",
   // The descriptor the desktop sends the bootstrap token on. The number is no secret, but a
   // Cadsense server an agent starts would read its own descriptor of that number as a bootstrap.
   "CADSENSE_BOOTSTRAP_FD",

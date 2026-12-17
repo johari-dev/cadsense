@@ -22,6 +22,8 @@ export const ExtensionMessage = Schema.Union([
     status: Schema.Number,
     contentType: Schema.NullOr(Schema.String),
     retryAfter: Schema.NullOr(Schema.String),
+    /** With status 0: the browser had no Onshape tab to take the call. */
+    noTab: Schema.optionalKey(Schema.Literal(true)),
   }),
   /** One base64 piece of that answer's body. Every answer with a status ends with a `last` piece. */
   Schema.Struct({

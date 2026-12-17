@@ -219,6 +219,7 @@ export const resolveServerConfig = (
       desktopTelemetryFd: bootstrap?.desktopTelemetryFd,
       desktopTelemetryControlFd: bootstrap?.desktopTelemetryControlFd,
       resourceMonitorPath: bootstrap?.resourceMonitorPath,
+      onshapeSessionRelay: bootstrap?.onshapeSessionRelay,
       autoBootstrapProjectFromCwd: Option.getOrElse(
         resolveOptionPrecedence(
           normalizedFlags.autoBootstrapProjectFromCwd,
