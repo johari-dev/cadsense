@@ -28,7 +28,7 @@ const CLAUDE = REVIEWERS[1];
  *
  * `compact` is the sidebar's: its step says what a reviewer is, so the picker is one button per
  * reviewer, and it opens on the picker rather than on an installed reviewer that was never
- * started. A running or failed attempt still resumes.
+ * started. A running or failed attempt still resumes. Cancel on a sign-in returns to the picker.
  */
 export function ReviewerStep(
   props: {
@@ -100,6 +100,11 @@ export function ReviewerStep(
     return null;
   };
 
+  const backToPicker = () => {
+    setFailedReviewer(null);
+    setChoice("picker");
+  };
+
   /** Installs the reviewer's CLI when missing, then opens its sign-in. */
   const start = async (reviewer: Reviewer) => {
     setChoice(reviewer.instanceId);
@@ -144,10 +149,8 @@ export function ReviewerStep(
               void run(active, "signIn");
             }}
             onRetry={() => void start(active)}
-            onBack={() => {
-              setFailedReviewer(null);
-              setChoice("picker");
-            }}
+            onBack={backToPicker}
+            {...(compact ? { onCancelled: backToPicker } : {})}
           />
         )}
       </div>
@@ -218,6 +221,7 @@ function ReviewerProgress({
   onSignIn,
   onRetry,
   onBack,
+  onCancelled,
 }: {
   readonly environmentId: EnvironmentId;
   readonly reviewer: Reviewer;
@@ -226,6 +230,8 @@ function ReviewerProgress({
   readonly onSignIn: () => void;
   readonly onRetry: () => void;
   readonly onBack: () => void;
+  /** A cancelled sign-in. Without it the step stays on this reviewer, ready to sign in again. */
+  readonly onCancelled?: () => void;
 }) {
   const installDone = !["checking", "needsInstall", "installing", "installFailed"].includes(
     stage.kind,
@@ -287,6 +293,7 @@ function ReviewerProgress({
               account={reviewer.account}
               ready={stage.ready}
               onRestart={onSignIn}
+              {...(onCancelled ? { onCancelled } : {})}
             />
           </StepRow>
         ) : stage.kind === "signInFailed" ? (

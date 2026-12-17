@@ -73,12 +73,15 @@ export function ProviderSignIn({
   account,
   ready,
   onRestart,
+  onCancelled,
 }: {
   environmentId: EnvironmentId;
   instanceId: ProviderInstanceId;
   account: "Claude" | "ChatGPT";
   ready: boolean;
   onRestart: () => void;
+  /** Runs once the server has stopped the sign-in the user cancelled. */
+  onCancelled?: () => void;
 }) {
   const interact = useAtomCommand(serverEnvironment.providerSignIn, { reportFailure: false });
   const [prompt, setPrompt] = useState<ProviderSignInPrompt | null>();
@@ -142,6 +145,8 @@ export function ProviderSignIn({
     } else if (action !== "cancel") {
       setCode("");
       setPrompt(result.value);
+    } else {
+      onCancelled?.();
     }
   };
   const cancel = (

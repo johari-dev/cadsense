@@ -55,6 +55,7 @@
  *   first-run-<width>.png    with --onshape-url: the sidebar's import card with its reviewer step,
  *                            at 360 and 420 px, once the signed-out download asks to sign in
  *   first-run-sign-in-<width>.png  the same card once Codex's sign-in link is up
+ *   first-run-cancelled-420.png    the card after Cancel, back on its two sign-in buttons
  *   first-run-ready.png      the card once a provider is ready, with no reviewer step
  *   first-run-home/          the first-run host's data, and the empty provider homes
  *   failed-N.png   each open tab, when the run stopped early
@@ -318,6 +319,19 @@ async function firstRunInSidebar(onshapeUrl: string) {
       await panel.screenshot({ path: NodePath.join(out, `first-run-sign-in-${width}.png`) });
     }
     await reviewer.getByRole("button", { name: "Cancel" }).click();
+    // Cancel returns the card to its two buttons. It stayed on Codex, at "Sign in to ChatGPT".
+    const sidebarPicker = reviewer.getByRole("button", { name: "Sign in to Claude" });
+    const backToButtons = await sidebarPicker.waitFor({ timeout: 30_000 }).then(
+      () => true,
+      () => false,
+    );
+    checks["Cancel on the sidebar's Codex sign-in returns to Sign in to Claude and to Codex"] =
+      backToButtons &&
+      (await reviewer.getByRole("button", { name: "Sign in to Codex" }).isVisible()) &&
+      (await reviewer.getByRole("button", { name: "Choose a different AI" }).count()) === 0;
+    await dragSidebar(tab, 420);
+    await reviewer.scrollIntoViewIfNeeded();
+    await panel.screenshot({ path: NodePath.join(out, "first-run-cancelled-420.png") });
 
     // A provider becomes ready: Claude is turned on.
     writeSettings(true);
