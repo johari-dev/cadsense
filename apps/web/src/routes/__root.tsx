@@ -50,7 +50,11 @@ const SettingsOverlay = lazyChunk(() =>
   import("../components/settings/SettingsModal").then((module) => module.SettingsOverlay),
 );
 import { isSidebarEmbed } from "../embed/embedMode";
-import { SidebarEmbedShell } from "../embed/SidebarEmbedShell";
+// Only the browser extension's sidebar shows this shell. It brings the CAD comments list and
+// with it the 3D renderer, so the desktop must not load it at startup.
+const SidebarEmbedShell = lazyChunk(() =>
+  import("../embed/SidebarEmbedShell").then((module) => module.SidebarEmbedShell),
+);
 import { platform } from "../platform";
 
 export const Route = createRootRoute({
@@ -72,9 +76,14 @@ function RootRouteView() {
       <AddProjectDialog />
       <AppSidebarLayout>
         {isSidebarEmbed ? (
-          <SidebarEmbedShell>
-            <Outlet />
-          </SidebarEmbedShell>
+          // If the shell's chunk fails to load, the chat still shows, without the tabs.
+          <ChunkLoadBoundary fallback={<Outlet />}>
+            <Suspense fallback={null}>
+              <SidebarEmbedShell>
+                <Outlet />
+              </SidebarEmbedShell>
+            </Suspense>
+          </ChunkLoadBoundary>
         ) : (
           <Outlet />
         )}
