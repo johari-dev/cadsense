@@ -686,10 +686,11 @@ export interface CadCommentsListProps {
   onClose?: (() => void) | undefined;
   /** Runs after Discuss has put the finding in the composer. */
   onDiscussed?: (() => void) | undefined;
-  /** Drawn at the end of each row, such as a picture of the finding. */
-  rowPicture?: (comment: CadComment) => ReactNode;
-  /** Actions ahead of Resolve and Discuss under the expanded finding. */
-  rowActions?: (comment: CadComment) => ReactNode;
+  /**
+   * A picture of the finding: at the end of a folded row, and above the explanation of the
+   * expanded one.
+   */
+  renderPicture?: (comment: CadComment, expanded: boolean) => ReactNode;
 }
 
 /**
@@ -717,8 +718,7 @@ export function CadCommentsList({
   contentRef,
   onClose,
   onDiscussed,
-  rowPicture,
-  rowActions,
+  renderPicture,
 }: CadCommentsListProps) {
   // The outcome of the last resolve/dismiss/reopen. Successes clear themselves; failures stay
   // until closed.
@@ -971,12 +971,13 @@ export function CadCommentsList({
                       className="text-warning"
                     />
                   )}
-                  {rowPicture?.(c)}
+                  {!expanded && renderPicture?.(c, false)}
                 </button>
                 {expanded && (
                   // 16px around the expanded finding; the body lines up under the title.
                   // 12px between the explanation, the part chip and the actions.
                   <div className="space-y-[12px] ps-[44px] pe-4 pb-4">
+                    {renderPicture?.(c, true)}
                     <p className="whitespace-pre-wrap wrap-anywhere text-[14px] leading-[21px] text-secondary-label">
                       {c.body}
                     </p>
@@ -1043,8 +1044,7 @@ export function CadCommentsList({
                     {/* Named review actions on their own row, below the locations. Dismiss
                         lives in the trailing overflow menu. */}
                     {dismissing?.id !== c.id && (
-                      <div className="flex flex-wrap items-center gap-1">
-                        {rowActions?.(c)}
+                      <div className="flex items-center gap-1">
                         {c.state === "open" ? (
                           <CardAction
                             label="Resolve"
