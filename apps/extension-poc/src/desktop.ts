@@ -44,7 +44,9 @@ html,body{margin:0;height:100%;background:var(--app-theme-canvas);color:var(--ap
 #status .card .actions{display:flex;gap:8px;justify-content:center;margin-top:4px}
 #status .card button{font:inherit;font-size:12.5px;padding:5px 12px;border-radius:8px;border:1px solid var(--app-theme-border);background:transparent;color:var(--app-theme-text);cursor:pointer}
 #status .card button:focus-visible{outline:2px solid var(--app-theme-focus);outline-offset:2px}
-#app{position:fixed;inset:0;width:100%;height:100%;border:0}`;
+#app{position:fixed;inset:0;width:100%;height:100%;border:0}
+/* Laid out but invisible while it loads, so the app measures its real width on first render. */
+#app[data-loading]{visibility:hidden}`;
 document.head.append(style);
 
 const status = document.getElementById("status")!;
@@ -149,7 +151,7 @@ if (answer.ok) {
   app.addEventListener("load", () => {
     loaded = true;
     status.hidden = true;
-    app.hidden = false;
+    delete app.dataset.loading;
     document.body.dataset.backend = "ready";
     // The Onshape page shows its own loading mark until the sidebar has drawn, which the app
     // reports. This is for an app that never does: the frame shows anyway, with what it has.
