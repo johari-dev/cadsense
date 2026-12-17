@@ -25,8 +25,11 @@
  *   started.png    the app as it first appears
  *   model.png      after the model is added
  *   answer.png     after the agent answered
- *   sidebar-*.png  the same thread in the sidebar layout: its chat, its Comments tab, after
- *                  Resolve, its settings, and its chat at 360, 420, 640 and 900 px wide
+ *   sidebar-*.png  the same thread in the sidebar layout: its chat, its settings, its chat at
+ *                  360, 420, 640 and 900 px wide, its Model tab (-model-420/-360, after a row
+ *                  tap -model-pinned), its Comments tab (-comments-expanded, after Resolve
+ *                  -resolved), each tab at 360 and 420 (-<tab>-<width>), and a part drawing
+ *                  in the Model tab (-drawing)
  *   sidebar-threads-<width>.png  the sidebar layout's Threads tab at 360 and 420 px wide
  *   full-tab.png   the tab that "Open in a full tab" in the sidebar opened, on the same thread
  *   onshape-sidebar.png  with --onshape-url: the sidebar in the Onshape page after the agent answered
@@ -448,6 +451,28 @@ const threadsTab = {
   onshape: [] as Awaited<ReturnType<typeof threadsTabProjects>>,
   overflow: {} as Record<string, number>,
 };
+// The sidebar's Model and Comments tabs (see the checks that fill these).
+let desktopPanelOpen = false;
+let threadTitle = "";
+/** The Model tab's measurements at 420 and 360 px wide. */
+const modelLayout: Record<string, unknown> = {};
+let pinToView = {
+  stillBefore: false,
+  canvasChanged: false,
+  pinBefore: { left: "", top: "" },
+  pinAfter: { left: "", top: "" },
+  expanded: false,
+};
+let commentsTab = { rows: 0, pictures: [] as boolean[], canvases: -1 };
+const drawing = {
+  arrived: false,
+  openedOnArrival: false,
+  tab: "",
+  back: false,
+  header: "",
+  fits: false,
+  backToModel: false,
+};
 const reloadErrors: string[] = [];
 try {
   // No native host registered: the page says so. It must not wait on a host that never answers.
@@ -614,6 +639,10 @@ try {
   answerText = answer;
   await page.screenshot({ path: NodePath.join(out, "answer.png") });
 
+  // The desktop layout opened the model beside the chat on the thread's first view, and keeps
+  // that in storage the sidebar layout below shares.
+  desktopPanelOpen = (await frame.locator("[data-preview-panel-mode]").count()) > 0;
+
   // The same server and data in the sidebar layout, at the Onshape sidebar's width.
   const side = await context.newPage();
   side.on("pageerror", (error) => pageErrors.push(`sidebar: ${error.message}`));
@@ -662,18 +691,30 @@ try {
       .getAttribute("data-embed-tab")) === "chat" &&
     (await sidebar.locator("body").evaluate(() => location.pathname)).endsWith(`/${sideThread}`);
   checks["the sidebar layout opens the thread from its Threads tab"] = true;
+  // The thread's first view here would open its model too (CadAutoPreview), and the storage
+  // says the desktop left it open. The sidebar stays on the chat.
+  await side.waitForTimeout(3_000);
+  const tablist = sidebar.getByRole("tablist", { name: "Cadsense" });
+  const selectedTab = () =>
+    tablist.getByRole("tab", { selected: true }).getAttribute("data-embed-tab");
+  const cadCanvases = () => sidebar.locator('canvas[aria-label="CAD viewer"]').count();
+  checks["a thread's first view in the sidebar stays on Chat, with no CAD canvas"] =
+    (await selectedTab()) === "chat" && (await cadCanvases()) === 0;
   await side.screenshot({ path: NodePath.join(out, "sidebar-chat.png") });
+  const shellHeader = sidebar.locator("[data-embed-shell] > header");
+  // The header's second line is the open thread's title.
+  threadTitle = (await shellHeader.innerText()).split("\n")[1]?.trim() ?? "";
 
   // The shell's frame: a header as tall as the desktop's top bar, and real tabs.
-  headerHeight = await sidebar
-    .locator("[data-embed-shell] > header")
-    .evaluate((header) => header.getBoundingClientRect().height);
+  headerHeight = await shellHeader.evaluate((header) => header.getBoundingClientRect().height);
   checks["the sidebar's header is 52 px tall, like the desktop's top bar"] = headerHeight === 52;
-  const tablist = sidebar.getByRole("tablist", { name: "Cadsense" });
+  const tabOrder = await tablist
+    .getByRole("tab")
+    .evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("data-embed-tab")));
+  checks["the sidebar has four tabs: Chat, Model, Comments, Threads"] =
+    tabOrder.join(",") === "chat,model,comments,threads";
   checks["the sidebar's tabs have the tab roles, with one panel showing"] =
-    (await tablist.getByRole("tab").count()) === 3 &&
-    (await tablist.getByRole("tab", { selected: true }).getAttribute("data-embed-tab")) ===
-      "chat" &&
+    (await selectedTab()) === "chat" &&
     (await sidebar.locator('[data-embed-shell] [role="tabpanel"]:visible').count()) === 1;
   // The arrow keys move focus along the tabs, and Enter opens the focused one.
   const focusedTab = () =>
@@ -682,19 +723,17 @@ try {
       .evaluate(() => document.activeElement?.getAttribute("data-embed-tab") ?? "");
   await sidebar.locator('[data-embed-tab="chat"]').focus();
   const walked: string[] = [];
-  for (const key of ["ArrowRight", "ArrowRight", "ArrowLeft"]) {
+  for (const key of ["ArrowRight", "ArrowRight", "ArrowLeft", "ArrowRight"]) {
     await side.keyboard.press(key);
     walked.push(await focusedTab());
   }
   checks["the arrow keys move focus along the sidebar's tabs"] =
-    walked.join(",") === "comments,threads,comments";
+    walked.join(",") === "model,comments,model,comments";
   checks["the focused tab shows a focus ring"] = await sidebar
     .locator('[data-embed-tab="comments"]')
     .evaluate((tab) => tab.matches(":focus-visible") && getComputedStyle(tab).boxShadow !== "none");
   await side.keyboard.press("Enter");
-  checks["Enter opens the focused tab"] =
-    (await tablist.getByRole("tab", { selected: true }).getAttribute("data-embed-tab")) ===
-    "comments";
+  checks["Enter opens the focused tab"] = (await selectedTab()) === "comments";
   await sidebar.locator('[data-embed-tab="chat"]').click();
 
   // The gear opens the desktop's settings over the sidebar, inside its 420 px.
@@ -718,34 +757,192 @@ try {
     await side.screenshot({ path: NodePath.join(out, `sidebar-${width}.png`) });
   }
   checks["the sidebar has no models column at 360, 420, 640 or 900 px"] = columnAt.length === 0;
-  await side.setViewportSize({ width: 420, height: 900 });
+
+  // The Model tab is the desktop's right panel: the panel's title row (scene picker, Sync, brief)
+  // joins the shell's header, and the model sits over its comments list. 420 by 760 is the
+  // layout the design was drawn for.
+  await side.setViewportSize({ width: 420, height: 760 });
+  const modelPanel = sidebar.locator('[data-embed-panel="model"]');
+  const modelList = modelPanel.locator('[aria-label="CAD comments"]');
+  const cameraToolbar = modelPanel.getByRole("toolbar", { name: "CAD camera views" });
+  await sidebar.locator('[data-embed-tab="model"]').click();
+  await cameraToolbar.waitFor({ timeout: 180_000 });
+  const measureModel = () =>
+    sidebar.locator("[data-embed-shell]").evaluate((shell) => {
+      const viewport = shell.querySelector("[data-cad-stacked] > div")?.getBoundingClientRect();
+      const list = shell
+        .querySelector('[data-cad-stacked] > aside[aria-label="Comments panel"]')
+        ?.getBoundingClientRect();
+      const canvas = shell.querySelector<HTMLCanvasElement>('canvas[aria-label="CAD viewer"]');
+      return {
+        chrome: viewport ? viewport.top - shell.getBoundingClientRect().top : -1,
+        viewport: viewport ? { top: viewport.top, height: viewport.height } : null,
+        list: list ? { top: list.top, height: list.height } : null,
+        canvas: canvas
+          ? {
+              pixels: `${canvas.width}x${canvas.height}`,
+              css: `${canvas.clientWidth}x${canvas.clientHeight}`,
+              devicePixelRatio,
+            }
+          : null,
+        titleSlot: shell.querySelector("header [data-embed-panel-title]")?.childElementCount ?? 0,
+        ownTitleRow:
+          shell.querySelector('[data-embed-panel="model"] [data-right-panel-header]') !== null,
+        header: shell.querySelector("header")?.textContent ?? "",
+      };
+    });
+  const at420 = await measureModel();
+  modelLayout["420"] = at420;
+  checks["Model shows the model under the shell's header and tabs only (<= 80 px of chrome)"] =
+    at420.canvas !== null && at420.chrome > 0 && at420.chrome <= 80;
+  checks["the panel's title row (scene picker, Sync, brief) is in the shell's header"] =
+    at420.titleSlot > 0 && !at420.ownTitleRow;
+  checks["the thread's title leaves the header while Model shows"] =
+    threadTitle.length > 0 && !at420.header.includes(threadTitle);
+  checks["the comments list docks below the model, which keeps about 270 px"] =
+    at420.viewport !== null &&
+    at420.list !== null &&
+    at420.list.top >= at420.viewport.top + at420.viewport.height - 1 &&
+    at420.list.height > 200 &&
+    Math.abs(at420.viewport.height - 270) <= 30;
+  await side.screenshot({ path: NodePath.join(out, "sidebar-model-420.png") });
+
+  // Tapping a row moves the camera to that comment. The pins follow the camera, so a moved pin
+  // shows it; the canvas alone (the overlays hidden) shows it too when the pin was centered.
+  const rowButton = modelList.locator("article > button").first();
+  await rowButton.waitFor({ timeout: 60_000 });
+  const canvasShot = () =>
+    modelPanel.locator('canvas[aria-label="CAD viewer"]').screenshot({
+      style: "[data-cad-stacked] > div > :not(:first-child) { visibility: hidden !important; }",
+    });
+  const pinAt = () =>
+    modelPanel
+      .locator("[data-comment]")
+      .first()
+      .evaluate((pin: HTMLElement) => ({ left: pin.style.left, top: pin.style.top }));
+  await side.waitForTimeout(2_000);
+  const stillBefore = (await canvasShot()).equals(await canvasShot());
+  const canvasBefore = await canvasShot();
+  const pinBefore = await pinAt();
+  await rowButton.click();
+  await side.waitForTimeout(2_500);
+  const pinAfter = await pinAt();
+  pinToView = {
+    stillBefore,
+    canvasChanged: !canvasBefore.equals(await canvasShot()),
+    pinBefore,
+    pinAfter,
+    expanded: (await rowButton.getAttribute("aria-expanded")) === "true",
+  };
+  checks["tapping a comment row moves the camera to that comment"] =
+    pinToView.stillBefore &&
+    pinToView.expanded &&
+    (pinToView.canvasChanged || JSON.stringify(pinBefore) !== JSON.stringify(pinAfter));
+  await side.screenshot({ path: NodePath.join(out, "sidebar-model-pinned.png") });
+  await side.setViewportSize({ width: 360, height: 760 });
+  await side.waitForTimeout(600);
+  modelLayout["360"] = await measureModel();
+  await side.screenshot({ path: NodePath.join(out, "sidebar-model-360.png") });
+  await side.setViewportSize({ width: 420, height: 760 });
+
+  // A long unbroken title wraps in the list instead of running out of it (a QA run found titles
+  // cut off in a 313 px card). The row's own title element gets one.
+  const longTitleFits = (list: typeof modelList) =>
+    list
+      .locator("article")
+      .first()
+      .evaluate((article) => {
+        const title = article.querySelector<HTMLElement>("button > span.min-w-0 > span");
+        if (!title) return false;
+        const before = title.textContent;
+        title.textContent = "W".repeat(240);
+        const fits =
+          title.scrollWidth <= title.clientWidth + 1 &&
+          article.scrollWidth <= article.clientWidth + 1;
+        title.textContent = before;
+        return fits;
+      });
+  checks["a long unbroken comment title wraps in the Model tab's list"] =
+    await longTitleFits(modelList);
+
+  // Leaving Model takes its canvas out of the page, and the scene stops drawing.
+  await sidebar.locator('[data-embed-tab="chat"]').click();
+  checks["leaving the Model tab takes the CAD canvas out of the page"] =
+    (await cadCanvases()) === 0;
+
+  // A card in the chat that opens the panel lands in the Model tab: here the published
+  // comment's row, which also picks that comment.
+  await sidebar
+    .locator('[data-embed-panel="chat"] section[aria-label] button')
+    .first()
+    .click({ timeout: 30_000 });
+  await cameraToolbar.waitFor({ timeout: 120_000 });
+  checks["a comment card in the chat opens the Model tab on that comment"] =
+    (await selectedTab()) === "model" &&
+    (await modelList.locator('article > button[aria-expanded="true"]').count()) === 1;
+
+  // The Comments tab is the same list, read without the model: a picture for every comment,
+  // and "Open in model" on the expanded one.
   await sidebar.locator('[data-embed-tab="comments"]').click();
-  const comment = sidebar.locator("[data-embed-comment]").first();
-  await comment.waitFor({ timeout: 60_000 });
-  // The picture loads from the server through a signed address.
-  await comment
-    .locator("img")
+  const commentsList = sidebar.locator('[data-embed-panel="comments"] [aria-label="CAD comments"]');
+  const rows = commentsList.locator("article");
+  await rows.first().waitFor({ timeout: 60_000 });
+  // The pictures load from the server through signed addresses.
+  await commentsList
+    .locator("[data-embed-comment-picture] img")
+    .first()
     .waitFor({ timeout: 30_000 })
     .catch(() => undefined);
-  checks["the Comments tab shows the comment with the agent's picture"] = await comment
-    .locator("img")
-    .evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)
-    .catch(() => false);
-  await side.screenshot({ path: NodePath.join(out, "sidebar-comments.png") });
-  await comment.getByRole("button", { name: "Discuss" }).click();
+  await side.waitForTimeout(1_000);
+  const pictures = await commentsList.locator("[data-embed-comment-picture]").evaluateAll((spans) =>
+    spans.map((span) => {
+      const image = span.querySelector("img");
+      return image !== null && image.complete && image.naturalWidth > 0;
+    }),
+  );
+  commentsTab = { rows: await rows.count(), pictures, canvases: await cadCanvases() };
+  checks["the Comments tab shows a picture for each comment"] =
+    commentsTab.rows > 0 &&
+    pictures.length === commentsTab.rows &&
+    pictures.every((loaded) => loaded);
+  checks["the Comments tab reads comments with no CAD canvas in the page"] =
+    commentsTab.canvases === 0;
+  await side.screenshot({ path: NodePath.join(out, "sidebar-comments-420.png") });
+  checks["a long unbroken comment title wraps in the Comments tab"] =
+    await longTitleFits(commentsList);
+  await rows.first().locator(":scope > button").click();
+  await commentsList.getByRole("button", { name: "Open in model" }).waitFor({ timeout: 10_000 });
+  await side.screenshot({ path: NodePath.join(out, "sidebar-comments-expanded.png") });
+  await commentsList.getByRole("button", { name: "Open in model" }).click();
+  await cameraToolbar.waitFor({ timeout: 120_000 });
+  checks["Open in model switches to the Model tab on that comment"] =
+    (await selectedTab()) === "model" &&
+    (await modelList.locator('article > button[aria-expanded="true"]').count()) === 1;
+
+  await sidebar.locator('[data-embed-tab="comments"]').click();
+  await rows.first().locator(":scope > button").click();
+  await commentsList.getByRole("button", { name: "Discuss" }).click();
   const seeded = sidebar.locator('[data-chat-composer-surface="true"] [contenteditable="true"]');
   await seeded.waitFor({ timeout: 10_000 });
   checks["Discuss returns to the chat with the comment in the composer"] =
-    /About CAD comment #1/.test(await seeded.innerText());
+    (await selectedTab()) === "chat" && /About CAD comment #1/.test(await seeded.innerText());
   await sidebar.locator('[data-embed-tab="comments"]').click();
-  await sidebar
-    .locator("[data-embed-comment]")
-    .first()
-    .getByRole("button", { name: "Resolve" })
-    .click();
-  await sidebar.getByRole("tab", { name: /reviewed 1/i }).waitFor({ timeout: 15_000 });
+  await rows.first().locator(":scope > button").click();
+  await commentsList.getByRole("button", { name: "Resolve" }).click();
+  await commentsList.getByRole("button", { name: /^Reviewed\s*1$/ }).waitFor({ timeout: 15_000 });
   checks["Resolve moves the comment to Reviewed"] = true;
   await side.screenshot({ path: NodePath.join(out, "sidebar-resolved.png") });
+
+  // Each tab at the narrowest and the usual width.
+  for (const width of [360, 420]) {
+    await side.setViewportSize({ width, height: 760 });
+    for (const name of ["chat", "comments", "threads"] as const) {
+      await sidebar.locator(`[data-embed-tab="${name}"]`).click();
+      await side.waitForTimeout(400);
+      await side.screenshot({ path: NodePath.join(out, `sidebar-${name}-${width}.png`) });
+    }
+  }
+  await side.setViewportSize({ width: 420, height: 900 });
 
   // The app's copy buttons work in the frame: the extension page allows it the clipboard.
   await sidebar.locator('[data-embed-tab="chat"]').click();
@@ -769,7 +966,10 @@ try {
   const sent = sidebar.locator('[data-message-role="user"]');
   const sentBefore = await sent.count();
   await seeded.click();
-  await seeded.pressSequentially(" Reply with only the word ok.", { delay: 5 });
+  // The agent's part drawing is the chat card the Model tab is checked with below.
+  await seeded.pressSequentially(" Make a part drawing of one bolt, and reply in one sentence.", {
+    delay: 5,
+  });
   await seeded.press("Enter");
   await sidebar
     .locator('[data-message-role="user"]')
@@ -781,6 +981,48 @@ try {
     (await sidebar
       .locator('[data-chat-composer-surface="true"]')
       .evaluate((surface) => surface.contains(document.activeElement)));
+
+  // A drawing card from the chat opens in the Model tab, with the panel's Back row (in the
+  // shell's header) to the model. The card opens itself once when it arrives.
+  const drawingCard = sidebar.locator('[data-testid="cad-part-drawing-card"]').first();
+  // Attached, not visible: on arrival the card shows the Model tab, which hides the chat.
+  drawing.arrived = await drawingCard.waitFor({ state: "attached", timeout: 600_000 }).then(
+    () => true,
+    () => false,
+  );
+  if (drawing.arrived) {
+    await side.waitForTimeout(1_000);
+    drawing.openedOnArrival = (await selectedTab()) === "model";
+    await sidebar.locator('[data-embed-tab="chat"]').click();
+    await drawingCard.getByRole("button", { name: "Open drawing" }).click();
+    const back = shellHeader.getByRole("button", { name: /^Back to / });
+    drawing.back = await back.waitFor({ timeout: 30_000 }).then(
+      () => true,
+      () => false,
+    );
+    drawing.tab = (await selectedTab()) ?? "";
+    drawing.header = (await shellHeader.innerText()).replaceAll("\n", " ");
+    // The Back row truncates inside its place in the header, clear of the header's buttons.
+    drawing.fits = await shellHeader
+      .locator("[data-embed-panel-title]")
+      .evaluate((slot) => slot.scrollWidth <= slot.clientWidth + 1);
+    await side.screenshot({ path: NodePath.join(out, "sidebar-drawing.png") });
+    if (drawing.back) {
+      await back.click();
+      drawing.backToModel = await cameraToolbar.waitFor({ timeout: 120_000 }).then(
+        () => true,
+        () => false,
+      );
+    }
+    await sidebar.locator('[data-embed-tab="chat"]').click();
+  }
+  checks["a drawing card from the chat opens in the Model tab, with Back to the model"] =
+    drawing.arrived &&
+    drawing.tab === "model" &&
+    drawing.back &&
+    drawing.header.includes("Part drawing") &&
+    drawing.fits &&
+    drawing.backToModel;
 
   // "Open in a full tab": the extension opens its own page again, which passes the token again.
   // The new tab shows the same thread in the desktop layout, read from the server.
@@ -1238,6 +1480,12 @@ finish(checks, {
   fullTab,
   draftFullTab,
   headerHeight,
+  desktopPanelOpen,
+  threadTitle,
+  modelLayout,
+  pinToView,
+  commentsTab,
+  drawing,
   draggedWidths,
   slowTitle,
   onshapeProjects,
