@@ -57,6 +57,8 @@ import {
 } from "./CadCommentGeometry";
 import { CommentBadge, SEVERITY_FILL } from "./CadCommentBadge";
 import { useDiscussCadComment } from "./useDiscussCadComment";
+import { CadCommentFix, fixChangeLabel, fixLinesUpWith } from "./CadCommentFix";
+import { CadFixPreview } from "./CadFixPreview";
 
 /** How long the card animates when it opens or closes; matches the transitions in CadPanel.css. */
 const CARD_ANIMATION_MS = 240;
@@ -189,6 +191,51 @@ export function CadCommentsCard({
   const [hiddenSeverities, setHiddenSeverities] = useState<ReadonlySet<CadCommentSeverity>>(
     () => new Set(),
   );
+  // The fix option shown in a comment, whether it's drawn on the model, and while it is, whether
+  // the viewport's switch shows the fix or the model as it is. Only the expanded comment's fix can
+  // be previewed; leaving it, or closing the card, ends the preview.
+  // The option is kept by its run, not its place in the list: the agent can replace a fix with
+  // fewer options. A run that's gone takes the choice and its preview with it: the card falls back
+  // to the first option (see `shownFix`), and never draws a fix nobody asked to see.
+  const [storedFixView, setFixView] = useState<{
+    id: string;
+    runId: string | null;
+    previewing: boolean;
+    showing: "fix" | "current";
+  } | null>(null);
+  const storedFix = storedFixView && comments.find((c) => c.id === storedFixView.id)?.fix;
+  const runGone =
+    !!storedFix && !storedFix.options.some((option) => option.runId === storedFixView.runId);
+  if (runGone) setFixView(null);
+  const fixView = runGone ? null : storedFixView;
+  // What the view on screen does that a fix preview can't follow (see `fixPreviewView`).
+  const [modelView, setModelView] = useState({ exploded: false, partial: false });
+  useEffect(() => {
+    if (!open) return;
+    const read = () => {
+      const next = renderer.current?.fixPreviewView();
+      if (next)
+        setModelView((current) =>
+          current.exploded === next.exploded && current.partial === next.partial ? current : next,
+        );
+    };
+    read();
+    return renderer.current?.subscribeFrames(read);
+  }, [open, renderer, manifest]);
+  // Exploding the view ends the preview, so turning Explode off doesn't draw a fix by itself.
+  useEffect(() => {
+    if (modelView.exploded)
+      setFixView((current) => (current?.previewing ? { ...current, previewing: false } : current));
+  }, [modelView.exploded]);
+  /** The option of `comment`'s fix the card shows, and its place among the options. */
+  const shownFix = (fix: NonNullable<CadComment["fix"]>, commentId: string) => {
+    const found =
+      fixView?.id === commentId
+        ? fix.options.findIndex((option) => option.runId === fixView.runId)
+        : -1;
+    const index = Math.max(found, 0);
+    return { index, option: fix.options[index]! };
+  };
   // The pin group fanned out around its count marker, by the key of its first pin.
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const collapseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -302,7 +349,11 @@ export function CadCommentsCard({
       );
   }, [selection?.id, descriptor, historical]);
   useEffect(() => {
+    setFixView((current) => (current?.id === selection?.id ? current : null));
+  }, [selection?.id]);
+  useEffect(() => {
     if (!open) {
+      setFixView(null);
       renderer.current?.endCommentReview();
       setHoverReady(false);
       lastFocus.current = "";
@@ -795,6 +846,44 @@ export function CadCommentsCard({
                         Proposed resolution: {c.proposal.explanation}
                       </p>
                     )}
+                    {c.fix &&
+                      (() => {
+                        const fix = c.fix;
+                        const { index, option } = shownFix(fix, c.id);
+                        return (
+                          <CadCommentFix
+                            fix={fix}
+                            selected={index}
+                            onSelect={(chosen) =>
+                              // Choosing an option shows it, even from the model as it is.
+                              setFixView((current) => ({
+                                id: c.id,
+                                runId: fix.options[chosen]?.runId ?? null,
+                                previewing: current?.id === c.id && current.previewing,
+                                showing: "fix",
+                              }))
+                            }
+                            previewable={!previousRevision && fixLinesUpWith(option, manifest)}
+                            previewing={
+                              fixView?.id === c.id && fixView.previewing && !modelView.exploded
+                            }
+                            // The fix's model has its parts where the file puts them.
+                            previewBlocked={
+                              modelView.exploded
+                                ? "Preview needs the parts in place. Turn off Explode to preview."
+                                : null
+                            }
+                            onPreview={(on) =>
+                              setFixView({
+                                id: c.id,
+                                runId: option.runId,
+                                previewing: on,
+                                showing: "fix",
+                              })
+                            }
+                          />
+                        );
+                      })()}
                     {c.state === "dismissed" && c.reviewReason && (
                       <p className="text-[12px] text-muted-foreground">
                         Dismissed: {c.reviewReason}
@@ -1016,6 +1105,41 @@ export function CadCommentsCard({
           </Button>
         </div>
       )}
+      {(() => {
+        // The expanded comment's previewed option, when it lines up with the model shown.
+        const previewed = fixView?.previewing ? displayed.find((c) => c.id === fixView.id) : null;
+        const option = previewed?.fix ? shownFix(previewed.fix, previewed.id).option : null;
+        if (
+          !open ||
+          !fixView ||
+          modelView.exploded ||
+          !option?.model ||
+          !fixLinesUpWith(option, manifest)
+        )
+          return null;
+        return (
+          <CadFixPreview
+            key={option.model}
+            renderer={renderer}
+            environmentId={threadRef.environmentId}
+            model={option.model}
+            title={option.title}
+            showing={fixView.showing}
+            onShow={(showing) => setFixView({ ...fixView, showing })}
+            label={fixChangeLabel(option)}
+            onHide={() => {
+              setFixView({ ...fixView, previewing: false });
+              // The banner's button goes with the preview: keep focus on the card's toggle.
+              requestAnimationFrame(() =>
+                document
+                  .querySelector<HTMLElement>("[data-cad-fix-preview-toggle]")
+                  ?.focus({ preventScroll: true }),
+              );
+            }}
+            everyPart={modelView.partial}
+          />
+        );
+      })()}
       {/* Docked, the card stays in its column while the column closes, then unmounts. */}
       {docked && (open || settling) && createPortal(panel, dock)}
       {/* Docked, the surface is only ever the chip; it fades out while the column is open. */}

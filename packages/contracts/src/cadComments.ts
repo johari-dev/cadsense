@@ -3,6 +3,11 @@ import * as Schema from "effect/Schema";
 import { CadHash, CadSnapshotId } from "./cad.ts";
 import { CommandId, IsoDateTime, ProjectId, ThreadId, TurnId } from "./baseSchemas.ts";
 import { CadViewState } from "./cadView.ts";
+import {
+  FeatureScriptChanges,
+  FeatureScriptCheckResult,
+  NativeFeature,
+} from "./featurescriptCheck.ts";
 
 const text = (max: number) =>
   Schema.String.check(
@@ -76,6 +81,84 @@ export const CadCommentProposal = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type CadCommentProposal = typeof CadCommentProposal.Type;
+/**
+ * A dialog field the student sets to add a step in Onshape, in the dialog's own words: the field's
+ * label and the value as it shows there (`Radius`, `4 mm`; `Hollow`, `on`).
+ */
+export const CadCommentFixInput = Schema.Struct({ label: Schema.String, value: Schema.String });
+export type CadCommentFixInput = typeof CadCommentFixInput.Type;
+// Fixes stored before steps carried their inputs decode with none.
+const FixInputs = Schema.Array(CadCommentFixInput).pipe(
+  Schema.withDecodingDefault(Effect.succeed([])),
+);
+/**
+ * One feature of a fix. A native step is one of Onshape's own features, which the student adds from
+ * the toolbar and keeps editing like any other; a custom step is a script feature, which fixes use
+ * only when no native feature can make the change. `inputs` is what the student sets in the dialog.
+ * `parameters` (the FeatureScript expressions it ran with) and a custom step's `source` (its file's
+ * text as it ran) are the record of what was checked: nothing reruns a stored fix.
+ */
+export const CadCommentFixStep = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("native"),
+    feature: NativeFeature,
+    typeName: Schema.String,
+    parameters: Schema.Record(Schema.String, Schema.String),
+    inputs: FixInputs,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("custom"),
+    path: Schema.String,
+    feature: Schema.String,
+    typeName: Schema.String,
+    parameters: Schema.Record(Schema.String, Schema.String),
+    inputs: FixInputs,
+    source: Schema.String,
+  }),
+]);
+export type CadCommentFixStep = typeof CadCommentFixStep.Type;
+/**
+ * One way to fix a finding: a FeatureScript preview whose checks all passed. `image` (PNG) and
+ * `model` (GLB, `.bin`) are attachments of the chat, so they load in it and go with it.
+ */
+export const CadCommentFixOption = Schema.Struct({
+  runId: Id,
+  title: text(160),
+  /** What choosing this option costs, when there are several. */
+  tradeoff: Schema.NullOr(text(500)),
+  /** The features to add, in order. Checks read the model just before the last one and after it. */
+  steps: Schema.Array(CadCommentFixStep).check(Schema.isMinLength(1)),
+  /**
+   * The workspace STEP file it ran on and its SHA-256 then. `revision` is the CAD revision a local
+   * project imports those bytes as (its snapshot root's `microversionId`): the fix's geometry is in
+   * that model's world coordinates, so the viewer draws it only on a model of that revision.
+   */
+  base: Schema.NullOr(
+    Schema.Struct({
+      path: Schema.String,
+      sha256: Schema.String,
+      revision: Schema.NullOr(Schema.String),
+    }),
+  ),
+  status: Schema.Literals(["OK", "INFO", "WARNING"]),
+  checks: Schema.Array(FeatureScriptCheckResult).check(Schema.isMinLength(1)),
+  changes: Schema.NullOr(FeatureScriptChanges),
+  image: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+});
+export type CadCommentFixOption = typeof CadCommentFixOption.Type;
+/**
+ * A suggested fix for a finding: one option, or several that trade off differently with a
+ * `question` saying what the user decides between them. Reviewing the finding keeps it as a record
+ * of what was suggested, and a later fix replaces it.
+ */
+export const CadCommentFix = Schema.Struct({
+  options: Schema.Array(CadCommentFixOption).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+  question: Schema.NullOr(text(1000)),
+  turnId: TurnId,
+  createdAt: IsoDateTime,
+});
+export type CadCommentFix = typeof CadCommentFix.Type;
 export const CadComment = Schema.Struct({
   id: Id,
   threadId: ThreadId,
@@ -103,8 +186,17 @@ export const CadComment = Schema.Struct({
   proposal: Schema.NullOr(CadCommentProposal).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  fix: Schema.NullOr(CadCommentFix).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type CadComment = typeof CadComment.Type;
+/** The kinds of item a `cad_comments_publish` call carries. */
+export const CadCommentPublicationKind = Schema.Literals([
+  "new",
+  "reuse",
+  "propose-resolve",
+  "propose-fix",
+]);
+export type CadCommentPublicationKind = typeof CadCommentPublicationKind.Type;
 /**
  * Chat record of one `cad_comments_publish` call: the findings that became comments and the
  * items the server rejected. Replayed publications are omitted because they were already shown.
@@ -124,11 +216,24 @@ export const CadCommentsPublishedCard = Schema.Struct({
   rejected: Schema.Array(
     Schema.Struct({
       publicationKey: Schema.String,
+      /** The rejected item's kind; null on cards recorded before it was kept. */
+      kind: Schema.NullOr(CadCommentPublicationKind).pipe(
+        Schema.withDecodingDefault(Effect.succeed(null)),
+      ),
       title: Schema.NullOr(Schema.String),
       reason: Schema.String,
     }),
   ),
   proposed: Schema.Array(
+    Schema.Struct({
+      publicationKey: Schema.String,
+      commentId: CadComment.fields.id,
+      number: CadComment.fields.number,
+      title: CadComment.fields.title,
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Findings that got a suggested fix. */
+  fixes: Schema.Array(
     Schema.Struct({
       publicationKey: Schema.String,
       commentId: CadComment.fields.id,
@@ -201,6 +306,22 @@ export const CadCommentPublication = Schema.Union([
     commentId: Id,
     explanation: text(1000),
   }),
+  Schema.Struct({
+    kind: Schema.Literal("propose-fix"),
+    publicationKey: Id,
+    inspectedSnapshotId: CadSnapshotId,
+    commentId: Id,
+    /**
+     * Previews (`runId` from cad_featurescript_preview) whose checks all passed, at least one of
+     * them having failed before the fix. Several are a choice for the user: each needs its
+     * `tradeoff`, and each a different run.
+     */
+    options: Schema.Array(
+      Schema.Struct({ runId: Id, title: text(160), tradeoff: Schema.optionalKey(text(500)) }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(3)),
+    /** Required with several options: what the user decides between them. */
+    question: Schema.optionalKey(text(1000)),
+  }),
 ]);
 export type CadCommentPublication = typeof CadCommentPublication.Type;
 export const CadCommentsListInput = Schema.Struct({
@@ -210,8 +331,32 @@ export const CadCommentsListInput = Schema.Struct({
   cursor: Schema.optionalKey(Id),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
 });
+/**
+ * A comment's fix as `cad_comments_list` gives it to agents: that one exists, its options and how
+ * each was checked. The steps, scripts and parameters stay in the catalog the app reads.
+ */
+export const CadCommentFixSummary = Schema.Struct({
+  question: CadCommentFix.fields.question,
+  options: Schema.Array(
+    Schema.Struct({
+      runId: CadCommentFixOption.fields.runId,
+      title: CadCommentFixOption.fields.title,
+      status: CadCommentFixOption.fields.status,
+      checks: Schema.Array(
+        Schema.Struct({
+          label: FeatureScriptCheckResult.fields.label,
+          before: FeatureScriptCheckResult.fields.before,
+          after: FeatureScriptCheckResult.fields.after,
+          passed: FeatureScriptCheckResult.fields.passed,
+        }),
+      ),
+    }),
+  ),
+});
 export const CadCommentsListResult = Schema.Struct({
-  comments: Schema.Array(CadComment),
+  comments: Schema.Array(
+    Schema.Struct({ ...CadComment.fields, fix: Schema.NullOr(CadCommentFixSummary) }),
+  ),
   catalogVersion: Schema.Int,
   nextCursor: Schema.NullOr(Schema.String),
 });
@@ -298,6 +443,12 @@ export type CadCommentProposed = typeof CadCommentProposed.Type;
 const Proposals = Schema.Array(CadCommentProposed).pipe(
   Schema.withDecodingDefault(Effect.succeed([])),
 );
+/** A fix attached to a comment by one commit. */
+export const CadCommentFixAttached = Schema.Struct({ commentId: Id, fix: CadCommentFix });
+export type CadCommentFixAttached = typeof CadCommentFixAttached.Type;
+const Fixes = Schema.Array(CadCommentFixAttached).pipe(
+  Schema.withDecodingDefault(Effect.succeed([])),
+);
 export const CadCommentsCommitCommand = Schema.Struct({
   type: Schema.Literal("thread.cad.comments.commit"),
   commandId: CommandId,
@@ -306,6 +457,7 @@ export const CadCommentsCommitCommand = Schema.Struct({
   comments: Schema.Array(CadComment),
   receipts: Schema.Array(CadCommentReceipt),
   proposals: Proposals,
+  fixes: Fixes,
 });
 /**
  * Internal command from the comments service after a snapshot becomes current for a root: each
@@ -330,6 +482,7 @@ export const CadCommentsCommitted = Schema.Struct({
   comments: Schema.Array(CadComment),
   receipts: Schema.Array(CadCommentReceipt),
   proposals: Proposals,
+  fixes: Fixes,
 });
 /** Only comments whose annotation changed are listed. */
 export const CadCommentsOutdated = Schema.Struct({

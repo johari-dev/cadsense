@@ -1267,6 +1267,7 @@ it.layer(layer, { timeout: 120_000, excludeTestServices: true })("local CAD proj
           threadId,
           expectedCatalogVersion: 0,
           proposals: [],
+          fixes: [],
           receipts: [],
           comments: [
             {
@@ -1296,6 +1297,7 @@ it.layer(layer, { timeout: 120_000, excludeTestServices: true })("local CAD proj
               turnId: TurnId.make("local-cad-retain-comment-turn"),
               outdated: null,
               proposal: null,
+              fix: null,
             },
           ],
         });

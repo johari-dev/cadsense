@@ -9,10 +9,12 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { ThreadId } from "@cadsense/contracts";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import { ServerConfig, layerTest } from "../config.ts";
+import { FeatureScriptPreviewRun } from "./FeatureScriptPreviewRuns.ts";
 import { make, type FeatureScriptPreviewOptions } from "./FeatureScriptPreviews.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 
@@ -99,6 +101,8 @@ const run = <A, E>(
       ),
     ),
   );
+
+const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(FeatureScriptPreviewRun));
 
 describe("FeatureScriptPreviews", () => {
   it.live("previews a feature on a workspace STEP base and returns the image", () =>
@@ -604,12 +608,14 @@ export function block(context is Context, id is Id)
         const h = yield* harness({ "bolt.fs": boltCircle, "plate.step": plateStep });
         const threadId = ThreadId.make("thread-fs-card");
         const { result, card } = yield* h.preview(
-          { path: "bolt.fs", base: "plate.step", parameters: { face: FACE, count: "4" } },
+          { path: "./bolt.fs", base: "plate.step", parameters: { face: FACE, count: "4" } },
           threadId,
         );
         assert.equal(result.status, "OK");
         assert.equal(result.changes!.createdFaces, 4);
         assert.equal(card!.status, "OK");
+        // The path as the workspace reads it, which is the file panel's key for the file.
+        assert.equal(card!.path, "bolt.fs");
         assert.equal(card!.feature, "boltCircle");
         assert.equal(card!.typeName, "Bolt circle");
         assert.equal(card!.base, "plate.step");
@@ -637,6 +643,47 @@ export function block(context is Context, id is Id)
           threadId,
         );
         assert.deepEqual(stacked.card!.before, [earlier]);
+        // The run's record carries each step's dialog fields, for a fix to show the student.
+        const fillet = yield* h.preview(
+          {
+            native: "fillet",
+            parameters: {
+              entities:
+                'qContainsPoint(qCreatedBy(makeId("Base"), EntityType.EDGE), vector(100, 30, 10) * millimeter)',
+              radius: "4 * millimeter",
+            },
+            base: "plate.step",
+            before: [earlier],
+          },
+          threadId,
+        );
+        assert.equal(fillet.result.status, "OK");
+        const record = yield* decodeRun(
+          NodeFS.readFileSync(NodePath.join(h.runsDir, fillet.result.runId!, "run.json"), "utf8"),
+        );
+        assert.deepEqual(
+          record.steps.map((step) => step.inputs),
+          [
+            [
+              { label: "Face", value: "1 face" },
+              { label: "Hole count", value: "3" },
+              // Lengths and angles left alone: Onshape's defaults follow the document's units.
+              { label: "Circle diameter", value: "50 mm" },
+              { label: "Hole diameter", value: "5 mm" },
+              { label: "Start angle", value: "0°" },
+            ],
+            [
+              { label: "Entities to fillet", value: "1 edge" },
+              { label: "Tangent propagation", value: "on" },
+              { label: "Measurement", value: "Radius" },
+              { label: "Control", value: "Distance" },
+              { label: "Radius", value: "4 mm" },
+            ],
+          ],
+        );
+        // The card shows the previewed step's fields, not an earlier step's.
+        assert.deepEqual(fillet.card!.inputs, record.steps[1]!.inputs);
+        assert.deepEqual(invalid.card!.inputs, []);
         const noCard = yield* h.preview({ path: "bolt.fs" });
         assert.isUndefined(noCard.card);
         const failed = yield* h.preview({ path: "missing-face.fs" }, threadId).pipe(Effect.flip);

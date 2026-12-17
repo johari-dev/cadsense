@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - the runtime reads vendored std files from disk.
 import * as NodeFS from "node:fs";
-import { featureDisplay } from "./builtins/display.ts";
+import { featureDisplay, restoreDisplays, snapshotDisplays } from "./builtins/display.ts";
 import { createBuiltins } from "./builtins/index.ts";
 import type { Entity, GeometryState } from "./geometry/Model.ts";
 import { loadOcct, wasmMemoryBytes, type Oc } from "./geometry/occt.ts";
@@ -105,7 +105,7 @@ export interface FeatureRun {
  * What a thrown value says: a `regenError`'s custom message or `ErrorStringEnum` member, a thrown
  * string as is, anything else formatted.
  */
-function thrownMessage(value: FsValue): string {
+export function thrownMessage(value: FsValue): string {
   const thrown = untag(value);
   if (typeof thrown === "string") return thrown;
   if (thrown instanceof FsMap) {
@@ -217,6 +217,22 @@ export class FeatureScriptRuntime {
     options: {
       readonly base?: Uint8Array;
       readonly connectors?: readonly PickedConnector[];
+      /**
+       * Reads the context just before the last step runs (`"before"`) and after it ran without a
+       * fault (`"after"`), such as preview checks. Whatever it does to the context (geometry,
+       * variables, a feature's status or error entities) is undone; wrap each separate reading in
+       * `isolated` so one reading's changes never reach the next.
+       */
+      readonly inspect?: (
+        context: FsValue,
+        stage: "before" | "after",
+        isolated: <T>(read: () => T) => T,
+      ) => void;
+      /**
+       * Reads the context just before step `index` runs, such as what its query inputs resolve
+       * to. Whatever it does to the context is undone.
+       */
+      readonly beforeStep?: (context: FsValue, index: number) => void;
     } = {},
   ): PartStudioRun {
     const context = this.callStd("context.fs", "newContext");
@@ -242,8 +258,27 @@ export class FeatureScriptRuntime {
     }
     const results: FeatureRun[] = [];
     let geometryBeforeLast = model.geometry;
+    // Everything a reading could change: what a rollback restores (geometry, variables, the
+    // operations on record) and what it keeps (statuses, error entities, manipulators).
+    const isolated = <T>(read: () => T): T => {
+      const checkpoint = model.checkpoint();
+      const display = snapshotDisplays(model);
+      try {
+        return read();
+      } finally {
+        model.rewind(checkpoint);
+        restoreDisplays(model, display);
+      }
+    };
+    const inspect = (stage: "before" | "after") => {
+      const { inspect: read } = options;
+      if (read) isolated(() => read(context, stage, isolated));
+    };
     for (const [index, step] of steps.entries()) {
       geometryBeforeLast = model.geometry;
+      const { beforeStep } = options;
+      if (beforeStep) isolated(() => beforeStep(context, index));
+      if (index === steps.length - 1) inspect("before");
       const consoleStart = this.interpreter.console.length;
       const noticesStart = this.interpreter.notices.length;
       const id = this.callStd("context.fs", "makeId", [`Feature${index + 1}`]);
@@ -303,6 +338,7 @@ export class FeatureScriptRuntime {
         model.geometry = geometryBeforeLast;
         break;
       }
+      if (index === steps.length - 1) inspect("after");
     }
     return {
       features: results,

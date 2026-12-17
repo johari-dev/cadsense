@@ -52,36 +52,77 @@ function normalAtUV(oc: Oc, face: Shape, u: number, v: number): Vec3 {
 
 /**
  * The point on `face`'s surface (not just the face) nearest `point`, the face's outward unit normal
- * there, and how far away it is.
+ * there, how far away it is, and the surface's second parameter there.
  */
 export function normalNear(
   oc: Oc,
   face: Shape,
   point: Vec3,
-): { normal: Vec3; nearest: Vec3; distance: number } {
+): { normal: Vec3; nearest: Vec3; distance: number; v: number } {
   const projector = new oc.GeomAPI_ProjectPointOnSurf(
     new oc.gp_Pnt(...point),
     oc.BRep_Tool.Surface(oc.TopoDS.Face(face)),
   );
   if (!projector.IsDone() || projector.NbPoints() === 0)
-    return { normal: [0, 0, 0], nearest: point, distance: Number.POSITIVE_INFINITY };
+    return { normal: [0, 0, 0], nearest: point, distance: Number.POSITIVE_INFINITY, v: 0 };
   const { U, V } = projector.LowerDistanceParameters();
   return {
     normal: normalAtUV(oc, face, U, V),
     nearest: xyz(projector.NearestPoint()),
     distance: projector.LowerDistance(),
+    v: V,
   };
 }
 
-/** True when `point` is on the side of `face`'s surface its outward normal points to. */
-function inFrontOf(oc: Oc, face: Shape, point: Vec3): boolean {
-  const { normal, nearest } = normalNear(oc, face, point);
-  return (
-    (point[0] - nearest[0]) * normal[0] +
-      (point[1] - nearest[1]) * normal[1] +
-      (point[2] - nearest[2]) * normal[2] >
-    0
-  );
+/**
+ * A cone face's tip. The surface under a cone face runs on through its tip into a second, mirrored
+ * cone, which no face of a solid uses along with the first: healing and side tests stop at the tip.
+ * Read from the surface's points (this build has no gp_Cone).
+ */
+interface ConeTip {
+  /** The surface's second parameter (the length along a ruling) at the tip. */
+  readonly v: number;
+  /** +1 when the face lies at parameters above the tip's, -1 when below. */
+  readonly side: 1 | -1;
+  /** True when the face's outward normal points toward the cone's axis: a hole, not a boss. */
+  readonly inward: boolean;
+}
+
+function coneTip(oc: Oc, face: Shape): ConeTip | null {
+  const surface = new oc.BRepAdaptor_Surface(oc.TopoDS.Face(face), true);
+  if (surfaceKind(surface) !== "Cone") return null;
+  const { UMin, UMax, VMin, VMax } = oc.BRepTools.UVBounds(oc.TopoDS.Face(face));
+  const [u, v] = [(UMin + UMax) / 2, (VMin + VMax) / 2];
+  // From the axis to the surface at `at`: half the way from the point opposite. Its length is
+  // linear in v and passes zero at the tip.
+  const radial = (at: number) =>
+    scale(sub(xyz(surface.Value(u, at)), xyz(surface.Value(u + Math.PI, at))), 0.5);
+  const here = radial(v);
+  const radius = Math.hypot(...here);
+  if (radius < 1e-12) return null;
+  const slope = dot(sub(radial(v + 1), here), here) / radius;
+  if (Math.abs(slope) < 1e-12) return null;
+  const tip = v - radius / slope;
+  return {
+    v: tip,
+    side: v > tip ? 1 : -1,
+    inward: dot(normalAtUV(oc, face, u, v), here) < 0,
+  };
+}
+
+/**
+ * True when `point` is on the side of `face`'s surface its outward normal points to, false when on
+ * the other, and null when it has no nearest point of the surface to judge by: a point on a
+ * cylinder's axis or at a sphere's center (equally near all of it), or one on the surface (within
+ * the kernel's tolerance). A cone is the face's own half only: a point nearest its mirrored half is
+ * outside the cone.
+ */
+function sideOf(oc: Oc, face: Shape, point: Vec3): boolean | null {
+  const { normal, nearest, distance: gap, v } = normalNear(oc, face, point);
+  if (!Number.isFinite(gap) || gap < 1e-7) return null;
+  const tip = coneTip(oc, face);
+  if (tip && (v - tip.v) * tip.side < 1e-9) return !tip.inward;
+  return dot(sub(point, nearest), normal) > 0;
 }
 
 /** Points along an edge: its ends and middle, or `count` evenly spaced ones. */
@@ -385,15 +426,31 @@ export function offsetFace(oc: Oc, face: Shape, distance: number): Shape | null 
     if (Math.abs(area(rebuilt) - area(face) * scale) <= 1e-9 * area(rebuilt))
       return reversed ? rebuilt.Reversed() : rebuilt;
   }
-  try {
-    const offset = new oc.BRepOffsetAPI_MakeOffsetShape();
-    // OpenCascade offsets along the surface's normal; a reversed face's outward normal is opposite.
-    offset.PerformBySimple(face, reversed ? -distance : distance);
-    if (!offset.IsDone()) return null;
-    return subShapes(oc, offset.Shape(), "FACE")[0] ?? null;
-  } catch {
-    return null;
+  // OpenCascade offsets along the surface's normal, and a reversed face's outward normal is opposite;
+  // but it moves a cone whose surface normal points at its axis (a revolved one) the other way. So
+  // the result is checked, not trusted: a point of the face moved along its outward normal must be
+  // on it, or the offset is made again with the other sign.
+  const { UMin, UMax, VMin, VMax } = oc.BRepTools.UVBounds(topoFace);
+  const [u, v] = [(UMin + UMax) / 2, (VMin + VMax) / 2];
+  const from = xyz(surface.Value(u, v));
+  const normal = normalAtUV(oc, face, u, v);
+  const expected: Vec3 = [
+    from[0] + normal[0] * distance,
+    from[1] + normal[1] * distance,
+    from[2] + normal[2] * distance,
+  ];
+  const along = reversed ? -distance : distance;
+  for (const signed of [along, -along]) {
+    try {
+      const offset = new oc.BRepOffsetAPI_MakeOffsetShape();
+      offset.PerformBySimple(face, signed);
+      const made = offset.IsDone() ? subShapes(oc, offset.Shape(), "FACE")[0] : undefined;
+      if (made && normalNear(oc, made, expected).distance <= Math.abs(distance) / 2) return made;
+    } catch {
+      // Try the other sign.
+    }
   }
+  return null;
 }
 
 /** True when `moved` lies on `face`'s surface with the same normal: moving there changes nothing. */
@@ -411,9 +468,34 @@ export function sameSurface(oc: Oc, face: Shape, moved: Shape): boolean {
 
 /**
  * `face` grown by `reach` across its surface in every direction the surface allows (not around
- * a periodic direction), or null when OpenCascade can't extend this surface.
+ * a periodic direction, and a cone no further than its tip), or null when OpenCascade can't extend
+ * this surface.
  */
 function extendFace(oc: Oc, face: Shape, reach: number): Shape | null {
+  const tip = coneTip(oc, face);
+  if (tip) {
+    // OpenCascade's extension runs through the tip and out the mirrored cone beyond it.
+    const { UMin, UMax, VMin, VMax } = oc.BRepTools.UVBounds(oc.TopoDS.Face(face));
+    const [low, high] =
+      tip.side > 0
+        ? [Math.max(VMin - reach, tip.v), VMax + reach]
+        : [VMin - reach, Math.min(VMax + reach, tip.v)];
+    try {
+      const made = new oc.BRepBuilderAPI_MakeFace(
+        oc.BRep_Tool.Surface(oc.TopoDS.Face(face)),
+        UMin,
+        UMax,
+        low,
+        high,
+        1e-7,
+      );
+      if (!made.IsDone()) return null;
+      const extended = made.Face();
+      return String(face.Orientation()) === "TopAbs_REVERSED" ? extended.Reversed() : extended;
+    } catch {
+      return null;
+    }
+  }
   const surface = new oc.BRepAdaptor_Surface(oc.TopoDS.Face(face), true);
   const u = !surface.IsUPeriodic();
   const v = !surface.IsVPeriodic();
@@ -499,7 +581,12 @@ export function sweptRegions(
       readonly neighbors: readonly Shape[];
       readonly unextended: readonly string[];
     }
-  | { readonly ok: false; readonly unextended: readonly string[] } {
+  | {
+      readonly ok: false;
+      readonly unextended: readonly string[];
+      /** Set when a region can't be judged, as the message to stop the run with. */
+      readonly unsupported?: string;
+    } {
   const neighbors = adjacentFaces(
     oc,
     solid,
@@ -577,23 +664,54 @@ export function sweptRegions(
       }
     if (walled) continue;
     // A cell that touches only one of a moved face's old and new surfaces (a hole moved clear of
-    // itself) is judged against the other surface by its centre.
-    let centre: Vec3 | undefined;
-    const judged = (face: Shape) => {
-      if (!centre) {
+    // itself) is judged against the other surface by points of its own: its centre and points
+    // across each of its faces. One point isn't enough: the centre of the plug of space inside a
+    // hole's old wall is on the axis the new wall shares, where there is no side, and nothing
+    // cut the cell along the other surface, so it may lie across it.
+    let samples: Vec3[] | undefined;
+    const judged = (face: Shape): boolean | "ACROSS" | "UNKNOWN" => {
+      if (!samples) {
         const props = new oc.GProp_GProps();
         oc.BRepGProp.VolumeProperties(cell, props, false, false, false);
-        centre = xyz(props.CentreOfMass());
+        samples = [
+          xyz(props.CentreOfMass()),
+          ...subShapes(oc, cell, "FACE").flatMap((piece) => facePoints(oc, piece)),
+        ];
       }
-      return inFrontOf(oc, face, centre);
+      const found = new Set<boolean>();
+      for (const point of samples) {
+        const side = sideOf(oc, face, point);
+        if (side !== null) found.add(side);
+      }
+      if (found.size === 2) return "ACROSS";
+      return found.size === 0 ? "UNKNOWN" : found.has(true);
     };
-    const decisions = [...sides].flatMap(([index, side]) => {
+    const decisions: { index: number; add: boolean }[] = [];
+    for (const [index, side] of sides) {
       const change = changes[index]!;
-      if (!change.moved) return side.old === undefined ? [] : [{ index, add: side.old }];
+      if (!change.moved) {
+        if (side.old !== undefined) decisions.push({ index, add: side.old });
+        continue;
+      }
       const wasEmpty = side.old ?? judged(change.face);
+      // A cell across the old surface isn't swept. The move changes only points whose side of the
+      // old surface differs from their side of the new one; this cell is on one side of the new
+      // surface and has points on both sides of the old, so some of it stays as it was, and no
+      // face of the result lies on the old surface to divide it. (The tip of a grown countersink's
+      // cone under the countersink's floor, or the bore below it.)
+      if (wasEmpty === "ACROSS") continue;
       const isEmpty = side.new ?? judged(change.moved);
-      return wasEmpty === isEmpty ? [] : [{ index, add: wasEmpty }];
-    });
+      // Across the new surface, where its face wasn't extended to cut the cell, part of the cell
+      // may be swept; and with no point to judge by there is nothing to go on.
+      if (typeof wasEmpty !== "boolean" || typeof isEmpty !== "boolean")
+        return {
+          ok: false,
+          unextended,
+          unsupported:
+            "This face edit leaves a region that isn't wholly on one side of a moved face, so what it sweeps can't be worked out; it is not supported locally yet.",
+        };
+      if (wasEmpty !== isEmpty) decisions.push({ index, add: wasEmpty });
+    }
     if (decisions.length === 0) continue;
     if (decisions.some((decision) => decision.add !== decisions[0]!.add))
       return { ok: false, unextended };

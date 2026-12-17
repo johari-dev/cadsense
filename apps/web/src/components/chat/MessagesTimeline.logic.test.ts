@@ -369,14 +369,30 @@ describe("CAD review rows", () => {
         published("published-5", {
           // Same call: a different finding that happens to share a published title.
           published: [comment("fillet", 5)],
-          rejected: [{ publicationKey: "fillet-2", title: "Finding 5", reason: "invalid-input" }],
+          rejected: [
+            {
+              publicationKey: "fillet-2",
+              kind: "new",
+              title: "Finding 5",
+              reason: "invalid-input",
+            },
+          ],
           proposed: [],
+          fixes: [],
         }),
         // A later conflict on an already-published key is a new failure, not a fix.
         published("published-6", {
           published: [],
-          rejected: [{ publicationKey: "fillet", title: "Other", reason: "idempotency-conflict" }],
+          rejected: [
+            {
+              publicationKey: "fillet",
+              kind: "new",
+              title: "Other",
+              reason: "idempotency-conflict",
+            },
+          ],
           proposed: [],
+          fixes: [],
         }),
       ],
       isWorking: false,
@@ -387,6 +403,45 @@ describe("CAD review rows", () => {
     expect(row?.kind === "cad-comments" && row.card.rejected.map((r) => r.publicationKey)).toEqual([
       "fillet-2",
       "fillet",
+    ]);
+  });
+
+  it("drops a refused fix once a later call attaches it under the same key", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        published("published-7", {
+          published: [],
+          rejected: [
+            {
+              publicationKey: "fix-hole",
+              kind: "propose-fix",
+              title: null,
+              reason: "checks-prove-nothing",
+            },
+            {
+              publicationKey: "fix-rib",
+              kind: "propose-fix",
+              title: null,
+              reason: "checks-failing",
+            },
+          ],
+          proposed: [],
+          fixes: [],
+        }),
+        published("published-8", {
+          published: [],
+          rejected: [],
+          proposed: [],
+          fixes: [{ publicationKey: "fix-hole", commentId: "c1", number: 1, title: "Hole" }],
+        }),
+      ],
+      isWorking: false,
+      activeTurnStartedAt: null,
+      expandedTurnIds: new Set([turnId]),
+    });
+    const row = rows.find((candidate) => candidate.kind === "cad-comments");
+    expect(row?.kind === "cad-comments" && row.card.rejected.map((r) => r.publicationKey)).toEqual([
+      "fix-rib",
     ]);
   });
 
@@ -409,16 +464,18 @@ describe("CAD review rows", () => {
         published("published-1", {
           published: [comment("first", 1)],
           rejected: [
-            { publicationKey: "retried", title: "Finding 2", reason: "invalid-input" },
-            { publicationKey: "dropped", title: null, reason: "candidate-expired" },
+            { publicationKey: "retried", kind: "new", title: "Finding 2", reason: "invalid-input" },
+            { publicationKey: "dropped", kind: "new", title: null, reason: "candidate-expired" },
           ],
           proposed: [],
+          fixes: [],
         }),
         tool("publish-2", "cad_comments_publish"),
         published("published-2", {
           published: [comment("retried", 2)],
           rejected: [],
           proposed: [{ publicationKey: "fixed", commentId: "c0", number: 0, title: "Earlier" }],
+          fixes: [],
         }),
         reply("reply"),
       ],
@@ -430,9 +487,19 @@ describe("CAD review rows", () => {
     const unfolded = deriveMessagesTimelineRows({
       timelineEntries: [
         tool("publish-3", "cad_comments_publish"),
-        published("published-3", { published: [comment("third", 3)], rejected: [], proposed: [] }),
+        published("published-3", {
+          published: [comment("third", 3)],
+          rejected: [],
+          proposed: [],
+          fixes: [],
+        }),
         tool("publish-4", "cad_comments_publish"),
-        published("published-4", { published: [comment("fourth", 4)], rejected: [], proposed: [] }),
+        published("published-4", {
+          published: [comment("fourth", 4)],
+          rejected: [],
+          proposed: [],
+          fixes: [],
+        }),
       ],
       isWorking: false,
       activeTurnStartedAt: null,
@@ -442,8 +509,11 @@ describe("CAD review rows", () => {
     const comments = rows[1];
     expect(comments?.kind === "cad-comments" && comments.card).toEqual({
       published: [comment("first", 1), comment("retried", 2)],
-      rejected: [{ publicationKey: "dropped", title: null, reason: "candidate-expired" }],
+      rejected: [
+        { publicationKey: "dropped", kind: "new", title: null, reason: "candidate-expired" },
+      ],
       proposed: [{ publicationKey: "fixed", commentId: "c0", number: 0, title: "Earlier" }],
+      fixes: [],
     });
   });
 });

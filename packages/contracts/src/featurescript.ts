@@ -1,15 +1,16 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { CadCommentFixInput } from "./cadComments.ts";
 import {
   CadFeatureScriptPreviewInput,
   CadFeatureScriptPreviewStep,
   CadFeatureScriptPreviewResult,
   FEATURESCRIPT_PREVIEW_STATUSES,
   FEATURESCRIPT_PREVIEW_VIEWS,
-  FeatureScriptChanges,
   FeatureScriptFailure,
 } from "./cadTools.ts";
+import { FeatureScriptChanges, NativeFeature } from "./featurescriptCheck.ts";
 
 const WorkspacePath = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024));
 const MAX_SOURCE_LENGTH = 1024 * 1024;
@@ -236,7 +237,10 @@ export type FeatureScriptPanelPreview = typeof FeatureScriptPanelPreview.Type;
 /** Chat record of one `cad_featurescript_preview` call. Images are attachment ids. */
 export const CadFeatureScriptPreviewCard = Schema.Struct({
   status: Schema.Literals(FEATURESCRIPT_PREVIEW_STATUSES),
+  /** The previewed feature's file; std's own for a native feature, which has no workspace file. */
   path: Schema.String,
+  /** The Onshape feature it previewed, when it wasn't a script. */
+  native: Schema.NullOr(NativeFeature).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** The previewed feature's `defineFeature` constant and "Feature Type Name", when it loaded. */
   feature: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   typeName: Schema.NullOr(Schema.String),
@@ -244,6 +248,12 @@ export const CadFeatureScriptPreviewCard = Schema.Struct({
   changes: Schema.NullOr(FeatureScriptChanges),
   /** The inputs the agent set, as FeatureScript expressions. */
   parameters: Schema.Record(Schema.String, Schema.String),
+  /**
+   * The same inputs as the feature's dialog shows them (`Radius`, `4 mm`), for the card to show
+   * in place of the expressions. Empty when the script didn't load, and on cards stored before
+   * this field.
+   */
+  inputs: Schema.Array(CadCommentFixInput).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** Features the agent ran first, so opening the file in the panel runs the same thing. */
   before: Schema.Array(CadFeatureScriptPreviewStep).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),

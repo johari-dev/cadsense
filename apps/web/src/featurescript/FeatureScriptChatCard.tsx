@@ -18,7 +18,7 @@ import {
 } from "./featureScriptPanelStore";
 
 const FAILED = new Set(["ERROR", "INVALID", "STOPPED"]);
-/** Inputs longer than this (picked faces, mostly) are left out of the summary line. */
+/** Expressions longer than this (picked faces, mostly) are left out of the summary line. */
 const MAX_SHOWN_PARAMETER = 32;
 
 /**
@@ -65,9 +65,6 @@ export function FeatureScriptChatCard(props: {
       .getState()
       .openFile(threadRef, location?.path ?? card.path, location?.line ?? undefined);
   };
-  const parameters = Object.entries(card.parameters)
-    .filter(([, expression]) => expression.length <= MAX_SHOWN_PARAMETER)
-    .map(([id, expression]) => `${id} ${expression.replaceAll(" * ", " ")}`);
   const expand = (index: number) => {
     const images = urls.flatMap((src, i) =>
       src ? [{ src, name: `${card.typeName ?? card.path} ${card.images[i]!.view}` }] : [],
@@ -104,16 +101,19 @@ export function FeatureScriptChatCard(props: {
           {card.typeName ?? "FeatureScript"}
         </span>
         <span className="min-w-0 truncate text-xs text-muted-foreground">
-          {card.path.split("/").at(-1)}
+          {card.native ? "Onshape feature" : card.path.split("/").at(-1)}
         </span>
         <span className="flex-1" />
-        <button
-          type="button"
-          className="shrink-0 text-xs text-secondary-label underline-offset-2 hover:text-foreground hover:underline"
-          onClick={open}
-        >
-          {location ? `Open line ${location.line}` : "Open file"}
-        </button>
+        {/* One of Onshape's own features has no workspace file to open. */}
+        {card.native ? null : (
+          <button
+            type="button"
+            className="shrink-0 text-xs text-secondary-label underline-offset-2 hover:text-foreground hover:underline"
+            onClick={open}
+          >
+            {location ? `Open line ${location.line}` : "Open file"}
+          </button>
+        )}
       </div>
       {card.failure ? (
         <p className="flex gap-2 border-t border-border/60 px-2.5 py-2 font-mono text-[11.5px] break-words text-red-200">
@@ -152,26 +152,66 @@ export function FeatureScriptChatCard(props: {
           ))}
         </div>
       ) : null}
-      {card.changes || parameters.length > 0 || card.base ? (
+      <FeatureScriptCardDetails card={card} />
+    </div>
+  );
+}
+
+/**
+ * The bottom of the card: the inputs the agent set and what the feature changed. Inputs show as
+ * the feature's dialog names them (`card.inputs`), one field a row like a comment's fix; a card
+ * without them (a script that didn't load, a card stored before it carried them) lists the short
+ * FeatureScript expressions instead.
+ */
+export function FeatureScriptCardDetails(props: { readonly card: CadFeatureScriptPreviewCard }) {
+  const { card } = props;
+  const parameters = card.inputs.length
+    ? []
+    : Object.entries(card.parameters)
+        .filter(([, expression]) => expression.length <= MAX_SHOWN_PARAMETER)
+        .map(([id, expression]) => `${id} ${expression.replaceAll(" * ", " ")}`);
+  // A failed feature rolled back, so it changed nothing worth counting.
+  const changes = FAILED.has(card.status) ? null : card.changes;
+  // Compared as shown, to a tenth of a cubic millimeter.
+  const volumeChanged = changes !== null && Math.round(changes.volumeMm3 * 10) !== 0;
+  return (
+    <>
+      {card.inputs.length ? (
+        <dl
+          className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 border-t border-border/60 px-2.5 py-1.5 text-[12px] leading-4"
+          data-testid="featurescript-chat-card-inputs"
+        >
+          {card.inputs.map((input, index) => (
+            // A fixed list from the stored card; two fields can share a label.
+            <div key={`${index}:${input.label}`} className="contents">
+              <dt className="text-muted-foreground">{input.label}</dt>
+              <dd className="min-w-0 break-words text-foreground">{input.value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {changes || parameters.length > 0 || card.base ? (
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 border-t border-border/60 px-2.5 py-1.5 text-xs text-muted-foreground">
-          {card.changes && !failed ? (
-            <>
-              <span>
-                Volume{" "}
-                <span className="text-foreground">
-                  {formatVolumeChange(card.changes.volumeMm3)}
-                </span>
-              </span>
-              <span>
-                <span className="text-foreground">{card.changes.createdFaces}</span> new{" "}
-                {card.changes.createdFaces === 1 ? "face" : "faces"}
-              </span>
-            </>
+          {changes && volumeChanged ? (
+            <span>
+              Volume{" "}
+              <span className="text-foreground">{formatVolumeChange(changes.volumeMm3)}</span>
+            </span>
+          ) : null}
+          {changes && changes.createdFaces > 0 ? (
+            <span>
+              <span className="text-foreground">{changes.createdFaces}</span> new{" "}
+              {changes.createdFaces === 1 ? "face" : "faces"}
+            </span>
+          ) : null}
+          {/* A moved hole, say: one plain statement rather than two zeros. */}
+          {changes && !volumeChanged && changes.createdFaces === 0 ? (
+            <span>No volume change</span>
           ) : null}
           {parameters.length > 0 ? <span>{parameters.join(", ")}</span> : null}
           {card.base ? <span>on {card.base.split("/").at(-1)}</span> : null}
         </div>
       ) : null}
-    </div>
+    </>
   );
 }
