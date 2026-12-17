@@ -30,8 +30,9 @@
  *   sidebar-*.png  the same thread in the sidebar layout: its chat, its settings, its chat at
  *                  360, 420, 640 and 900 px wide, its Model tab (-model-420/-360, after a row
  *                  tap -model-pinned), its Comments tab (-comments-expanded, after Resolve
- *                  -resolved), each tab at 360 and 420 (-<tab>-<width>), and a part drawing
- *                  in the Model tab (-drawing)
+ *                  -resolved), each tab at 360 and 420 (-<tab>-<width>), a part drawing
+ *                  in the Model tab (-drawing, and -drawing-360), and the header's thread
+ *                  menu (-thread-menu)
  *   sidebar-threads-<width>.png  the sidebar layout's Threads tab at 360 and 420 px wide
  *   sidebar-settings-scrolled.png  its settings with the page tabs scrolled to the end
  *   full-tab.png   the tab that "Open in a full tab" in the sidebar opened, on the same thread
@@ -40,12 +41,14 @@
  *   onshape-<width>.png  with --onshape-url: the sidebar dragged to 360, 420, 640 and 900 px
  *   onshape-threads-<width>.png  with --onshape-url: the Threads tab at 360 and 420 px, and
  *                  `-expanded` after the local model was expanded under the document's
- *   onshape-followed.png with --onshape-url: the sidebar after Onshape moved to another tab
+ *   onshape-followed.png with --onshape-url: the sidebar after Onshape moved to another tab,
+ *                  with onshape-review-prompt.png its Review prompt, and onshape-reviewed.png
+ *                  the import that Review started
  *   onshape-full-tab.png with --onshape-url: the full tab opened from the sidebar in the Onshape page
  *   first-run-desktop.png    with --onshape-url: the desktop's setup screen with no provider ready,
  *                            and first-run-desktop-picker.png its reviewer picker
  *   first-run-<width>.png    with --onshape-url: the sidebar's import card with its reviewer step,
- *                            at 360 and 420 px, once the tab shows as signed out of Onshape
+ *                            at 360 and 420 px, once the signed-out download asks to sign in
  *   first-run-sign-in-<width>.png  the same card once Codex's sign-in link is up
  *   first-run-ready.png      the card once a provider is ready, with no reviewer step
  *   first-run-home/          the first-run host's data, and the empty provider homes
@@ -191,7 +194,17 @@ async function dragSidebar(tab: Page, width: number) {
  */
 async function firstRunInSidebar(onshapeUrl: string) {
   const checks: Record<string, boolean> = {};
-  const seen = { onshapeSignIn: "", pageErrors: [] as string[] };
+  const seen = {
+    onshapeSignIn: "",
+    onshapeSignInBeforeDownload: false,
+    signedOutFailure: {
+      text: "",
+      href: null as string | null,
+      target: null as string | null,
+      card: "",
+    },
+    pageErrors: [] as string[],
+  };
   const firstHome = NodePath.join(out, "first-run-home");
   const emptyHomes = {
     claudeAgent: NodePath.join(firstHome, "empty-claude"),
@@ -252,16 +265,36 @@ async function firstRunInSidebar(onshapeUrl: string) {
       (await reviewer.getByRole("button", { name: "Sign in to Claude" }).isVisible()) &&
       (await reviewer.getByRole("button", { name: "Sign in to Codex" }).isVisible());
 
-    // Only the download tells whether the tab is signed in. This profile never signed in.
+    // The Onshape page asks Onshape's sessioninfo and tells the sidebar. This profile never
+    // signed in, so it is signed out, long before the download fails.
     const onshapeStep = card.locator('[data-embed-step="onshape-sign-in"]');
+    const failure = card.locator('[data-embed-failure="sign-in"]');
     await card
       .locator('[data-embed-step="onshape-sign-in"]:not([data-state="unknown"])')
-      .waitFor({ timeout: 900_000 });
+      .waitFor({ timeout: 120_000 });
+    seen.onshapeSignInBeforeDownload = (await failure.count()) === 0;
     const onshapeText = (await onshapeStep.innerText()).trim();
     seen.onshapeSignIn = `${await onshapeStep.getAttribute("data-state")}: ${onshapeText}`;
     checks["the import card's Onshape step says the tab is signed out"] =
       (await onshapeStep.getAttribute("data-state")) === "signedOut" &&
       /signed out/i.test(onshapeText);
+    // Signed out, the first download fails. The card asks the user to sign in, with Onshape's
+    // sign-in page and Try again, and no word of existing CAD, since there is none.
+    await failure.waitFor({ timeout: 900_000 });
+    const signInLink = failure.getByRole("link", { name: "Sign in to Onshape" });
+    seen.signedOutFailure = {
+      text: (await failure.innerText()).trim(),
+      href: await signInLink.getAttribute("href"),
+      target: await signInLink.getAttribute("target"),
+      card: (await card.innerText()).trim(),
+    };
+    checks["signed out, the first import asks to sign in, with Onshape's sign-in and Try again"] =
+      /sign in to onshape in this browser, then try again/i.test(seen.signedOutFailure.text) &&
+      seen.signedOutFailure.href === "https://cad.onshape.com/signin" &&
+      seen.signedOutFailure.target === "_blank" &&
+      (await failure.getByRole("button", { name: "Try again" }).isVisible());
+    checks["the first import's failure says nothing of existing CAD"] =
+      !/existing (downloaded|imported) cad/i.test(seen.signedOutFailure.card);
     checks["the reviewer step stays while the import waits on Onshape"] =
       await reviewer.isVisible();
     for (const width of [360, 420]) {
@@ -525,6 +558,20 @@ const density = {
   threads: { footers: -1, newThreadButtons: -1, otherLabel: false },
   cube: {} as Record<string, unknown>,
 };
+/** The header's thread menu: its items, and the rename it starts. */
+const headerMenu = {
+  items: { rename: false, archive: false },
+  renameValue: "",
+  restored: false,
+};
+/** The Review prompt on a tab the Onshape sidebar followed to, and what Review did. */
+const reviewPrompt = {
+  shown: false,
+  button: "",
+  projectBefore: "",
+  projectAfterWait: "",
+  importAfterClick: false,
+};
 /** The Model tab's measurements at 420 and 360 px wide. */
 const modelLayout: Record<string, unknown> = {};
 let pinToView = {
@@ -543,6 +590,9 @@ const drawing = {
   header: "",
   fits: false,
   backToModel: false,
+  documentNames: -1,
+  backWidth360: 0,
+  fits360: false,
 };
 const reloadErrors: string[] = [];
 try {
@@ -855,6 +905,32 @@ try {
   const shellHeader = sidebar.locator("[data-embed-shell] > header");
   // The header's second line is the open thread's title.
   threadTitle = (await shellHeader.innerText()).split("\n")[1]?.trim() ?? "";
+  // The title opens the thread's action menu, which the desktop's chat header holds and the
+  // sidebar hides. Rename edits the title in place; Escape leaves it as it was.
+  const threadMenuButton = shellHeader.getByRole("button", { name: /^Thread actions for / });
+  await threadMenuButton.click();
+  const renameItem = sidebar.getByRole("button", { name: "Rename thread" });
+  headerMenu.items = await renameItem.waitFor({ timeout: 10_000 }).then(
+    async () => ({
+      rename: true,
+      archive: await sidebar.getByRole("button", { name: "Archive thread" }).isVisible(),
+    }),
+    () => ({ rename: false, archive: false }),
+  );
+  await side.screenshot({ path: NodePath.join(out, "sidebar-thread-menu.png") });
+  if (headerMenu.items.rename) {
+    await renameItem.click();
+    const titleInput = shellHeader.getByRole("textbox", { name: "Thread title" });
+    headerMenu.renameValue = await titleInput
+      .inputValue({ timeout: 10_000 })
+      .catch(() => "(no input)");
+    await titleInput.press("Escape").catch(() => undefined);
+    headerMenu.restored = await threadMenuButton.isVisible();
+  }
+  checks["the header's thread title opens the thread menu, with Rename and Archive"] =
+    headerMenu.items.rename && headerMenu.items.archive;
+  checks["Rename from the header's menu edits the title in place, and Escape keeps it"] =
+    headerMenu.renameValue === threadTitle && headerMenu.restored;
 
   // The shell's frame: a header as tall as the desktop's top bar, and real tabs.
   headerHeight = await shellHeader.evaluate((header) => header.getBoundingClientRect().height);
@@ -1190,7 +1266,20 @@ try {
     drawing.fits = await shellHeader
       .locator("[data-embed-panel-title]")
       .evaluate((slot) => slot.scrollWidth <= slot.clientWidth + 1);
+    // The document's name leaves the header while a drawing shows: the Back row takes its width.
+    drawing.documentNames = await shellHeader.locator("h1").count();
     await side.screenshot({ path: NodePath.join(out, "sidebar-drawing.png") });
+    await side.setViewportSize({ width: 360, height: 900 });
+    await side.waitForTimeout(400);
+    drawing.backWidth360 = await back
+      .evaluate((button) => button.getBoundingClientRect().width, null, { timeout: 5_000 })
+      .catch(() => 0);
+    drawing.fits360 = await shellHeader
+      .locator("[data-embed-panel-title]")
+      .evaluate((slot) => slot.scrollWidth <= slot.clientWidth + 1, null, { timeout: 5_000 })
+      .catch(() => false);
+    await side.screenshot({ path: NodePath.join(out, "sidebar-drawing-360.png") });
+    await side.setViewportSize({ width: 420, height: 900 });
     if (drawing.back) {
       await back.click();
       drawing.backToModel = await cameraToolbar.waitFor({ timeout: 120_000 }).then(
@@ -1207,6 +1296,8 @@ try {
     drawing.header.includes("Part drawing") &&
     drawing.fits &&
     drawing.backToModel;
+  checks["with a drawing in the Model tab the header drops the document's name"] =
+    drawing.arrived && drawing.documentNames === 0 && drawing.fits360;
 
   // "Open in a full tab": the extension opens its own page again, which passes the token again.
   // The new tab shows the same thread in the desktop layout, read from the server.
@@ -1315,7 +1406,7 @@ try {
     const tabComposer = inTab.locator(
       '[data-embed-shell]:not(:has([data-embed-import])) [data-chat-composer-surface="true"]',
     );
-    const signIn = inTab.locator("[data-embed-import]").getByText(/Sign in to Onshape/);
+    const signIn = inTab.locator('[data-embed-import] [data-embed-failure="sign-in"]');
     await tabComposer.or(signIn).first().waitFor({ timeout: 900_000 });
     onshapeSignedOut = await signIn.isVisible();
     // The local model from earlier is the most recently used one. The sidebar must not open its
@@ -1353,7 +1444,15 @@ try {
       await inTab.locator('[data-embed-tab="chat"]').click();
       checks["the import step shows in the Chat tab only"] =
         !onThreads && !onComments && (await importShows());
-      checks["a signed-out tab is told to sign in to Onshape"] = true;
+      checks[
+        "a signed-out tab is told to sign in to Onshape, with the sign-in page and Try again"
+      ] =
+        (await signIn.getByRole("link", { name: "Sign in to Onshape" }).getAttribute("href")) ===
+          "https://cad.onshape.com/signin" &&
+        (await signIn.getByRole("button", { name: "Try again" }).isVisible()) &&
+        !/existing (downloaded|imported) cad/i.test(
+          await inTab.locator("[data-embed-import]").innerText(),
+        );
       const onshapeStep = inTab.locator('[data-embed-import] [data-embed-step="onshape-sign-in"]');
       checks["the import card's Onshape step says the tab is signed out"] =
         (await onshapeStep.getAttribute("data-state")) === "signedOut" &&
@@ -1598,7 +1697,37 @@ try {
         if (element) Reflect.deleteProperty(element, name);
     });
     followedTo = `${otherName} (${otherId})`;
-    // The new tab's own model, named after it once the title came.
+    checks["switching the Onshape tab rebinds the open sidebar, with no reload"] =
+      otherName !== tabName &&
+      (await shell.getAttribute("data-embed-onshape-tab")) === otherKey &&
+      (await tab.locator("#cadsense-poc-panel iframe").getAttribute("src")) === frameBefore;
+    // A tab the sidebar only followed to gets no model and no download by itself: it offers
+    // Review in the import card's place. Clicking through tabs no longer adds one each.
+    const review = inTab.locator("[data-embed-review]");
+    reviewPrompt.shown = await review.waitFor({ timeout: 30_000 }).then(
+      () => true,
+      () => false,
+    );
+    const reviewButton = review.getByRole("button", { name: /^Review / });
+    reviewPrompt.button = (await reviewButton.innerText().catch(() => "")).trim();
+    reviewPrompt.projectBefore = (await shell.getAttribute("data-embed-project")) ?? "";
+    // Long enough for a model to have been added, now that the tab has its name.
+    await tab.waitForTimeout(5_000);
+    reviewPrompt.projectAfterWait = (await shell.getAttribute("data-embed-project")) ?? "";
+    await tab
+      .screenshot({ path: NodePath.join(out, "onshape-followed.png"), timeout: 60_000 })
+      .catch(() => undefined);
+    await tab
+      .locator("#cadsense-poc-panel")
+      .screenshot({ path: NodePath.join(out, "onshape-review-prompt.png"), timeout: 60_000 })
+      .catch(() => undefined);
+    checks["a followed tab shows Review <tab> and adds no model until it is clicked"] =
+      reviewPrompt.shown &&
+      reviewPrompt.button === `Review ${otherName}` &&
+      reviewPrompt.projectBefore === "" &&
+      reviewPrompt.projectAfterWait === "";
+    if (reviewPrompt.shown) await reviewButton.click();
+    // Review adds the tab's own model, named after it, and starts its import.
     await inTab
       .locator(
         `[data-embed-shell][data-embed-project]:not([data-embed-project="${onshapeProjects.first}"])`,
@@ -1606,14 +1735,20 @@ try {
       .waitFor({ timeout: 120_000 })
       .catch(() => undefined);
     onshapeProjects.followed = (await shell.getAttribute("data-embed-project")) ?? "";
-    checks["switching the Onshape tab rebinds the open sidebar, with no reload"] =
-      otherName !== tabName &&
-      (await shell.getAttribute("data-embed-onshape-tab")) === otherKey &&
+    reviewPrompt.importAfterClick = await inTab
+      .locator("[data-embed-import]:not([data-embed-review])")
+      .waitFor({ timeout: 30_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    checks["Review adds the followed tab's model and starts its import"] =
       onshapeProjects.followed.length > 0 &&
       onshapeProjects.followed !== onshapeProjects.first &&
-      (await tab.locator("#cadsense-poc-panel iframe").getAttribute("src")) === frameBefore;
+      reviewPrompt.importAfterClick;
     await tab
-      .screenshot({ path: NodePath.join(out, "onshape-followed.png"), timeout: 60_000 })
+      .locator("#cadsense-poc-panel")
+      .screenshot({ path: NodePath.join(out, "onshape-reviewed.png"), timeout: 60_000 })
       .catch(() => undefined);
 
     // The sidebar's own close button hides it and brings the Cadsense button back, which opens
@@ -1697,6 +1832,8 @@ finish(checks, {
   draggedWidths,
   slowTitle,
   onshapeProjects,
+  reviewPrompt,
+  headerMenu,
   threadsTab,
   reloadErrors,
   pageErrors,

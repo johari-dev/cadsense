@@ -37,7 +37,11 @@ Runs in every `https://cad.onshape.com/*` page.
   `chrome.storage.local`.
 - Polls the page once a second. When Onshape moves to another tab or document, it tells the open
   sidebar (`cadsenseTab`). `tab-follow.ts` decides when a move goes out and whether it carries the
-  tab's name yet.
+  tab's name yet. A press of the Cadsense button sends the tab marked `opened`, so the sidebar
+  reviews it.
+- Asks Onshape's `sessioninfo` whether the page is signed in, and as whom: at load, after a relayed
+  call answered 401 or 403, and when the user comes back to the page. It sends the answer to the
+  background and, in `cadsenseTab`, to the sidebar.
 - Keeps a port to the background while the page shows a document tab, also with no sidebar open.
   Over it, it reports the tab's address, title and Onshape sign-in, and makes the Onshape calls the
   server asks for. Each call runs as a same-origin `fetch` from the page, so it carries the user's
@@ -147,16 +151,22 @@ relay's socket and secret).
   `?embed=off` clears it, for a full tab.
 - `desktopAuth.ts` (in `environments/primary`) takes the token from the fragment, keeps it in the
   frame's session storage, and removes it from the address.
-- `SidebarEmbedShell.tsx`: a header (document name, New thread, a gear for settings, Open in a full
-  tab, Close), then tabs: Chat, Model, Comments, Threads.
+- `SidebarEmbedShell.tsx`: a header (document name, the open thread's title, which opens the
+  thread's menu, New thread, a gear for settings, Open in a full tab, Close), then tabs: Chat,
+  Model, Comments, Threads. While the Model tab shows a drawing or file, the header drops the
+  document name for the Back row.
   - Chat is the app's routed chat view.
   - Model is the desktop CAD panel with the comments list docked below.
   - Comments is list-first, with a picture per comment and "Open in model".
   - Threads is the desktop's thread sidebar, with this document's project first.
-- `onshapeTabStore.ts`: the Onshape tab the page shows. The sidebar follows it, except while the
-  agent works on the open thread. Then it asks "Switch to ...?".
+- `onshapeTabStore.ts`: the Onshape tab the page shows, and the page's Onshape sign-in. The sidebar
+  follows the tab, except while the agent works on the open thread. Then it asks "Switch to ...?".
+  A tab is asked for when the sidebar first opened on it, the Cadsense button was pressed on it,
+  or the user pressed Review.
 - `OnshapeTabBinding.tsx`: finds or creates the document's project on the built-in browser-session
   connection, runs the desktop's import step, then opens the project's latest thread or a new one.
+  It creates a project only for an asked-for tab. A tab the sidebar only followed to shows
+  "Review <tab>" in the import card's place, and nothing downloads until the user presses it.
 - `EmbedSetup.tsx`: the import card shown in the Chat tab until the thread is open.
 - `embedHost.ts`: messages to `desktop.html` (ready, close, open a full tab). It only talks to a
   `chrome-extension://` parent.
@@ -267,9 +277,11 @@ On the first open of an Onshape document:
 3. The app loads in the sidebar layout, bound to the tab's document. It finds the document's
    project, or creates one on the built-in browser-session connection, named after the tab.
 4. The Chat tab shows the import card ("Importing <name>"). It lists:
-   - "Onshape session": "Checked when the download runs", then "Signed in" or "Signed out". Only
-     the download can tell, because a shared document reads fine signed out.
-   - The import's read and download, with a retry on failure.
+   - "Onshape session": "Signed in as <name>", "Signed in" or "Signed out", from the page's
+     `sessioninfo`.
+   - The import's read and download, with a retry on failure. Onshape's refusal says "Sign in to
+     Onshape in this browser, then try again.", with a "Sign in to Onshape" link to Onshape's
+     sign-in page in a new tab.
    - "Sign in to a reviewer", while no Claude or Codex provider is ready.
 5. When the CAD is in and a reviewer is ready, the card goes and the chat opens on a new thread. A
    document with threads opens its latest thread at once, with its history.
@@ -277,8 +289,9 @@ On the first open of an Onshape document:
 Sign-in:
 
 - Onshape uses the user's own browser session. The extension asks for no API key. A signed-out
-  tab can read a shared document, but the download fails with "Sign in to Onshape" and a Try again
-  button. The user signs in to Onshape in that browser, then tries again.
+  tab can read a shared document, but the download fails with a "Sign in to Onshape" link and a
+  Try again button. The user signs in to Onshape in that browser, then tries again. The card's
+  Onshape session step updates when the user comes back to the page.
 - The AI reviewer signs in with "Sign in to Claude" or "Sign in to Codex" in the import card. The
   frame cannot open a page by itself, so it shows a button that opens the sign-in page in a browser
   tab, and "Copy link". A device-code sign-in also shows the code with "Copy code".
