@@ -4,8 +4,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type ReactNode,
+  type Ref,
   type RefObject,
+  type SetStateAction,
 } from "react";
 import {
   type CadComment,
@@ -147,6 +150,10 @@ export interface CadCommentsCardProps {
    * docked panel instead of floating over the model; the collapsed toggle stays in the corner.
    */
   dock?: HTMLElement | null;
+  /** False when the list always shows, docked below the model: it then has no close button. */
+  closable?: boolean;
+  /** Runs after Discuss has put a finding in the composer. A floating card closes instead. */
+  onDiscussed?: (() => void) | undefined;
 }
 export function CadCommentsCard({
   threadRef,
@@ -164,27 +171,19 @@ export function CadCommentsCard({
   back,
   floating = false,
   dock = null,
+  closable = true,
+  onDiscussed,
 }: CadCommentsCardProps) {
-  const [filter, setFilter] = useState<"open" | "reviewed" | "history">(
-    historical ? "history" : "open",
-  );
+  const [filter, setFilter] = useState<CadCommentFilter>(historical ? "history" : "open");
   // Entering a historical view jumps to the history tab.
   const [wasHistorical, setWasHistorical] = useState(historical);
   if (historical !== wasHistorical) {
     setWasHistorical(historical);
     if (historical) setFilter("history");
   }
-  // How the selected location was framed (shown as an icon on its chip), and the outcome of
-  // the last resolve/dismiss/reopen. Successes clear themselves; failures stay until closed.
+  // How the selected location was framed (shown as an icon on its chip).
   const [focusNotice, setFocusNotice] = useState("");
-  const [reviewNotice, setReviewNotice] = useState<{ text: string; failed: boolean } | null>(null);
-  const [pendingReviews, setPendingReviews] = useState<ReadonlySet<string>>(new Set());
-  // The comment whose Dismiss control is showing its reason input, and the draft reason.
-  const [dismissing, setDismissing] = useState<{ id: string; reason: string } | null>(null);
-  const inFlightReviews = useRef(new Set<string>());
   const [layoutVersion, setLayoutVersion] = useState(0);
-  // Whether the pointer has moved over the list since the card opened (see the list's hover).
-  const [hoverReady, setHoverReady] = useState(false);
   // Severities the legend has turned off; their open findings leave the list and the scene.
   const [hiddenSeverities, setHiddenSeverities] = useState<ReadonlySet<CadCommentSeverity>>(
     () => new Set(),
@@ -248,8 +247,6 @@ export function CadCommentsCard({
       centerY: Math.round((below ? belowTop : 0) + height / 2),
     };
   };
-  const review = useAtomCommand(cadPanelEnvironment.review, { reportFailure: false });
-  const discussComment = useDiscussCadComment(threadRef);
   const descriptor = useMemo(
     () => (manifest ? cadCommentModelDescriptor(manifest) : null),
     [manifest],
@@ -270,14 +267,6 @@ export function CadCommentsCard({
     reviewed: displayed.filter((c) => c.state !== "open"),
     history: comments.filter((c) => c.modelDescriptor !== descriptor || historical),
   };
-  /** Whether the legend filter shows `comment`: only open findings of a hidden severity drop. */
-  const severityShown = (comment: CadComment) =>
-    comment.state !== "open" || !comment.severity || !hiddenSeverities.has(comment.severity);
-  const visible = lists[filter].filter(severityShown);
-  const legend = SEVERITY_LEGEND.map((entry) => ({
-    ...entry,
-    count: lists.open.filter((c) => c.severity === entry.severity).length,
-  })).filter((entry) => entry.count > 0);
   /**
    * Collapsed, the toggle is a chip like the view changes chip across the viewport: the icon
    * and "11 comments". The surface needs an explicit width to morph from, so it follows the
@@ -304,10 +293,8 @@ export function CadCommentsCard({
   useEffect(() => {
     if (!open) {
       renderer.current?.endCommentReview();
-      setHoverReady(false);
       lastFocus.current = "";
       setFocusNotice("");
-      setReviewNotice(null);
       return;
     }
     const key = (e: KeyboardEvent) => {
@@ -520,425 +507,27 @@ export function CadCommentsCard({
     clearTimeout(collapseTimer.current);
     collapseTimer.current = setTimeout(() => setExpandedGroup(null), 300);
   };
-  const change = async (c: CadComment, state: CadComment["state"], reason = "") => {
-    // Guard synchronously as two clicks can arrive before React disables the controls.
-    if (inFlightReviews.current.has(c.id)) return;
-    inFlightReviews.current.add(c.id);
-    setPendingReviews(new Set(inFlightReviews.current));
-    setReviewNotice(null);
-    const trimmed = reason.trim();
-    try {
-      const result = await review({
-        environmentId: threadRef.environmentId,
-        input: {
-          threadId: threadRef.threadId,
-          commentId: c.id,
-          expectedVersion: c.version,
-          state,
-          ...(trimmed ? { reason: trimmed } : {}),
-          commandId: newCommandId(),
-        },
-      });
-      if (result._tag !== "Failure") setDismissing((d) => (d?.id === c.id ? null : d));
-      if (result._tag !== "Failure" && state !== "open") clearSelection(c.id);
-      setReviewNotice(
-        result._tag === "Failure"
-          ? {
-              text: "Could not update this finding. Reload its latest review state and try again.",
-              failed: true,
-            }
-          : { text: `Comment ${c.number} ${state}.`, failed: false },
-      );
-    } finally {
-      inFlightReviews.current.delete(c.id);
-      setPendingReviews(new Set(inFlightReviews.current));
-    }
-  };
-  useEffect(() => {
-    if (!reviewNotice || reviewNotice.failed) return;
-    const timer = setTimeout(() => setReviewNotice(null), 3000);
-    return () => clearTimeout(timer);
-  }, [reviewNotice]);
-  const discuss = (c: CadComment) => {
-    discussComment(c);
-    if (floating) setOpen(false);
-  };
   // The open card's tabs and list, floating in the viewport's corner or docked beside it.
   const panel = (
-    <div
-      ref={content}
-      aria-label="CAD comments"
+    <CadCommentsList
+      contentRef={content}
       inert={!open}
-      className={
-        docked
-          ? "cad-comments-dock flex min-h-0 flex-1 flex-col"
-          : "cad-comments-content flex flex-col"
-      }
-    >
-      {/* Labelled tabs and a close button, laid out like the view changes card. */}
-      <div className="flex shrink-0 items-center gap-0.5 border-b ps-1.5 pe-1.5 pt-1.5 pb-[7px]">
-        <div role="group" aria-label="Show comments" className="flex items-center gap-0.5">
-          {COMMENT_FILTERS.map(({ id, label, tooltip }) => (
-            <Tooltip key={id}>
-              <TooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-pressed={filter === id}
-                    onClick={() => setFilter(id)}
-                    className={cn(
-                      "relative flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:text-foreground",
-                      filter === id &&
-                        "text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-0.5 after:rounded-full after:bg-foreground",
-                    )}
-                  />
-                }
-              >
-                {label}
-                <span
-                  className={cn(
-                    "tabular-nums text-muted-foreground",
-                    lists[id].length === 0 && "text-muted-foreground/50",
-                  )}
-                >
-                  {lists[id].length}
-                </span>
-              </TooltipTrigger>
-              <TooltipPopup side="top">{tooltip}</TooltipPopup>
-            </Tooltip>
-          ))}
-        </div>
-        <span className="flex-1" />
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Close comments"
-          onClick={() => setOpen(false)}
-        >
-          <X className="size-4" />
-        </Button>
-      </div>
-      {filter === "open" &&
-        legend.length > 0 && (
-          // The key for pin and badge colors, with how many open findings have each severity.
-          // Each entry also toggles that severity in the list and the scene (all on at first).
-          // Reviewed findings show muted badges, so the key only appears with the open list.
-          <div
-            role="group"
-            aria-label="Filter by severity"
-            className="flex shrink-0 flex-wrap items-center gap-x-1 border-b px-2.5 py-1 text-xs text-muted-foreground"
-          >
-            {legend.map(({ severity, label, count }) => {
-              const shown = !hiddenSeverities.has(severity);
-              return (
-                <button
-                  key={severity}
-                  type="button"
-                  aria-pressed={shown}
-                  onClick={() =>
-                    setHiddenSeverities((hidden) =>
-                      shown
-                        ? new Set([...hidden, severity])
-                        : new Set([...hidden].filter((s) => s !== severity)),
-                    )
-                  }
-                  className={cn(
-                    "flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-1.5 transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
-                    !shown && "text-muted-foreground/50 line-through",
-                  )}
-                >
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "size-2.5 rounded-full border border-transparent",
-                      SEVERITY_FILL[severity],
-                      !shown && "opacity-30",
-                    )}
-                  />
-                  {label}
-                  <span className={cn("tabular-nums", shown && "text-foreground/80")}>{count}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      {reviewNotice && (
-        <div
-          role="status"
-          className={cn(
-            "flex shrink-0 items-center gap-2 border-b ps-3 pe-1.5 py-1 text-xs",
-            reviewNotice.failed ? "text-destructive-foreground" : "text-muted-foreground",
-          )}
-        >
-          <span className="min-w-0 flex-1">{reviewNotice.text}</span>
-          {reviewNotice.failed && (
-            <IconAction label="Close message" icon={<X />} onClick={() => setReviewNotice(null)} />
-          )}
-        </div>
-      )}
-      <div
-        // The dock can open under a resting pointer (a pin click right where the dock appears);
-        // row hover waits for real movement so that row never reads as a second selection.
-        data-hover-ready={hoverReady || undefined}
-        onPointerMove={() => {
-          if (!hoverReady) setHoverReady(true);
-        }}
-        className="group/list min-h-0 flex-1 overflow-y-auto pt-1"
-      >
-        {visible.length ? (
-          visible.map((c) => {
-            const location = selection?.id === c.id ? locationOf(c, selection.target) : null;
-            const expanded = location !== null;
-            const previousRevision = c.modelDescriptor !== descriptor;
-            const outdated = c.outdated
-              ? `Outdated: ${OUTDATED_REASONS[c.outdated.reason]} in a newer revision`
-              : null;
-            // The expanded finding's metadata line: "Concern · Interference · 2 parts".
-            const metadata = [
-              c.severity ? severityLabel(c.severity, c.category) : "",
-              c.targets.length > 1
-                ? `${c.targets.length} ${c.targets.every((t) => t.kind === "part") ? "parts" : "locations"}`
-                : "",
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            return (
-              <article
-                key={c.id}
-                className={cn(
-                  // Collapsed rows: a 14px medium title over a 12px part line. The expanded
-                  // row takes a blue-tinted background and a bar in the scene's selection blue
-                  // (CadSceneModel's highlight), tying it to the highlighted part. Hover only
-                  // lights a row once the pointer has moved over the list (see hoverReady).
-                  "border-l-2 text-[14px] leading-[20px]",
-                  expanded
-                    ? "border-selection-accent bg-selection-accent/10"
-                    : "border-transparent group-data-[hover-ready]/list:hover:bg-foreground/[0.04]",
-                )}
-              >
-                {/* The padding lives on the button so the whole row is clickable. */}
-                <button
-                  className={cn(
-                    "flex w-full cursor-pointer items-start gap-2.5 ps-[14px] pe-4 text-left",
-                    expanded ? "pt-4 pb-3" : "py-[10px]",
-                  )}
-                  aria-expanded={expanded}
-                  onClick={() => choose(c, "all")}
-                >
-                  {/* Fixed slot so one- and two-digit badges keep titles aligned. */}
-                  <span className="flex w-5 shrink-0 pt-px">
-                    <SeverityBadge comment={c} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span
-                      className={cn(
-                        "block",
-                        expanded ? "font-semibold" : "line-clamp-2 font-medium",
-                      )}
-                    >
-                      {c.title}
-                    </span>
-                    {(expanded ? metadata : partSummary(c)) && (
-                      <span
-                        className={cn(
-                          "mt-0.5 block text-[12px] leading-[18px]",
-                          expanded ? "text-foreground/70" : "truncate text-muted-foreground",
-                        )}
-                      >
-                        {expanded ? metadata : partSummary(c)}
-                      </span>
-                    )}
-                  </span>
-                  {previousRevision && (
-                    <RowStatusIcon icon={ClockCounterClockwiseIcon} label="Previous revision" />
-                  )}
-                  {outdated && (
-                    <RowStatusIcon
-                      icon={WarningCircleIcon}
-                      label={outdated}
-                      className="text-warning"
-                    />
-                  )}
-                </button>
-                {expanded && (
-                  // 16px around the expanded finding; the body lines up under the title.
-                  // 12px between the explanation, the part chip and the actions.
-                  <div className="space-y-[12px] ps-[44px] pe-4 pb-4">
-                    <p className="whitespace-pre-wrap text-[14px] leading-[21px] text-secondary-label">
-                      {c.body}
-                    </p>
-                    {outdated && <p className="text-[12px] text-muted-foreground">{outdated}</p>}
-                    {c.link && (
-                      <button
-                        className="cursor-pointer text-left underline"
-                        onClick={() => {
-                          const old = comments.find((x) => x.id === c.link?.commentId);
-                          if (old) choose(old, 0);
-                        }}
-                      >
-                        {c.link.kind}: {c.link.explanation}
-                      </button>
-                    )}
-                    {comments
-                      .filter((x) => x.link?.commentId === c.id)
-                      .map((x) => (
-                        <button
-                          key={x.id}
-                          className="block cursor-pointer text-left underline"
-                          onClick={() => choose(x, 0)}
-                        >
-                          See {x.link?.kind}: {x.title}
-                        </button>
-                      ))}
-                    {c.proposal && c.state === "open" && (
-                      <p className="whitespace-pre-wrap">
-                        Proposed resolution: {c.proposal.explanation}
-                      </p>
-                    )}
-                    {c.state === "dismissed" && c.reviewReason && (
-                      <p className="text-[12px] text-muted-foreground">
-                        Dismissed: {c.reviewReason}
-                      </p>
-                    )}
-                    {/* Location chips wrap as whole chips; a long part name truncates inside its
-                        chip (the tooltip holds the full name). Every location is one click away,
-                        so there is no pager. */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {c.targets.length > 1 && (
-                        <LocationChip
-                          label="All locations"
-                          icon={StackIcon}
-                          selected={location === "all"}
-                          notice={location === "all" ? focusNotice : ""}
-                          wholePartNote={undefined}
-                          onClick={() => choose(c, "all")}
-                        />
-                      )}
-                      {c.targets.map((t, i) => (
-                        <LocationChip
-                          key={i}
-                          label={t.label}
-                          selected={location === i}
-                          notice={location === i ? focusNotice : ""}
-                          wholePartNote={
-                            t.kind === "part" ? t.preciseLocationLimitation : undefined
-                          }
-                          onClick={() => choose(c, i)}
-                        />
-                      ))}
-                    </div>
-                    {/* Named review actions on their own row, below the locations. Dismiss
-                        lives in the trailing overflow menu. */}
-                    {dismissing?.id !== c.id && (
-                      <div className="flex items-center gap-1">
-                        {c.state === "open" ? (
-                          <CardAction
-                            label="Resolve"
-                            tooltip="Mark resolved: the model now addresses this"
-                            icon={<Check />}
-                            emphasis
-                            disabled={pendingReviews.has(c.id)}
-                            onClick={() => void change(c, "resolved")}
-                          />
-                        ) : (
-                          <CardAction
-                            label="Reopen"
-                            icon={<RotateCcw />}
-                            emphasis
-                            disabled={pendingReviews.has(c.id)}
-                            onClick={() => void change(c, "open")}
-                          />
-                        )}
-                        <CardAction
-                          label="Discuss"
-                          tooltip="Discuss this finding in chat"
-                          icon={<ChatCircleIcon />}
-                          onClick={() => discuss(c)}
-                        />
-                        {c.state === "open" && (
-                          <Menu>
-                            <MenuTrigger
-                              render={
-                                <Button
-                                  size="icon-xs"
-                                  variant="ghost"
-                                  aria-label="More actions"
-                                  className="ms-auto text-muted-foreground"
-                                />
-                              }
-                            >
-                              <DotsThreeIcon />
-                            </MenuTrigger>
-                            <MenuPopup align="end" className="w-64">
-                              <MenuAction
-                                label="Dismiss"
-                                description="No change needed. A reason teaches later reviews."
-                                icon={<ProhibitIcon />}
-                                disabled={pendingReviews.has(c.id)}
-                                onClick={() => setDismissing({ id: c.id, reason: "" })}
-                              />
-                            </MenuPopup>
-                          </Menu>
-                        )}
-                      </div>
-                    )}
-                    {c.state === "open" && dismissing?.id === c.id && (
-                      <form
-                        className="flex min-w-0 gap-1"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void change(c, "dismissed", dismissing.reason);
-                        }}
-                      >
-                        <input
-                          autoFocus
-                          aria-label="Dismiss reason"
-                          className="h-7 min-w-0 flex-1 border-b bg-transparent px-1 text-xs outline-none placeholder:text-muted-foreground"
-                          placeholder="Why? (optional, becomes a review learning)"
-                          maxLength={500}
-                          value={dismissing.reason}
-                          disabled={pendingReviews.has(c.id)}
-                          onChange={(event) =>
-                            setDismissing({ id: c.id, reason: event.target.value })
-                          }
-                          onKeyDown={(event) => {
-                            if (event.key !== "Escape") return;
-                            event.preventDefault();
-                            setDismissing(null);
-                          }}
-                        />
-                        <Button
-                          size="compact"
-                          variant="ghost"
-                          type="submit"
-                          disabled={pendingReviews.has(c.id)}
-                        >
-                          Confirm
-                        </Button>
-                      </form>
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })
-        ) : (
-          <p className="p-3 text-xs text-muted-foreground">
-            {filter === "open"
-              ? lists.open.length
-                ? "Every severity is filtered out. Turn one back on above."
-                : "No open comments. Reviewed findings remain in Reviewed."
-              : "No findings in this group."}
-          </p>
-        )}
-        {/* The list's last 24px: while more rows sit below, it sticks to the bottom edge and
-            fades them out; scrolled to the end, it sits over this empty space instead. */}
-        <div
-          aria-hidden
-          className="pointer-events-none sticky bottom-0 h-[24px] bg-linear-to-t from-popover to-transparent"
-        />
-      </div>
-    </div>
+      docked={docked}
+      threadRef={threadRef}
+      comments={comments}
+      lists={lists}
+      previousRevision={(c) => c.modelDescriptor !== descriptor}
+      filter={filter}
+      setFilter={setFilter}
+      hiddenSeverities={hiddenSeverities}
+      setHiddenSeverities={setHiddenSeverities}
+      selection={selection}
+      choose={choose}
+      clearSelection={clearSelection}
+      focusNotice={focusNotice}
+      onClose={closable ? () => setOpen(false) : undefined}
+      onDiscussed={floating ? () => setOpen(false) : onDiscussed}
+    />
   );
   return (
     <div
@@ -952,7 +541,7 @@ export function CadCommentsCard({
             (c) =>
               manifest &&
               (c.state === "open" || (open && filter === "reviewed" && c.id === selection?.id)) &&
-              severityShown(c),
+              severityShown(c, hiddenSeverities),
           )
           // By number, so a group's count marker belongs to its lowest-numbered pin.
           .sort((a, b) => a.number - b.number)
@@ -1060,6 +649,508 @@ export function CadCommentsCard({
           </Tooltip>
         )}
         {!docked && (open || settling) && panel}
+      </div>
+    </div>
+  );
+}
+
+/** The list's tabs: open findings on this revision, reviewed ones, and earlier revisions'. */
+export type CadCommentFilter = (typeof COMMENT_FILTERS)[number]["id"];
+/** Whether the legend filter shows `comment`: only open findings of a hidden severity drop. */
+const severityShown = (comment: CadComment, hidden: ReadonlySet<CadCommentSeverity>) =>
+  comment.state !== "open" || !comment.severity || !hidden.has(comment.severity);
+
+export interface CadCommentsListProps {
+  threadRef: ScopedThreadRef;
+  /** Every finding of the thread, for the links between them. */
+  comments: readonly CadComment[];
+  /** The findings under each tab, in the order they list. */
+  lists: Readonly<Record<CadCommentFilter, readonly CadComment[]>>;
+  /** Whether a finding is on another revision than the one shown, marked with a clock. */
+  previousRevision: (comment: CadComment) => boolean;
+  filter: CadCommentFilter;
+  setFilter: (filter: CadCommentFilter) => void;
+  hiddenSeverities: ReadonlySet<CadCommentSeverity>;
+  setHiddenSeverities: Dispatch<SetStateAction<ReadonlySet<CadCommentSeverity>>>;
+  /** The expanded finding. */
+  selection: CadCommentSelection | null;
+  choose: (comment: CadComment, target: CadCommentLocation) => void;
+  clearSelection: (id?: string) => void;
+  /** How the viewer framed the selected location, shown as an icon on its chip. */
+  focusNotice: string;
+  /** Fills its parent's height, as a column beside or below the model, instead of a card. */
+  docked: boolean;
+  inert?: boolean;
+  contentRef?: Ref<HTMLDivElement>;
+  /** Shows a close button that calls it. */
+  onClose?: (() => void) | undefined;
+  /** Runs after Discuss has put the finding in the composer. */
+  onDiscussed?: (() => void) | undefined;
+  /** Drawn at the end of each row, such as a picture of the finding. */
+  rowPicture?: (comment: CadComment) => ReactNode;
+  /** Actions ahead of Resolve and Discuss under the expanded finding. */
+  rowActions?: (comment: CadComment) => ReactNode;
+}
+
+/**
+ * The comments list: Open, Reviewed and History tabs, the severity legend, and a row per finding
+ * that expands to its explanation, locations and review actions (resolve, reopen, discuss, and
+ * dismiss with a reason). The CAD panel's comments card shows it over, beside or below the model,
+ * and the sidebar's Comments tab on its own. The parent owns the tab and the legend filter, which
+ * the card's pins follow too.
+ */
+export function CadCommentsList({
+  threadRef,
+  comments,
+  lists,
+  previousRevision: isPreviousRevision,
+  filter,
+  setFilter,
+  hiddenSeverities,
+  setHiddenSeverities,
+  selection,
+  choose,
+  clearSelection,
+  focusNotice,
+  docked,
+  inert = false,
+  contentRef,
+  onClose,
+  onDiscussed,
+  rowPicture,
+  rowActions,
+}: CadCommentsListProps) {
+  // The outcome of the last resolve/dismiss/reopen. Successes clear themselves; failures stay
+  // until closed.
+  const [reviewNotice, setReviewNotice] = useState<{ text: string; failed: boolean } | null>(null);
+  const [pendingReviews, setPendingReviews] = useState<ReadonlySet<string>>(new Set());
+  // The comment whose Dismiss control is showing its reason input, and the draft reason.
+  const [dismissing, setDismissing] = useState<{ id: string; reason: string } | null>(null);
+  const inFlightReviews = useRef(new Set<string>());
+  // Whether the pointer has moved over the list since it opened (see the list's hover).
+  const [hoverReady, setHoverReady] = useState(false);
+  const review = useAtomCommand(cadPanelEnvironment.review, { reportFailure: false });
+  const discussComment = useDiscussCadComment(threadRef);
+  const visible = lists[filter].filter((c) => severityShown(c, hiddenSeverities));
+  const legend = SEVERITY_LEGEND.map((entry) => ({
+    ...entry,
+    count: lists.open.filter((c) => c.severity === entry.severity).length,
+  })).filter((entry) => entry.count > 0);
+  const change = async (c: CadComment, state: CadComment["state"], reason = "") => {
+    // Guard synchronously as two clicks can arrive before React disables the controls.
+    if (inFlightReviews.current.has(c.id)) return;
+    inFlightReviews.current.add(c.id);
+    setPendingReviews(new Set(inFlightReviews.current));
+    setReviewNotice(null);
+    const trimmed = reason.trim();
+    try {
+      const result = await review({
+        environmentId: threadRef.environmentId,
+        input: {
+          threadId: threadRef.threadId,
+          commentId: c.id,
+          expectedVersion: c.version,
+          state,
+          ...(trimmed ? { reason: trimmed } : {}),
+          commandId: newCommandId(),
+        },
+      });
+      if (result._tag !== "Failure") setDismissing((d) => (d?.id === c.id ? null : d));
+      if (result._tag !== "Failure" && state !== "open") clearSelection(c.id);
+      setReviewNotice(
+        result._tag === "Failure"
+          ? {
+              text: "Could not update this finding. Reload its latest review state and try again.",
+              failed: true,
+            }
+          : { text: `Comment ${c.number} ${state}.`, failed: false },
+      );
+    } finally {
+      inFlightReviews.current.delete(c.id);
+      setPendingReviews(new Set(inFlightReviews.current));
+    }
+  };
+  useEffect(() => {
+    if (!reviewNotice || reviewNotice.failed) return;
+    const timer = setTimeout(() => setReviewNotice(null), 3000);
+    return () => clearTimeout(timer);
+  }, [reviewNotice]);
+  const discuss = (c: CadComment) => {
+    discussComment(c);
+    onDiscussed?.();
+  };
+  return (
+    <div
+      ref={contentRef}
+      aria-label="CAD comments"
+      inert={inert}
+      className={
+        docked
+          ? "cad-comments-dock flex min-h-0 flex-1 flex-col"
+          : "cad-comments-content flex flex-col"
+      }
+    >
+      {/* Labelled tabs and a close button, laid out like the view changes card. */}
+      <div className="flex shrink-0 items-center gap-0.5 border-b ps-1.5 pe-1.5 pt-1.5 pb-[7px]">
+        <div role="group" aria-label="Show comments" className="flex items-center gap-0.5">
+          {COMMENT_FILTERS.map(({ id, label, tooltip }) => (
+            <Tooltip key={id}>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-pressed={filter === id}
+                    onClick={() => setFilter(id)}
+                    className={cn(
+                      "relative flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:text-foreground",
+                      filter === id &&
+                        "text-foreground after:absolute after:inset-x-2 after:-bottom-[7px] after:h-0.5 after:rounded-full after:bg-foreground",
+                    )}
+                  />
+                }
+              >
+                {label}
+                <span
+                  className={cn(
+                    "tabular-nums text-muted-foreground",
+                    lists[id].length === 0 && "text-muted-foreground/50",
+                  )}
+                >
+                  {lists[id].length}
+                </span>
+              </TooltipTrigger>
+              <TooltipPopup side="top">{tooltip}</TooltipPopup>
+            </Tooltip>
+          ))}
+        </div>
+        <span className="flex-1" />
+        {onClose && (
+          <Button size="icon-sm" variant="ghost" aria-label="Close comments" onClick={onClose}>
+            <X className="size-4" />
+          </Button>
+        )}
+      </div>
+      {filter === "open" &&
+        legend.length > 0 && (
+          // The key for pin and badge colors, with how many open findings have each severity.
+          // Each entry also toggles that severity in the list and the scene (all on at first).
+          // Reviewed findings show muted badges, so the key only appears with the open list.
+          <div
+            role="group"
+            aria-label="Filter by severity"
+            className="flex shrink-0 flex-wrap items-center gap-x-1 border-b px-2.5 py-1 text-xs text-muted-foreground"
+          >
+            {legend.map(({ severity, label, count }) => {
+              const shown = !hiddenSeverities.has(severity);
+              return (
+                <button
+                  key={severity}
+                  type="button"
+                  aria-pressed={shown}
+                  onClick={() =>
+                    setHiddenSeverities((hidden) =>
+                      shown
+                        ? new Set([...hidden, severity])
+                        : new Set([...hidden].filter((s) => s !== severity)),
+                    )
+                  }
+                  className={cn(
+                    "flex h-6 cursor-pointer items-center gap-1.5 rounded-md px-1.5 transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+                    !shown && "text-muted-foreground/50 line-through",
+                  )}
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-2.5 rounded-full border border-transparent",
+                      SEVERITY_FILL[severity],
+                      !shown && "opacity-30",
+                    )}
+                  />
+                  {label}
+                  <span className={cn("tabular-nums", shown && "text-foreground/80")}>{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      {reviewNotice && (
+        <div
+          role="status"
+          className={cn(
+            "flex shrink-0 items-center gap-2 border-b ps-3 pe-1.5 py-1 text-xs",
+            reviewNotice.failed ? "text-destructive-foreground" : "text-muted-foreground",
+          )}
+        >
+          <span className="min-w-0 flex-1">{reviewNotice.text}</span>
+          {reviewNotice.failed && (
+            <IconAction label="Close message" icon={<X />} onClick={() => setReviewNotice(null)} />
+          )}
+        </div>
+      )}
+      <div
+        // The dock can open under a resting pointer (a pin click right where the dock appears);
+        // row hover waits for real movement so that row never reads as a second selection.
+        data-hover-ready={hoverReady || undefined}
+        onPointerMove={() => {
+          if (!hoverReady) setHoverReady(true);
+        }}
+        className="group/list min-h-0 flex-1 overflow-y-auto pt-1"
+      >
+        {visible.length ? (
+          visible.map((c) => {
+            const location = selection?.id === c.id ? locationOf(c, selection.target) : null;
+            const expanded = location !== null;
+            const previousRevision = isPreviousRevision(c);
+            const outdated = c.outdated
+              ? `Outdated: ${OUTDATED_REASONS[c.outdated.reason]} in a newer revision`
+              : null;
+            // The expanded finding's metadata line: "Concern · Interference · 2 parts".
+            const metadata = [
+              c.severity ? severityLabel(c.severity, c.category) : "",
+              c.targets.length > 1
+                ? `${c.targets.length} ${c.targets.every((t) => t.kind === "part") ? "parts" : "locations"}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return (
+              <article
+                key={c.id}
+                className={cn(
+                  // Collapsed rows: a 14px medium title over a 12px part line. The expanded
+                  // row takes a blue-tinted background and a bar in the scene's selection blue
+                  // (CadSceneModel's highlight), tying it to the highlighted part. Hover only
+                  // lights a row once the pointer has moved over the list (see hoverReady).
+                  "border-l-2 text-[14px] leading-[20px]",
+                  expanded
+                    ? "border-selection-accent bg-selection-accent/10"
+                    : "border-transparent group-data-[hover-ready]/list:hover:bg-foreground/[0.04]",
+                )}
+              >
+                {/* The padding lives on the button so the whole row is clickable. */}
+                <button
+                  className={cn(
+                    "flex w-full cursor-pointer items-start gap-2.5 ps-[14px] pe-4 text-left",
+                    expanded ? "pt-4 pb-3" : "py-[10px]",
+                  )}
+                  aria-expanded={expanded}
+                  onClick={() => choose(c, "all")}
+                >
+                  {/* Fixed slot so one- and two-digit badges keep titles aligned. */}
+                  <span className="flex w-5 shrink-0 pt-px">
+                    <SeverityBadge comment={c} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className={cn(
+                        "block wrap-anywhere",
+                        expanded ? "font-semibold" : "line-clamp-2 font-medium",
+                      )}
+                    >
+                      {c.title}
+                    </span>
+                    {(expanded ? metadata : partSummary(c)) && (
+                      <span
+                        className={cn(
+                          "mt-0.5 block text-[12px] leading-[18px]",
+                          expanded ? "text-foreground/70" : "truncate text-muted-foreground",
+                        )}
+                      >
+                        {expanded ? metadata : partSummary(c)}
+                      </span>
+                    )}
+                  </span>
+                  {previousRevision && (
+                    <RowStatusIcon icon={ClockCounterClockwiseIcon} label="Previous revision" />
+                  )}
+                  {outdated && (
+                    <RowStatusIcon
+                      icon={WarningCircleIcon}
+                      label={outdated}
+                      className="text-warning"
+                    />
+                  )}
+                  {rowPicture?.(c)}
+                </button>
+                {expanded && (
+                  // 16px around the expanded finding; the body lines up under the title.
+                  // 12px between the explanation, the part chip and the actions.
+                  <div className="space-y-[12px] ps-[44px] pe-4 pb-4">
+                    <p className="whitespace-pre-wrap wrap-anywhere text-[14px] leading-[21px] text-secondary-label">
+                      {c.body}
+                    </p>
+                    {outdated && <p className="text-[12px] text-muted-foreground">{outdated}</p>}
+                    {c.link && (
+                      <button
+                        className="cursor-pointer text-left underline"
+                        onClick={() => {
+                          const old = comments.find((x) => x.id === c.link?.commentId);
+                          if (old) choose(old, 0);
+                        }}
+                      >
+                        {c.link.kind}: {c.link.explanation}
+                      </button>
+                    )}
+                    {comments
+                      .filter((x) => x.link?.commentId === c.id)
+                      .map((x) => (
+                        <button
+                          key={x.id}
+                          className="block cursor-pointer text-left underline"
+                          onClick={() => choose(x, 0)}
+                        >
+                          See {x.link?.kind}: {x.title}
+                        </button>
+                      ))}
+                    {c.proposal && c.state === "open" && (
+                      <p className="whitespace-pre-wrap">
+                        Proposed resolution: {c.proposal.explanation}
+                      </p>
+                    )}
+                    {c.state === "dismissed" && c.reviewReason && (
+                      <p className="text-[12px] text-muted-foreground">
+                        Dismissed: {c.reviewReason}
+                      </p>
+                    )}
+                    {/* Location chips wrap as whole chips; a long part name truncates inside its
+                        chip (the tooltip holds the full name). Every location is one click away,
+                        so there is no pager. */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {c.targets.length > 1 && (
+                        <LocationChip
+                          label="All locations"
+                          icon={StackIcon}
+                          selected={location === "all"}
+                          notice={location === "all" ? focusNotice : ""}
+                          wholePartNote={undefined}
+                          onClick={() => choose(c, "all")}
+                        />
+                      )}
+                      {c.targets.map((t, i) => (
+                        <LocationChip
+                          key={i}
+                          label={t.label}
+                          selected={location === i}
+                          notice={location === i ? focusNotice : ""}
+                          wholePartNote={
+                            t.kind === "part" ? t.preciseLocationLimitation : undefined
+                          }
+                          onClick={() => choose(c, i)}
+                        />
+                      ))}
+                    </div>
+                    {/* Named review actions on their own row, below the locations. Dismiss
+                        lives in the trailing overflow menu. */}
+                    {dismissing?.id !== c.id && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {rowActions?.(c)}
+                        {c.state === "open" ? (
+                          <CardAction
+                            label="Resolve"
+                            tooltip="Mark resolved: the model now addresses this"
+                            icon={<Check />}
+                            emphasis
+                            disabled={pendingReviews.has(c.id)}
+                            onClick={() => void change(c, "resolved")}
+                          />
+                        ) : (
+                          <CardAction
+                            label="Reopen"
+                            icon={<RotateCcw />}
+                            emphasis
+                            disabled={pendingReviews.has(c.id)}
+                            onClick={() => void change(c, "open")}
+                          />
+                        )}
+                        <CardAction
+                          label="Discuss"
+                          tooltip="Discuss this finding in chat"
+                          icon={<ChatCircleIcon />}
+                          onClick={() => discuss(c)}
+                        />
+                        {c.state === "open" && (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="More actions"
+                                  className="ms-auto text-muted-foreground"
+                                />
+                              }
+                            >
+                              <DotsThreeIcon />
+                            </MenuTrigger>
+                            <MenuPopup align="end" className="w-64">
+                              <MenuAction
+                                label="Dismiss"
+                                description="No change needed. A reason teaches later reviews."
+                                icon={<ProhibitIcon />}
+                                disabled={pendingReviews.has(c.id)}
+                                onClick={() => setDismissing({ id: c.id, reason: "" })}
+                              />
+                            </MenuPopup>
+                          </Menu>
+                        )}
+                      </div>
+                    )}
+                    {c.state === "open" && dismissing?.id === c.id && (
+                      <form
+                        className="flex min-w-0 gap-1"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          void change(c, "dismissed", dismissing.reason);
+                        }}
+                      >
+                        <input
+                          autoFocus
+                          aria-label="Dismiss reason"
+                          className="h-7 min-w-0 flex-1 border-b bg-transparent px-1 text-xs outline-none placeholder:text-muted-foreground"
+                          placeholder="Why? (optional, becomes a review learning)"
+                          maxLength={500}
+                          value={dismissing.reason}
+                          disabled={pendingReviews.has(c.id)}
+                          onChange={(event) =>
+                            setDismissing({ id: c.id, reason: event.target.value })
+                          }
+                          onKeyDown={(event) => {
+                            if (event.key !== "Escape") return;
+                            event.preventDefault();
+                            setDismissing(null);
+                          }}
+                        />
+                        <Button
+                          size="compact"
+                          variant="ghost"
+                          type="submit"
+                          disabled={pendingReviews.has(c.id)}
+                        >
+                          Confirm
+                        </Button>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
+          })
+        ) : (
+          <p className="p-3 text-xs text-muted-foreground">
+            {filter === "open"
+              ? lists.open.length
+                ? "Every severity is filtered out. Turn one back on above."
+                : "No open comments. Reviewed findings remain in Reviewed."
+              : "No findings in this group."}
+          </p>
+        )}
+        {/* The list's last 24px: while more rows sit below, it sticks to the bottom edge and
+            fades them out; scrolled to the end, it sits over this empty space instead. */}
+        <div
+          aria-hidden
+          className="pointer-events-none sticky bottom-0 h-[24px] bg-linear-to-t from-popover to-transparent"
+        />
       </div>
     </div>
   );

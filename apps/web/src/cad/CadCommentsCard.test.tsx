@@ -45,6 +45,8 @@ vi.mock("../composerHandleContext", () => ({
 
 import {
   CadCommentsCard,
+  CadCommentsList,
+  type CadCommentsListProps,
   CadSeverityIcon,
   CadSeverityLabel,
   SeverityBadge,
@@ -63,10 +65,18 @@ afterEach(() => {
   chat.composer.focusAtEnd.mockReset();
 });
 
+// The card's list is its own component. It runs once per rendered tree, in that render's hooks.
+const expandedLists = new WeakMap<object, ReactNode>();
+function childrenOf(node: React.ReactElement<Record<string, unknown>>): ReactNode {
+  if (node.type !== CadCommentsList) return node.props.children as ReactNode;
+  if (!expandedLists.has(node))
+    expandedLists.set(node, CadCommentsList(node.props as unknown as CadCommentsListProps));
+  return expandedLists.get(node);
+}
 function elements(node: ReactNode): Array<React.ReactElement<Record<string, unknown>>> {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!isValidElement<Record<string, unknown>>(node)) return [];
-  return [node, ...elements(node.props.children as ReactNode)];
+  return [node, ...elements(childrenOf(node))];
 }
 
 it.each(["Success", "Failure"] as const)(
@@ -544,7 +554,7 @@ it("shows why a comment is outdated and the proposed resolution beside the Resol
     Array.isArray(node)
       ? node.map(text).join("")
       : isValidElement<Record<string, unknown>>(node)
-        ? text(node.props.children as ReactNode)
+        ? text(childrenOf(node))
         : typeof node === "string" || typeof node === "number"
           ? String(node)
           : "";
