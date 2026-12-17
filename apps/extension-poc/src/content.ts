@@ -32,6 +32,8 @@ import {
   ONSHAPE_PUBLIC_STACK_ORIGIN,
   onshapeTabKey,
 } from "@cadsense/contracts/onshapeUrls";
+import type { SidebarEmbedMessage } from "@cadsense/contracts";
+import { decodeSidebarEmbedMessage, sidebarEmbedSearch } from "@cadsense/contracts/sidebarEmbed";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import type { TabMessage, TabRequest } from "./protocol.ts";
@@ -66,24 +68,6 @@ const SLIDE_MS = 200;
 const WIDTH_KEY = "panelWidth";
 
 /**
- * From the sidebar: "ready" once it has drawn, so its frame can show; "close" to hide it, which
- * it cannot do itself because its frame belongs to this page.
- */
-export interface PanelMessage {
-  readonly cadsensePanel: "close" | "ready";
-}
-
-/**
- * To the sidebar: the Onshape tab this page shows now. Sent when the user moves to another tab or
- * document while the sidebar is open, so the sidebar follows without a reload, and again when
- * that tab's name changes. An empty title means Onshape has not named the tab yet: the name
- * follows in a second message.
- */
-export interface TabBindingMessage {
-  readonly cadsenseTab: { readonly url: string; readonly title: string };
-}
-
-/**
  * Fits the Onshape page beside the sidebar. Onshape lays itself out in `position: fixed` boxes
  * pinned to the window, so narrowing the page alone moves nothing. A transform on `<body>` makes
  * body the box those fixed elements are placed in, so all of Onshape, its dialogs and flyouts
@@ -112,7 +96,7 @@ const tabTitle = () => {
 };
 const panelUrl = () =>
   chrome.runtime.getURL(
-    `desktop.html?embed=sidebar&onshape=${encodeURIComponent(location.href)}&title=${encodeURIComponent(tabTitle())}`,
+    `desktop.html?${sidebarEmbedSearch({ url: location.href, title: tabTitle() })}`,
   );
 /** The sidebar: its drag handle, the loading shell, and the frame with the sidebar's page. */
 let panel: { readonly box: HTMLDivElement; readonly frame: HTMLIFrameElement } | null = null;
@@ -361,7 +345,7 @@ function follow(settled: boolean) {
   panel.frame.contentWindow?.postMessage(
     {
       cadsenseTab: { url: location.href, title: step.send === "named" ? tabTitle() : "" },
-    } satisfies TabBindingMessage,
+    } satisfies SidebarEmbedMessage,
     extensionOrigin,
   );
 }
@@ -389,15 +373,19 @@ function setPanelOpen(next: boolean) {
 button.addEventListener("click", () => setPanelOpen(!panelOpen()));
 document.documentElement.append(button);
 
-window.addEventListener("message", (event: MessageEvent<Partial<PanelMessage>>) => {
+// From the sidebar: "ready" once it has drawn, so its frame can show; "close" to hide it, which it
+// cannot do itself because its frame belongs to this page.
+window.addEventListener("message", (event: MessageEvent<unknown>) => {
   if (!panel || event.source !== panel.frame.contentWindow || event.origin !== extensionOrigin)
     return;
-  if (event.data.cadsensePanel === "ready") {
+  const message = decodeSidebarEmbedMessage(event.data);
+  if (message === null || !("cadsensePanel" in message)) return;
+  if (message.cadsensePanel === "ready") {
     panel.box.dataset.ready = "";
     // The page may have moved on while the frame loaded.
     follow(true);
   }
-  if (event.data.cadsensePanel === "close") setPanelOpen(false);
+  if (message.cadsensePanel === "close") setPanelOpen(false);
 });
 
 window.addEventListener("resize", () => {

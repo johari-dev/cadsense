@@ -19,6 +19,8 @@
  *
  * Clicking the toolbar button opens `desktop.html` in a tab.
  */
+import { ONSHAPE_PUBLIC_STACK_ORIGIN } from "@cadsense/contracts/onshapeUrls";
+import { fullTabSearch, isAppPath } from "@cadsense/contracts/sidebarEmbed";
 import * as Schema from "effect/Schema";
 
 import { relayTab } from "./onshape-relay.ts";
@@ -115,12 +117,11 @@ function onTabConnected(port: chrome.runtime.Port) {
   });
 }
 
-const ONSHAPE_ORIGIN = "https://cad.onshape.com";
-
 // Only the content script in a cad.onshape.com page gets Onshape calls to make. A port's name is
 // whatever its opener wrote, so the sender's origin decides.
 chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === "onshape-tab" && port.sender?.origin === ONSHAPE_ORIGIN) onTabConnected(port);
+  if (port.name === "onshape-tab" && port.sender?.origin === ONSHAPE_PUBLIC_STACK_ORIGIN)
+    onTabConnected(port);
   else port.disconnect();
 });
 
@@ -129,13 +130,6 @@ export interface OpenTabRequest {
   readonly type: "open_desktop_tab";
   readonly path: string;
 }
-
-/**
- * A route of the app: a path on its own server, with no query, fragment or other host.
- * `desktop.ts` repeats this check where it builds the app's address.
- */
-const isAppPath = (path: unknown): path is string =>
-  typeof path === "string" && /^\/(?![/\\])[^?#\\]*$/.test(path);
 
 /** Pages waiting for the real Cadsense server, answered when the host reports it. */
 const backendWaiters: Array<(answer: BackendAnswer) => void> = [];
@@ -151,9 +145,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
     if ("path" in message && isAppPath(message.path))
       void chrome.tabs.create({
         // `embed=off`: the desktop layout, whatever the app's storage says about a sidebar.
-        url: chrome.runtime.getURL(
-          `desktop.html?embed=off&path=${encodeURIComponent(message.path)}`,
-        ),
+        url: chrome.runtime.getURL(`desktop.html?${fullTabSearch(message.path)}`),
       });
     return false;
   }

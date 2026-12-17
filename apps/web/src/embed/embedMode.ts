@@ -7,13 +7,21 @@
  * In this mode the app shows `SidebarEmbedShell`: tabs for the chat, the CAD comments and the
  * threads, in place of the desktop's three columns.
  */
-import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "@cadsense/contracts";
+import {
+  fullTabSearch,
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
+  onshapeTabKey,
+  readEmbedSearch,
+  SidebarEmbedMessage,
+} from "@cadsense/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 const STORAGE_KEY = "cadsense:embed";
 
 function readSidebarEmbed(): boolean {
   if (typeof window === "undefined") return false;
-  const asked = new URLSearchParams(window.location.search).get("embed");
+  const asked = readEmbedSearch(window.location.search).embed;
   try {
     if (asked === "sidebar") window.sessionStorage.setItem(STORAGE_KEY, "sidebar");
     if (asked === "off") window.sessionStorage.removeItem(STORAGE_KEY);
@@ -51,7 +59,7 @@ const inOnshapePage =
  */
 function tellOnshapePage(message: "ready" | "close") {
   if (inOnshapePage && hostOrigin)
-    window.parent.postMessage({ cadsensePanel: message }, hostOrigin);
+    window.parent.postMessage({ cadsensePanel: message } satisfies SidebarEmbedMessage, hostOrigin);
 }
 export const reportSidebarReady = () => tellOnshapePage("ready");
 /** Hides the sidebar. Null where nothing can: the sidebar layout in a tab of its own. */
@@ -65,8 +73,9 @@ export const closeSidebar = inOnshapePage ? () => tellOnshapePage("close") : nul
  * frame's storage (`fullTabTarget` in `sidebarEmbed.logic.ts` picks it).
  */
 export function openInFullTab(path: string) {
-  if (hostOrigin) window.parent.postMessage({ cadsenseOpenTab: path }, hostOrigin);
-  else window.open(`${path}?embed=off`, "_blank");
+  if (hostOrigin)
+    window.parent.postMessage({ cadsenseOpenTab: path } satisfies SidebarEmbedMessage, hostOrigin);
+  else window.open(`${path}?${fullTabSearch()}`, "_blank");
 }
 
 export interface OnshapeTab {
@@ -85,6 +94,7 @@ export const onshapeTabName = (tab: OnshapeTab) => tab.title ?? "Onshape documen
 export const tabKey = (tab: OnshapeTab) => onshapeTabKey(tab.url) ?? tab.url;
 
 const TAB_KEY = "cadsense:embed-onshape-tab";
+const decodeEmbedMessage = Schema.decodeUnknownOption(SidebarEmbedMessage);
 
 /**
  * The Onshape tab the sidebar sits in: its address and title, from `?onshape=<url>&title=<title>`
@@ -92,13 +102,12 @@ const TAB_KEY = "cadsense:embed-onshape-tab";
  */
 function readOnshapeTab(): OnshapeTab | null {
   if (!isSidebarEmbed) return null;
-  const search = new URLSearchParams(window.location.search);
-  const url = search.get("onshape");
+  const first = readEmbedSearch(window.location.search).onshapeTab;
+  const asked = first && { url: first.url, title: first.title || "Onshape document" };
   try {
-    if (url) {
-      const tab = { url, title: search.get("title") || "Onshape document" };
-      window.sessionStorage.setItem(TAB_KEY, JSON.stringify(tab));
-      return tab;
+    if (asked) {
+      window.sessionStorage.setItem(TAB_KEY, JSON.stringify(asked));
+      return asked;
     }
     const kept: unknown = JSON.parse(window.sessionStorage.getItem(TAB_KEY) ?? "null");
     return typeof kept === "object" &&
@@ -110,7 +119,7 @@ function readOnshapeTab(): OnshapeTab | null {
       ? { url: kept.url, title: kept.title }
       : null;
   } catch {
-    return url ? { url, title: search.get("title") || "Onshape document" } : null;
+    return asked;
   }
 }
 
@@ -133,21 +142,9 @@ export function subscribeShownOnshapeTab(listener: () => void) {
 if (isSidebarEmbed && hostOrigin)
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     if (event.source !== window.parent || event.origin !== hostOrigin) return;
-    const tab =
-      typeof event.data === "object" && event.data !== null && "cadsenseTab" in event.data
-        ? event.data.cadsenseTab
-        : null;
-    if (
-      typeof tab !== "object" ||
-      tab === null ||
-      !("url" in tab) ||
-      typeof tab.url !== "string" ||
-      !tab.url.startsWith(`${ONSHAPE_PUBLIC_STACK_ORIGIN}/`) ||
-      onshapeTabKey(tab.url) === null ||
-      !("title" in tab) ||
-      typeof tab.title !== "string"
-    )
-      return;
+    const message = Option.getOrNull(decodeEmbedMessage(event.data));
+    if (message === null || !("cadsenseTab" in message)) return;
+    const tab = message.cadsenseTab;
     shownOnshapeTab = { url: tab.url, title: tab.title || null };
     try {
       window.sessionStorage.setItem(TAB_KEY, JSON.stringify(shownOnshapeTab));

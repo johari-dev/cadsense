@@ -8,6 +8,7 @@
 import * as Schema from "effect/Schema";
 
 import { PositiveInt } from "./baseSchemas.ts";
+import { isAppPath, isSidebarTabUrl } from "./sidebarEmbed.ts";
 
 /**
  * The native messaging host name. A browser looks the host manifest up by it. Must equal
@@ -44,3 +45,20 @@ export const DesktopBrowserExtensionStateSchema = Schema.Struct({
   nativeHostRegistered: Schema.Boolean,
 });
 export type DesktopBrowserExtensionState = typeof DesktopBrowserExtensionStateSchema.Type;
+
+/**
+ * A message posted between the Onshape page, the extension's `desktop.html` and the web app it
+ * frames as the Onshape sidebar. `sidebarEmbed.ts` says who sends each kind, and holds the
+ * extension's decoder for it, which must give this Schema's answers.
+ */
+export const SidebarEmbedMessage = Schema.Union([
+  Schema.Struct({ cadsensePanel: Schema.Literals(["ready", "close"]) }),
+  Schema.Struct({ cadsenseOpenTab: Schema.String.check(Schema.makeFilter(isAppPath)) }),
+  Schema.Struct({
+    cadsenseTab: Schema.Struct({
+      url: Schema.String.check(Schema.makeFilter(isSidebarTabUrl)),
+      title: Schema.String,
+    }),
+  }),
+]);
+export type SidebarEmbedMessage = typeof SidebarEmbedMessage.Type;

@@ -3,35 +3,33 @@
  *
  * - The desktop app's Electron bridge, which started the server.
  * - The browser extension, which starts the server through its native host and frames this app
- *   with the token in the URL fragment: `#cadsense-token=<token>`. A fragment never reaches the
+ *   with the token in the URL fragment (`embeddedAppUrl` in contracts). A fragment never reaches the
  *   server or its logs. The token is moved to this frame's session storage at first read, so a
  *   reload keeps it, and the fragment is cleared from the address.
  *
  * Without either, the server needs no token (a development backend on loopback).
  */
-const FRAGMENT_KEY = "cadsense-token";
+import { takeEmbedToken } from "@cadsense/contracts";
+
 const STORAGE_KEY = "cadsense:primary-bearer-token";
 
 let desktopBearerTokenPromise: Promise<string> | null = null;
 
 /** The token the extension passed, taking it out of the fragment on first use. */
 function readEmbeddedToken(): string | null {
-  const fragment = new URLSearchParams(window.location.hash.slice(1));
-  const passed = fragment.get(FRAGMENT_KEY);
-  if (passed) {
+  const { token, hash } = takeEmbedToken(window.location.hash);
+  if (token) {
     try {
-      window.sessionStorage.setItem(STORAGE_KEY, passed);
+      window.sessionStorage.setItem(STORAGE_KEY, token);
     } catch {
       // Storage can be unavailable. The token then lasts until this frame reloads.
     }
-    fragment.delete(FRAGMENT_KEY);
-    const rest = fragment.toString();
     window.history.replaceState(
       window.history.state,
       "",
-      `${window.location.pathname}${window.location.search}${rest ? `#${rest}` : ""}`,
+      `${window.location.pathname}${window.location.search}${hash}`,
     );
-    return passed;
+    return token;
   }
   try {
     return window.sessionStorage.getItem(STORAGE_KEY);

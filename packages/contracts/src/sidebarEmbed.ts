@@ -1,0 +1,135 @@
+/**
+ * How the browser extension and the web app it frames talk: the addresses each page is opened
+ * at, and the messages they post. Three pages take part, each framing the next:
+ *
+ *   the Onshape page (content.ts) > desktop.html (desktop.ts) > the web app (apps/web/src/embed)
+ *
+ * Addresses. The content script opens `desktop.html?<sidebarEmbedSearch>`. desktop.html passes its
+ * query on to the app and adds the server's token in the fragment (`embeddedAppUrl`). The app reads
+ * them with `readEmbedSearch` and `takeEmbedToken`. A full tab opened from the sidebar is
+ * `desktop.html?<fullTabSearch(path)>`.
+ *
+ * Messages (`SidebarEmbedMessage` in `browserExtension.ts`), each decoded once where it arrives:
+ *
+ * - `cadsensePanel`: the app to the Onshape page, through desktop.html. "ready" once the sidebar
+ *   has drawn, so the page shows its frame; "close" to hide the sidebar.
+ * - `cadsenseOpenTab`: the app to desktop.html, which asks the background to open the app's route
+ *   in a full tab.
+ * - `cadsenseTab`: the Onshape page to the app, through desktop.html: the tab the page shows now.
+ *   An empty title means Onshape has not named the tab yet; the name follows in another message.
+ *
+ * This file has no runtime imports beyond `onshapeUrls.ts`, so the content script can bundle it.
+ * The web app decodes with the Schema; the extension's pages with `decodeSidebarEmbedMessage`,
+ * which the tests hold to the same answers.
+ */
+import type { SidebarEmbedMessage } from "./browserExtension.ts";
+import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "./onshapeUrls.ts";
+
+/** An Onshape tab as the sidebar knows it: its address and its name. */
+export interface SidebarTab {
+  readonly url: string;
+  readonly title: string;
+}
+
+/**
+ * A route of the app: a path on its own server, with no query, fragment or other host. The only
+ * route a full tab may be opened at.
+ */
+export const isAppPath = (path: unknown): path is string =>
+  typeof path === "string" && /^\/(?![/\\])[^?#\\]*$/.test(path);
+
+/** Whether `url` is the address of a document's tab on cad.onshape.com, where the sidebar runs. */
+export const isSidebarTabUrl = (url: unknown): url is string =>
+  typeof url === "string" &&
+  URL.canParse(url) &&
+  new URL(url).origin === ONSHAPE_PUBLIC_STACK_ORIGIN &&
+  onshapeTabKey(url) !== null;
+
+/** A posted message as one of `SidebarEmbedMessage`'s kinds, or null when it is none of them. */
+export function decodeSidebarEmbedMessage(data: unknown): SidebarEmbedMessage | null {
+  if (typeof data !== "object" || data === null) return null;
+  if ("cadsensePanel" in data) {
+    const panel = data.cadsensePanel;
+    if (panel === "ready" || panel === "close") return { cadsensePanel: panel };
+  }
+  if ("cadsenseOpenTab" in data && isAppPath(data.cadsenseOpenTab))
+    return { cadsenseOpenTab: data.cadsenseOpenTab };
+  if ("cadsenseTab" in data) {
+    const tab = data.cadsenseTab;
+    if (
+      typeof tab === "object" &&
+      tab !== null &&
+      "url" in tab &&
+      isSidebarTabUrl(tab.url) &&
+      "title" in tab &&
+      typeof tab.title === "string"
+    )
+      return { cadsenseTab: { url: tab.url, title: tab.title } };
+  }
+  return null;
+}
+
+/** The query (no `?`) that opens the app as the sidebar of the Onshape tab `tab`. */
+export const sidebarEmbedSearch = (tab: SidebarTab) =>
+  new URLSearchParams({ embed: "sidebar", onshape: tab.url, title: tab.title }).toString();
+
+/**
+ * The query (no `?`) of a full tab opened from the sidebar: the desktop layout (`embed=off`), and
+ * for desktop.html the app's route to open (`path`).
+ */
+export const fullTabSearch = (path?: string) =>
+  new URLSearchParams({ embed: "off", ...(path === undefined ? {} : { path }) }).toString();
+
+const TOKEN_KEY = "cadsense-token";
+
+/**
+ * Where desktop.html points its frame: the app on `server` at the route desktop.html's `path`
+ * names ("/" without a valid one), with the rest of desktop.html's query `search`, and `token` in
+ * the fragment, where it never reaches the server or its logs.
+ */
+export function embeddedAppUrl(input: {
+  readonly server: string;
+  readonly search: string;
+  readonly token: string;
+}): string {
+  const search = new URLSearchParams(input.search);
+  const path = search.get("path");
+  search.delete("path");
+  const start = new URL(isAppPath(path) ? path : "/", input.server);
+  start.search = search.toString();
+  start.hash = new URLSearchParams({ [TOKEN_KEY]: input.token }).toString();
+  return start.href;
+}
+
+/** What the app reads from its address's query (`location.search`). */
+export interface EmbedSearch {
+  /** "sidebar" for the sidebar layout, "off" for a full tab opened from one, else null. */
+  readonly embed: "sidebar" | "off" | null;
+  /** The Onshape tab the sidebar sits in. Its title is empty when the query has none. */
+  readonly onshapeTab: SidebarTab | null;
+}
+
+export function readEmbedSearch(search: string): EmbedSearch {
+  const query = new URLSearchParams(search);
+  const embed = query.get("embed");
+  const url = query.get("onshape");
+  return {
+    embed: embed === "sidebar" || embed === "off" ? embed : null,
+    onshapeTab: url ? { url, title: query.get("title") ?? "" } : null,
+  };
+}
+
+/**
+ * The server's token desktop.html put in the app's fragment (`location.hash`), or null, and the
+ * fragment without it (with its `#`, or empty), for the app to put back in its address.
+ */
+export function takeEmbedToken(hash: string): {
+  readonly token: string | null;
+  readonly hash: string;
+} {
+  const fragment = new URLSearchParams(hash.slice(1));
+  const token = fragment.get(TOKEN_KEY) || null;
+  fragment.delete(TOKEN_KEY);
+  const rest = fragment.toString();
+  return { token, hash: rest ? `#${rest}` : "" };
+}
