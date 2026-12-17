@@ -142,7 +142,7 @@ relay's socket and secret).
   spawns. Nothing about the relay is in the server's environment.
 - In `http.ts`, a server bound to loopback answers 421 to a request whose Host is a DNS name other
   than `localhost` (DNS rebinding). The app's HTML responses send
-  `frame-ancestors 'self' chrome-extension://<this extension's ID> https://*.onshape.com`, so only
+  `frame-ancestors 'self' chrome-extension://<this extension's ID> https://cad.onshape.com`, so only
   this extension's pages and the Onshape page may frame them.
 
 ### Web app in embed mode (`apps/web/src/embed`)
