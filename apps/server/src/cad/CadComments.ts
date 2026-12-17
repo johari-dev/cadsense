@@ -28,6 +28,8 @@ import {
   type CadCommentsCatalog,
   cadCommentsCatalog,
   type CadCommentOutdatedReason,
+  type CadCommentFix,
+  type CadCommentFixRecheck,
   type CadCommentFixAttached,
   CadCommentFixOption,
   type CadCommentProposed,
@@ -70,6 +72,11 @@ import { cadCommentOutdatedCheck } from "./CadCommentOutdated.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 import { createAttachmentId } from "../attachmentStore.ts";
 import { readFeatureScriptPreviewRun } from "../featurescript/FeatureScriptPreviewRuns.ts";
+import {
+  FeatureScriptPreviews,
+  readWorkspaceFile,
+} from "../featurescript/FeatureScriptPreviews.ts";
+import { localCadMicroversionId } from "../localCad/LocalCadFiles.ts";
 
 const fail = (reason: string) => new CadCommentError({ reason });
 /** A refusal the agent can act on: `details` says what to change. */
@@ -157,7 +164,7 @@ const uuid = () => NodeCrypto.randomUUID();
 // Include recovery guidance in responses: resumed providers can retain older descriptions.
 const inputGuidance = (schema: Schema.Top) =>
   schema === CadCommentPublication
-    ? 'New item: {kind:"new",publicationKey,inspectedSnapshotId,title,body,severity,category,targets:[{kind:"point",label,candidateId,inspectionId,confirmationReason}]}. severity is blocker|concern|question|nit; category is interference|access|assembly|wiring|structure|manufacturing|other. Use snapshotId from the inspected capture. Precise targets require locate then visual verification of inspect. Whole-part fallback target: {kind:"part",label,occurrenceId,preciseLocationLimitation}, inside targets. Reuse item: {kind:"reuse",publicationKey,inspectedSnapshotId,reuseCommentId}. Resolution proposal: {kind:"propose-resolve",publicationKey,inspectedSnapshotId,commentId,explanation}. Suggested fix: {kind:"propose-fix",publicationKey,inspectedSnapshotId,commentId,options:[{runId,title,tradeoff?}],question?}, runId from a cad_featurescript_preview whose checks all passed and at least one did not pass before the fix; with several options, question and a tradeoff on every option are required.'
+    ? 'New item: {kind:"new",publicationKey,inspectedSnapshotId,title,body,severity,category,targets:[{kind:"point",label,candidateId,inspectionId,confirmationReason}]}. severity is blocker|concern|question|nit; category is interference|access|assembly|wiring|structure|manufacturing|other. Use snapshotId from the inspected capture. Precise targets require locate then visual verification of inspect. Whole-part fallback target: {kind:"part",label,occurrenceId,preciseLocationLimitation}, inside targets. Reuse item: {kind:"reuse",publicationKey,inspectedSnapshotId,reuseCommentId}. Resolution proposal: {kind:"propose-resolve",publicationKey,inspectedSnapshotId,commentId,explanation}. Suggested fix: {kind:"propose-fix",publicationKey,inspectedSnapshotId,commentId,options:[{runId,title,tradeoff?,recommended?}],question?}, runId from a cad_featurescript_preview whose checks all passed and at least one did not pass before the fix; with several options, question, a tradeoff on every option, and recommended:true on exactly one are required.'
     : schema === CadCommentLocateInput
       ? `Input: {captureId,picks:[{pickKey,intendedOccurrenceId,x,y}]}. Use x/y in original ${CAD_CAPTURE_SIZE.width} by ${CAD_CAPTURE_SIZE.height} image pixels, not pixelX/pixelY.`
       : "";
@@ -246,9 +253,16 @@ export const make = Effect.gen(function* () {
   );
   // Current snapshot last compared per project root, so unrelated CAD state changes cost nothing.
   const compared = new Map<string, string>();
+  // Measures a fix's checks on a newer revision; without it, fixes are never rechecked.
+  const previews = yield* Effect.serviceOption(FeatureScriptPreviews);
+  /** Whether any option of `fix` can be measured again: it ran on a workspace file, with checks. */
+  const measurable = (fix: CadCommentFix | null) =>
+    fix?.options.some((option) => option.base !== null && option.measures.length > 0) ?? false;
   /**
    * Annotates open comments on each root whose current snapshot changed since the last pass, or
-   * only the given comments when they were just published against an older snapshot.
+   * only the given comments when they were just published against an older snapshot. A comment
+   * whose geometry changed and that has a fix gets the fix's checks read on the current revision
+   * (`rechecks`), again on each newer snapshot, so the student sees whether the fix landed.
    */
   const reconcileOutdated = Effect.fn("CadComments.reconcileOutdated")(
     function* (projectId: ProjectId, only?: ReadonlySet<string>) {
@@ -278,15 +292,68 @@ export const make = Effect.gen(function* () {
         manifests.set(snapshotId, Option.getOrNull(loaded));
         return Option.getOrNull(loaded);
       });
+      // Each fix base read once per pass, with the revision a local project imports it as.
+      const bases = new Map<string, { bytes: Uint8Array; revision: string } | null>();
+      const readBase = Effect.fn("CadComments.readFixBase")(function* (relative: string) {
+        const cached = bases.get(relative);
+        if (cached !== undefined) return cached;
+        const file = yield* readWorkspaceFile(
+          { fs, path },
+          project.workspaceRoot,
+          "base",
+          relative,
+        ).pipe(Effect.option);
+        const read = Option.isSome(file)
+          ? { bytes: file.value.bytes, revision: localCadMicroversionId(file.value.bytes) }
+          : null;
+        bases.set(relative, read);
+        return read;
+      });
+      /**
+       * Each option of `fix` with its checks read on `revision`, from the workspace file it ran on
+       * when that file is the revision (a local STEP project, after the student re-exported it).
+       * An option that can't be measured has no recheck; nothing here fails the annotation.
+       */
+      const recheck = Effect.fn("CadComments.recheckFix")(function* (
+        fix: CadCommentFix,
+        revision: string,
+      ) {
+        const rechecks: CadCommentFixRecheck[] = [];
+        if (Option.isNone(previews)) return rechecks;
+        for (const option of fix.options) {
+          const scope = option.steps.at(-1);
+          if (!option.base || option.measures.length === 0 || !scope) continue;
+          const base = yield* readBase(option.base.path);
+          if (base?.revision !== revision) continue;
+          const checks = yield* previews.value
+            .measure({ base: base.bytes, checks: option.measures, scope })
+            .pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("CAD comment fix was not rechecked", {
+                  runId: option.runId,
+                  cause,
+                }),
+              ),
+              Effect.option,
+            );
+          if (Option.isSome(checks)) rechecks.push({ runId: option.runId, checks: checks.value });
+        }
+        return rechecks;
+      });
       for (const root of project.cad.roots) {
-        const current = root.current?.snapshotId;
+        const head = root.current;
         const key = `${projectId}:${root.rootId}`;
-        if (!current || (!only && compared.get(key) === current)) continue;
+        if (!head || (!only && compared.get(key) === head.snapshotId)) continue;
+        const current = head.snapshotId;
         const to = yield* load(current);
         if (!to) continue;
         const entries = new Map<
           ThreadId,
-          { commentId: string; reason: CadCommentOutdatedReason | null }[]
+          {
+            commentId: string;
+            reason: CadCommentOutdatedReason | null;
+            rechecks: readonly CadCommentFixRecheck[];
+          }[]
         >();
         // One cad_diff per (comment snapshot, current snapshot) pair, shared by its comments.
         const checks = new Map<string, ReturnType<typeof cadCommentOutdatedCheck>>();
@@ -309,10 +376,19 @@ export const make = Effect.gen(function* () {
             }
             reason = check(comment);
           }
-          if (reason === (comment.outdated?.reason ?? null)) continue;
+          // Still changed, on a newer snapshot: a fix may have landed there, so read it again.
+          const remeasure =
+            reason === "geometry-changed" &&
+            comment.outdated?.snapshotId !== current &&
+            measurable(comment.fix);
+          if (reason === (comment.outdated?.reason ?? null) && !remeasure) continue;
+          const rechecks =
+            reason === "geometry-changed" && comment.fix
+              ? yield* recheck(comment.fix, head.microversionId)
+              : [];
           entries.set(comment.threadId, [
             ...(entries.get(comment.threadId) ?? []),
-            { commentId: comment.id, reason },
+            { commentId: comment.id, reason, rechecks },
           ]);
         }
         for (const [threadId, list] of entries)
@@ -959,8 +1035,8 @@ export const make = Effect.gen(function* () {
               );
             if (binding.manifest.rootId !== old.rootId)
               return yield* refuse("snapshot-other-root", "Use a snapshot of the comment's model.");
-            // Several options are a choice for the user: what it decides, what each costs, and
-            // options that differ.
+            // Several options are a choice for the user: what it decides, what each costs, which
+            // one the agent would choose, and options that differ.
             if (item.options.length > 1 && item.question === undefined)
               return yield* refuse(
                 "question-required",
@@ -974,11 +1050,23 @@ export const make = Effect.gen(function* () {
                 "tradeoff-required",
                 "Each option needs tradeoff: what choosing it costs.",
               );
+            if (
+              item.options.length > 1 &&
+              item.options.filter((option) => option.recommended === true).length !== 1
+            )
+              return yield* refuse(
+                "recommendation-required",
+                "Several options need recommended: true on exactly one, the one you would choose.",
+              );
             if (new Set(item.options.map((option) => option.runId)).size < item.options.length)
               return yield* refuse("duplicate-option", "Each option needs its own preview run.");
             // Every option is checked before any model is copied, so a refused option leaves
             // nothing behind for the ones before it.
-            const checked = yield* Effect.forEach(item.options, checkedFixOption);
+            // One option is the fix itself, so its recommendation is implicit and stored as false.
+            const several = item.options.length > 1;
+            const checked = yield* Effect.forEach(item.options, (option) =>
+              checkedFixOption(option, several && option.recommended === true),
+            );
             const options = yield* Effect.forEach(checked, (option) =>
               withFixModel(option, fixModels.unreferenced),
             );
@@ -1173,13 +1261,13 @@ export const make = Effect.gen(function* () {
      * fix, so the checks show the fix made the difference. A check with no reading before the fix
      * counts as not passing there: that is how geometry the fix creates is checked, such as the
      * radius of a fillet's faces. Reads the run record only; `withFixModel` adds the model once
-     * every option of the fix is accepted.
+     * every option of the fix is accepted. The checks' definitions go with it as `measures`, so
+     * the server can read them again on a newer revision of the model.
      */
-    const checkedFixOption = Effect.fn("CadComments.checkedFixOption")(function* (option: {
-      readonly runId: string;
-      readonly title: string;
-      readonly tradeoff?: string;
-    }) {
+    const checkedFixOption = Effect.fn("CadComments.checkedFixOption")(function* (
+      option: { readonly runId: string; readonly title: string; readonly tradeoff?: string },
+      recommended: boolean,
+    ) {
       const found = yield* readFeatureScriptPreviewRun(
         { fs, path, attachmentsDir: config.attachmentsDir },
         option.runId,
@@ -1238,10 +1326,12 @@ export const make = Effect.gen(function* () {
         runId: record.runId,
         title: option.title,
         tradeoff: option.tradeoff ?? null,
+        recommended,
         steps,
         base: record.base,
         status,
         checks: record.checks,
+        measures: record.measures,
         changes: record.changes,
         image: record.image,
         model: null,

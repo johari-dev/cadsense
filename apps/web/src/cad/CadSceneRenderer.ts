@@ -28,7 +28,7 @@ import {
   measureCadGeometry,
 } from "@cadsense/shared/cadSceneBudget";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { takeFixChange } from "./CadFixChange";
+import { takeFixChange, type FixPick } from "./CadFixChange";
 import { prefetchCadAssets } from "./CadAssetPrefetch";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { DEFAULT_CAD_APPEARANCE, type CadAppearance } from "./CadAppearance";
@@ -310,6 +310,12 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
   fixLineScene.add(fixLines);
   let fixAnchor: THREE.Vector3 | null = null;
   const fixAnchorProjected = new THREE.Vector3();
+  // What the student selects in Onshape (see `takeFixChange`), drawn over the model as it is
+  // while the switch shows it, and where each pick's badge goes.
+  const pickMarks = new THREE.Group();
+  const pickScene = new THREE.Scene();
+  pickScene.add(pickMarks);
+  let fixPicks: readonly FixPick[] = [];
   // `fixPreviewView`'s last answer and what it was worked out from; it's asked every frame.
   let fixViewRead: {
     readonly view: CadViewState | null;
@@ -320,9 +326,11 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
   const clearFixPreview = () => {
     if (!fixPreview) return;
     scene.remove(fixPreview);
-    disposeCadObjects([fixPreview, ...fixLines.children]);
+    disposeCadObjects([fixPreview, ...fixLines.children, ...pickMarks.children]);
     fixLines.clear();
+    pickMarks.clear();
     fixAnchor = null;
+    fixPicks = [];
     fixPreview = null;
   };
   /**
@@ -362,13 +370,15 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
     assertAvailable();
     const start = options.onFrame ? performance.now() : 0;
     drawScene(camera, true);
-    // The change's lines, on the depth the fix just drew: full in front of it, faint behind. The
-    // section planes `drawScene` set cut them as they cut the fix.
-    if (fixShown && fixPreview && fixLines.children.length) {
+    // The change's lines, on the depth the fix just drew, or with the model as it is what to
+    // select in Onshape, on its depth: full in front of it, faint behind. The section planes
+    // `drawScene` set cut them as they cut the model.
+    const [overlay, marks] = fixShown ? [fixLineScene, fixLines] : [pickScene, pickMarks];
+    if (fixPreview && marks.children.length) {
       const autoClear = renderer.autoClear;
       renderer.autoClear = false;
       try {
-        renderer.render(fixLineScene, camera);
+        renderer.render(overlay, camera);
       } finally {
         renderer.autoClear = autoClear;
       }
@@ -1596,17 +1606,23 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
      * `object` is the fix's geometry in the model's world coordinates (meters, Z up), which the
      * renderer then owns and frees. Its edge lines are hidden: the outline pass draws its edges as
      * it does the model's. What it changes is drawn over it so it can't be taken for the model:
-     * edges that are gone dashed, edges it makes and material it adds in amber. Comment pins stay,
-     * and captures and thumbnails show the model as it is.
+     * edges that are gone dashed, edges it makes and material it adds in amber. While the switch
+     * shows the model as it is, what the student selects in Onshape is drawn on it in teal. Comment
+     * pins stay, and captures and thumbnails show the model as it is, with neither. Returns the
+     * fix's picks, each by its letter and dialog input, to badge.
      */
-    showFixPreview: (object: THREE.Object3D | null) => {
+    showFixPreview: (
+      object: THREE.Object3D | null,
+    ): readonly { readonly letter: string; readonly label: string }[] => {
       assertAvailable();
       clearFixPreview();
       fixShown = true;
       if (object) {
         const change = takeFixChange(object);
         fixLines.add(...change.lines);
+        pickMarks.add(...change.pickMarks);
         fixAnchor = change.at;
+        fixPicks = change.picks;
         object.traverse((child) => {
           if (child instanceof THREE.LineSegments || child instanceof THREE.Points)
             child.visible = false;
@@ -1616,6 +1632,7 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
         fixPreview = object;
       }
       if (model && view) render();
+      return fixPicks.map(({ letter, label }) => ({ letter, label }));
     },
     /** Draws the fix preview (true) or the model as it is (false), keeping the preview loaded. */
     setFixPreviewShown: (shown: boolean) => {
@@ -1636,6 +1653,28 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
         y: ((1 - projected.y) * height) / 2,
         visible: projected.z >= -1 && projected.z <= 1,
       };
+    },
+    /**
+     * Where each pick's badge goes in the viewport (CSS pixels), in the order the fix lists them.
+     * Empty unless a fix preview is loaded and the switch shows the model as it is, where the
+     * student picks.
+     */
+    fixPreviewPickAnchors: (): readonly {
+      readonly letter: string;
+      readonly x: number;
+      readonly y: number;
+      readonly visible: boolean;
+    }[] => {
+      if (!fixPreview || fixShown) return [];
+      return fixPicks.map(({ letter, at }) => {
+        const projected = fixAnchorProjected.copy(at).project(camera);
+        return {
+          letter,
+          x: ((projected.x + 1) * width) / 2,
+          y: ((1 - projected.y) * height) / 2,
+          visible: projected.z >= -1 && projected.z <= 1,
+        };
+      });
     },
     /**
      * What the view on screen does that a fix preview doesn't follow: the preview draws every part

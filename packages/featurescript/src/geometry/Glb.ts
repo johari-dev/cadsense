@@ -1,5 +1,5 @@
 import type { ChangeOverlay } from "./Change.ts";
-import type { BodyMesh, Point } from "./Tessellate.ts";
+import type { BodyMesh, Point, ShapeMesh } from "./Tessellate.ts";
 
 /**
  * Grey for plain faces, amber (the CAD panel's comment color) for highlighted ones, red for error
@@ -22,6 +22,8 @@ const CHANGE_MATERIALS = [
   { name: "gone", baseColorFactor: [1, 1, 1, 1], extras: { change: "gone" } },
   { name: "made", baseColorFactor: [0.98, 0.79, 0.25, 1], extras: { change: "made" } },
 ] as const;
+/** Teal (#5eead4) for what to select in Onshape: a change's picks, each its own material. */
+const PICK_COLOR = [0.112, 0.823, 0.658, 1] as const;
 /** glTF primitive modes. */
 const POINTS = 0;
 const LINES = 1;
@@ -42,7 +44,10 @@ const rounded = (point: Point) => point.map((n) => Math.round(n * 1e9) / 1e9);
  *
  * `change` (what the last feature changed) becomes one more node, an overlay with `extras.change`
  * and the point to label it at: triangles for added material, then LINES for gone edges and for
- * made ones, each in its own {@link CHANGE_MATERIALS} material.
+ * made ones, each in its own {@link CHANGE_MATERIALS} material. Then each of its picks: triangles
+ * for its faces and LINES for its edges (whichever it has), in material `pick-<letter>` whose
+ * extras are `{ pick: letter }`; the node's `extras.picks` lists `{ letter, label, at }` for the
+ * badges, in the same order.
  */
 export function toGlb(meshes: readonly BodyMesh[], change?: ChangeOverlay | null): Uint8Array {
   const chunks: Uint8Array[] = [];
@@ -134,34 +139,48 @@ export function toGlb(meshes: readonly BodyMesh[], change?: ChangeOverlay | null
     name: mesh.name,
     primitives: [...triangles[i]!, ...unshadedOf[i]!],
   }));
-  const materials: readonly { name: string; baseColorFactor: readonly number[] }[] = change
-    ? [...MATERIALS, ...CHANGE_MATERIALS]
+  const materials: readonly {
+    name: string;
+    baseColorFactor: readonly number[];
+    extras?: Readonly<Record<string, unknown>>;
+  }[] = change
+    ? [
+        ...MATERIALS,
+        ...CHANGE_MATERIALS,
+        ...change.picks.map(({ letter }) => ({
+          name: `pick-${letter}`,
+          baseColorFactor: PICK_COLOR,
+          extras: { pick: letter },
+        })),
+      ]
     : MATERIALS;
+  const pickMaterial = (i: number) => MATERIALS.length + CHANGE_MATERIALS.length + i;
   const changeMaterial = (kind: (typeof CHANGE_MATERIALS)[number]["name"]) =>
     MATERIALS.length + CHANGE_MATERIALS.findIndex((material) => material.name === kind);
-  const lines = (positions: Float32Array, kind: "gone" | "made") => ({
+  const lines = (positions: Float32Array, material: number) => ({
     attributes: { POSITION: addView(positions, bounds(positions)) },
     mode: LINES,
-    material: changeMaterial(kind),
+    material,
+  });
+  const shaded = (mesh: ShapeMesh, material: number) => ({
+    attributes: {
+      POSITION: addView(mesh.positions, bounds(mesh.positions)),
+      NORMAL: addView(mesh.normals),
+    },
+    indices: addView(mesh.indices),
+    material,
   });
   if (change)
     gltfMeshes.push({
       name: "Change",
       primitives: [
-        ...(change.added
-          ? [
-              {
-                attributes: {
-                  POSITION: addView(change.added.positions, bounds(change.added.positions)),
-                  NORMAL: addView(change.added.normals),
-                },
-                indices: addView(change.added.indices),
-                material: changeMaterial("added"),
-              },
-            ]
-          : []),
-        ...(some(change.gone) ? [lines(change.gone, "gone")] : []),
-        ...(some(change.made) ? [lines(change.made, "made")] : []),
+        ...(change.added ? [shaded(change.added, changeMaterial("added"))] : []),
+        ...(some(change.gone) ? [lines(change.gone, changeMaterial("gone"))] : []),
+        ...(some(change.made) ? [lines(change.made, changeMaterial("made"))] : []),
+        ...change.picks.flatMap(({ faces, edges }, i) => [
+          ...(faces ? [shaded(faces, pickMaterial(i))] : []),
+          ...(some(edges) ? [lines(edges, pickMaterial(i))] : []),
+        ]),
       ],
     });
   const json = {
@@ -188,7 +207,16 @@ export function toGlb(meshes: readonly BodyMesh[], change?: ChangeOverlay | null
             {
               name: "Change",
               mesh: meshes.length,
-              extras: { overlay: true, change: true, at: rounded(change.at) },
+              extras: {
+                overlay: true,
+                change: true,
+                at: rounded(change.at),
+                picks: change.picks.map(({ letter, label, at }) => ({
+                  letter,
+                  label,
+                  at: rounded(at),
+                })),
+              },
             },
           ]
         : []),

@@ -219,7 +219,8 @@ export class FeatureScriptRuntime {
       readonly connectors?: readonly PickedConnector[];
       /**
        * Reads the context just before the last step runs (`"before"`) and after it ran without a
-       * fault (`"after"`), such as preview checks. Whatever it does to the context (geometry,
+       * fault (`"after"`), such as preview checks; with no steps, it reads the context once, as
+       * `"before"`, to measure the base model. Whatever it does to the context (geometry,
        * variables, a feature's status or error entities) is undone; wrap each separate reading in
        * `isolated` so one reading's changes never reach the next.
        */
@@ -340,6 +341,7 @@ export class FeatureScriptRuntime {
       }
       if (index === steps.length - 1) inspect("after");
     }
+    if (steps.length === 0) inspect("before");
     return {
       features: results,
       geometry: model.oc ? model.geometry : null,

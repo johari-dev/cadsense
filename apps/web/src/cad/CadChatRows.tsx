@@ -119,6 +119,7 @@ const FINDING_REJECTIONS: Readonly<Record<string, string>> = {
 const FIX_REFUSALS: Readonly<Record<string, string>> = {
   "question-required": "it offered several options without saying what to choose",
   "tradeoff-required": "it offered several options without saying what each costs",
+  "recommendation-required": "it offered several options without saying which it would choose",
   "duplicate-option": "it offered the same option twice",
   "preview-unavailable": "its preview is not from this chat or is gone",
   "preview-failed": "its preview did not run",

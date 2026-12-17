@@ -71,6 +71,15 @@ last feature changed, for a viewer to draw over the model (`src/geometry/Change.
 pick) and `extras.at` (the middle of the change). Its primitives use materials whose `extras.change`
 is `added` (triangles), `gone` or `made` (lines). A failed feature, rolled back, has no change.
 
+With `inputs` too, the change has `picks`: what to select in Onshape for each lettered input (see
+below), drawn on the model before the feature, since that is where the person picks. A pick's faces
+are the before model's triangles of those faces, its edges their outline segments, and its `at` is
+the point on them nearest the middle of their bounds, so the badge sits on a hole's wall and not on
+its axis. In `result.glb` each pick adds, after the change's own primitives, a triangles primitive
+for its faces and a LINES one for its edges (whichever it has), in a teal material `pick-<letter>`
+whose `extras.pick` is the letter; the `Change` node's `extras.picks` is `[{letter, label, at}]` in
+the same order, `at` in meters.
+
 ### Native features
 
 A step can be one of Onshape's own features by its std name instead of a script's feature:
@@ -97,7 +106,10 @@ choice (`UIHint.REMEMBER_PREVIOUS_VALUE`), lengths and angles left at their defa
 Onshape depends on the document's units, and "Tangent propagation", which starts on and is why one
 picked edge highlights its tangent chain. An opposite-direction arrow reads `flipped (click the
 arrow)`, and a direction pick reads as what it means (`normal to 1 face`). Script features report
-theirs the same way. A fix's steps carry them to the comment card.
+theirs the same way. On the last step, each listed selection that picked at least one face or edge
+of the model before it gets a `pick` letter (`a`, `b`, ... in dialog order), which the change's
+picks draw; other inputs, and earlier steps, have `pick: null`. A fix's steps carry them to the
+comment card.
 
 ```sh
 pnpm fs:preview --native fillet \

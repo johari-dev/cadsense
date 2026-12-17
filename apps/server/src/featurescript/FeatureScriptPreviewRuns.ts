@@ -3,6 +3,7 @@ import {
   CadCommentFixStep,
   FEATURESCRIPT_PREVIEW_STATUSES,
   FeatureScriptChanges,
+  FeatureScriptCheck,
   FeatureScriptCheckResult,
   ThreadId,
 } from "@cadsense/contracts";
@@ -14,7 +15,7 @@ import * as Schema from "effect/Schema";
 
 /**
  * What an agent's preview for a chat leaves beside its artifacts as `run.json`: the scripts as they
- * ran, the base, the outcome and its checks. `cad_comments_publish` reads it to attach the run as a
+ * ran, the base, the outcome and its checks (readings and definitions). `cad_comments_publish` reads it to attach the run as a
  * fix, so a fix carries what the server saw rather than the agent's account of it. Runs go with
  * their directory when newer ones prune it.
  */
@@ -26,6 +27,11 @@ export const FeatureScriptPreviewRun = Schema.Struct({
   steps: Schema.Array(CadCommentFixStep),
   base: CadCommentFixOption.fields.base,
   checks: Schema.Array(FeatureScriptCheckResult),
+  /**
+   * The checks as the agent wrote them, in the order of `checks`, so a fix can measure a newer
+   * revision the same way. Runs recorded before have none.
+   */
+  measures: Schema.Array(FeatureScriptCheck).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   changes: Schema.NullOr(FeatureScriptChanges),
   /** The chat card's iso view, an attachment of the thread. */
   image: Schema.NullOr(Schema.String),

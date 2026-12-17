@@ -25,10 +25,13 @@ import {
   FsFault,
   FsThrow,
   locate,
+  measureChecks,
   ModuleLoadError,
   runPreview,
   toGlb,
   writePreview,
+  type MeasuredCheck,
+  type MeasureScope,
   type PickedConnector,
   type PreviewCheck,
   type PreviewStep,
@@ -55,6 +58,7 @@ export type PreviewOutput =
 
 export interface PreviewJob {
   readonly id: number;
+  readonly kind: "preview";
   readonly steps: readonly PreviewStep[];
   /**
    * The workspace (its real path) that `.fs` files the steps import are read from, relative to the
@@ -122,6 +126,30 @@ export type PreviewJobResult = { readonly memoryBytes: number } & (
       readonly failure: FeatureScriptFailure;
     }
 );
+
+/**
+ * Reads checks once on a STEP model with no feature (see `measureChecks`): a fix's checks on a newer
+ * revision, to tell whether the student applied it. Reads no workspace files.
+ */
+export interface MeasureJob {
+  readonly id: number;
+  readonly kind: "measure";
+  readonly base: Uint8Array;
+  readonly checks: readonly PreviewCheck[];
+  readonly scope: MeasureScope;
+}
+
+export type MeasureJobResult = { readonly memoryBytes: number; readonly id: number } & (
+  | { readonly kind: "measured"; readonly checks: readonly MeasuredCheck[] }
+  /** A check didn't parse, the scope didn't load, or the base isn't a STEP model. */
+  | { readonly kind: "invalid"; readonly summary: string }
+);
+
+export type WorkerJob = PreviewJob | MeasureJob;
+/** What the worker answers a job of type `J` with. */
+export type WorkerJobResult<J extends WorkerJob = WorkerJob> = J extends MeasureJob
+  ? MeasureJobResult
+  : PreviewJobResult;
 
 /** A message for a preview that couldn't start, with file:line:column for syntax errors. */
 const describeFailure = (error: unknown): string => {
@@ -313,8 +341,27 @@ const run = async (job: PreviewJob): Promise<PreviewJobResult> => {
   };
 };
 
+const measure = async (job: MeasureJob): Promise<MeasureJobResult> => {
+  const loaded = await runtime;
+  // A fix's stored script imports only std; nothing reads the last preview's workspace.
+  workspace = undefined;
+  try {
+    const checks = measureChecks(loaded, job.base, job.checks, job.scope);
+    return { id: job.id, kind: "measured", checks, memoryBytes: loaded.memoryBytes() };
+  } catch (error) {
+    return {
+      id: job.id,
+      kind: "invalid",
+      summary: describeFailure(error),
+      memoryBytes: loaded.memoryBytes(),
+    };
+  }
+};
+
 // A rejected job (OpenCascade failed to load, the disk is full) crashes the worker; the parent
 // reports that as a failed preview and starts a fresh worker next time.
-port?.on("message", (job: PreviewJob) => {
-  void run(job).then((result) => port.postMessage(result));
+port?.on("message", (job: WorkerJob) => {
+  void (job.kind === "measure" ? measure(job) : run(job)).then((result) =>
+    port.postMessage(result),
+  );
 });

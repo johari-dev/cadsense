@@ -1,4 +1,4 @@
-import { ordered, type GeometryState } from "./Model.ts";
+import { entitiesByBody, ordered, type GeometryState } from "./Model.ts";
 import { subShapes, toList, type Oc, type Shape } from "./occt.ts";
 import { meshShapes, type BodyMesh, type Point, type ShapeMesh } from "./Tessellate.ts";
 
@@ -14,6 +14,29 @@ export interface ChangeOverlay {
   readonly added: ShapeMesh | null;
   /** The middle of everything above, to point a label at. */
   readonly at: Point;
+  /** What to select in Onshape's dialog for the feature, one per lettered input, in its order. */
+  readonly picks: readonly ChangePick[];
+}
+
+/**
+ * A selection input of the feature, drawn on the model before it: the faces it picked as
+ * triangles (null when it picked none), the edges as line segments, and a point on them for the
+ * badge with its letter.
+ */
+export interface ChangePick {
+  readonly letter: string;
+  /** The input's label in the dialog (`Faces to move`). */
+  readonly label: string;
+  readonly faces: ShapeMesh | null;
+  readonly edges: Float32Array;
+  readonly at: Point;
+}
+
+/** A lettered selection input and the ids of the faces and edges it resolved to before the feature. */
+export interface PickedInput {
+  readonly letter: string;
+  readonly label: string;
+  readonly entities: readonly string[];
 }
 
 /**
@@ -278,15 +301,157 @@ export const touchedMeshes = (
   return meshes.filter((mesh) => !shared.has(mesh));
 };
 
+/** The point of segment `a`-`b` nearest `p`. */
+const nearestOnSegment = (p: Point, a: Point, b: Point): Point => {
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]] as const;
+  const lengthSquared = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+  const t =
+    lengthSquared === 0
+      ? 0
+      : Math.min(
+          1,
+          Math.max(
+            0,
+            ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / lengthSquared,
+          ),
+        );
+  return [a[0] + t * d[0], a[1] + t * d[1], a[2] + t * d[2]];
+};
+
+const squaredDistance = (a: Point, b: Point) =>
+  (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+
 /**
- * The change between the model `before` a feature and `after` it, given both as drawn. Null when
- * nothing a viewer could draw changed. It's for display: when the kernel fails on the added
- * material, that part is left out rather than failing.
+ * The point of triangle `a`-`b`-`c` nearest `p`: its projection on the triangle's plane when that
+ * falls inside, else the nearest point on its sides.
+ */
+const nearestOnTriangle = (p: Point, a: Point, b: Point, c: Point): Point => {
+  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]] as const;
+  const v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]] as const;
+  const w = [p[0] - a[0], p[1] - a[1], p[2] - a[2]] as const;
+  const dot = (x: readonly number[], y: readonly number[]) =>
+    x[0]! * y[0]! + x[1]! * y[1]! + x[2]! * y[2]!;
+  const [uu, uv, vv, wu, wv] = [dot(u, u), dot(u, v), dot(v, v), dot(w, u), dot(w, v)];
+  const det = uu * vv - uv * uv;
+  if (det > 0) {
+    // Barycentric coordinates of the projection.
+    const s = (vv * wu - uv * wv) / det;
+    const t = (uu * wv - uv * wu) / det;
+    if (s >= 0 && t >= 0 && s + t <= 1)
+      return [a[0] + s * u[0] + t * v[0], a[1] + s * u[1] + t * v[1], a[2] + s * u[2] + t * v[2]];
+  }
+  return [nearestOnSegment(p, a, b), nearestOnSegment(p, b, c), nearestOnSegment(p, c, a)].reduce(
+    (best, candidate) =>
+      squaredDistance(candidate, p) < squaredDistance(best, p) ? candidate : best,
+  );
+};
+
+/**
+ * The faces and edges `entities` name, as `meshes` (the drawing of `state`) draw them, and the point
+ * on them nearest the middle of their bounds, so a badge there sits on them rather than in the air
+ * (the middle of a hole's wall is on its axis). A face or edge of a body that isn't drawn, or that
+ * has no triangles or segments, is left out; null when nothing is left.
+ */
+export function pickedGeometry(
+  state: GeometryState,
+  meshes: readonly BodyMesh[],
+  entities: readonly string[],
+): Omit<ChangePick, "letter" | "label"> | null {
+  const entitiesOf = entitiesByBody(state);
+  const meshOf = new Map(meshes.flatMap((mesh) => (mesh.overlay ? [] : [[mesh.bodyId, mesh]])));
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const edges: number[] = [];
+  for (const id of entities) {
+    const entity = state.entities.get(id);
+    const mesh = entity && meshOf.get(entity.body);
+    if (!entity || !mesh) continue;
+    if (entity.type === "FACE") {
+      // A body mesh numbers its faces in the order `entitiesByBody` lists them (see `tessellate`).
+      const face = entitiesOf(entity.body).FACE.indexOf(entity);
+      for (const group of mesh.groups) {
+        // The face's vertices, numbered again from where this face starts in `positions`.
+        const renumbered = new Map<number, number>();
+        for (let i = 0; i < group.indices.length; i += 3) {
+          // A triangle's corners are all on one face.
+          if (group.faces[group.indices[i]!] !== face) continue;
+          for (const corner of group.indices.subarray(i, i + 3)) {
+            let index = renumbered.get(corner);
+            if (index === undefined) {
+              index = positions.length / 3;
+              renumbered.set(corner, index);
+              positions.push(...group.positions.subarray(corner * 3, corner * 3 + 3));
+              normals.push(...group.normals.subarray(corner * 3, corner * 3 + 3));
+            }
+            indices.push(index);
+          }
+        }
+      }
+    } else if (entity.type === "EDGE" && mesh.outline) {
+      const edge = entitiesOf(entity.body).EDGE.indexOf(entity);
+      const { edges: segments, edgeOf } = mesh.outline;
+      // Each segment's two ends name its edge.
+      for (let s = 0; s < segments.length / 6; s++)
+        if (edgeOf[s * 2] === edge) edges.push(...segments.subarray(s * 6, s * 6 + 6));
+    }
+  }
+  if (indices.length === 0 && edges.length === 0) return null;
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
+  for (const points of [positions, edges])
+    for (let i = 0; i < points.length; i++) {
+      min[i % 3] = Math.min(min[i % 3]!, points[i]!);
+      max[i % 3] = Math.max(max[i % 3]!, points[i]!);
+    }
+  const middle: Point = [(min[0]! + max[0]!) / 2, (min[1]! + max[1]!) / 2, (min[2]! + max[2]!) / 2];
+  const point = (array: readonly number[], i: number): Point => [
+    array[i]!,
+    array[i + 1]!,
+    array[i + 2]!,
+  ];
+  let at = middle;
+  let nearest = Infinity;
+  const consider = (candidate: Point) => {
+    const distance = squaredDistance(candidate, middle);
+    if (distance < nearest) [at, nearest] = [candidate, distance];
+  };
+  for (let i = 0; i < indices.length; i += 3)
+    consider(
+      nearestOnTriangle(
+        middle,
+        point(positions, indices[i]! * 3),
+        point(positions, indices[i + 1]! * 3),
+        point(positions, indices[i + 2]! * 3),
+      ),
+    );
+  for (let i = 0; i < edges.length; i += 6)
+    consider(nearestOnSegment(middle, point(edges, i), point(edges, i + 3)));
+  return {
+    faces:
+      indices.length > 0
+        ? {
+            positions: new Float32Array(positions),
+            normals: new Float32Array(normals),
+            indices: new Uint32Array(indices),
+          }
+        : null,
+    edges: new Float32Array(edges),
+    at,
+  };
+}
+
+/**
+ * The change between the model `before` a feature and `after` it, given both as drawn, with the
+ * feature's `picks` drawn on the model before it (see {@link pickedGeometry}; a pick with nothing
+ * drawn is left out). Null when nothing a viewer could draw changed, picks aside. It's for display:
+ * when the kernel fails on the added material, that part is left out rather than failing.
  */
 export function changeOverlay(
   oc: Oc,
   before: { readonly state: GeometryState; readonly meshes: readonly BodyMesh[] },
   after: { readonly state: GeometryState; readonly meshes: readonly BodyMesh[] },
+  picks: readonly PickedInput[] = [],
 ): ChangeOverlay | null {
   const edgesOf = (meshes: readonly BodyMesh[]) => {
     const all = meshes.map((mesh) => mesh.outline?.edges ?? new Float32Array(0));
@@ -334,5 +499,9 @@ export function changeOverlay(
     made,
     added,
     at: [(min[0]! + max[0]!) / 2, (min[1]! + max[1]!) / 2, (min[2]! + max[2]!) / 2],
+    picks: picks.flatMap(({ letter, label, entities }) => {
+      const drawn = pickedGeometry(before.state, before.meshes, entities);
+      return drawn ? [{ letter, label, ...drawn }] : [];
+    }),
   };
 }

@@ -690,3 +690,125 @@ it("keeps the previewed fix option valid when the fix is replaced, and off an ex
   expect(hidden.preview).toBeUndefined();
   expect(hidden.fix?.previewing).toBe(false);
 });
+
+/**
+ * Which fix option the card opens on, and the fix after a newer revision. Failure modes: the card
+ * opening on the first option over the recommended one, or over the one the new revision shows
+ * landed; the revision block on a comment already resolved; Resolve in the block not reviewing the
+ * comment; Keep open not closing the block; Check it not handing the agent a request it can act on.
+ */
+it("opens a fix on its recommended option, and on the one a new revision shows landed", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    callback(0);
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("window", { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  chat.params = { environmentId: "test", threadId: "thread" };
+  chat.seedPrompt.mockReturnValue(null);
+  commands.review.mockResolvedValue({ _tag: "Success" });
+  const { CadCommentFix } = await import("./CadCommentFix");
+  const check = { label: "Hole to edge", before: "2.1 mm", after: "10.1 mm" };
+  const option = (runId: string, recommended: boolean) => ({
+    runId,
+    title: `Option ${runId}`,
+    tradeoff: "Costs something",
+    recommended,
+    steps: [],
+    base: null,
+    status: "OK",
+    checks: [{ ...check, passedBefore: false, passed: true, failure: null }],
+    measures: [],
+    changes: null,
+    image: null,
+    model: null,
+  });
+  const comment = (overrides: Partial<CadComment>) =>
+    ({
+      id: "fix-comment",
+      number: 4,
+      state: "open",
+      version: 0,
+      severity: "concern",
+      snapshotId: "snapshot",
+      modelDescriptor: "model",
+      title: "Hole too close to the end",
+      body: "Body",
+      targets: [{ kind: "part", occurrenceId: "part", label: "Bracket" }],
+      fix: {
+        options: [option("a", false), option("b", true)],
+        question: "Can the mating hole move?",
+        turnId: "turn",
+        createdAt: "",
+      },
+      ...overrides,
+    }) as unknown as CadComment;
+  const render = (c: CadComment) => {
+    hooks.beginRender();
+    const tree = CadCommentsCard({
+      threadRef: { environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("thread") },
+      comments: [c],
+      captureViews: {},
+      manifest: null,
+      displayedSnapshotId: "snapshot",
+      renderer: { current: null },
+      open: true,
+      setOpen() {},
+      selection: { id: c.id, target: 0, request: 1 },
+      clearSelection() {},
+      choose() {},
+      historical: true,
+      back() {},
+    });
+    return elements(tree).find((element) => element.type === CadCommentFix)!.props as Parameters<
+      typeof CadCommentFix
+    >[0];
+  };
+  // No newer revision: the recommended option, and no revision block.
+  const fresh = render(comment({}));
+  expect(fresh.selected).toBe(1);
+  expect(fresh.revision).toBeFalsy();
+  // The new revision passes every check of option A: the card opens on A, with the proof.
+  const landed = comment({
+    outdated: {
+      snapshotId: "newer",
+      reason: "geometry-changed",
+      rechecks: [
+        { runId: "a", checks: [{ label: "Hole to edge", reading: "10.1 mm", passed: true }] },
+      ],
+    },
+  } as never);
+  const proof = render(landed);
+  expect(proof.selected).toBe(0);
+  expect(proof.revision?.outcome).toEqual({
+    kind: "landed",
+    index: 0,
+    proofs: [{ label: "Hole to edge", before: "2.1 mm", reading: "10.1 mm" }],
+  });
+  proof.revision!.onResolve();
+  expect(commands.review.mock.calls[0]![0]).toMatchObject({
+    input: { commentId: "fix-comment", state: "resolved" },
+  });
+  // Keep open closes the block for the session.
+  render(landed).revision!.onKeepOpen();
+  expect(render(landed).revision).toBeFalsy();
+  // Resolved already: nothing to ask.
+  hooks.reset();
+  expect(render(comment({ ...landed, state: "resolved" })).revision).toBeFalsy();
+  // Nothing measured the new revision: Check it asks the agent in chat.
+  hooks.reset();
+  const unmeasured = render(
+    comment({
+      outdated: { snapshotId: "newer", reason: "geometry-changed", rechecks: [] },
+    } as never),
+  );
+  expect(unmeasured.selected).toBe(1);
+  expect(unmeasured.revision?.outcome).toEqual({ kind: "unmeasured" });
+  unmeasured.revision!.onCheck();
+  expect(chat.seedPrompt).toHaveBeenCalledWith(
+    { environmentId: "test", threadId: "thread" },
+    "Check whether the fix for comment #4 worked on the current model.",
+    null,
+  );
+  expect(chat.composer.focusAtEnd).toHaveBeenCalled();
+});

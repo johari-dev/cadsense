@@ -153,6 +153,7 @@ it("says a refused fix was not attached, as a note rather than a failed finding"
   for (const reason of [
     "question-required",
     "tradeoff-required",
+    "recommendation-required",
     "duplicate-option",
     "preview-unavailable",
     "preview-failed",

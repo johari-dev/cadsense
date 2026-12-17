@@ -57,7 +57,14 @@ import {
 } from "./CadCommentGeometry";
 import { CommentBadge, SEVERITY_FILL } from "./CadCommentBadge";
 import { useDiscussCadComment } from "./useDiscussCadComment";
-import { CadCommentFix, fixChangeLabel, fixLinesUpWith } from "./CadCommentFix";
+import { useSeedComposer } from "../hooks/useSeedComposer";
+import {
+  CadCommentFix,
+  defaultFixOption,
+  fixChangeLabel,
+  fixLinesUpWith,
+  fixRecheckOutcome,
+} from "./CadCommentFix";
 import { CadFixPreview } from "./CadFixPreview";
 
 /** How long the card animates when it opens or closes; matches the transitions in CadPanel.css. */
@@ -196,7 +203,7 @@ export function CadCommentsCard({
   // be previewed; leaving it, or closing the card, ends the preview.
   // The option is kept by its run, not its place in the list: the agent can replace a fix with
   // fewer options. A run that's gone takes the choice and its preview with it: the card falls back
-  // to the first option (see `shownFix`), and never draws a fix nobody asked to see.
+  // to the option it opens on (see `shownFix`), and never draws a fix nobody asked to see.
   const [storedFixView, setFixView] = useState<{
     id: string;
     runId: string | null;
@@ -227,14 +234,32 @@ export function CadCommentsCard({
     if (modelView.exploded)
       setFixView((current) => (current?.previewing ? { ...current, previewing: false } : current));
   }, [modelView.exploded]);
-  /** The option of `comment`'s fix the card shows, and its place among the options. */
-  const shownFix = (fix: NonNullable<CadComment["fix"]>, commentId: string) => {
+  // Comments whose "fix is in your new revision" block the student closed with Keep open.
+  const [keptOpen, setKeptOpen] = useState<ReadonlySet<string>>(() => new Set());
+  /**
+   * The option of `comment`'s fix the card shows, its place among the options, and what a newer
+   * revision says of the fix (see `fixRecheckOutcome`). Until the student picks one, it opens on
+   * the option the new revision shows landed, else the recommended one.
+   */
+  const shownFix = (fix: NonNullable<CadComment["fix"]>, comment: CadComment) => {
     const found =
-      fixView?.id === commentId
+      fixView?.id === comment.id
         ? fix.options.findIndex((option) => option.runId === fixView.runId)
         : -1;
-    const index = Math.max(found, 0);
-    return { index, option: fix.options[index]! };
+    const opening = defaultFixOption(fix);
+    const landed = fixRecheckOutcome(fix, comment.outdated, opening);
+    const index = found >= 0 ? found : landed?.kind === "landed" ? landed.index : opening;
+    const outcome =
+      comment.state !== "open"
+        ? null
+        : index === opening
+          ? landed
+          : fixRecheckOutcome(fix, comment.outdated, index);
+    return {
+      index,
+      option: fix.options[index]!,
+      outcome: outcome?.kind === "landed" && keptOpen.has(comment.id) ? null : outcome,
+    };
   };
   // The pin group fanned out around its count marker, by the key of its first pin.
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
@@ -297,6 +322,7 @@ export function CadCommentsCard({
   };
   const review = useAtomCommand(cadPanelEnvironment.review, { reportFailure: false });
   const discussComment = useDiscussCadComment(threadRef);
+  const seedComposer = useSeedComposer(threadRef);
   const descriptor = useMemo(
     () => (manifest ? cadCommentModelDescriptor(manifest) : null),
     [manifest],
@@ -614,6 +640,11 @@ export function CadCommentsCard({
     discussComment(c);
     if (floating) setOpen(false);
   };
+  /** Asks the agent, through the composer, whether `c`'s fix made it into the current model. */
+  const askToRecheck = (c: CadComment) => {
+    seedComposer(`Check whether the fix for comment #${c.number} worked on the current model.`);
+    if (floating) setOpen(false);
+  };
   // The open card's tabs and list, floating in the viewport's corner or docked beside it.
   const panel = (
     <div
@@ -849,7 +880,7 @@ export function CadCommentsCard({
                     {c.fix &&
                       (() => {
                         const fix = c.fix;
-                        const { index, option } = shownFix(fix, c.id);
+                        const { index, option, outcome } = shownFix(fix, c);
                         return (
                           <CadCommentFix
                             fix={fix}
@@ -880,6 +911,15 @@ export function CadCommentsCard({
                                 previewing: on,
                                 showing: "fix",
                               })
+                            }
+                            revision={
+                              outcome && {
+                                outcome,
+                                onResolve: () => void change(c, "resolved"),
+                                resolving: pendingReviews.has(c.id),
+                                onKeepOpen: () => setKeptOpen((kept) => new Set(kept).add(c.id)),
+                                onCheck: () => askToRecheck(c),
+                              }
                             }
                           />
                         );
@@ -1108,7 +1148,7 @@ export function CadCommentsCard({
       {(() => {
         // The expanded comment's previewed option, when it lines up with the model shown.
         const previewed = fixView?.previewing ? displayed.find((c) => c.id === fixView.id) : null;
-        const option = previewed?.fix ? shownFix(previewed.fix, previewed.id).option : null;
+        const option = previewed?.fix ? shownFix(previewed.fix, previewed).option : null;
         if (
           !open ||
           !fixView ||

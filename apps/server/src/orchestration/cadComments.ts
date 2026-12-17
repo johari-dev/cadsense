@@ -56,10 +56,18 @@ export const decideCadComments = Effect.fn("decideCadComments")(function* (
         return yield* fail("comment-unavailable");
       if (entry.reason === null) {
         if (comment.outdated !== null) entries.push({ commentId: comment.id, outdated: null });
-      } else if (comment.outdated?.reason !== entry.reason)
+      } else if (
+        comment.outdated?.reason !== entry.reason ||
+        // A newer snapshot for the same reason: its rechecks read that revision.
+        comment.outdated.snapshotId !== command.snapshotId
+      )
         entries.push({
           commentId: comment.id,
-          outdated: { snapshotId: command.snapshotId, reason: entry.reason },
+          outdated: {
+            snapshotId: command.snapshotId,
+            reason: entry.reason,
+            rechecks: entry.rechecks,
+          },
         });
     }
     if (entries.length === 0) return yield* fail("outdated-unchanged");

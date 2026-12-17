@@ -1424,4 +1424,103 @@ describe("fix preview", () => {
       h.done();
     }
   });
+
+  /**
+   * What the student selects in Onshape's dialog, from the change node: a face and an edge, each
+   * its own primitive with a `pick-<letter>` material. Failure modes: picks drawn over the fix
+   * (they're made on the model as it is), or not drawn on the model as it is; left in the fix's
+   * model as plain amber or hidden lines; a fill that loses to the face it lies on, or hides the
+   * model behind it; badge points given while the fix shows, or in the wrong frame; picks in a
+   * thumbnail, or kept after the preview clears; marks never freed.
+   */
+  it("draws what to select in Onshape in teal on the model as it is, never on the fix", async () => {
+    const h = await harness();
+    const { renderer } = h;
+    try {
+      const fix = fixObject(true);
+      const node = fix.group.children.find((child) => child.userData.change === true)!;
+      // The change node sits moved, as a GLB node may: picks and their points follow it.
+      node.position.set(0.001, 0, 0);
+      node.userData.picks = [
+        { letter: "a", label: "Faces to move", at: [0, 0, 0] },
+        { letter: "b", label: "Direction", at: [0.01, 0, 0] },
+        { letter: "c", label: "Not a pick", at: [0, 0] },
+      ];
+      const faceMaterial = new MeshBasicMaterial();
+      faceMaterial.userData = { pick: "a" };
+      const face = new Mesh(new BoxGeometry(0.01, 0.01, 0.001), faceMaterial);
+      const edgeGeometry = new BufferGeometry();
+      edgeGeometry.setAttribute(
+        "position",
+        new BufferAttribute(new Float32Array([0, 0, 0, 0.01, 0, 0]), 3),
+      );
+      const edgeMaterial = new LineBasicMaterial();
+      edgeMaterial.userData = { pick: "b" };
+      node.add(face, new LineSegments(edgeGeometry, edgeMaterial));
+
+      expect(renderer.showFixPreview(fix.group)).toEqual([
+        { letter: "a", label: "Faces to move" },
+        { letter: "b", label: "Direction" },
+      ]);
+      // The fix shows its change, and nothing of the picks; they're out of its model.
+      expect(h.last()).toEqual([
+        ["fixed face", "added material"],
+        ["fix gone hidden", "fix made hidden", "fix gone halo", "fix gone", "fix made"],
+      ]);
+      expect(face.parent).toBeNull();
+      expect(renderer.fixPreviewPickAnchors()).toEqual([]);
+
+      // The model as it is, then the picks over it: faint behind it, full where in front.
+      renderer.setFixPreviewShown(false);
+      expect(h.last()).toEqual([
+        ["part face"],
+        ["pick face hidden", "pick edge hidden", "pick face", "pick edge"],
+      ]);
+      const [faceHidden, edgeHidden, fill, edge] = h.lastMeshes()[1]!;
+      for (const mark of [faceHidden, edgeHidden, fill, edge])
+        expect((mark!.material as MeshBasicMaterial).color.getHex()).toBe(0x5eead4);
+      const fillMaterial = fill!.material as MeshBasicMaterial;
+      expect(fillMaterial.depthTest).toBe(true);
+      expect(fillMaterial.polygonOffset).toBe(true);
+      expect(fillMaterial.polygonOffsetFactor).toBeLessThan(0);
+      expect(fillMaterial.transparent && fillMaterial.opacity < 1).toBe(true);
+      expect(fillMaterial.depthWrite).toBe(false);
+      expect((faceHidden!.material as MeshBasicMaterial).depthTest).toBe(false);
+      expect((faceHidden!.material as MeshBasicMaterial).opacity).toBeLessThan(
+        fillMaterial.opacity,
+      );
+      expect((edgeHidden!.material as LineMaterial).depthTest).toBe(false);
+      expect((edge!.material as LineMaterial).depthTest).toBe(true);
+      // The face in world coordinates: moved with its node.
+      fill!.geometry.computeBoundingBox();
+      expect(fill!.geometry.boundingBox!.getCenter(new Vector3()).x).toBeCloseTo(0.001);
+
+      const anchors = renderer.fixPreviewPickAnchors();
+      expect(anchors.map(({ letter }) => letter)).toEqual(["a", "b"]);
+      expect(anchors.every(({ visible, x, y }) => visible && Number.isFinite(x + y))).toBe(true);
+      // b's point is 9 mm along x from a's, so it projects somewhere else.
+      expect(anchors[0]!.x).not.toBeCloseTo(anchors[1]!.x);
+      expect(renderer.fixPreviewAnchor()).toBeNull();
+
+      // A thumbnail has no picks; the live frame after it does.
+      const thumbnail = renderer.captureOverview();
+      h.canvas.completeCapture();
+      await thumbnail;
+      expect(h.last()).toEqual([
+        ["part face"],
+        ["part face"],
+        ["pick face hidden", "pick edge hidden", "pick face", "pick edge"],
+      ]);
+
+      const freed = vi.spyOn(fill!.geometry, "dispose");
+      renderer.showFixPreview(null);
+      expect(freed).toHaveBeenCalled();
+      expect(h.last()).toEqual([["part face"]]);
+      expect(renderer.fixPreviewPickAnchors()).toEqual([]);
+      // A fix without picks has none to badge.
+      expect(renderer.showFixPreview(fixObject(true).group)).toEqual([]);
+    } finally {
+      h.done();
+    }
+  });
 });

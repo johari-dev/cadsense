@@ -51,7 +51,14 @@ import { OrchestrationCommandReceiptRepositoryLive } from "../persistence/Layers
 import { OrchestrationEventStoreLive } from "../persistence/Layers/OrchestrationEventStore.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { make as makeComments } from "./CadComments.ts";
-import { make as makePreviews } from "../featurescript/FeatureScriptPreviews.ts";
+import {
+  FeatureScriptPreviews,
+  make as makePreviews,
+} from "../featurescript/FeatureScriptPreviews.ts";
+import { FeatureScriptRuntime } from "@cadsense/featurescript";
+// The fix applied by hand is a STEP the runtime writes; the package exports no STEP writer.
+import { ordered } from "../../../../packages/featurescript/src/geometry/Model.ts";
+import { writeStep } from "../../../../packages/featurescript/src/geometry/Step.ts";
 import {
   featureScriptRunsDirectory,
   readFeatureScriptPreviewRun,
@@ -1110,6 +1117,7 @@ it.effect(
       assert.deepEqual(comments.find((c) => c.id === first!.id)?.outdated, {
         snapshotId: moved.snapshotId,
         reason: "moved",
+        rechecks: [],
       });
       // Reviewed findings are not re-checked.
       assert.equal(comments.find((c) => c.id === second!.id)?.outdated, null);
@@ -1172,6 +1180,7 @@ it.live("refreshes a watched comments card when a comment goes outdated", () =>
     assert.deepEqual(refreshed?.comments[0]?.outdated, {
       snapshotId: moved.snapshotId,
       reason: "moved",
+      rechecks: [],
     });
   }).pipe(Effect.scoped, Effect.provide(dependencies)),
 );
@@ -1455,7 +1464,8 @@ it.effect("attaches a checked FeatureScript fix to an open finding of this chat"
       publicationKey: "fix",
       inspectedSnapshotId: h.snapshot.snapshotId,
       commentId: comment.id,
-      options: [{ runId: good, title: "Move the hole to x = 80 mm" }],
+      // A lone option is the fix itself; marking it recommended is harmless and not stored.
+      options: [{ runId: good, title: "Move the hole to x = 80 mm", recommended: true }],
       ...overrides,
     });
     const decodeFailures = Schema.decodeUnknownEffect(
@@ -1520,11 +1530,46 @@ it.effect("attaches a checked FeatureScript fix to an open finding of this chat"
         details: "Each option needs tradeoff: what choosing it costs.",
       },
     );
+    // The card tags the one the agent would choose and opens on it, so exactly one is.
+    const recommendationRequired = {
+      reason: "recommendation-required",
+      details: "Several options need recommended: true on exactly one, the one you would choose.",
+    };
     assert.deepEqual(
       yield* propose(a, {
         question,
         options: [
           { runId: good, title: "Move the hole", tradeoff: "Needs a new frame hole." },
+          { runId: larger, title: "Move it further", tradeoff: "Even spacing, further in." },
+        ],
+      }),
+      recommendationRequired,
+    );
+    assert.deepEqual(
+      yield* propose(a, {
+        question,
+        options: [
+          {
+            runId: good,
+            title: "Move the hole",
+            tradeoff: "Needs a new frame hole.",
+            recommended: true,
+          },
+          { runId: larger, title: "Move it further", tradeoff: "Even spacing.", recommended: true },
+        ],
+      }),
+      recommendationRequired,
+    );
+    assert.deepEqual(
+      yield* propose(a, {
+        question,
+        options: [
+          {
+            runId: good,
+            title: "Move the hole",
+            tradeoff: "Needs a new frame hole.",
+            recommended: true,
+          },
           { runId: good, title: "Move the hole again", tradeoff: "The same thing." },
         ],
       }),
@@ -1542,6 +1587,7 @@ it.effect("attaches a checked FeatureScript fix to an open finding of this chat"
     assert.equal(fix?.question, null);
     const stored = fix?.options[0];
     assert.equal(stored?.title, "Move the hole to x = 80 mm");
+    assert.isFalse(stored?.recommended);
     // A plain cut has no native feature here, so it is kept as a script with its text as checked.
     // The dialog inputs are the run record's, unchanged.
     const recorded = Option.getOrThrow(
@@ -1566,6 +1612,8 @@ it.effect("attaches a checked FeatureScript fix to an open finding of this chat"
       stored?.checks.map(({ label, before, after, passed }) => ({ label, before, after, passed })),
       [{ label: edge.label, before: null, after: "17 mm", passed: true }],
     );
+    // The checks as written go with it, so a later revision can be measured the same way.
+    assert.deepEqual(stored?.measures, [edge]);
     // Images and the model are this chat's attachments, so they load and go with it.
     for (const attachmentId of [stored!.image, stored!.model]) {
       assert.isTrue(attachmentId?.startsWith(`${threadId}-`), `${attachmentId} is not the chat's`);
@@ -1597,17 +1645,22 @@ it.effect("attaches a checked FeatureScript fix to an open finding of this chat"
       question,
       options: [
         { runId: good, title: "Move the hole", tradeoff: "Needs a new frame hole." },
-        { runId: larger, title: "Move it further", tradeoff: "Even spacing, further in." },
+        {
+          runId: larger,
+          title: "Move it further",
+          tradeoff: "Even spacing, further in.",
+          recommended: true,
+        },
       ],
     });
     assert.equal(replaced.commentId, comment.id);
     const choice = (yield* readThreadCadComments(threadId))[0]?.fix;
     assert.equal(choice?.question, question);
     assert.deepEqual(
-      choice?.options.map(({ title, tradeoff }) => [title, tradeoff]),
+      choice?.options.map(({ title, tradeoff, recommended }) => [title, tradeoff, recommended]),
       [
-        ["Move the hole", "Needs a new frame hole."],
-        ["Move it further", "Even spacing, further in."],
+        ["Move the hole", "Needs a new frame hole.", false],
+        ["Move it further", "Even spacing, further in.", true],
       ],
     );
     // The user's review keeps the fix as a record of what was suggested; a reviewed finding takes
@@ -1853,7 +1906,12 @@ it.effect("refuses fixes that prove nothing or can't be stored, and leaves no mo
     const a = yield* h.service.activate(threadId, "test", turnId);
     let keys = 0;
     const fixItem = (
-      options: readonly { runId: string; title: string; tradeoff?: string }[],
+      options: readonly {
+        runId: string;
+        title: string;
+        tradeoff?: string;
+        recommended?: boolean;
+      }[],
       commentId = comment!.id,
     ) => ({
       kind: "propose-fix",
@@ -1910,7 +1968,12 @@ it.effect("refuses fixes that prove nothing or can't be stored, and leaves no mo
     // The first option is fine and the second is refused: the first one's model isn't copied.
     const [second] = yield* publish([
       fixItem([
-        { runId: good, title: "Move the hole", tradeoff: "Needs a new frame hole." },
+        {
+          runId: good,
+          title: "Move the hole",
+          tradeoff: "Needs a new frame hole.",
+          recommended: true,
+        },
         { runId: unchecked, title: "Move it unchecked", tradeoff: "Nobody measured it." },
       ]),
     ]);
@@ -2070,5 +2133,177 @@ it.effect("refuses fixes that prove nothing or can't be stored, and leaves no mo
     );
     assert.isFalse(same(comment!.id));
     assert.isTrue(same(untouched!.id));
+  }).pipe(Effect.scoped, Effect.provide(dependencies)),
+);
+/**
+ * The plate with `hole(x)` cut, written as STEP for each x: what the student exports after
+ * applying a fix by hand. Made by the local runtime, as Onshape would export it.
+ */
+const holedPlates = (plate: Uint8Array, xs: readonly number[]) =>
+  Effect.promise(async () => {
+    const runtime = await FeatureScriptRuntime.withGeometry();
+    return xs.map((x) => {
+      runtime.loader.unloadUserModules();
+      const module = runtime.load("hole.fs", hole(x));
+      const run = runtime.runFeatures([{ module, feature: "hole" }], { base: plate });
+      const solids = run.geometry
+        ? ordered(run.geometry, (entity) => entity.type === "BODY" && entity.bodyType === "SOLID")
+        : [];
+      if (!run.oc || solids.length !== 1) throw new Error(`hole(${x}) did not build`);
+      return writeStep(
+        run.oc,
+        solids.map((solid) => solid.shape),
+      );
+    });
+  });
+/**
+ * Checks after a fix the student applies by hand: the student re-exports the STEP and a local
+ * project syncs it as a new revision, whose geometry no longer has the fix's feature ids. Failure
+ * modes: a newer revision the file on disk isn't (another revision synced, or the file edited
+ * since) measured as if it were; a fix that wasn't applied reading as passing; a comment already
+ * outdated for a geometry change never measured again on a later revision; a recheck that fails
+ * holding up or failing the outdated annotation; rechecks lost from the stored projection.
+ */
+it.effect("rechecks a fix on the revision the student re-exported after applying it", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const previews = yield* makePreviews();
+    const workspace = yield* plateWorkspace;
+    // The harness's project stands in for a local STEP project rooted at the workspace.
+    const projections = yield* ProjectionSnapshotQuery;
+    const local = ProjectionSnapshotQuery.of({
+      ...projections,
+      getCommandReadModel: () =>
+        projections.getCommandReadModel().pipe(
+          Effect.map((model) => ({
+            ...model,
+            projects: model.projects.map((p) =>
+              p.id === projectId ? { ...p, workspaceRoot: workspace } : p,
+            ),
+          })),
+        ),
+    });
+    const h = yield* harness().pipe(
+      Effect.provideService(FeatureScriptPreviews, previews),
+      Effect.provideService(ProjectionSnapshotQuery, local),
+    );
+    const first = yield* h.service.activate(threadId, "test", TurnId.make("first"));
+    yield* first.invoke("cad_comments_publish", {
+      expectedCatalogVersion: 0,
+      items: [makeFinding(h.snapshot)],
+    });
+    const comment = (yield* h.query.getCommandReadModel()).cadComments![0]!;
+    // By geometry rather than feature id, so it reads the re-exported model too.
+    const holeToEdge = {
+      label: "Hole to edge at least 2x its diameter",
+      measure:
+        'evDistance(context, { "side0" : qGeometry(qEverything(EntityType.FACE), GeometryType.CYLINDER), "side1" : qContainsPoint(qEverything(EntityType.FACE), vector(100, 30, 5) * millimeter) }).distance',
+      atLeast: "12 * millimeter",
+    };
+    yield* fs.writeFileString(path.join(workspace, "hole.fs"), hole(80));
+    const run = yield* previews.preview(
+      workspace,
+      { path: "hole.fs", base: "plate.step", checks: [holeToEdge] },
+      threadId,
+    );
+    const runId = run.result.runId!;
+    const a = yield* h.service.activate(threadId, "test", TurnId.make("second"));
+    yield* a.invoke("cad_comments_publish", {
+      expectedCatalogVersion: 1,
+      items: [
+        {
+          kind: "propose-fix",
+          publicationKey: "fix",
+          inspectedSnapshotId: h.snapshot.snapshotId,
+          commentId: comment.id,
+          options: [{ runId, title: "Cut the hole at x = 80 mm" }],
+        },
+      ],
+    });
+    assert.deepEqual((yield* readThreadCadComments(threadId))[0]?.fix?.options[0]?.measures, [
+      holeToEdge,
+    ]);
+    /** Syncs a revision whose part's geometry changed, as `microversionId`. */
+    const revise = Effect.fn(function* (
+      suffix: number,
+      microversionId: ReturnType<typeof localCadMicroversionId>,
+    ) {
+      // Built as a sync builds it: the part's geometry key follows the revision, so it changed.
+      const asset = yield* h.store.putAsset(new Uint8Array([suffix, 1, 2, 3]));
+      const draft = yield* parsePartStudioSnapshotDraft(
+        {
+          ...h.snapshot,
+          snapshotId: CadSnapshotId.make(`00000000-0000-4000-8000-00000000000${suffix}`),
+          createdAt: `2026-09-05T0${suffix}:00:00Z`,
+          root: { ...h.snapshot.root, microversionId },
+        },
+        [{ partId: "A", name: "Intake", bodyType: "solid" }],
+      );
+      const manifest = yield* completeSnapshotManifest(draft, [
+        { geometryKey: draft.parts[0]!.geometryKey, ...asset },
+      ]);
+      yield* h.store.publish(manifest);
+      const operationId = CadOperationId.make(manifest.snapshotId);
+      yield* h.dispatch({
+        type: "project.cad.operation.reserve",
+        projectId,
+        operationId,
+        kind: "sync",
+        root: {
+          rootId: manifest.rootId,
+          elementId: manifest.root.elementId,
+          kind: manifest.root.kind,
+          configuration: "default",
+        },
+      });
+      yield* h.dispatch({
+        type: "project.cad.operation.complete",
+        projectId,
+        operationId,
+        result: {
+          kind: "sync",
+          snapshot: {
+            snapshotId: manifest.snapshotId,
+            microversionId,
+            createdAt: manifest.createdAt,
+            manifestBytes: 1,
+            assetBytes: 0,
+          },
+        },
+      });
+      return manifest.snapshotId;
+    });
+    const outdatedOf = Effect.fn(function* () {
+      return (yield* readThreadCadComments(threadId))[0]?.outdated;
+    });
+    const plate = yield* fs.readFile(path.join(workspace, "plate.step"));
+    const [missed, applied] = yield* holedPlates(plate, [90, 80]);
+    // The file on disk is still the plate the fix ran on, not this revision: nothing to measure.
+    const elsewhere = yield* nextOutdated(revise(7, localCadMicroversionId(new Uint8Array([7]))));
+    assert.equal(elsewhere?.type, "thread.cad-comments-outdated");
+    assert.deepEqual(yield* outdatedOf(), {
+      snapshotId: CadSnapshotId.make("00000000-0000-4000-8000-000000000007"),
+      reason: "geometry-changed" as const,
+      rechecks: [],
+    });
+    // Re-exported with the hole cut in the wrong place: measured, and it doesn't pass.
+    yield* fs.writeFile(path.join(workspace, "plate.step"), missed!);
+    yield* nextOutdated(revise(8, localCadMicroversionId(missed!)));
+    assert.deepEqual(yield* outdatedOf(), {
+      snapshotId: CadSnapshotId.make("00000000-0000-4000-8000-000000000008"),
+      reason: "geometry-changed" as const,
+      rechecks: [{ runId, checks: [{ label: holeToEdge.label, reading: "7 mm", passed: false }] }],
+    });
+    // Re-exported with the fix applied: the next revision measures it again, and it passes.
+    yield* fs.writeFile(path.join(workspace, "plate.step"), applied!);
+    yield* nextOutdated(revise(9, localCadMicroversionId(applied!)));
+    const landed = {
+      snapshotId: CadSnapshotId.make("00000000-0000-4000-8000-000000000009"),
+      reason: "geometry-changed" as const,
+      rechecks: [{ runId, checks: [{ label: holeToEdge.label, reading: "17 mm", passed: true }] }],
+    };
+    assert.deepEqual(yield* outdatedOf(), landed);
+    assert.deepEqual((yield* h.query.getCommandReadModel()).cadComments?.[0]?.outdated, landed);
   }).pipe(Effect.scoped, Effect.provide(dependencies)),
 );

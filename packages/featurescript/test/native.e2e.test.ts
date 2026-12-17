@@ -95,11 +95,11 @@ export const block = defineFeature(function(context is Context, id is Id, defini
     expect(result.changes?.volumeMm3).toBeCloseTo(-2 * 60, 3);
     // "Measurement" and "Chamfer type" weren't set: Onshape opens them at the person's last choice.
     expect(step?.inputs).toEqual([
-      { label: "Entities to chamfer", value: "1 edge" },
-      { label: "Measurement", value: "Offset" },
-      { label: "Chamfer type", value: "Equal distance" },
-      { label: "Distance", value: "2 mm" },
-      { label: "Tangent propagation", value: "on" },
+      { label: "Entities to chamfer", value: "1 edge", pick: "a" },
+      { label: "Measurement", value: "Offset", pick: null },
+      { label: "Chamfer type", value: "Equal distance", pick: null },
+      { label: "Distance", value: "2 mm", pick: null },
+      { label: "Tangent propagation", value: "on", pick: null },
     ]);
   });
 
@@ -142,11 +142,11 @@ export const block = defineFeature(function(context is Context, id is Id, defini
     // The card counts what the person picks; the dialog's default propagation does the rest, and
     // its row says why one pick highlights three edges.
     expect(result.features[1]?.inputs).toEqual([
-      { label: "Entities to fillet", value: "1 edge" },
-      { label: "Tangent propagation", value: "on" },
-      { label: "Measurement", value: "Radius" },
-      { label: "Control", value: "Distance" },
-      { label: "Radius", value: "2 mm" },
+      { label: "Entities to fillet", value: "1 edge", pick: "a" },
+      { label: "Tangent propagation", value: "on", pick: null },
+      { label: "Measurement", value: "Radius", pick: null },
+      { label: "Control", value: "Distance", pick: null },
+      { label: "Radius", value: "2 mm", pick: null },
     ]);
     // Turned off, the checkbox is a field to set, since the dialog starts with it on. One edge of
     // a chain alone isn't supported locally, and says so.
@@ -154,6 +154,7 @@ export const block = defineFeature(function(context is Context, id is Id, defini
     expect(alone.features[1]?.inputs).toContainEqual({
       label: "Tangent propagation",
       value: "off",
+      pick: null,
     });
     expect(featureFailure(runtime, alone.features[1]?.run ?? null)).toMatchObject({
       unsupported: true,
@@ -199,11 +200,11 @@ export const block = defineFeature(function(context is Context, id is Id, defini
       expect(
         inputsOf("fillet", { entities: 'qCreatedBy(makeId("Base"), EntityType.EDGE)' }),
       ).toEqual([
-        { label: "Entities to fillet", value: "12 edges" },
-        { label: "Tangent propagation", value: "on" },
-        { label: "Measurement", value: "Radius" },
-        { label: "Control", value: "Distance" },
-        { label: "Radius", value: "5 mm" },
+        { label: "Entities to fillet", value: "12 edges", pick: "a" },
+        { label: "Tangent propagation", value: "on", pick: null },
+        { label: "Measurement", value: "Radius", pick: null },
+        { label: "Control", value: "Distance", pick: null },
+        { label: "Radius", value: "5 mm", pick: null },
       ]);
     });
 
@@ -216,12 +217,12 @@ export const block = defineFeature(function(context is Context, id is Id, defini
           width2: "3 * millimeter",
         }),
       ).toEqual([
-        { label: "Entities to chamfer", value: "1 edge" },
-        { label: "Measurement", value: "Offset" },
-        { label: "Chamfer type", value: "Two distances" },
-        { label: "Distance 1", value: "2 mm" },
-        { label: "Distance 2", value: "3 mm" },
-        { label: "Tangent propagation", value: "on" },
+        { label: "Entities to chamfer", value: "1 edge", pick: "a" },
+        { label: "Measurement", value: "Offset", pick: null },
+        { label: "Chamfer type", value: "Two distances", pick: null },
+        { label: "Distance 1", value: "2 mm", pick: null },
+        { label: "Distance 2", value: "3 mm", pick: null },
+        { label: "Tangent propagation", value: "on", pick: null },
       ]);
       expect(
         inputsOf("chamfer", {
@@ -233,12 +234,12 @@ export const block = defineFeature(function(context is Context, id is Id, defini
           tangentPropagation: "false",
         }),
       ).toEqual([
-        { label: "Entities to chamfer", value: "1 edge" },
-        { label: "Measurement", value: "Offset" },
-        { label: "Chamfer type", value: "Distance and angle" },
-        { label: "Distance", value: "2 mm" },
-        { label: "Angle", value: "30°" },
-        { label: "Tangent propagation", value: "off" },
+        { label: "Entities to chamfer", value: "1 edge", pick: "a" },
+        { label: "Measurement", value: "Offset", pick: null },
+        { label: "Chamfer type", value: "Distance and angle", pick: null },
+        { label: "Distance", value: "2 mm", pick: null },
+        { label: "Angle", value: "30°", pick: null },
+        { label: "Tangent propagation", value: "off", pick: null },
       ]);
     });
 
@@ -251,10 +252,10 @@ export const block = defineFeature(function(context is Context, id is Id, defini
           translationDistance: "3 * millimeter",
         }),
       ).toEqual([
-        { label: "Faces to move", value: "1 face" },
-        { label: "Move face type", value: "Translate" },
-        { label: "Direction", value: "normal to 1 face" },
-        { label: "Distance", value: "3 mm" },
+        { label: "Faces to move", value: "1 face", pick: "a" },
+        { label: "Move face type", value: "Translate", pick: null },
+        { label: "Direction", value: "normal to 1 face", pick: "b" },
+        { label: "Distance", value: "3 mm", pick: null },
       ]);
       // A line gives its own direction; the arrow left alone isn't a field to set.
       expect(
@@ -265,7 +266,7 @@ export const block = defineFeature(function(context is Context, id is Id, defini
           translationDistance: "3 * millimeter",
           oppositeDirection: "false",
         }),
-      ).toContainEqual({ label: "Direction", value: "along 1 edge" });
+      ).toContainEqual({ label: "Direction", value: "along 1 edge", pick: "b" });
       expect(
         inputsOf("moveFace", {
           moveFaces: TOP,
@@ -274,17 +275,17 @@ export const block = defineFeature(function(context is Context, id is Id, defini
           oppositeDirection: "true",
         }),
       ).toEqual([
-        { label: "Faces to move", value: "1 face" },
-        { label: "Move face type", value: "Offset" },
-        { label: "Distance", value: "3 mm" },
-        { label: "Opposite direction", value: "flipped (click the arrow)" },
+        { label: "Faces to move", value: "1 face", pick: "a" },
+        { label: "Move face type", value: "Offset", pick: null },
+        { label: "Distance", value: "3 mm", pick: null },
+        { label: "Opposite direction", value: "flipped (click the arrow)", pick: null },
       ]);
     });
 
     it("lists a shell's, by faces removed and hollow", () => {
       expect(inputsOf("shell", { entities: TOP, thickness: "2 * millimeter" })).toEqual([
-        { label: "Faces to remove", value: "1 face" },
-        { label: "Shell thickness", value: "2 mm" },
+        { label: "Faces to remove", value: "1 face", pick: "a" },
+        { label: "Shell thickness", value: "2 mm", pick: null },
       ]);
       expect(
         inputsOf("shell", {
@@ -293,9 +294,9 @@ export const block = defineFeature(function(context is Context, id is Id, defini
           thickness: "2 * millimeter",
         }),
       ).toEqual([
-        { label: "Hollow", value: "on" },
-        { label: "Parts to hollow", value: "1 body" },
-        { label: "Shell thickness", value: "2 mm" },
+        { label: "Hollow", value: "on", pick: null },
+        { label: "Parts to hollow", value: "1 body", pick: null },
+        { label: "Shell thickness", value: "2 mm", pick: null },
       ]);
     });
 
@@ -353,10 +354,10 @@ export const widths = defineFeature(function(context is Context, id is Id, defin
       expect(result.features.map((feature) => feature.run?.status)).toEqual(["OK", "OK"]);
       expect(result.features[0]?.inputs).toEqual([]);
       expect(result.features[1]?.inputs).toEqual([
-        { label: "Face to cut", value: "1 face" },
-        { label: "End shape", value: "Square end" },
-        { label: "Slot width", value: "#slotWidth" },
-        { label: "Slot length", value: "25 mm" },
+        { label: "Face to cut", value: "1 face", pick: "a" },
+        { label: "End shape", value: "Square end", pick: null },
+        { label: "Slot width", value: "#slotWidth", pick: null },
+        { label: "Slot length", value: "25 mm", pick: null },
       ]);
     });
   });

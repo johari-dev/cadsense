@@ -50,9 +50,10 @@ function elements(node: ReactNode): Array<React.ReactElement<Record<string, unkn
   return [node, ...elements(node.props.children as ReactNode)];
 }
 const fakeRenderer = () => ({
-  showFixPreview: vi.fn(),
+  showFixPreview: vi.fn((): readonly { letter: string; label: string }[] => []),
   setFixPreviewShown: vi.fn(),
   fixPreviewAnchor: vi.fn(() => null),
+  fixPreviewPickAnchors: vi.fn(() => []),
   subscribeFrames: vi.fn(() => () => {}),
 });
 const onHide = vi.fn();
@@ -75,7 +76,13 @@ const mount = (renderer: ReturnType<typeof fakeRenderer> | null, shown = true) =
   const banner = () => elements(render()).find((element) => element.type === CadFixPreviewBanner);
   /** What the banner is told the viewport shows. */
   const state = () => banner()?.props.state;
-  return { ref, state, banner };
+  /** The letters of the pick badges drawn over the viewport. */
+  const badges = () =>
+    elements(render()).flatMap((element) => {
+      const letter = element.props["data-cad-fix-pick"];
+      return typeof letter === "string" ? [letter] : [];
+    });
+  return { ref, state, banner, badges };
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const respond = (ok: boolean) =>
@@ -205,4 +212,46 @@ it("keeps the change's label clear of the open comments card", () => {
   // Covered both ways: no label rather than one under the card.
   const tall = { left: 280, top: 12, right: 588, bottom: 390 };
   expect(placeFixLabel({ x: 300, y: 190 }, label, viewport, tall)).toBeNull();
+});
+
+/**
+ * What to select in Onshape, badged on the model as it is. Failure modes: badges before the
+ * renderer has the model, or for a fix without picks; the banner not told there are picks, so it
+ * never names the teal; badges kept after a new option starts loading.
+ */
+it("badges each pick once the renderer has the model, and tells the banner", async () => {
+  respond(true);
+  glb.parse.mockResolvedValue({ scene: new Group() });
+  const renderer = fakeRenderer();
+  renderer.showFixPreview.mockReturnValue([
+    { letter: "a", label: "Faces to move" },
+    { letter: "b", label: "Direction" },
+  ]);
+  const preview = mount(renderer, false);
+  expect(preview.badges()).toEqual([]);
+  expect(preview.banner()?.props.picks).toBe(false);
+  await settle();
+  expect(preview.state()).toBe("shown");
+  expect(preview.badges()).toEqual(["a", "b"]);
+  expect(preview.banner()?.props.picks).toBe(true);
+  hooks.reset();
+
+  glb.parse.mockResolvedValue({ scene: new Group() });
+  const none = mount(fakeRenderer(), false);
+  expect(none.state()).toBe("loading");
+  await settle();
+  expect(none.state()).toBe("shown");
+  expect(none.badges()).toEqual([]);
+  expect(none.banner()?.props.picks).toBe(false);
+});
+
+it("sits a pick's badge closer to its point than the change's label", () => {
+  const badge = { width: 16, height: 16 };
+  const viewport = { width: 600, height: 400 };
+  expect(placeFixLabel({ x: 300, y: 200 }, badge, viewport, null, 22)).toEqual({
+    left: 292,
+    top: 162,
+    below: false,
+    leaderX: 8,
+  });
 });

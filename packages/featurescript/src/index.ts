@@ -41,6 +41,7 @@ export {
   type StepInput,
 } from "./preview/Preview.ts";
 export { dialogInputs, type DialogInput } from "./preview/Inputs.ts";
+export { measureChecks, type MeasureScope, type MeasuredCheck } from "./preview/Measure.ts";
 export { toGlb } from "./geometry/Glb.ts";
 export type { View } from "./preview/Render.ts";
 export { FsFault, FsThrow, type FsFrame } from "./runtime/Errors.ts";

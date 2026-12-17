@@ -35,10 +35,13 @@ import {
   featureScriptRunsDirectory,
   writeFeatureScriptPreviewRun,
 } from "./FeatureScriptPreviewRuns.ts";
+import type { MeasuredCheck, MeasureScope, PreviewCheck } from "@cadsense/featurescript";
 import type {
   FeatureScriptWorkerData,
   PreviewJob,
   PreviewJobResult,
+  WorkerJob,
+  WorkerJobResult,
 } from "./FeatureScriptWorker.ts";
 
 /**
@@ -66,6 +69,16 @@ export class FeatureScriptPreviews extends Context.Service<
     readonly panel: (
       input: FeatureScriptPanelPreviewInput,
     ) => Effect.Effect<FeatureScriptPanelPreview, CadViewError>;
+    /**
+     * Reads `checks` once on `base` (STEP bytes) with no feature, in `scope` (a fix's last step;
+     * see `measureChecks`), on the same worker and timeout as previews. Fails when a check doesn't
+     * parse, the base doesn't load, or the worker stopped.
+     */
+    readonly measure: (input: {
+      readonly base: Uint8Array;
+      readonly checks: readonly PreviewCheck[];
+      readonly scope: MeasureScope;
+    }) => Effect.Effect<readonly MeasuredCheck[], CadViewError>;
   }
 >()("@cadsense/server/featurescript/FeatureScriptPreviews") {}
 
@@ -110,6 +123,44 @@ const MAX_BASE_BYTES = 256 * 1024 * 1024;
 
 const invalid = (details: string) => new CadViewError({ reason: "invalid-operation", details });
 const unavailable = () => new CadViewError({ reason: "capability-unavailable" });
+
+/** A workspace-relative module path for `relative`, refusing paths that leave the workspace. */
+const workspaceRelativePath = (path: Path.Path, root: string, field: string, relative: string) => {
+  const inside = path.relative(root, path.resolve(root, relative));
+  return inside.startsWith("..") || path.isAbsolute(inside) || inside === ""
+    ? Effect.fail(invalid(`${field} must be a file inside the project workspace.`))
+    : Effect.succeed(inside.split(path.sep).join("/"));
+};
+
+/**
+ * Reads a workspace file, refusing paths that leave the workspace (including through links) and
+ * files over `maxBytes`. `field` names the input in errors. Previews read scripts and bases with
+ * it; CadComments reads a fix's base again with it to recheck the fix on a newer revision.
+ */
+export const readWorkspaceFile = Effect.fn("FeatureScriptPreviews.readWorkspaceFile")(function* (
+  { fs, path }: { readonly fs: FileSystem.FileSystem; readonly path: Path.Path },
+  workspaceRoot: string,
+  field: string,
+  relative: string,
+  maxBytes: number = MAX_BASE_BYTES,
+) {
+  const root = yield* fs.realPath(workspaceRoot).pipe(Effect.mapError(unavailable));
+  const real = yield* fs
+    .realPath(path.resolve(root, relative))
+    .pipe(Effect.mapError(() => invalid(`${field} ${relative} doesn't exist in the workspace.`)));
+  const inside = yield* workspaceRelativePath(path, root, field, real);
+  const info = yield* fs
+    .stat(real)
+    .pipe(Effect.mapError(() => invalid(`${field} ${relative} can't be read.`)));
+  if (info.type !== "File") return yield* invalid(`${field} ${relative} is not a file.`);
+  if (Number(info.size) > maxBytes)
+    return yield* invalid(`${field} ${relative} is larger than ${maxBytes} bytes.`);
+  const bytes = yield* fs
+    .readFile(real)
+    .pipe(Effect.mapError(() => invalid(`${field} ${relative} can't be read.`)));
+  // Module paths are what diagnostics print, so keep them workspace-relative.
+  return { path: inside, bytes };
+});
 
 const STATUS_RANK = { OK: 0, INFO: 1, WARNING: 2, ERROR: 3, NOT_RUN: 3 } as const;
 const STATUS_BY_RANK = ["OK", "INFO", "WARNING", "ERROR"] as const;
@@ -170,11 +221,12 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
     yield* Effect.addFinalizer(() => Effect.sync(() => stop(current)));
 
     /** Sends one job. Interrupting it (the timeout) terminates the worker mid-run. */
-    const send = (job: PreviewJob) =>
-      Effect.callback<PreviewJobResult, string>((resume) => {
+    const send = <J extends WorkerJob>(job: J) =>
+      Effect.callback<WorkerJobResult<J>, string>((resume) => {
         const running = (current ??= start());
         const { worker } = running;
-        const onMessage = (result: PreviewJobResult) => {
+        // The worker answers job `id` with the result for its kind.
+        const onMessage = (result: WorkerJobResult<J>) => {
           if (result.id !== job.id) return;
           detach();
           if (result.memoryBytes >= recycleAtBytes) {
@@ -210,40 +262,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
       });
     const gate = yield* Semaphore.make(1);
 
-    /** A workspace-relative module path for `relative`, refusing paths that leave the workspace. */
-    const workspacePath = (root: string, field: string, relative: string) => {
-      const inside = path.relative(root, path.resolve(root, relative));
-      return inside.startsWith("..") || path.isAbsolute(inside) || inside === ""
-        ? Effect.fail(invalid(`${field} must be a file inside the project workspace.`))
-        : Effect.succeed(inside.split(path.sep).join("/"));
-    };
-
-    /** Reads a workspace file, refusing paths that leave the workspace (including through links). */
-    const readWorkspaceFile = Effect.fn("FeatureScriptPreviews.readWorkspaceFile")(function* (
-      workspaceRoot: string,
-      field: string,
-      relative: string,
-      maxBytes: number,
-    ) {
-      const root = yield* fs.realPath(workspaceRoot).pipe(Effect.mapError(unavailable));
-      const real = yield* fs
-        .realPath(path.resolve(root, relative))
-        .pipe(
-          Effect.mapError(() => invalid(`${field} ${relative} doesn't exist in the workspace.`)),
-        );
-      const inside = yield* workspacePath(root, field, real);
-      const info = yield* fs
-        .stat(real)
-        .pipe(Effect.mapError(() => invalid(`${field} ${relative} can't be read.`)));
-      if (info.type !== "File") return yield* invalid(`${field} ${relative} is not a file.`);
-      if (Number(info.size) > maxBytes)
-        return yield* invalid(`${field} ${relative} is larger than ${maxBytes} bytes.`);
-      const bytes = yield* fs
-        .readFile(real)
-        .pipe(Effect.mapError(() => invalid(`${field} ${relative} can't be read.`)));
-      // Module paths are what diagnostics print, so keep them workspace-relative.
-      return { path: inside, bytes };
-    });
+    const disk = { fs, path };
 
     /** Removes all but the newest `keepRuns` run directories. Run names sort by time. */
     const pruneRuns = Effect.fn("FeatureScriptPreviews.pruneRuns")(function* (directory: string) {
@@ -305,7 +324,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
         yield* countJob(job, outcome, (yield* Clock.currentTimeMillis) - startedAt);
         return outcome;
       });
-    const runJobInWorker = (job: PreviewJob) =>
+    const runJobInWorker = <J extends WorkerJob>(job: J) =>
       gate.withPermits(1)(
         Effect.gen(function* () {
           if (idle) yield* Fiber.interrupt(idle);
@@ -371,7 +390,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
       const parameters = step.parameters === undefined ? {} : { parameters: step.parameters };
       if (step.native !== undefined) return { native: step.native, ...parameters };
       // The step's schema admits exactly one of native and path.
-      const file = yield* readWorkspaceFile(root, field, step.path ?? "", MAX_SCRIPT_BYTES);
+      const file = yield* readWorkspaceFile(disk, root, field, step.path ?? "", MAX_SCRIPT_BYTES);
       return {
         path: file.path,
         source: new TextDecoder().decode(file.bytes),
@@ -397,13 +416,14 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
       const base =
         request.base === undefined
           ? null
-          : yield* readWorkspaceFile(workspaceRoot, "base", request.base, MAX_BASE_BYTES);
+          : yield* readWorkspaceFile(disk, workspaceRoot, "base", request.base);
       const view = request.view ?? "iso";
       const runsDir = featureScriptRunsDirectory(path, config.attachmentsDir);
       const runId = yield* runName;
       const outDir = path.join(runsDir, runId);
       const outcome = yield* runJob({
         id: nextJob++,
+        kind: "preview",
         steps,
         workspace: { root, maxModuleBytes: MAX_SCRIPT_BYTES },
         connectors: [],
@@ -521,6 +541,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
               }
             : null,
           checks: result.checks,
+          measures: request.checks ?? [],
           changes: result.changes,
           image: card.images.find((image) => image.view === "iso")?.attachmentId ?? null,
         },
@@ -549,7 +570,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
           `rollback ${rollback} is past the ${earlier.length} earlier ${earlier.length === 1 ? "step" : "steps"}.`,
         );
       const step = {
-        path: yield* workspacePath(root, "path", input.path),
+        path: yield* workspaceRelativePath(path, root, "path", input.path),
         source: input.source,
         ...(input.feature === undefined ? {} : { feature: input.feature }),
         ...(input.parameters === undefined ? {} : { parameters: input.parameters }),
@@ -559,7 +580,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
       const base =
         input.base === undefined
           ? null
-          : (yield* readWorkspaceFile(root, "base", input.base, MAX_BASE_BYTES)).bytes;
+          : (yield* readWorkspaceFile(disk, root, "base", input.base)).bytes;
       const model = (name: string) => `${PANEL_MODEL_PREFIX}${name}`;
       const after = model(yield* runName);
       const before = model(yield* runName);
@@ -572,6 +593,7 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
       // same file, but nothing of its dialog: picked points, editing state, a drag.
       const outcome = yield* runJob({
         id: nextJob++,
+        kind: "preview",
         steps: [...earlier, step],
         workspace: { root, maxModuleBytes: MAX_SCRIPT_BYTES },
         connectors: rollback === null ? (input.connectors ?? []) : [],
@@ -644,7 +666,17 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
             : null,
       } satisfies FeatureScriptPanelPreview;
     });
-    return FeatureScriptPreviews.of({ preview, panel });
+    const measure = Effect.fn("FeatureScriptPreviews.measure")(function* (input: {
+      readonly base: Uint8Array;
+      readonly checks: readonly PreviewCheck[];
+      readonly scope: MeasureScope;
+    }) {
+      const outcome = yield* runJobInWorker({ id: nextJob++, kind: "measure", ...input });
+      if (outcome._tag === "Failure") return yield* invalid(outcome.failure);
+      if (outcome.success.kind === "invalid") return yield* invalid(outcome.success.summary);
+      return outcome.success.checks;
+    });
+    return FeatureScriptPreviews.of({ preview, panel, measure });
   });
 
 export const layer = (options?: Partial<FeatureScriptPreviewOptions>) =>

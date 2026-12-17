@@ -9,8 +9,11 @@ import { expect, it, vi } from "vite-plus/test";
 import {
   CadCommentFix,
   CadFixPreviewBanner,
+  defaultFixOption,
   fixChangeLabel,
   fixLinesUpWith,
+  fixRecheckOutcome,
+  type CadFixRecheckOutcome,
 } from "./CadCommentFix";
 
 /**
@@ -55,6 +58,7 @@ const option = (overrides: Partial<CadCommentFixOption>): CadCommentFixOption =>
   runId: "1-00000000-0000-4000-8000-000000000000",
   title: "Slide the end hole 7.7 mm inward",
   tradeoff: null,
+  recommended: false,
   steps: [
     {
       kind: "native",
@@ -68,9 +72,9 @@ const option = (overrides: Partial<CadCommentFixOption>): CadCommentFixOption =>
         oppositeDirection: "true",
       },
       inputs: [
-        { label: "Move face type", value: "Translate" },
-        { label: "Distance", value: "7.7 mm" },
-        { label: "Opposite direction", value: "on" },
+        { label: "Move face type", value: "Translate", pick: null },
+        { label: "Distance", value: "7.7 mm", pick: null },
+        { label: "Opposite direction", value: "on", pick: null },
       ],
     },
   ],
@@ -86,6 +90,7 @@ const option = (overrides: Partial<CadCommentFixOption>): CadCommentFixOption =>
       failure: null,
     },
   ],
+  measures: [],
   changes: { volumeMm3: 0, createdFaces: 0 },
   image: null,
   model: "thread-model.bin",
@@ -192,7 +197,7 @@ it("gives each step as the feature and the dialog fields the server named", () =
           feature: "hole",
           typeName: "Hole",
           parameters: { x: "80 * millimeter" },
-          inputs: [{ label: "X", value: "80 mm" }],
+          inputs: [{ label: "X", value: "80 mm", pick: null }],
           source: "",
         },
       ],
@@ -434,9 +439,9 @@ it("labels the change with the lengths the step sets, and nothing else", () => {
           tangentPropagation: "true",
         },
         inputs: [
-          { label: "Measurement", value: "Radius" },
-          { label: "Radius", value: "4 mm" },
-          { label: "Tangent propagation", value: "on" },
+          { label: "Measurement", value: "Radius", pick: null },
+          { label: "Radius", value: "4 mm", pick: null },
+          { label: "Tangent propagation", value: "on", pick: null },
         ],
       },
     ],
@@ -451,10 +456,271 @@ it("labels the change with the lengths the step sets, and nothing else", () => {
         feature: "hole",
         typeName: "Hole",
         parameters: { x: "80 * millimeter" },
-        inputs: [{ label: "X", value: "80 mm" }],
+        inputs: [{ label: "X", value: "80 mm", pick: null }],
         source: "",
       },
     ],
   });
   expect(fixChangeLabel(custom)).toBeNull();
+});
+
+/**
+ * What to select in Onshape is drawn in teal on the model as it is. Failure modes: the banner
+ * never names the teal, so the marks read as part of the fix or the model; it names it while the
+ * fix is shown, where nothing is teal; a fix with no picks still talks about them; from the fix,
+ * nothing points the student to Current, where the picks are.
+ */
+it("names the teal picks on the model as it is, and points to them from the fix", () => {
+  const banner = (showing: "fix" | "current", picks: boolean) =>
+    CadFixPreviewBanner({
+      title: "Move the hole 8 mm inward",
+      state: "shown",
+      showing,
+      onShow: vi.fn(),
+      onHide: vi.fn(),
+      picks,
+    });
+  expect(text(banner("current", true))).toContain("Teal: pick in Onshape");
+  expect(text(banner("fix", true))).not.toContain("Teal");
+  expect(text(banner("current", false))).not.toContain("Teal");
+  // From the fix, the Current control says it shows what to select (a teal dot, and words for a
+  // screen reader); without picks, or on Current itself, it's plain.
+  const current = (tree: ReactNode) => text(clickable(tree, "Current"));
+  expect(current(banner("fix", true))).toBe("Current, shows what to select in Onshape");
+  expect(current(banner("fix", false))).toBe("Current");
+  expect(current(banner("current", true))).toBe("Current");
+});
+
+/**
+ * Picks, the recommended option, and the fix after a newer revision. Failure modes: a selection
+ * field without the letter the model draws on its face, or a letter on a field that isn't one; no
+ * mark on the recommended option, or the card opening on another one; a recheck read as proof when
+ * only some checks pass, or when its checks don't line up with the option's; a fix that's still
+ * missing called applied, or the reverse; no question asked when nothing measured the revision;
+ * the old steps left open over proof that the fix landed; Resolve, Keep open or Check it doing
+ * nothing.
+ */
+/** Elements of a tree with its components rendered, down to the controls (kept as elements). */
+function rendered(node: ReactNode): Array<React.ReactElement<Record<string, unknown>>> {
+  if (Array.isArray(node)) return node.flatMap(rendered);
+  if (!isValidElement<Record<string, unknown>>(node)) return [];
+  if (typeof node.type === "function" && typeof node.props.onClick !== "function")
+    return rendered((node.type as (props: unknown) => ReactNode)(node.props));
+  return [node, ...rendered(node.props.children as ReactNode)];
+}
+const press = (tree: ReactNode, label: string) => {
+  const control = rendered(tree).find(
+    (element) => typeof element.props.onClick === "function" && text(element) === label,
+  );
+  if (!control) throw new Error(`No control labelled ${label}`);
+  (control.props.onClick as () => void)();
+};
+
+it("letters each selection field the way the preview marks it on the model", () => {
+  const pickStep = option({}).steps[0]!;
+  const tree = card([
+    option({
+      steps: [
+        {
+          ...pickStep,
+          inputs: [
+            { label: "Faces to move", value: "1 face", pick: "a" },
+            { label: "Direction", value: "1 face", pick: "b" },
+            { label: "Distance", value: "8 mm", pick: null },
+          ],
+        },
+      ],
+    }),
+  ]);
+  const terms = rendered(tree).filter((element) => element.type === "dt");
+  expect(terms.map(deepText)).toEqual(["aFaces to move", "bDirection", "Distance"]);
+  // The letter is its own badge, in the teal the model draws picks in.
+  const badges = rendered(tree).filter((element) =>
+    String(element.props.className ?? "").includes("bg-[#5eead4]"),
+  );
+  expect(badges.map(text)).toEqual(["a", "b"]);
+});
+
+it("tags the recommended option and opens on it", () => {
+  const options = [
+    option({ runId: "1-a", tradeoff: "Nothing moves" }),
+    option({ runId: "1-b", title: "Use a #8 screw", tradeoff: "Less load", recommended: true }),
+    option({ runId: "1-c", title: "Add a tab", tradeoff: "Clears the tab" }),
+  ];
+  expect(defaultFixOption(fix(options))).toBe(1);
+  // Older fixes carry no recommendation: the first option.
+  expect(defaultFixOption(fix([option({}), option({ runId: "1-b" })]))).toBe(0);
+  const tree = CadCommentFix({
+    fix: fix(options, "Can the mating part's hole move too?"),
+    selected: 1,
+    onSelect: vi.fn(),
+    previewable: true,
+    previewing: false,
+    onPreview: vi.fn(),
+  });
+  const choices = elements(tree).filter((element) => element.props["aria-pressed"] !== undefined);
+  expect(choices.map((choice) => text(choice).includes("Recommended"))).toEqual([
+    false,
+    true,
+    false,
+  ]);
+  // Every tradeoff stays in view.
+  expect(text(tree)).toContain("Nothing moves");
+  expect(text(tree)).toContain("Clears the tab");
+});
+
+const twoChecks = [
+  {
+    label: "Hole to edge",
+    before: "2.1 mm",
+    after: "10.1 mm",
+    passedBefore: false,
+    passed: true,
+    failure: null,
+  },
+  {
+    label: "Gap to the next hole",
+    before: "37.9 mm",
+    after: "29.9 mm",
+    passedBefore: true,
+    passed: true,
+    failure: null,
+  },
+];
+const options2 = [
+  option({ runId: "1-a", title: "Move the hole 8 mm inward", checks: twoChecks }),
+  option({ runId: "1-b", title: "Use a #8 screw", checks: twoChecks, recommended: true }),
+];
+const outdated = (
+  rechecks: Array<{
+    runId: string;
+    checks: Array<{ label: string; reading: string | null; passed: boolean }>;
+  }>,
+  reason: "geometry-changed" | "moved" = "geometry-changed",
+) => ({ snapshotId: "newer" as never, reason, rechecks: rechecks as never });
+const read = (edge: [string | null, boolean], gap: [string | null, boolean]) => [
+  { label: "Hole to edge", reading: edge[0], passed: edge[1] },
+  { label: "Gap to the next hole", reading: gap[0], passed: gap[1] },
+];
+
+it("tells from the new revision's readings whether the fix landed", () => {
+  const both = fix(options2);
+  // Only a geometry change re-reads the fix.
+  expect(fixRecheckOutcome(both, null, 0)).toBeNull();
+  expect(fixRecheckOutcome(both, outdated([], "moved"), 0)).toBeNull();
+  // Every check of option A passes there: A landed, proved by the check that failed before.
+  const landed = outdated([
+    { runId: "1-a", checks: read(["10.1 mm", true], ["29.9 mm", true]) },
+    { runId: "1-b", checks: read(["2.1 mm", false], ["37.9 mm", true]) },
+  ]);
+  expect(fixRecheckOutcome(both, landed, 1)).toEqual({
+    kind: "landed",
+    index: 0,
+    proofs: [{ label: "Hole to edge", before: "2.1 mm", reading: "10.1 mm" }],
+  });
+  // The proving check passes but a guard broke: not landed, and nothing proving still fails.
+  expect(
+    fixRecheckOutcome(
+      both,
+      outdated([{ runId: "1-a", checks: read(["10.1 mm", true], ["4 mm", false]) }]),
+      0,
+    ),
+  ).toEqual({ kind: "unmeasured" });
+  // Measured, and the proving check still reads as before.
+  expect(
+    fixRecheckOutcome(
+      both,
+      outdated([{ runId: "1-b", checks: read(["2.1 mm", false], ["37.9 mm", true]) }]),
+      1,
+    ),
+  ).toEqual({ kind: "missing", label: "Hole to edge", reading: "2.1 mm" });
+  // No rechecks (Onshape, a file not exported again), no reading, or checks that don't line up
+  // with the option's: the student is asked.
+  expect(fixRecheckOutcome(both, outdated([]), 0)).toEqual({ kind: "unmeasured" });
+  expect(
+    fixRecheckOutcome(
+      both,
+      outdated([{ runId: "1-a", checks: read([null, false], [null, false]) }]),
+      0,
+    ),
+  ).toEqual({ kind: "unmeasured" });
+  expect(
+    fixRecheckOutcome(
+      both,
+      outdated([
+        {
+          runId: "1-a",
+          checks: [
+            { label: "Gap to the next hole", reading: "29.9 mm", passed: true },
+            { label: "Hole to edge", reading: "10.1 mm", passed: true },
+          ],
+        },
+      ]),
+      0,
+    ),
+  ).toEqual({ kind: "unmeasured" });
+});
+
+const changedCard = (outcome: CadFixRecheckOutcome, selected = 0) => {
+  const actions = { onResolve: vi.fn(), onKeepOpen: vi.fn(), onCheck: vi.fn() };
+  const tree = CadCommentFix({
+    fix: fix([options2[0]!]),
+    selected,
+    onSelect: vi.fn(),
+    previewable: true,
+    previewing: false,
+    onPreview: vi.fn(),
+    revision: { outcome, resolving: false, ...actions },
+  });
+  // The steps and checks, or null when they're folded under the previous revision.
+  const folded = rendered(tree).find((element) => element.type === "details");
+  return { tree, actions, folded, all: deepText(tree) };
+};
+
+it("shows the fix landed with its new reading, and folds the old steps", () => {
+  const { tree, actions, folded, all } = changedCard({
+    kind: "landed",
+    index: 0,
+    proofs: [{ label: "Hole to edge", before: "2.1 mm", reading: "10.1 mm" }],
+  });
+  expect(all).toContain("The fix is in your new revision");
+  expect(all).toContain("Hole to edge2.1 mm → 10.1 mm");
+  expect(all).toContain("Measured on the new revision. Passes.");
+  expect(folded).toBeDefined();
+  expect(deepText(folded)).toContain("Steps and checks from the previous revision");
+  expect(
+    rendered(folded).some((element) => element.props["aria-label"] === "Steps in Onshape"),
+  ).toBe(true);
+  press(tree, "Resolve comment");
+  expect(actions.onResolve).toHaveBeenCalledOnce();
+  press(tree, "Keep open");
+  expect(actions.onKeepOpen).toHaveBeenCalledOnce();
+});
+
+it("says which check the new revision still fails, and keeps the steps open", () => {
+  const { tree, folded, all } = changedCard({
+    kind: "missing",
+    label: "Hole to edge",
+    reading: "2.1 mm",
+  });
+  expect(all).toContain("Hole to edge is still 2.1 mm");
+  expect(all).toContain("this fix is not in the new revision. The steps below still apply.");
+  expect(folded).toBeUndefined();
+  expect(all).not.toContain("The fix is in your new revision");
+  expect(clickable(tree, "Preview on model")).toBeDefined();
+  const steps = rendered(tree).find(
+    (element) => element.props["aria-label"] === "Steps in Onshape",
+  );
+  expect(steps).toBeDefined();
+});
+
+it("asks whether the fix worked when nothing measured the new revision", () => {
+  const { tree, actions, folded, all } = changedCard({ kind: "unmeasured" });
+  expect(all).toContain("The model changed since this fix");
+  expect(all).toContain("Did the fix work?");
+  expect(folded).toBeDefined();
+  press(tree, "Check it");
+  expect(actions.onCheck).toHaveBeenCalledOnce();
+  press(tree, "Resolve");
+  expect(actions.onResolve).toHaveBeenCalledOnce();
 });

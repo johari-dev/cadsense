@@ -665,19 +665,19 @@ export function block(context is Context, id is Id)
           record.steps.map((step) => step.inputs),
           [
             [
-              { label: "Face", value: "1 face" },
-              { label: "Hole count", value: "3" },
+              { label: "Face", value: "1 face", pick: null },
+              { label: "Hole count", value: "3", pick: null },
               // Lengths and angles left alone: Onshape's defaults follow the document's units.
-              { label: "Circle diameter", value: "50 mm" },
-              { label: "Hole diameter", value: "5 mm" },
-              { label: "Start angle", value: "0°" },
+              { label: "Circle diameter", value: "50 mm", pick: null },
+              { label: "Hole diameter", value: "5 mm", pick: null },
+              { label: "Start angle", value: "0°", pick: null },
             ],
             [
-              { label: "Entities to fillet", value: "1 edge" },
-              { label: "Tangent propagation", value: "on" },
-              { label: "Measurement", value: "Radius" },
-              { label: "Control", value: "Distance" },
-              { label: "Radius", value: "4 mm" },
+              { label: "Entities to fillet", value: "1 edge", pick: "a" },
+              { label: "Tangent propagation", value: "on", pick: null },
+              { label: "Measurement", value: "Radius", pick: null },
+              { label: "Control", value: "Distance", pick: null },
+              { label: "Radius", value: "4 mm", pick: null },
             ],
           ],
         );
@@ -688,6 +688,63 @@ export function block(context is Context, id is Id)
         assert.isUndefined(noCard.card);
         const failed = yield* h.preview({ path: "missing-face.fs" }, threadId).pipe(Effect.flip);
         assert.equal(failed.reason, "invalid-operation");
+      }),
+    ),
+  );
+
+  it.live("measure: reads checks once on a STEP model, in a native or a script's scope", () =>
+    run(
+      Effect.gen(function* () {
+        const previews = yield* make();
+        // The plate's top face: 100 x 60 mm, and no feature has run.
+        const area = {
+          label: "Top face area",
+          measure: `evArea(context, { "entities" : ${FACE} })`,
+          atLeast: "6000 * millimeter^2",
+        };
+        const native = yield* previews.measure({
+          base: plateStep,
+          checks: [
+            area,
+            {
+              label: "Nothing there",
+              measure:
+                'evDistance(context, { "side0" : qNothing(), "side1" : qNothing() }).distance',
+            },
+          ],
+          scope: { kind: "native" },
+        });
+        assert.deepEqual(native, [
+          { label: "Top face area", reading: "6000 mm²", passed: true },
+          { label: "Nothing there", reading: null, passed: false },
+        ]);
+        // A script's scope reads its own constants, as its preview's checks did.
+        const script = yield* previews.measure({
+          base: plateStep,
+          checks: [{ ...area, atLeast: "LIMIT" }],
+          scope: {
+            kind: "custom",
+            path: "limit.fs",
+            source: `${cube(1)}\nexport const LIMIT = 7000 * millimeter^2;\n`,
+          },
+        });
+        assert.deepEqual(script, [{ label: "Top face area", reading: "6000 mm²", passed: false }]);
+        const unparsed = yield* previews
+          .measure({
+            base: plateStep,
+            checks: [{ label: "Bad", measure: "(" }],
+            scope: { kind: "native" },
+          })
+          .pipe(Effect.flip);
+        assert.include(unparsed.details ?? "", 'Check "Bad" doesn\'t parse');
+        const notStep = yield* previews
+          .measure({
+            base: new TextEncoder().encode("not a step"),
+            checks: [area],
+            scope: { kind: "native" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(notStep.reason, "invalid-operation");
       }),
     ),
   );

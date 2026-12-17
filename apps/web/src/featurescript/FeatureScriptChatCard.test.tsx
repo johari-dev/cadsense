@@ -34,8 +34,8 @@ const card: CadFeatureScriptPreviewCard = {
     translationDistance: "5 * millimeter",
   },
   inputs: [
-    { label: "Move face type", value: "Translate" },
-    { label: "Distance", value: "5 mm" },
+    { label: "Move face type", value: "Translate", pick: null },
+    { label: "Distance", value: "5 mm", pick: null },
   ],
   before: [],
   base: "parts/plate.step",
