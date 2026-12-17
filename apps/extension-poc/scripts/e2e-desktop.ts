@@ -1728,6 +1728,10 @@ try {
         );
       checks["another model's thread picked in the Onshape sidebar shows, not the import card"] =
         otherShown && (await inTab.locator("[data-embed-import]").count()) === 0;
+      // The header names the model the thread is on, not the Onshape document.
+      checks["while another model's thread shows, the sidebar header names that model"] = (
+        await inTab.locator("[data-embed-shell] header").innerText()
+      ).includes(NodePath.basename(modelDir));
       await tab
         .locator("#cadsense-poc-panel")
         .screenshot({ path: NodePath.join(out, "onshape-other-thread.png"), timeout: 60_000 })

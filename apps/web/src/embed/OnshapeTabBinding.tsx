@@ -45,11 +45,9 @@ import { type OnshapeTab, onshapeTabName } from "./onshapeTabStore";
 import {
   bindingError,
   findOnshapeTabProject,
-  nextFoundThread,
   projectThreadsNewestFirst,
   shouldCreateProject,
   shouldOpenThread,
-  showsOtherProjectThread,
 } from "./sidebarEmbed.logic";
 
 /**
@@ -65,12 +63,15 @@ export function useOnshapeTabProject(tab: OnshapeTab | null) {
 export function OnshapeTabBinding(props: {
   readonly environmentId: EnvironmentId;
   readonly tab: OnshapeTab;
-  /** The routed thread or draft, with its project once known, or null. */
-  readonly routeThread: Parameters<typeof showsOtherProjectThread>[0]["routeThread"];
+  /**
+   * The chat shows a thread of another model, opened from Threads (the shell decides, with
+   * `showsOtherProjectThread`): the card steps aside.
+   */
+  readonly otherThread: boolean;
   /** The user pressed Review on a tab the sidebar followed to: the shell marks it asked. */
   readonly onReview: () => void;
 }) {
-  const { environmentId, tab, routeThread, onReview } = props;
+  const { environmentId, tab, otherThread, onReview } = props;
   const threads = useThreadShells();
   const navigate = useNavigate();
   // The project list is complete, and the server can take a command.
@@ -197,19 +198,6 @@ export function OnshapeTabBinding(props: {
   const reviewerNeeded = useReviewerNeeded(environmentId);
   const [chatShown, setChatShown] = useState(false);
   if (opened && (reopened || !reviewerNeeded) && !chatShown) setChatShown(true);
-
-  // A thread of another model that the user opened from Threads shows in the chat; the card comes
-  // back when the route is on this tab's own model again. The thread the route already showed
-  // when the binding started is the previous tab's, and stays covered.
-  const routeKey = routeThread?.key ?? null;
-  const [foundThread, setFoundThread] = useState(routeKey);
-  const found = nextFoundThread(foundThread, routeKey);
-  if (found !== foundThread) setFoundThread(found);
-  const otherThread = showsOtherProjectThread({
-    routeThread,
-    tabProject: project && { environmentId: project.environmentId, projectId: project.id },
-    foundThread: found,
-  });
 
   if (otherThread) return null;
   const error = bindingError({

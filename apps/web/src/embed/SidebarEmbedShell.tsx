@@ -61,7 +61,13 @@ import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
 import { EmbedPanelSlot, EmbedPanelTitleSlot } from "./EmbedPanelSlot";
 import { nextBoundTab, onshapeTabName, shownOnshapeTab, tabKey } from "./onshapeTabStore";
 import { OnshapeTabBinding, useOnshapeTabProject } from "./OnshapeTabBinding";
-import { fullTabTarget, isThreadRunning, projectThreadsNewestFirst } from "./sidebarEmbed.logic";
+import {
+  fullTabTarget,
+  isThreadRunning,
+  nextFoundThread,
+  projectThreadsNewestFirst,
+  showsOtherProjectThread,
+} from "./sidebarEmbed.logic";
 import { EmbedThreads } from "./EmbedThreads";
 
 /**
@@ -168,13 +174,41 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   // The shell, not the full thread: this shell is always mounted and must not re-render for
   // every streamed token.
   const activeShell = useThreadShell(routeThreadRef);
-  // The header names the open thread only when it is this project's: while a followed tab waits
-  // for Review, the route still shows the previous tab's thread under the chat's cover.
+
+  // In an Onshape tab, a thread of another model that the user opened from Threads shows in the
+  // chat in place of the tab's import card, and the header names that model. The card comes back
+  // when the route is on the tab's own model again. The thread the route showed when the sidebar
+  // moved to this tab is the previous tab's, and stays covered.
+  const boundKey = boundTab ? tabKey(boundTab) : null;
+  const routeKey = routeThread?.key ?? null;
+  const [found, setFound] = useState({ tab: boundKey, thread: routeKey });
+  const foundThread = nextFoundThread(found.tab === boundKey ? found.thread : routeKey, routeKey);
+  if (found.tab !== boundKey || found.thread !== foundThread)
+    setFound({ tab: boundKey, thread: foundThread });
+  const otherThread =
+    boundTab !== null &&
+    showsOtherProjectThread({
+      routeThread,
+      tabProject: boundProject && {
+        environmentId: boundProject.environmentId,
+        projectId: boundProject.id,
+      },
+      foundThread,
+    });
+  const otherProject = useProject(
+    otherThread && routeThread?.projectId
+      ? scopeProjectRef(routeThread.environmentId, routeThread.projectId)
+      : null,
+  );
+
+  // The header names the open thread only when the chat shows it: this project's, or another
+  // model's opened from Threads. While a followed tab waits for Review, the route still shows the
+  // previous tab's thread under the chat's cover.
   const headerThread =
     activeShell &&
     routeThreadRef &&
-    activeShell.environmentId === environmentId &&
-    activeShell.projectId === projectId
+    (otherThread ||
+      (activeShell.environmentId === environmentId && activeShell.projectId === projectId))
       ? { ref: routeThreadRef, title: activeShell.title }
       : null;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -205,9 +239,11 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     comments: routeThreadRef ? <OpenCommentsCount threadRef={routeThreadRef} /> : null,
     threads: <TabCount count={threads.length} />,
   };
-  const documentName = boundTab
-    ? (boundTab.title ?? project?.title ?? onshapeTabName(boundTab))
-    : (project?.title ?? "Cadsense");
+  const documentName = otherThread
+    ? (otherProject?.title ?? "Cadsense")
+    : boundTab
+      ? (boundTab.title ?? project?.title ?? onshapeTabName(boundTab))
+      : (project?.title ?? "Cadsense");
 
   return (
     <div
@@ -240,7 +276,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 key={scopedThreadKey(headerThread.ref)}
                 threadRef={headerThread.ref}
                 title={headerThread.title}
-                project={project}
+                project={otherThread ? otherProject : project}
               />
             ) : null}
           </div>
@@ -355,7 +391,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 key={tabKey(boundTab)}
                 environmentId={primaryEnvironmentId}
                 tab={boundTab}
-                routeThread={routeThread}
+                otherThread={otherThread}
                 onReview={() => setBoundTab((tab) => tab && { ...tab, asked: true })}
               />
             ) : null}
