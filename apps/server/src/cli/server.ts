@@ -11,6 +11,11 @@ export const runServerCommand = (flags: CliServerFlags) =>
     const logLevel = yield* GlobalFlag.LogLevel;
     const config = yield* resolveServerConfig(flags, logLevel);
     // Before anything opens the store: a second server on it must not start at all.
-    yield* acquireServerStoreLock(config.dbPath);
+    yield* acquireServerStoreLock(config.dbPath).pipe(
+      // The error opts out of runMain's report, so this line is all the user sees.
+      Effect.catchTag("ServerStoreLockedError", (error) =>
+        Effect.logError(error.message).pipe(Effect.andThen(Effect.fail(error))),
+      ),
+    );
     return yield* runServer.pipe(Effect.provideService(ServerConfig, config));
   }).pipe(Effect.scoped);
