@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off
 /**
  * How registering the native messaging host can fail, written before the code:
  *
@@ -20,7 +21,14 @@
  * 14. The host name or extension ID here drifts from the extension's own.
  * 15. The settings page says "registered" when no browser has this app's manifest.
  * 16. `reg query` output is misread: a missing key, a localized value name, or a path with spaces.
+ * 17. The launcher does not tell the host where this app publishes its server. A development
+ *     app keeps its data in a folder of its checkout, so the host looks in `~/.cadsense`, finds
+ *     nothing, and the extension says the desktop is not running while it is.
+ * 18. That path has a space, `&`, `%`, `$` or a quote in it, and the launcher splits it, expands
+ *     it or runs part of it.
+ * 19. Windows: a path cmd.exe cannot quote is written into `host.bat` anyway.
  */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -51,6 +59,10 @@ interface Machine {
   readonly unreadableKeys?: ReadonlyArray<string>;
   /** Leave node off the search path. */
   readonly withoutNode?: boolean;
+  /** The name of the app's data folder under the home folder. "cadsense-home" unless given. */
+  readonly baseDirName?: string;
+  /** What the stand-in for node is: a file that is there, or a script that prints its arguments. */
+  readonly node?: "file" | "prints-arguments";
 }
 
 /**
@@ -65,6 +77,8 @@ const withMachine = <A, E>(
     /** The folder the browsers keep their data in on this platform. */
     readonly browserData: string;
     readonly hostDir: string;
+    /** Where this app publishes its server: `<base dir>/runtime/server.json`. */
+    readonly runtimeFile: string;
     readonly nodePath: string;
     readonly hostPath: string;
     readonly registry: Map<string, string>;
@@ -82,7 +96,14 @@ const withMachine = <A, E>(
     yield* fileSystem.writeFileString(hostPath, "// host\n");
     const nodePath = `${home}/bin/${machine.platform === "win32" ? "node.exe" : "node"}`;
     yield* fileSystem.makeDirectory(`${home}/bin`, { recursive: true });
-    if (!machine.withoutNode) yield* fileSystem.writeFileString(nodePath, "");
+    if (!machine.withoutNode) {
+      yield* fileSystem.writeFileString(
+        nodePath,
+        machine.node === "prints-arguments" ? "#!/bin/sh\nprintf '%s\\n' \"$@\"\n" : "",
+      );
+      yield* fileSystem.chmod(nodePath, 0o755);
+    }
+    const baseDir = `${home}/${machine.baseDirName ?? "cadsense-home"}`;
 
     const registry = machine.registry ?? new Map<string, string>();
     const registryWrites: Array<string> = [];
@@ -98,10 +119,7 @@ const withMachine = <A, E>(
       runningUnderArm64Translation: false,
     }).pipe(
       Layer.provide(
-        Layer.mergeAll(
-          NodeServices.layer,
-          DesktopConfig.layerTest({ CADSENSE_HOME: `${home}/cadsense-home` }),
-        ),
+        Layer.mergeAll(NodeServices.layer, DesktopConfig.layerTest({ CADSENSE_HOME: baseDir })),
       ),
     );
     const registryLayer = Layer.succeed(WindowsRegistry.WindowsRegistry, {
@@ -132,7 +150,8 @@ const withMachine = <A, E>(
           : machine.platform === "linux"
             ? `${home}/.config`
             : `${home}/AppData/Roaming`,
-      hostDir: `${home}/cadsense-home/userdata/native-host`,
+      hostDir: `${baseDir}/userdata/native-host`,
+      runtimeFile: `${baseDir}/runtime/server.json`,
       nodePath,
       hostPath,
       registry,
@@ -221,7 +240,7 @@ describe("NativeHostRegistration", () => {
   it.effect("on Linux, writes the manifest for each installed browser and a launcher", () =>
     withMachine(
       { platform: "linux" },
-      ({ browserData, hostDir, nodePath, hostPath, registration }) =>
+      ({ browserData, hostDir, runtimeFile, nodePath, hostPath, registration }) =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
           yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
@@ -249,11 +268,39 @@ describe("NativeHostRegistration", () => {
           }
           // No folder appears for a browser that is not installed.
           assert.isFalse(yield* fileSystem.exists(`${browserData}/chromium`));
+          // The host is told where this app publishes its server (17).
           assert.equal(
             yield* fileSystem.readFileString(launcher),
-            `#!/bin/sh\nexec '${nodePath}' '${hostPath}'\n`,
+            `#!/bin/sh\nexec '${nodePath}' '${hostPath}' --runtime-file '${runtimeFile}'\n`,
           );
           assert.equal((yield* fileSystem.stat(launcher)).mode & 0o777, 0o755);
+        }),
+    ),
+  );
+
+  it.effect("on Linux, passes a runtime file path with shell characters as one argument", () =>
+    withMachine(
+      {
+        platform: "linux",
+        baseDirName: 'data & $HOME %x% `id` it\'s "here"',
+        node: "prints-arguments",
+      },
+      ({ browserData, hostDir, runtimeFile, hostPath, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
+          yield* registration.register;
+
+          // Run as a browser runs it. The stand-in for node prints each argument it got (18).
+          const started = NodeChildProcess.spawnSync(`${hostDir}/run-host.sh`, [], {
+            encoding: "utf8",
+          });
+          assert.equal(started.status, 0, started.stderr);
+          assert.deepEqual(started.stdout.split("\n").slice(0, -1), [
+            hostPath,
+            "--runtime-file",
+            runtimeFile,
+          ]);
         }),
     ),
   );
@@ -397,7 +444,7 @@ describe("NativeHostRegistration", () => {
   it.effect("on Windows, points the three registry values at one manifest", () =>
     withMachine(
       { platform: "win32" },
-      ({ hostDir, nodePath, hostPath, registry, registryWrites, registration }) =>
+      ({ hostDir, runtimeFile, nodePath, hostPath, registry, registryWrites, registration }) =>
         Effect.gen(function* () {
           const fileSystem = yield* FileSystem.FileSystem;
 
@@ -420,7 +467,7 @@ describe("NativeHostRegistration", () => {
           assert.propertyVal(yield* readJson(manifest), "path", `${hostDir}/host.bat`);
           assert.equal(
             yield* fileSystem.readFileString(`${hostDir}/host.bat`),
-            `@echo off\r\n"${nodePath}" "${hostPath}"\r\n`,
+            `@echo off\r\n"${nodePath}" "${hostPath}" --runtime-file "${runtimeFile}"\r\n`,
           );
 
           // A second launch reads the registry and writes nothing.
@@ -430,6 +477,42 @@ describe("NativeHostRegistration", () => {
             browsers: { chrome: "unchanged", edge: "unchanged", chromium: "unchanged" },
           });
           assert.deepEqual(registryWrites, []);
+        }),
+    ),
+  );
+
+  it.effect("on Windows, quotes a runtime file path with cmd.exe characters for host.bat", () =>
+    withMachine(
+      { platform: "win32", baseDirName: "data & more %USERNAME% (x)" },
+      ({ home, hostDir, nodePath, hostPath, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* registration.register;
+
+          // Inside double quotes cmd.exe reads the space, `&` and the brackets as text, and `%%`
+          // as one percent sign (18).
+          assert.equal(
+            yield* fileSystem.readFileString(`${hostDir}/host.bat`),
+            `@echo off\r\n"${nodePath}" "${hostPath}" --runtime-file "${home}/data & more %%USERNAME%% (x)/runtime/server.json"\r\n`,
+          );
+        }),
+    ),
+  );
+
+  it.effect("on Windows, registers nothing when a path cannot be quoted for host.bat", () =>
+    withMachine(
+      { platform: "win32", baseDirName: 'data" & calc & "' },
+      ({ hostDir, registry, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+
+          assert.deepEqual(yield* registration.register, {
+            _tag: "Skipped",
+            reason: "launcher-not-written",
+          });
+          assert.isFalse(yield* registration.registered);
+          assert.isFalse(yield* fileSystem.exists(`${hostDir}/host.bat`));
+          assert.equal(registry.size, 0);
         }),
     ),
   );
