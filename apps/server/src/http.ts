@@ -51,6 +51,27 @@ const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const DESKTOP_RENDERER_ORIGINS = ["cadsense://app", "cadsense-dev://app"];
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+/**
+ * Inline HTML assets are pages an agent or an upload wrote, served from the server's own origin,
+ * which in the browser build is also the web app's origin. `sandbox` without `allow-same-origin`
+ * gives the page an opaque origin: its scripts run, but it cannot read the app's storage or
+ * cookies, reach into a parent frame, or read the API's responses. The other flags keep forms,
+ * popups, dialogs, and downloads working as before; none grants an origin, and popups inherit the
+ * sandbox. Never add `allow-same-origin` or `allow-popups-to-escape-sandbox` here.
+ */
+const HTML_CONTENT_SECURITY_POLICY =
+  "sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads";
+const HTML_ASSET_PATH_PATTERN = /\.(?:html?|xhtml|xht)$/;
+/**
+ * From a sandboxed page's opaque origin, its module scripts, fonts, and fetch() of sibling files
+ * are cross-origin requests. Those files share the page's directory token, and the token in the
+ * URL is the only credential, so any origin holding the URL may read them. `*` rather than a
+ * reflected `null`: browsers refuse `*` on credentialed requests, while `null` plus the
+ * `Access-Control-Allow-Credentials` that `browserApiCorsLayer` adds to every response would
+ * accept them from any sandboxed frame. That layer also swaps in the app's own origins when they
+ * ask, so the response varies by Origin.
+ */
+const PREVIEW_ASSET_CORS_HEADERS = { "Access-Control-Allow-Origin": "*", Vary: "Origin" };
 
 // Types a browser may render as a document if a proxy strips the disposition
 // header. Downloads of these fall back to octet-stream.
@@ -86,6 +107,7 @@ export function assetResponseHeaders(
     readonly download?: boolean;
     readonly fileName?: string;
     readonly mimeType?: string;
+    readonly corsReadable?: boolean;
   },
 ): Record<string, string> {
   const lowerPath = filePath.toLowerCase();
@@ -110,9 +132,14 @@ export function assetResponseHeaders(
           : lowerPath.endsWith(".html") || lowerPath.endsWith(".htm")
             ? { "Content-Type": "text/html; charset=utf-8" }
             : {}),
-    ...(!options?.download && lowerPath.endsWith(".svg")
-      ? { "Content-Security-Policy": SVG_CONTENT_SECURITY_POLICY }
-      : {}),
+    ...(options?.corsReadable && !options.download ? PREVIEW_ASSET_CORS_HEADERS : {}),
+    ...(options?.download
+      ? {}
+      : lowerPath.endsWith(".svg")
+        ? { "Content-Security-Policy": SVG_CONTENT_SECURITY_POLICY }
+        : HTML_ASSET_PATH_PATTERN.test(lowerPath)
+          ? { "Content-Security-Policy": HTML_CONTENT_SECURITY_POLICY }
+          : {}),
   };
 }
 
@@ -274,16 +301,7 @@ export const assetRouteLayer = HttpRouter.add(
     }
     return yield* HttpServerResponse.file(asset.path, {
       status: 200,
-      headers: assetResponseHeaders(
-        asset.path,
-        asset.download || asset.mimeType !== undefined
-          ? {
-              ...(asset.download ? { download: true } : {}),
-              ...(asset.fileName !== undefined ? { fileName: asset.fileName } : {}),
-              ...(asset.mimeType !== undefined ? { mimeType: asset.mimeType } : {}),
-            }
-          : undefined,
-      ),
+      headers: assetResponseHeaders(asset.path, asset),
     }).pipe(
       Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
     );
