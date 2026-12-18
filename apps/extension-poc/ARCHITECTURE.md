@@ -141,13 +141,16 @@ It has two modes (`hostMode` in `attach.ts`).
   the same way and gives it the relay, and tells the browser nothing.
 - It answers with the file's `httpUrl` and `token`.
 - No file, a `pid` that is gone, a token the server refuses, or a server that does not answer:
-  the host answers `backend_failed` with reason `desktop_not_running`. It starts nothing and
-  writes no data of its own.
+  the host answers `backend_failed` with reason `desktop_not_running`. It starts nothing.
 - When the browser closes the port, the host takes its relay back (`DELETE` on the same route,
   with a 2 second limit) and exits. A host that is killed leaves the relay. The server drops it
   when a call next finds its socket gone.
-- It logs to `extension-host.log` beside the runtime file. The log names servers and Onshape
-  documents, and never a token or a secret.
+- It writes one thing, its log: `extension-host.log` beside the runtime file, in the
+  desktop's `runtime` folder, which the host makes (mode 0700) when the desktop has not yet. The
+  log names servers and Onshape documents, and never a token or a secret. When it has passed
+  1 MiB, the next line starts a new one and the old one becomes `extension-host.log.1`, in place
+  of the one before, so the two hold about 2 MiB at most. The host keeps no database, no
+  settings and no lock.
 
 **Standalone, exactly when `CADSENSE_POC_HOME` is set.** For development and the standalone
 end-to-end run. Only `scripts/install-host.ts` and that run set the variable. The host never

@@ -48,6 +48,13 @@
  *     and the extension is on the user's real database with nothing to say so. Or it takes the
  *     argument a browser adds after the launcher's own for the path.
  *
+ * And the one thing an attached host writes, its log in the desktop's data folder:
+ *
+ * 22. The log grows without end, in a folder the user never looks in.
+ * 23. A log that cannot be written (a full disk, something else in its place) stops the host, and
+ *     the page waits for an answer that never comes.
+ * 24. Other users of the computer can read the log, which names Onshape documents.
+ *
  * And standalone mode, which development and the end-to-end run still use:
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
@@ -301,6 +308,45 @@ describe("the host in attach mode", () => {
     expect(await host.end()).not.toBe(0);
     expect(host.errors()).toContain("--runtime-file needs the path of a runtime file");
     expect(NodeFS.readdirSync(home)).toEqual([]);
+  });
+
+  it("22, 24: starts a new log when the old one passed 1 MiB, and keeps one older file", async () => {
+    const home = makeHome();
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    const log = NodePath.join(NodePath.dirname(runtimeFile), "extension-host.log");
+    NodeFS.mkdirSync(NodePath.dirname(log), { recursive: true });
+    // Over the host's limit, with a file from a rotation before this one beside it.
+    const old = "an earlier host's line\n".repeat(50_000);
+    expect(old.length).toBeGreaterThan(1024 ** 2);
+    NodeFS.writeFileSync(log, old);
+    NodeFS.writeFileSync(`${log}.1`, "from two rotations ago\n");
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    expect(await host.ask()).toMatchObject(notRunning);
+    expect(await host.end()).toBe(0);
+    expect(NodeFS.readFileSync(`${log}.1`, "utf8")).toBe(old);
+    const fresh = NodeFS.readFileSync(log, "utf8");
+    expect(fresh).toContain("the desktop is not running");
+    expect(fresh.length).toBeLessThan(10_000);
+    expect(NodeFS.statSync(log).mode & 0o777).toBe(0o600);
+    // Its folder holds the two logs and nothing else.
+    expect(NodeFS.readdirSync(NodePath.dirname(log)).sort()).toEqual([
+      "extension-host.log",
+      "extension-host.log.1",
+    ]);
+  });
+
+  it("23: answers though its log cannot be written", async () => {
+    const home = makeHome();
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    // A folder where the log should be.
+    NodeFS.mkdirSync(NodePath.join(NodePath.dirname(runtimeFile), "extension-host.log"), {
+      recursive: true,
+    });
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    expect(await host.ask()).toMatchObject(notRunning);
+    expect(await host.end()).toBe(0);
   });
 
   it("1: with no runtime file, says the desktop is not running and starts no server", async () => {

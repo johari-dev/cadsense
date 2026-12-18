@@ -43,6 +43,14 @@ node scripts/install-host.ts --user-data-dir <dir> --attach [--runtime-file <pat
 looks under `CADSENSE_HOME`, else `~/.cadsense`. A desktop app run from this repo registers such a
 host by itself (see "Through the desktop app").
 
+**Run the install again if your launcher is from before the host had two modes.** Such a launcher
+sets `CADSENSE_POC_HOME` only if the variable was set when you ran the script. The host then kept
+its own data in `~/.cadsense-extension-poc` by default. Now a launcher without the variable
+starts an attached host, so the extension shows the real desktop app's database under
+`~/.cadsense` (or "Cadsense desktop isn't running"), and the data in `~/.cadsense-extension-poc`
+is no longer shown. It is not deleted. `install-host.ts` now writes the variable into every
+standalone launcher, so one more run of the command you used gives the old behavior back.
+
 ### Linux
 
 ```sh
@@ -200,7 +208,8 @@ Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-desktop/<times
 An attached host:
 
 - `extension-host.log` beside the desktop's `runtime/server.json`: the host's own lines (which
-  server it found, or why none) and the Onshape calls it relayed and refused.
+  server it found, or why none) and the Onshape calls it relayed and refused. Past 1 MiB the
+  host starts a new one and keeps the old one as `extension-host.log.1`.
 - The desktop app's own logs have the server's output.
 
 A standalone host:

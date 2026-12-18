@@ -32,7 +32,8 @@
  *
  * stdout carries native messages only, so logs go to a file only this user can read: `host.log`
  * in the data folder in standalone mode, and `extension-host.log` beside the runtime file in
- * attach mode.
+ * attach mode. That log, and the runtime folder if it is not there yet, are all an attached host
+ * writes. The log does not grow without end (`LOG_LIMIT_BYTES`).
  *
  * The relay socket is a Unix socket in a temporary folder, or a named pipe on Windows. Its path
  * is easy to find. The secret is what keeps other programs out.
@@ -98,11 +99,29 @@ const logPath = NodePath.join(
   logDirectory,
   mode.kind === "standalone" ? "host.log" : "extension-host.log",
 );
-const logFile = NodeFS.createWriteStream(logPath, { flags: "a", mode: 0o600 });
-logFile.on("open", () => NodeFS.chmod(logPath, 0o600, () => {}));
-// A log that cannot be written, such as on a full disk, must not stop the host.
-logFile.on("error", () => {});
-const log = (line: string) => logFile.write(`${new Date().toISOString()} ${line}\n`);
+/**
+ * How large the log gets before a new one starts. The old one is kept as `<log>.1`, in place of
+ * the one kept before, so a host leaves about 2 MiB of logs at most in the user's data folder. A
+ * relayed Onshape call is three lines, about 250 bytes, so 1 MiB is the last 4,000 calls or so.
+ */
+const LOG_LIMIT_BYTES = 1024 ** 2;
+/**
+ * Appends to the log. Each write opens the file, so several hosts (one for each browser) can
+ * share it and any of them can start a new one. A log that cannot be written, such as on a full
+ * disk, must not stop the host.
+ */
+const writeLog = (text: string | Uint8Array) => {
+  try {
+    if ((NodeFS.statSync(logPath, { throwIfNoEntry: false })?.size ?? 0) > LOG_LIMIT_BYTES)
+      NodeFS.renameSync(logPath, `${logPath}.1`);
+    NodeFS.appendFileSync(logPath, text, { mode: 0o600 });
+  } catch {
+    // The host goes on without this line.
+  }
+};
+// The mode above covers a new log. This covers one an older host left open to others.
+if (NodeFS.existsSync(logPath)) NodeFS.chmod(logPath, 0o600, () => {});
+const log = (line: string) => writeLog(`${new Date().toISOString()} ${line}\n`);
 if (homeAccessError) log(`could not close ${logDirectory} to other users: ${homeAccessError}`);
 
 // A browser that has gone cannot be told anything. Standard input ending is what shuts the host down.
@@ -174,7 +193,7 @@ const standalone = (home: string): Servers => {
     return startBackend({
       baseDir: NodePath.join(home, "app"),
       relay: { socket: sessionSocketPath, secret },
-      log: (chunk) => logFile.write(chunk),
+      log: writeLog,
     });
   };
   return {
@@ -230,7 +249,7 @@ const shutdown = () => {
     .finally(() => {
       relay.close();
       NodeFS.rmSync(workDir, { recursive: true, force: true });
-      logFile.end(() => process.exit(0));
+      process.exit(0);
     });
 };
 
