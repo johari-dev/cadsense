@@ -2963,7 +2963,11 @@ function ChatViewContent(props: ChatViewProps) {
         messageId: messageIdForSend,
       });
     } else {
-      scrollToEnd();
+      // From the end, the sent message glides into view with the list's own follow. From further
+      // up, the chat jumps to the end first: a glide across the whole thread would be slow.
+      scrollToEnd(
+        isAtEndRef.current && !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      );
     }
     setOptimisticUserMessages((existing) => [
       ...existing,

@@ -32,12 +32,14 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useTimelineRowMeasurement } from "./useTimelineRowMeasurement";
 import {
   deriveTimelineEntries,
@@ -116,6 +118,7 @@ import {
   collapsedUserMessagePreview,
   toolGroupAction,
   workEntryIsVisibleInGroup,
+  timelineEndsWithSentMessage,
   type StableMessagesTimelineRowsState,
   type MessagesTimelineRow,
   TIMELINE_MINIMAP_MIN_ITEMS,
@@ -205,6 +208,11 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END = {
     itemLayout: true,
     layout: true,
   },
+} as const;
+/** End-follow that glides, for the moment a message the user just sent is the newest row. */
+const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
+  ...TIMELINE_MAINTAIN_SCROLL_AT_END,
+  animated: true,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -474,6 +482,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     ],
   );
   const rows = useStableRows(rawRows);
+  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const glidesToSentMessage =
+    isWorking && !prefersReducedMotion && timelineEndsWithSentMessage(rows);
   const lastRow = rows.at(-1);
   const lastRowIdRef = useRef<string | null>(null);
   useLayoutEffect(() => {
@@ -699,7 +710,16 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   return (
     <TimelineRowCtx value={sharedState}>
       <TimelineRowActivityCtx value={activityState}>
-        <div ref={setTimelineViewportElement} className="relative h-full min-h-0">
+        <div
+          ref={setTimelineViewportElement}
+          className="relative h-full min-h-0"
+          // While the sent message glides in, the transcript is cut off at the composer's top
+          // edge (see index.css), so the message rises out of the composer.
+          data-timeline-sent-message-rising={
+            glidesToSentMessage && liveFollowEnabled && !anchoredEndSpace ? "" : undefined
+          }
+          style={{ "--timeline-composer-inset": `${contentInsetEndAdjustment}px` } as CSSProperties}
+        >
           <LegendList<MessagesTimelineRow>
             ref={listRef}
             data={rows}
@@ -714,7 +734,9 @@ export const MessagesTimeline = memo(function MessagesTimeline({
             maintainScrollAtEnd={
               anchoredEndSpace || !liveFollowEnabled || disclosureToggleSettling
                 ? false
-                : TIMELINE_MAINTAIN_SCROLL_AT_END
+                : glidesToSentMessage
+                  ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
+                  : TIMELINE_MAINTAIN_SCROLL_AT_END
             }
             maintainVisibleContentPosition={maintainVisibleContentPosition}
             onScroll={handleScroll}
@@ -1078,7 +1100,10 @@ type TimelineRow = MessagesTimelineRow;
 function timelineRowPaddingClass(row: TimelineRow): "pb-1.5" | "pb-2" | "pb-4" {
   if (row.kind === "turn-fold" || row.kind === "working") return "pb-1.5";
   if (
-    (row.kind === "message" && row.message.role === "assistant" && !row.showAssistantMeta) ||
+    (row.kind === "message" &&
+      row.message.role === "assistant" &&
+      !row.showAssistantMeta &&
+      !row.reservesAssistantMeta) ||
     row.kind === "work" ||
     row.kind === "cad-filmstrip" ||
     row.kind === "cad-comments" ||
@@ -1389,6 +1414,16 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const ctx = use(TimelineRowCtx);
   const Icon = row.expanded ? ChevronDownIcon : ChevronRightIcon;
 
+  // A turn that hid nothing keeps the line its "Working for" row showed, in the same box
+  // (WORKING_ROW_HEADER_CLASS_NAME), so nothing below it moves when the turn settles.
+  if (!row.expandable) {
+    return (
+      <div className={WORKING_ROW_HEADER_CLASS_NAME}>
+        <div className={WORKING_ROW_LABEL_CLASS_NAME}>{row.label}</div>
+      </div>
+    );
+  }
+
   return (
     // No divider under the fold: the turn's result (often the review card, which has its own
     // border) follows directly, and a second line above it read as a double rule.
@@ -1407,6 +1442,14 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   );
 }
 
+/**
+ * The box of the row under a settled reply (copy, rating, time). A running turn's newest reply
+ * holds an empty box of the same size, so its text stays where it is when the turn settles.
+ */
+const ASSISTANT_META_ROW_BOX_CLASS_NAME = "mt-1.5 h-6";
+/** How new a running turn's reply must be when its row mounts to rise in. */
+const REPLY_ENTER_WINDOW_MS = 3_000;
+
 function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const messageText = row.message.text || (row.message.streaming ? "" : "(empty response)");
@@ -1415,10 +1458,17 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   if (feedbackOpen && !row.canRedoWithFeedback) {
     setFeedbackOpen(false);
   }
+  // A reply that arrives while its turn runs rises in once. The list mounts rows again as they
+  // scroll back into view, and those must not replay it, so only a reply made just now does.
+  const [entersOnMount] = useState(
+    () =>
+      row.assistantCopyStreaming &&
+      Date.now() - Date.parse(row.message.createdAt) < REPLY_ENTER_WINDOW_MS,
+  );
 
   return (
     <>
-      <div className="relative min-w-0 px-1 py-0.5">
+      <div className={cn("relative min-w-0 px-1 py-0.5", entersOnMount && "timeline-reply-enter")}>
         <ChatMarkdown
           text={messageText}
           cwd={ctx.markdownCwd}
@@ -1430,7 +1480,12 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
         />
         {row.showAssistantMeta ? (
           // Stays shown while a child's popup (the thumbs-down reason) is open.
-          <div className="mt-1.5 flex items-center gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover/assistant:opacity-100 has-data-popup-open:opacity-100">
+          <div
+            className={cn(
+              ASSISTANT_META_ROW_BOX_CLASS_NAME,
+              "flex items-center gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 focus-within:opacity-100 group-hover/assistant:opacity-100 has-data-popup-open:opacity-100",
+            )}
+          >
             <AssistantCopyButton row={row} />
             {ctx.threadRef && !row.assistantCopyStreaming ? (
               <MessageRatingButtons
@@ -1456,6 +1511,8 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
               </Tooltip>
             )}
           </div>
+        ) : row.reservesAssistantMeta ? (
+          <div aria-hidden className={ASSISTANT_META_ROW_BOX_CLASS_NAME} />
         ) : null}
         {feedbackOpen ? (
           <RedoFeedbackForm
@@ -1602,12 +1659,17 @@ const TurnPlanTimelineRow = memo(function TurnPlanTimelineRow({
   );
 });
 
+/** The "Working for" line's box and text. The settled turn's "Worked for" line shares both. */
+const WORKING_ROW_HEADER_CLASS_NAME = "border-b border-border/60 pb-2 pt-1";
+const WORKING_ROW_LABEL_CLASS_NAME =
+  "px-1 text-sm leading-relaxed text-muted-foreground tabular-nums";
+
 function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const { workingStepLabel } = use(TimelineRowActivityCtx);
   return (
     <div>
-      <div className="border-b border-border/60 pb-2 pt-1">
-        <div className="px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
+      <div className={WORKING_ROW_HEADER_CLASS_NAME}>
+        <div className={WORKING_ROW_LABEL_CLASS_NAME}>
           {row.createdAt ? (
             <>
               Working for <WorkingTimer createdAt={row.createdAt} />

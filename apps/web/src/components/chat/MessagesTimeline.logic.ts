@@ -262,6 +262,8 @@ export type MessagesTimelineRow =
       createdAt: string;
       turnId: TurnId;
       label: string;
+      /** False when the turn hid nothing: the row is then only the turn's "Worked for" line. */
+      expandable: boolean;
       expanded: boolean;
     }
   | {
@@ -271,6 +273,12 @@ export type MessagesTimelineRow =
       message: ChatMessage;
       durationStart: string;
       showAssistantMeta: boolean;
+      /**
+       * Holds the metadata row's space under the running turn's newest reply while it is the
+       * last thing in the chat, so the text does not move when the turn settles and the row
+       * takes that space.
+       */
+      reservesAssistantMeta: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
       /** The thread's latest settled reply while nothing runs; offers redo with feedback. */
@@ -294,6 +302,16 @@ export type MessagesTimelineRow =
       createdAt: string | null;
       showThinking: boolean;
     };
+
+/**
+ * Whether the newest row, past the turn's "Working" row, is a message the user sent. Only that
+ * row glides into view. Agent output follows the end instantly: a glide still running when the
+ * turn ends stops the list from holding the end, and the chat drops and snaps back.
+ */
+export function timelineEndsWithSentMessage(rows: ReadonlyArray<MessagesTimelineRow>): boolean {
+  const newest = rows.findLast((row) => row.kind !== "working");
+  return newest?.kind === "message" && newest.message.role === "user";
+}
 
 export interface StableMessagesTimelineRowsState {
   byId: Map<string, MessagesTimelineRow>;
@@ -609,6 +627,8 @@ function timelineEntryTurnId(entry: TimelineEntry): TurnId | null {
  * Everything between them folds behind a "Worked for ..." row anchored at
  * the first hidden entry. Keeping both ends prevents a short follow-up from
  * hiding a substantive opening response while still bounding noisy turns.
+ * A turn with nothing to hide gets the same row at its first entry, with an
+ * empty `hiddenEntryIds`.
  */
 function deriveTurnFolds(input: {
   timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -712,14 +732,12 @@ function deriveTurnFolds(input: {
       }
       hiddenEntryIds.add(entry.id);
     }
-    if (hiddenEntryIds.size === 0) {
-      continue;
-    }
-
     const firstEntry = group.entries[0];
-    const firstHiddenEntry = group.entries.find((entry) => hiddenEntryIds.has(entry.id));
     const lastEntry = group.entries.at(-1);
-    if (!firstEntry || !firstHiddenEntry || !lastEntry) {
+    // A turn that hid nothing still gets its row, at the top of the turn where its "Working
+    // for" row sat, so that line stays put when the turn settles.
+    const anchorEntry = group.entries.find((entry) => hiddenEntryIds.has(entry.id)) ?? firstEntry;
+    if (!firstEntry || !anchorEntry || !lastEntry) {
       continue;
     }
 
@@ -748,10 +766,10 @@ function deriveTurnFolds(input: {
         ? `Worked for ${duration}`
         : "Worked";
 
-    foldsByAnchorEntryId.set(firstHiddenEntry.id, {
+    foldsByAnchorEntryId.set(anchorEntry.id, {
       turnId,
-      anchorEntryId: firstHiddenEntry.id,
-      createdAt: firstHiddenEntry.createdAt,
+      anchorEntryId: anchorEntry.id,
+      createdAt: anchorEntry.createdAt,
       hiddenEntryIds,
       label,
     });
@@ -1000,6 +1018,7 @@ export function deriveMessagesTimelineRows(input: {
         createdAt: anchoredTurnFold.createdAt,
         turnId: anchoredTurnFold.turnId,
         label: anchoredTurnFold.label,
+        expandable: anchoredTurnFold.hiddenEntryIds.size > 0,
         expanded: input.expandedTurnIds?.has(anchoredTurnFold.turnId) ?? false,
       });
     }
@@ -1142,6 +1161,10 @@ export function deriveMessagesTimelineRows(input: {
       message: timelineEntry.message,
       durationStart,
       showAssistantMeta,
+      reservesAssistantMeta:
+        assistantTurnStillInProgress &&
+        index === input.timelineEntries.length - 1 &&
+        terminalAssistantMessageIds.has(timelineEntry.message.id),
       showAssistantCopyButton: showAssistantMeta,
       assistantCopyStreaming: timelineEntry.message.streaming || assistantTurnStillInProgress,
       canRedoWithFeedback:
@@ -1213,7 +1236,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "turn-fold": {
       const bf = b as typeof a;
-      return a.createdAt === bf.createdAt && a.label === bf.label && a.expanded === bf.expanded;
+      return (
+        a.createdAt === bf.createdAt &&
+        a.label === bf.label &&
+        a.expandable === bf.expandable &&
+        a.expanded === bf.expanded
+      );
     }
 
     case "proposed-plan":
@@ -1257,6 +1285,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.message === bm.message &&
         a.durationStart === bm.durationStart &&
         a.showAssistantMeta === bm.showAssistantMeta &&
+        a.reservesAssistantMeta === bm.reservesAssistantMeta &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
         a.canRedoWithFeedback === bm.canRedoWithFeedback
