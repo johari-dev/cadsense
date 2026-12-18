@@ -1,21 +1,23 @@
 // The cadsense logo (see assets/cadsense/README.md). Every channel ships the same
 // artwork, so the per-channel keys below all point here; give a channel its own
-// file if its icon ever needs to differ.
+// file if its icon ever needs to differ. macOS gets a padded copy because the dock
+// expects the tile inset on its canvas, not filling it.
 const CADSENSE_LOGO = {
   png1024: "assets/cadsense/logo-1024.png",
+  macPng1024: "assets/cadsense/logo-mac-1024.png",
   png180: "assets/cadsense/logo-180.png",
   faviconIco: "assets/cadsense/favicon.ico",
   windowsIco: "assets/cadsense/windows.ico",
 } as const;
 
 export const BRAND_ASSET_PATHS = {
-  productionMacIconPng: CADSENSE_LOGO.png1024,
+  productionMacIconPng: CADSENSE_LOGO.macPng1024,
   productionLinuxIconPng: CADSENSE_LOGO.png1024,
   productionWindowsIconIco: CADSENSE_LOGO.windowsIco,
   productionWebFaviconIco: CADSENSE_LOGO.faviconIco,
   productionRendererAppIconPng: CADSENSE_LOGO.png180,
 
-  nightlyMacIconPng: CADSENSE_LOGO.png1024,
+  nightlyMacIconPng: CADSENSE_LOGO.macPng1024,
   nightlyLinuxIconPng: CADSENSE_LOGO.png1024,
   nightlyWindowsIconIco: CADSENSE_LOGO.windowsIco,
   nightlyWebFaviconIco: CADSENSE_LOGO.faviconIco,
