@@ -31,72 +31,108 @@
   }
 }
 
-@keyframes live-activity-focus {
-  0% {
-    transform: translateX(0);
-  }
-  100% {
-    transform: translateX(100%);
-  }
-}
-
-@keyframes live-activity-focus-counter {
-  0% {
-    transform: translateX(0);
-  }
-  100% {
-    transform: translateX(-100%);
-  }
-}
-
-@utility live-activity-focus {
-  --live-activity-focus-width: 4.5rem;
-
-  right: auto;
-  left: calc(-1 * var(--live-activity-focus-width));
-  width: calc(100% + var(--live-activity-focus-width) + var(--live-activity-focus-width));
-  -webkit-mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    rgb(0 0 0 / 12%) 0.675rem,
-    rgb(0 0 0 / 55%) 1.575rem,
-    black 2.25rem,
-    rgb(0 0 0 / 55%) 2.925rem,
-    rgb(0 0 0 / 12%) 3.825rem,
-    transparent var(--live-activity-focus-width),
-    transparent 100%
-  );
-  -webkit-mask-repeat: no-repeat;
-  mask-image: linear-gradient(
-    to right,
-    transparent 0,
-    rgb(0 0 0 / 12%) 0.675rem,
-    rgb(0 0 0 / 55%) 1.575rem,
-    black 2.25rem,
-    rgb(0 0 0 / 55%) 2.925rem,
-    rgb(0 0 0 / 12%) 3.825rem,
-    transparent var(--live-activity-focus-width),
-    transparent 100%
-  );
-  mask-repeat: no-repeat;
-  animation: live-activity-focus 2.2s linear infinite;
-  will-change: transform;
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
+/* The settings modal eases in when it mounts and out when it is marked `data-closing`, with the
+   scale and timing dialogs use (DIALOG_POPUP_CLASS). It is not a Base UI dialog, so it has no
+   starting and ending styles to transition between. SettingsModal unmounts on the exit's
+   animationend, so reduced motion keeps a 1ms animation instead of none. */
+@keyframes settings-modal-in {
+  from {
     opacity: 0;
-    will-change: auto;
+    scale: 0.98;
   }
 }
 
-@utility live-activity-focus-counter {
-  width: 100%;
-  animation: live-activity-focus-counter 2.2s linear infinite;
-  will-change: transform;
+@keyframes settings-modal-out {
+  to {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+
+@keyframes settings-modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes settings-modal-backdrop-out {
+  to {
+    opacity: 0;
+  }
+}
+
+.settings-modal {
+  animation: settings-modal-in 200ms ease-out both;
+}
+
+.settings-modal-backdrop {
+  animation: settings-modal-backdrop-in 200ms ease-out both;
+}
+
+.settings-modal[data-closing] {
+  pointer-events: none;
+  animation: settings-modal-out 150ms ease-in both;
+}
+
+.settings-modal-backdrop[data-closing] {
+  pointer-events: none;
+  animation: settings-modal-backdrop-out 150ms ease-in both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal,
+  .settings-modal-backdrop {
+    animation-duration: 1ms;
+  }
+}
+
+/* A message the user just sent glides up into view. For that glide the transcript is cut off at
+   the composer's top edge: without the cut, the message shows through the composer's glass and
+   under it first, and reads as rising from the bottom of the window. Nothing sits behind the
+   composer once the glide ends, so adding and removing the cut is not visible. */
+[data-timeline-sent-message-rising] .chat-timeline-scroller {
+  /* Everything above the composer's top edge, plus the scrollbar's lane all the way down: the
+     cut lasts until the reply lands, and the scrollbar thumb sits at the bottom the whole time. */
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% 100%,
+    calc(100% - var(--app-scrollbar-width)) 100%,
+    calc(100% - var(--app-scrollbar-width)) calc(100% - var(--timeline-composer-inset)),
+    0 calc(100% - var(--timeline-composer-inset))
+  );
+}
+
+/* A reply's first appearance while its turn runs: plays once on mount, never loops. It has no
+   fill mode, so the row holds no transform once it is in place. */
+@keyframes timeline-reply-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@utility timeline-reply-enter {
+  animation: timeline-reply-enter 180ms ease-out;
 
   @media (prefers-reduced-motion: reduce) {
     animation: none;
-    will-change: auto;
+  }
+}
+
+/* A reply that takes the "Thinking" line's place: it starts near that muted line's weight and
+   brightens where it stands, so the line never goes blank and nothing moves. */
+@keyframes timeline-reply-enter-in-place {
+  from {
+    opacity: 0.6;
+  }
+}
+
+@utility timeline-reply-enter-in-place {
+  animation: timeline-reply-enter-in-place 180ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
   }
 }
 
@@ -239,11 +275,6 @@
   .onboarding-complete {
     animation: none;
   }
-}
-
-@utility live-activity-focus-aligned {
-  width: calc(100% - var(--live-activity-focus-width) - var(--live-activity-focus-width));
-  margin-left: var(--live-activity-focus-width);
 }
 
 @utility topbar-scroll-fade {

@@ -400,6 +400,10 @@ export function deriveActiveWorkStartedAt(
   sendStartedAt: string | null,
   latestUserMessageAt: string | null = null,
 ): string | null {
+  // A starting session is starting the latest message's turn, even for a view that did not send it.
+  if (session?.status === "starting") {
+    return sendStartedAt ?? latestUserMessageAt;
+  }
   const runningTurnId = session?.status === "running" ? session.activeTurnId : null;
   if (runningTurnId !== null) {
     if (latestTurn?.turnId === runningTurnId) {

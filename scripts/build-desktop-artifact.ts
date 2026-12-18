@@ -1209,6 +1209,9 @@ const NativeMarkerManifest = Schema.Struct({
 const decodeNativeMarkerManifest = Schema.decodeUnknownSync(
   Schema.fromJsonString(NativeMarkerManifest),
 );
+const decodeServerSourceMap = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ sources: Schema.Array(Schema.String) })),
+);
 
 /** Locate a package inside the pnpm store, which is where the real files live. */
 const findStorePackageDirectory = Effect.fn("findStorePackageDirectory")(function* (
@@ -2664,34 +2667,31 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   // the bundle and quietly falls back to a slower pure-JS path, so this fails
   // the build rather than shipping a silent regression.
   {
-    const chunkNames = (yield* fs.readDirectory(distDirs.serverDist)).filter((entry) =>
-      entry.endsWith(".mjs"),
+    // The bundle is minified, so its module paths survive only in the source maps.
+    const sourceMapNames = (yield* fs.readDirectory(distDirs.serverDist)).filter((entry) =>
+      entry.endsWith(".mjs.map"),
     );
-    let totalRegions = 0;
-    const inlined = new Set<string>();
-    const inlinedPackages = new Set<string>();
-    for (const chunkName of chunkNames) {
-      const source = yield* fs.readFileString(path.join(distDirs.serverDist, chunkName));
-      const scan = findInlinedExternalPackages(source);
-      totalRegions += scan.regionCount;
-      for (const name of scan.inlined) inlined.add(name);
-      for (const name of scan.inlinedPackages) inlinedPackages.add(name);
+    const modulePaths: string[] = [];
+    for (const sourceMapName of sourceMapNames) {
+      const sourceMap = yield* decodeServerSourceMap(
+        yield* fs.readFileString(path.join(distDirs.serverDist, sourceMapName)),
+      );
+      modulePaths.push(...sourceMap.sources);
     }
-    if (inlined.size > 0) {
-      return yield* new InlinedExternalPackageError({
-        packages: [...inlined].sort(),
-      });
+    const scan = findInlinedExternalPackages(modulePaths);
+    if (scan.inlined.length > 0) {
+      return yield* new InlinedExternalPackageError({ packages: scan.inlined });
     }
-    // No regions at all means the scan went blind (marker format changed), not
-    // that the bundle is clean.
-    if (totalRegions === 0) {
+    // No modules at all means the scan went blind (no source maps), not that
+    // the bundle is clean.
+    if (scan.moduleCount === 0) {
       return yield* new InlinedExternalPackageError({
-        packages: ["<no module regions found; the bundle scan needs updating>"],
+        packages: ["<no source-mapped modules found; the bundle scan needs updating>"],
       });
     }
     // The check above is one-directional: it only proves nothing external got
     // inlined. A regression to externalizing everything would also pass it,
-    // since source-file regions still exist -- and that is the failure this
+    // since source files are still mapped -- and that is the failure this
     // whole change exists to prevent, because those packages are not in the
     // selected sidecar closure and both backends would die on ERR_MODULE_NOT_FOUND.
     // `effect` is imported by every server module, so it is inlined in any
@@ -2701,7 +2701,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     // native, but absent from the list, so nothing flagged them. Ask the store
     // what each inlined package actually is instead.
     const nativeInlined: string[] = [];
-    for (const name of [...inlinedPackages].sort()) {
+    for (const name of scan.inlinedPackages) {
       const packageDir = yield* findStorePackageDirectory(repoRoot, name);
       if (packageDir === null) continue;
       if (yield* hasNativeLoaderMarkers(packageDir)) nativeInlined.push(name);
@@ -2710,10 +2710,10 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
       return yield* new InlinedNativePackageError({ packages: nativeInlined });
     }
 
-    if (!inlinedPackages.has(BUNDLE_SELF_CONTAINED_SENTINEL)) {
+    if (!scan.inlinedPackages.includes(BUNDLE_SELF_CONTAINED_SENTINEL)) {
       return yield* new ExternalizedBundleError({
         sentinel: BUNDLE_SELF_CONTAINED_SENTINEL,
-        inlinedPackageCount: inlinedPackages.size,
+        inlinedPackageCount: scan.inlinedPackages.length,
       });
     }
   }
@@ -2815,7 +2815,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     packageManager: rootPackageJson.packageManager,
     description: "Cadsense desktop build",
     author: "Advait Johari",
-    main: "apps/desktop/dist-electron/main.cjs",
+    main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
       options.target,

@@ -114,41 +114,40 @@ export function selectServerRuntimeExternalDependencies(
 }
 
 /**
- * Scan an emitted bundle chunk for runtime-external packages that were inlined.
+ * Check the module paths of an emitted bundle (the `sources` of its chunks' source maps) for
+ * runtime-external packages that were inlined.
  *
  * Configuring the bundler is not the same as checking what it produced. The
  * `alwaysBundle` predicate only forces packages IN; returning false from it
  * means "no opinion", so a transitive dependency still gets bundled by default.
  * msgpackr-extract, node-gyp-build-optional-packages and detect-libc were
  * inlined that way while every list-based test passed, which is why this reads
- * the artifact instead.
+ * the artifact instead. The bundle is minified, so module paths survive only in
+ * its source maps.
  *
- * `regionCount` is reported so the caller can tell "nothing was inlined" apart
- * from "the marker format changed and this scan no longer sees anything".
+ * `moduleCount` is reported so the caller can tell "nothing was inlined" apart
+ * from "this scan saw no modules at all", for example when source maps are off.
  *
- * `inlinedPackages` is every package seen in a region, which lets the caller
+ * `inlinedPackages` is every package seen in a module path, which lets the caller
  * check the opposite direction too. Verifying only that externals are absent
  * would still pass if the bundler reverted to leaving everything external: the
- * scan would see source-file regions, report nothing inlined, and the packaged
+ * scan would see source files, report nothing inlined, and the packaged
  * backends would then fail with ERR_MODULE_NOT_FOUND because those packages
  * are not in the selected sidecar closure either.
  */
-export function findInlinedExternalPackages(source: string): {
-  readonly regionCount: number;
+export function findInlinedExternalPackages(modulePaths: Iterable<string>): {
+  readonly moduleCount: number;
   readonly inlined: ReadonlyArray<string>;
   readonly inlinedPackages: ReadonlyArray<string>;
 } {
-  // Rolldown marks each inlined module with a `//#region <path>` comment.
-  const regionPattern = /\/\/#region\s+(\S+)/g;
   const packagePattern = /node_modules\/((?:@[^/\s]+\/)?[^/\s]+)\//g;
 
-  let regionCount = 0;
+  let moduleCount = 0;
   const inlined = new Set<string>();
   const inlinedPackages = new Set<string>();
-  for (const region of source.matchAll(regionPattern)) {
-    regionCount += 1;
-    const regionPath = region[1] ?? "";
-    for (const candidate of regionPath.matchAll(packagePattern)) {
+  for (const modulePath of modulePaths) {
+    moduleCount += 1;
+    for (const candidate of modulePath.matchAll(packagePattern)) {
       const name = candidate[1];
       if (name === undefined || name === ".pnpm") continue;
       inlinedPackages.add(name);
@@ -157,7 +156,7 @@ export function findInlinedExternalPackages(source: string): {
   }
 
   return {
-    regionCount,
+    moduleCount,
     inlined: [...inlined].sort(),
     inlinedPackages: [...inlinedPackages].sort(),
   };

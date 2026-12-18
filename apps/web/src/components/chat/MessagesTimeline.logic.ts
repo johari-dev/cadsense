@@ -262,6 +262,8 @@ export type MessagesTimelineRow =
       createdAt: string;
       turnId: TurnId;
       label: string;
+      /** False when the turn hid nothing: the row is then only the turn's "Worked for" line. */
+      expandable: boolean;
       expanded: boolean;
     }
   | {
@@ -271,6 +273,17 @@ export type MessagesTimelineRow =
       message: ChatMessage;
       durationStart: string;
       showAssistantMeta: boolean;
+      /**
+       * Holds the metadata row's space under the running turn's newest reply while it is the
+       * last thing in the chat, so the text does not move when the turn settles and the row
+       * takes that space.
+       */
+      reservesAssistantMeta: boolean;
+      /**
+       * The running turn's first visible content: the reply that ends its "Thinking" line and
+       * shows where that line was. Its entrance starts from the line's look, not from nothing.
+       */
+      takesThinkingPlace: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
       /** The thread's latest settled reply while nothing runs; offers redo with feedback. */
@@ -295,8 +308,19 @@ export type MessagesTimelineRow =
       showThinking: boolean;
     };
 
+/**
+ * Whether the newest row, past the turn's "Working" row, is a message the user sent. Only that
+ * row glides into view. Agent output follows the end instantly: a glide still running when the
+ * turn ends stops the list from holding the end, and the chat drops and snaps back.
+ */
+export function timelineEndsWithSentMessage(rows: ReadonlyArray<MessagesTimelineRow>): boolean {
+  const newest = rows.findLast((row) => row.kind !== "working");
+  return newest?.kind === "message" && newest.message.role === "user";
+}
+
 export interface StableMessagesTimelineRowsState {
-  byId: Map<string, MessagesTimelineRow>;
+  /** Each row id's index in `result`. Rebuilt only when the row order changes. */
+  byId: ReadonlyMap<string, number>;
   result: MessagesTimelineRow[];
 }
 
@@ -609,6 +633,8 @@ function timelineEntryTurnId(entry: TimelineEntry): TurnId | null {
  * Everything between them folds behind a "Worked for ..." row anchored at
  * the first hidden entry. Keeping both ends prevents a short follow-up from
  * hiding a substantive opening response while still bounding noisy turns.
+ * A turn with nothing to hide gets the same row at its first entry, with an
+ * empty `hiddenEntryIds`.
  */
 function deriveTurnFolds(input: {
   timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -712,14 +738,12 @@ function deriveTurnFolds(input: {
       }
       hiddenEntryIds.add(entry.id);
     }
-    if (hiddenEntryIds.size === 0) {
-      continue;
-    }
-
     const firstEntry = group.entries[0];
-    const firstHiddenEntry = group.entries.find((entry) => hiddenEntryIds.has(entry.id));
     const lastEntry = group.entries.at(-1);
-    if (!firstEntry || !firstHiddenEntry || !lastEntry) {
+    // A turn that hid nothing still gets its row, at the top of the turn where its "Working
+    // for" row sat, so that line stays put when the turn settles.
+    const anchorEntry = group.entries.find((entry) => hiddenEntryIds.has(entry.id)) ?? firstEntry;
+    if (!firstEntry || !anchorEntry || !lastEntry) {
       continue;
     }
 
@@ -748,10 +772,10 @@ function deriveTurnFolds(input: {
         ? `Worked for ${duration}`
         : "Worked";
 
-    foldsByAnchorEntryId.set(firstHiddenEntry.id, {
+    foldsByAnchorEntryId.set(anchorEntry.id, {
       turnId,
-      anchorEntryId: firstHiddenEntry.id,
-      createdAt: firstHiddenEntry.createdAt,
+      anchorEntryId: anchorEntry.id,
+      createdAt: anchorEntry.createdAt,
       hiddenEntryIds,
       label,
     });
@@ -830,7 +854,7 @@ export function deriveMessagesTimelineRows(input: {
   const activeEntries = input.isWorking
     ? input.timelineEntries.filter((entry, index) => entryBelongsToActiveTurn(entry, index))
     : [];
-  const activeTurnHasVisibleContent = activeEntries.some((entry) => {
+  const activeTurnFirstVisibleContent = activeEntries.find((entry) => {
     if (entry.kind === "message") {
       return entry.message.role === "assistant" && (entry.message.text?.trim().length ?? 0) > 0;
     }
@@ -844,6 +868,7 @@ export function deriveMessagesTimelineRows(input: {
     if (entry.kind === "proposed-plan" || entry.kind === "turn-plan") return true;
     return false;
   });
+  const activeTurnHasVisibleContent = activeTurnFirstVisibleContent !== undefined;
 
   // The running turn's trailing tool calls form its live card: more calls may still join it,
   // so it stays open (and in the present tense) until the turn moves on.
@@ -1000,6 +1025,7 @@ export function deriveMessagesTimelineRows(input: {
         createdAt: anchoredTurnFold.createdAt,
         turnId: anchoredTurnFold.turnId,
         label: anchoredTurnFold.label,
+        expandable: anchoredTurnFold.hiddenEntryIds.size > 0,
         expanded: input.expandedTurnIds?.has(anchoredTurnFold.turnId) ?? false,
       });
     }
@@ -1142,6 +1168,11 @@ export function deriveMessagesTimelineRows(input: {
       message: timelineEntry.message,
       durationStart,
       showAssistantMeta,
+      reservesAssistantMeta:
+        assistantTurnStillInProgress &&
+        index === input.timelineEntries.length - 1 &&
+        terminalAssistantMessageIds.has(timelineEntry.message.id),
+      takesThinkingPlace: timelineEntry === activeTurnFirstVisibleContent,
       showAssistantCopyButton: showAssistantMeta,
       assistantCopyStreaming: timelineEntry.message.streaming || assistantTurnStillInProgress,
       canRedoWithFeedback:
@@ -1158,24 +1189,32 @@ export function deriveMessagesTimelineRows(input: {
   return nextRows;
 }
 
+/**
+ * Reuses each unchanged row's previous object, and the previous state when nothing changed,
+ * so the list can skip re-rendering. Runs on every streamed token: when the row order is the
+ * same (the usual case), rows pair up by position and the id index is kept, not rebuilt.
+ */
 export function computeStableMessagesTimelineRows(
   rows: MessagesTimelineRow[],
   previous: StableMessagesTimelineRowsState,
 ): StableMessagesTimelineRowsState {
-  const next = new Map<string, MessagesTimelineRow>();
-  let anyChanged = rows.length !== previous.byId.size;
+  const sameOrder =
+    rows.length === previous.byId.size &&
+    rows.every((row, index) => row.id === previous.result[index]?.id);
+  const rebuiltIndex = sameOrder ? null : new Map<string, number>();
+  let anyChanged = !sameOrder;
 
   const result = rows.map((row, index) => {
-    const prevRow = previous.byId.get(row.id);
-    const nextRow = prevRow && isRowUnchanged(prevRow, row) ? prevRow : row;
-    next.set(row.id, nextRow);
-    if (!anyChanged && previous.result[index] !== nextRow) {
-      anyChanged = true;
-    }
-    return nextRow;
+    rebuiltIndex?.set(row.id, index);
+    // Look rows up in `previous.result`, which holds the latest stable object for each id.
+    const oldIndex = sameOrder ? index : previous.byId.get(row.id);
+    const prior = oldIndex === undefined ? undefined : previous.result[oldIndex];
+    const stable = prior && (prior === row || isRowUnchanged(prior, row)) ? prior : row;
+    anyChanged ||= previous.result[index] !== stable;
+    return stable;
   });
 
-  return anyChanged ? { byId: next, result } : previous;
+  return anyChanged ? { byId: rebuiltIndex ?? previous.byId, result } : previous;
 }
 
 /** Shallow field comparison per row variant — avoids deep equality cost. */
@@ -1213,7 +1252,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
 
     case "turn-fold": {
       const bf = b as typeof a;
-      return a.createdAt === bf.createdAt && a.label === bf.label && a.expanded === bf.expanded;
+      return (
+        a.createdAt === bf.createdAt &&
+        a.label === bf.label &&
+        a.expandable === bf.expandable &&
+        a.expanded === bf.expanded
+      );
     }
 
     case "proposed-plan":
@@ -1257,6 +1301,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.message === bm.message &&
         a.durationStart === bm.durationStart &&
         a.showAssistantMeta === bm.showAssistantMeta &&
+        a.reservesAssistantMeta === bm.reservesAssistantMeta &&
+        a.takesThinkingPlace === bm.takesThinkingPlace &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
         a.canRedoWithFeedback === bm.canRedoWithFeedback

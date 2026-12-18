@@ -118,8 +118,10 @@ import grid from "../../assets/hero-wave.txt?raw";
 
 <style>
   /* The script sets the size, the position and two variables. --clear is the canvas y of the nav's
-     bottom edge: the art is hidden above it and fades in over the next 90 px. --edge fades the
-     sides, and is only non-zero on pages wider than the art can grow. */
+     bottom edge: the art is hidden above it and fades in over the next --in, with eased stops so the
+     top has no visible edge. --in is 240 px, or 20% of the art on a phone, where the art is short
+     and 240 px would run into the fade-out that starts at 42%. --edge fades the sides, and is only
+     non-zero on pages wider than the art can grow. */
   .wave {
     position: absolute;
     left: 50%;
@@ -127,7 +129,16 @@ import grid from "../../assets/hero-wave.txt?raw";
     z-index: 0;
     opacity: 0.8;
     pointer-events: none;
-    --fade: linear-gradient(transparent var(--clear, 80px), #000 calc(var(--clear, 80px) + 90px), #000 42%, transparent);
+    --in: min(240px, 20%);
+    --fade: linear-gradient(
+      transparent var(--clear, 80px),
+      rgb(0 0 0 / 0.12) calc(var(--clear, 80px) + var(--in) * 0.25),
+      rgb(0 0 0 / 0.4) calc(var(--clear, 80px) + var(--in) * 0.5),
+      rgb(0 0 0 / 0.78) calc(var(--clear, 80px) + var(--in) * 0.75),
+      #000 calc(var(--clear, 80px) + var(--in)),
+      #000 42%,
+      transparent
+    );
     --sides: linear-gradient(90deg, transparent, #000 var(--edge, 0%), #000 calc(100% - var(--edge, 0%)), transparent);
     -webkit-mask-image: var(--fade), var(--sides);
     mask-image: var(--fade), var(--sides);

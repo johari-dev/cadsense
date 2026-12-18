@@ -164,6 +164,14 @@ export const layer = Layer.effect(
           // fallback — Windows is the primary and keeps working.
           onPreflightFailed: (failure) =>
             Ref.set(preflightErrorRef, Option.some(failure.reason)).pipe(Effect.as(false)),
+          // Restarts continue meanwhile; onReady clears the message once it connects.
+          onStoreLocked: () =>
+            Ref.set(
+              preflightErrorRef,
+              Option.some(
+                "Another Cadsense server in WSL is using this backend's data folder (~/.cadsense). The WSL backend connects once that server stops.",
+              ),
+            ),
           onReady: () => Ref.set(preflightErrorRef, Option.none()),
         })
         .pipe(

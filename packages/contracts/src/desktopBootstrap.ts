@@ -36,3 +36,9 @@ export const DesktopBackendBootstrap = Schema.Struct({
 });
 
 export type DesktopBackendBootstrap = typeof DesktopBackendBootstrap.Type;
+
+/**
+ * The exit code of a backend that did not start because another Cadsense server holds its data
+ * folder. The desktop app tells the user instead of treating it as a crash.
+ */
+export const SERVER_STORE_LOCKED_EXIT_CODE = 75;

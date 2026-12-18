@@ -72,6 +72,13 @@ const ReadFromSequenceRequestSchema = Schema.Struct({
   sequenceExclusive: NonNegativeInt,
   limit: Schema.Number,
 });
+const AggregateRangeRequestSchema = Schema.Struct({
+  aggregateKind: OrchestrationAggregateKind,
+  aggregateId: Schema.String,
+  fromSequenceExclusive: NonNegativeInt,
+  toSequenceInclusive: NonNegativeInt,
+  limit: Schema.Number,
+});
 const DEFAULT_READ_FROM_SEQUENCE_LIMIT = 1_000;
 const READ_PAGE_SIZE = 500;
 
@@ -216,10 +223,62 @@ const makeEventStore = Effect.gen(function* () {
       ),
     );
 
-  const readFromSequence: OrchestrationEventStoreShape["readFromSequence"] = (
-    sequenceExclusive,
-    limit = DEFAULT_READ_FROM_SEQUENCE_LIMIT,
-  ) => {
+  const readAggregateEventRows = SqlSchema.findAll({
+    Request: AggregateRangeRequestSchema,
+    Result: OrchestrationEventPersistedRowSchema,
+    execute: (request) =>
+      sql`
+        SELECT
+          sequence,
+          event_id AS "eventId",
+          event_type AS "type",
+          aggregate_kind AS "aggregateKind",
+          stream_id AS "aggregateId",
+          occurred_at AS "occurredAt",
+          command_id AS "commandId",
+          causation_event_id AS "causationEventId",
+          correlation_id AS "correlationId",
+          payload_json AS "payload",
+          metadata_json AS "metadata"
+        FROM orchestration_events
+        WHERE aggregate_kind = ${request.aggregateKind}
+          AND stream_id = ${request.aggregateId}
+          AND sequence > ${request.fromSequenceExclusive}
+          AND sequence <= ${request.toSequenceInclusive}
+        ORDER BY sequence ASC
+        LIMIT ${request.limit}
+      `,
+  });
+
+  // The inner LIMIT stops the index scan early, so the count costs at most
+  // `limit` index entries however long the aggregate's history is.
+  const countAggregateRows = SqlSchema.findOne({
+    Request: AggregateRangeRequestSchema,
+    Result: Schema.Struct({ count: NonNegativeInt }),
+    execute: (request) =>
+      sql`
+        SELECT COUNT(*) AS "count"
+        FROM (
+          SELECT 1
+          FROM orchestration_events
+          WHERE aggregate_kind = ${request.aggregateKind}
+            AND stream_id = ${request.aggregateId}
+            AND sequence > ${request.fromSequenceExclusive}
+            AND sequence <= ${request.toSequenceInclusive}
+          LIMIT ${request.limit}
+        )
+      `,
+  });
+
+  // Streams decoded events page by page, starting after `sequenceExclusive`,
+  // until a page comes back empty or `limit` events were emitted.
+  // `operation` names the caller in persistence errors.
+  const readPages = (
+    operation: string,
+    readRows: (cursor: number, pageLimit: number) => ReturnType<typeof readEventRowsFromSequence>,
+    sequenceExclusive: number,
+    limit: number,
+  ): Stream.Stream<OrchestrationEvent, OrchestrationEventStoreError> => {
     const normalizedLimit = Math.max(0, Math.floor(limit));
     if (normalizedLimit === 0) {
       return Stream.empty;
@@ -229,21 +288,18 @@ const makeEventStore = Effect.gen(function* () {
       remaining: number,
     ): Stream.Stream<OrchestrationEvent, OrchestrationEventStoreError> =>
       Stream.fromEffect(
-        readEventRowsFromSequence({
-          sequenceExclusive: cursor,
-          limit: Math.min(remaining, READ_PAGE_SIZE),
-        }).pipe(
+        readRows(cursor, Math.min(remaining, READ_PAGE_SIZE)).pipe(
           Effect.mapError(
             toPersistenceSqlOrDecodeError(
-              "OrchestrationEventStore.readFromSequence:query",
-              "OrchestrationEventStore.readFromSequence:decodeRows",
+              `OrchestrationEventStore.${operation}:query`,
+              `OrchestrationEventStore.${operation}:decodeRows`,
             ),
           ),
           Effect.flatMap((rows) =>
             Effect.forEach(rows, (row) =>
               decodeEvent(row).pipe(
                 Effect.mapError(
-                  toPersistenceDecodeError("OrchestrationEventStore.readFromSequence:rowToEvent"),
+                  toPersistenceDecodeError(`OrchestrationEventStore.${operation}:rowToEvent`),
                 ),
               ),
             ),
@@ -267,6 +323,41 @@ const makeEventStore = Effect.gen(function* () {
 
     return readPage(sequenceExclusive, normalizedLimit);
   };
+
+  const readFromSequence: OrchestrationEventStoreShape["readFromSequence"] = (
+    sequenceExclusive,
+    limit = DEFAULT_READ_FROM_SEQUENCE_LIMIT,
+  ) =>
+    readPages(
+      "readFromSequence",
+      (cursor, pageLimit) =>
+        readEventRowsFromSequence({ sequenceExclusive: cursor, limit: pageLimit }),
+      sequenceExclusive,
+      limit,
+    );
+
+  const readAggregateRange: OrchestrationEventStoreShape["readAggregateRange"] = ({
+    limit = DEFAULT_READ_FROM_SEQUENCE_LIMIT,
+    ...range
+  }) =>
+    readPages(
+      "readAggregateRange",
+      (cursor, pageLimit) =>
+        readAggregateEventRows({ ...range, fromSequenceExclusive: cursor, limit: pageLimit }),
+      range.fromSequenceExclusive,
+      limit,
+    );
+
+  const countAggregateRange: OrchestrationEventStoreShape["countAggregateRange"] = (input) =>
+    countAggregateRows({ ...input, limit: Math.max(0, Math.floor(input.limit)) }).pipe(
+      Effect.map((row) => row.count),
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "OrchestrationEventStore.countAggregateRange:query",
+          "OrchestrationEventStore.countAggregateRange:decodeRow",
+        ),
+      ),
+    );
 
   const findEventAfter = SqlSchema.findOneOption({
     Request: HasEventAfterRequestSchema,
@@ -297,6 +388,8 @@ const makeEventStore = Effect.gen(function* () {
   return {
     append,
     readFromSequence,
+    readAggregateRange,
+    countAggregateRange,
     readAll: () => readFromSequence(0, Number.MAX_SAFE_INTEGER),
     hasEventAfter,
   } satisfies OrchestrationEventStoreShape;
