@@ -6,6 +6,7 @@ import {
   StopIcon,
 } from "@cadsense/ui/icons";
 import { cn } from "@cadsense/ui/cn";
+import { useDelayedFlag } from "../../hooks/useDelayedFlag";
 import { Button } from "@cadsense/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
 import { Spinner } from "@cadsense/ui/spinner";
@@ -66,6 +67,14 @@ export const formatPendingPrimaryActionLabel = (input: {
 export const COMPOSER_ICON_ACTION_CLASS_NAME =
   "relative flex size-7.5 shrink-0 items-center justify-center rounded-[var(--control-radius)] text-muted-foreground transition-colors duration-150 enabled:cursor-pointer hover:bg-foreground/8 hover:text-foreground disabled:pointer-events-none disabled:opacity-40 pointer-coarse:after:absolute pointer-coarse:after:size-11 translate-x-[0.1rem] translate-y-[0.1rem] [&_svg]:size-4";
 
+/**
+ * How long a send waits for the server before the send button shows it as busy, and how long
+ * that look then stays. The server takes up a send in about 100 to 200 ms, or up to about 600 ms
+ * when the chat's provider session has to start first, and the sent message is in the chat at once.
+ */
+const SEND_BUSY_LOOK_DELAY_MS = 700;
+const SEND_BUSY_LOOK_HOLD_MS = 300;
+
 const preventPointerFocus: PointerEventHandler<HTMLElement> = (event) => {
   event.preventDefault();
 };
@@ -90,6 +99,12 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     ? { onPointerDown: preventPointerFocus }
     : undefined;
   const isSendDisabled = sendDisabledReason !== null;
+  // A send in flight keeps its arrow lit until Stop replaces it. The dimmed spinner shows only
+  // when the server is slow to take the send up, and then long enough to read, so the button
+  // never blinks. The button is disabled for the whole send either way.
+  const sendBusyShown = useDelayedFlag(isSendBusy, SEND_BUSY_LOOK_DELAY_MS, SEND_BUSY_LOOK_HOLD_MS);
+  const sendInFlightQuietly =
+    isSendBusy && !sendBusyShown && !isSendDisabled && !isConnecting && !isEnvironmentUnavailable;
 
   const renderStopGenerationButton = () => (
     <button
@@ -219,7 +234,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   const sendButton = (
     <button
       type="submit"
-      className={COMPOSER_ICON_ACTION_CLASS_NAME}
+      className={cn(COMPOSER_ICON_ACTION_CLASS_NAME, sendInFlightQuietly && "disabled:opacity-100")}
       {...pointerFocusProps}
       disabled={
         isSendBusy ||
@@ -235,14 +250,14 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             ? sendDisabledReason
             : isConnecting
               ? "Connecting"
-              : isSendBusy
+              : isSendBusy || sendBusyShown
                 ? "Sending"
                 : isRunning
                   ? "Steer"
                   : "Send message"
       }
     >
-      {isConnecting || isSendBusy ? (
+      {isConnecting || sendBusyShown ? (
         <Spinner aria-hidden="true" />
       ) : (
         <ArrowElbowDownLeftIcon aria-hidden="true" />
@@ -265,5 +280,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
 
   // A running turn offers one action in the same place: Steer once there is something that can be
   // sent, Stop otherwise. Clearing the composer brings Stop back, and a blocked send never hides it.
-  return hasSendableContent && !isSendDisabled ? sendButton : renderStopGenerationButton();
+  // A busy look that just showed finishes its hold before Stop takes its place.
+  return sendBusyShown || (hasSendableContent && !isSendDisabled)
+    ? sendButton
+    : renderStopGenerationButton();
 });

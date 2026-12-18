@@ -1,9 +1,14 @@
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Runtime from "effect/Runtime";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { SqlError } from "effect/unstable/sql/SqlError";
+import { SERVER_STORE_LOCKED_EXIT_CODE } from "@cadsense/contracts";
 
 import { runMigrations } from "../Migrations.ts";
 import { ServerConfig } from "../../config.ts";
@@ -59,6 +64,76 @@ export const makeSqlitePersistenceLive = Effect.fn("makeSqlitePersistenceLive")(
     }),
   );
 }, Layer.unwrap);
+
+export class ServerStoreLockedError extends Schema.TaggedErrorClass<ServerStoreLockedError>()(
+  "ServerStoreLockedError",
+  { stateDir: Schema.String, holderPid: Schema.UndefinedOr(Schema.Int) },
+) {
+  // The desktop app reads this code to tell the user rather than restart in a crash loop.
+  override readonly [Runtime.errorExitCode] = SERVER_STORE_LOCKED_EXIT_CODE;
+  // The CLI prints the message on its own line; runMain's report would bury it in a stack trace.
+  override readonly [Runtime.errorReported] = false;
+
+  override get message(): string {
+    const holder = this.holderPid === undefined ? "" : ` (PID ${this.holderPid})`;
+    return `Another Cadsense server${holder} is already using the data folder ${this.stateDir}. Two servers on one folder corrupt it, so this one did not start. Stop the other server, or give this one its own folder with --base-dir (the dev runner takes --home-dir).`;
+  }
+}
+
+/** `kill(pid, 0)` sends no signal. It throws ESRCH for a dead PID and EPERM for a live one. */
+const isProcessAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM";
+  }
+};
+
+/**
+ * Makes the calling server the only one on the store at `dbPath`, until its scope closes. A second
+ * server fails with `ServerStoreLockedError` instead of interleaving event streams in one database.
+ *
+ * The lock is an open write transaction on a lock database beside the store, so the operating
+ * system holds it and releases it when the process ends, however it ends. It briefly waits for a
+ * server that is still shutting down. Other processes that only open the store, such as
+ * `cadsense mcp`, neither take the lock nor wait for it.
+ *
+ * The holder's PID goes in a file beside the lock, for the error a second server shows. Only the
+ * holder writes it, after taking the lock, and a reader names the PID only while it is alive, so
+ * the file a killed server leaves behind is never reported.
+ */
+export const acquireServerStoreLock = Effect.fn("acquireServerStoreLock")(function* (
+  dbPath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const lockPath = `${dbPath}.server-lock`;
+  const pidPath = `${lockPath}.pid`;
+  const context = yield* Layer.build(makeRuntimeSqliteLayer({ filename: lockPath }));
+  const sql = Context.get(context, SqlClient.SqlClient);
+  yield* sql`BEGIN EXCLUSIVE`.pipe(
+    Effect.retry({ times: 8, schedule: Schedule.spaced("250 millis") }),
+    Effect.catch(() =>
+      fs.readFileString(pidPath).pipe(
+        Effect.map((text) => Number(text.trim())),
+        Effect.map((pid) =>
+          Number.isSafeInteger(pid) && pid > 0 && isProcessAlive(pid) ? pid : undefined,
+        ),
+        Effect.orElseSucceed(() => undefined),
+        Effect.flatMap((holderPid) =>
+          Effect.fail(new ServerStoreLockedError({ stateDir: path.dirname(dbPath), holderPid })),
+        ),
+      ),
+    ),
+  );
+  // Write then rename, so a reader never sees a partly written PID. The PID only improves the
+  // message, so failing to record it does not stop the server.
+  const tempPath = `${pidPath}.${process.pid}`;
+  yield* fs
+    .writeFileString(tempPath, String(process.pid))
+    .pipe(Effect.andThen(fs.rename(tempPath, pidPath)), Effect.ignore);
+});
 
 export const SqlitePersistenceMemory = Layer.provideMerge(
   setup,

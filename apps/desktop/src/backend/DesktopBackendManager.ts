@@ -45,6 +45,7 @@ import {
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
+  SERVER_STORE_LOCKED_EXIT_CODE,
   DesktopTelemetryControlMessage,
   type DesktopTelemetryControlMessage as DesktopTelemetryControlMessageValue,
 } from "@cadsense/contracts";
@@ -300,6 +301,11 @@ export interface BackendInstanceSpec {
   // retries. Returns true when the callback changed configuration and the
   // manager should resolve once more; false stops the failed instance.
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
+  // Fired when the backend exits because another Cadsense server holds its
+  // data folder (SERVER_STORE_LOCKED_EXIT_CODE): once, and again only after a
+  // run has become ready in between. Restarts continue with the usual backoff,
+  // so the instance connects by itself once the other server stops.
+  readonly onStoreLocked?: () => Effect.Effect<void>;
 }
 
 interface ActiveBackendRun {
@@ -322,6 +328,8 @@ interface BackendManagerState {
   readonly preflightFailureAttempt: number;
   readonly restartFiber: Option.Option<Fiber.Fiber<void, never>>;
   readonly nextRunId: number;
+  // Whether onStoreLocked already fired since the last ready run.
+  readonly storeLockedReported: boolean;
 }
 
 const initialState: BackendManagerState = {
@@ -333,6 +341,7 @@ const initialState: BackendManagerState = {
   preflightFailureAttempt: 0,
   restartFiber: Option.none(),
   nextRunId: 1,
+  storeLockedReported: false,
 };
 
 const activePid = (active: Option.Option<ActiveBackendRun>): Option.Option<number> =>
@@ -831,6 +840,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
 
         const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
           reason: string,
+          exitCode: Option.Option<number>,
         ) {
           yield* mutex.withPermits(1)(
             Effect.gen(function* () {
@@ -891,6 +901,9 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                     yield* backendOutputLog.persistFailure({
                       details: `pid=${pid.value} ${reason}`,
                     });
+                    if (Option.getOrUndefined(exitCode) === SERVER_STORE_LOCKED_EXIT_CODE) {
+                      yield* reportStoreLocked;
+                    }
                   } else {
                     yield* backendOutputLog.discardSession;
                   }
@@ -939,6 +952,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                   ...latest,
                   restartAttempt: 0,
                   ready: true,
+                  storeLockedReported: false,
                 },
               ] as const;
             });
@@ -978,8 +992,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           Effect.provideService(HttpClient.HttpClient, httpClient),
           Scope.provide(runScope),
           Effect.matchEffect({
-            onFailure: (error) => finalizeRun(error.message),
-            onSuccess: (exit) => finalizeRun(exit.reason),
+            onFailure: (error) => finalizeRun(error.message, Option.none()),
+            onSuccess: (exit) => finalizeRun(exit.reason, exit.code),
           }),
           Effect.ensuring(Scope.close(runScope, Exit.void).pipe(Effect.ignore)),
         );
@@ -992,6 +1006,21 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
       }),
     ),
   ).pipe(Effect.withSpan("desktop.backendInstance.start", { attributes: { id: spec.id } }));
+
+  // Forked, so a dialog the callback shows does not hold the mutex that
+  // schedules the next restart.
+  const reportStoreLocked = Effect.gen(function* () {
+    const firstInStreak = yield* Ref.modify(state, (latest) => [
+      !latest.storeLockedReported,
+      { ...latest, storeLockedReported: true },
+    ]);
+    yield* logInstanceError("backend data folder is held by another Cadsense server", {
+      reported: firstInStreak,
+    });
+    if (firstInStreak && spec.onStoreLocked !== undefined) {
+      yield* Effect.forkIn(spec.onStoreLocked(), parentScope);
+    }
+  });
 
   const scheduleRestart = Effect.fn("desktop.backendInstance.scheduleRestart")(function* (
     reason: string,

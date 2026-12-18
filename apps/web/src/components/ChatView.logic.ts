@@ -99,15 +99,20 @@ export function resolveDraftHeroState(input: {
   );
 }
 
+/**
+ * The thread page a new chat's draft view hands over to, once that is safe. The handover remounts
+ * ChatView and drops the draft's local send state, so it waits until the server has taken the
+ * send up (`threadSendTakenUp`): the thread page then shows the send as busy on its first frame.
+ */
 export function resolveDraftPromotionNavigationTarget(input: {
   serverThreadRef: ScopedThreadRef | null;
-  serverThreadStarted: boolean;
+  serverTookSend: boolean;
   backgroundSubmissionPending: boolean;
 }): ScopedThreadRef | null {
   if (input.backgroundSubmissionPending) {
     return null;
   }
-  return input.serverThreadStarted ? input.serverThreadRef : null;
+  return input.serverTookSend ? input.serverThreadRef : null;
 }
 
 export function scheduleEnvironmentReconnectWarning(showWarning: () => void): () => void {
@@ -330,6 +335,15 @@ export function shouldShowPlanFollowUpPrompt(input: {
     input.hasActionableProposedPlan &&
     !input.hasComposerAttachments
   );
+}
+
+/**
+ * Whether the server has taken a send up: it recorded the session the send starts ("starting",
+ * or "error" if the start failed) or a turn. The user message lands a moment earlier, with
+ * neither, so a thread that only has the message still looks idle.
+ */
+export function threadSendTakenUp(thread: Thread | null | undefined): boolean {
+  return Boolean(thread && (thread.latestTurn !== null || thread.session !== null));
 }
 
 export function threadHasStarted(thread: Thread | null | undefined): boolean {

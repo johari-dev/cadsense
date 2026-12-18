@@ -35,14 +35,27 @@ const SETTINGS_TABS = Object.entries(SETTINGS_TAB_LABELS) as ReadonlyArray<
 
 /**
  * Mounted once in the root layout. Renders the settings modal over the current page while the
- * `settings` search param is set, and nothing otherwise. The page behind stays mounted.
+ * `settings` search param is set, and nothing otherwise. The page behind stays mounted. When the
+ * param clears, the modal keeps its last page until it has eased out.
  */
 export function SettingsOverlay() {
   const search = useSearch({ from: "__root__" });
-  if (search.settings === undefined) return null;
+  const [shown, setShown] = useState<{
+    tab: SettingsTab;
+    onshapeEnvironmentId: EnvironmentId | undefined;
+  } | null>(null);
+  const open = search.settings !== undefined;
+  if (
+    search.settings !== undefined &&
+    (shown?.tab !== search.settings || shown.onshapeEnvironmentId !== search.onshapeEnvironmentId)
+  ) {
+    setShown({ tab: search.settings, onshapeEnvironmentId: search.onshapeEnvironmentId });
+  }
+  const clearShown = useCallback(() => setShown(null), []);
+  if (shown === null) return null;
   return (
-    <SettingsModal tab={search.settings}>
-      <SettingsPage tab={search.settings} onshapeEnvironmentId={search.onshapeEnvironmentId} />
+    <SettingsModal tab={shown.tab} closing={!open} onClosed={clearShown}>
+      <SettingsPage tab={shown.tab} onshapeEnvironmentId={shown.onshapeEnvironmentId} />
     </SettingsModal>
   );
 }
@@ -180,13 +193,27 @@ function useCloseSettings() {
  * portals to the body above the live page, takes focus so typing does not reach the page
  * behind, and hands focus back when it closes. The close button, a backdrop click, and
  * Escape all close it.
+ *
+ * It eases in when it mounts. `closing` eases it out: focus and input go back to the page at
+ * once, and `onClosed` runs when the exit animation ends (see `.settings-modal` in index.css).
  */
-function SettingsModal({ tab, children }: { tab: SettingsTab; children: ReactNode }) {
+function SettingsModal({
+  tab,
+  closing,
+  onClosed,
+  children,
+}: {
+  tab: SettingsTab;
+  closing: boolean;
+  onClosed: () => void;
+  children: ReactNode;
+}) {
   const onClose = useCloseSettings();
   const dialogRef = useRef<HTMLDivElement>(null);
   const tabLabel = tab === "diagnostics" ? null : SETTINGS_TAB_LABELS[tab];
 
   useEffect(() => {
+    if (closing) return;
     const previouslyFocused = document.activeElement;
     dialogRef.current?.focus({ preventScroll: true });
     return () => {
@@ -194,9 +221,10 @@ function SettingsModal({ tab, children }: { tab: SettingsTab; children: ReactNod
         previouslyFocused.focus({ preventScroll: true });
       }
     };
-  }, []);
+  }, [closing]);
 
   useEffect(() => {
+    if (closing) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== "Escape") return;
       event.preventDefault();
@@ -204,20 +232,29 @@ function SettingsModal({ tab, children }: { tab: SettingsTab; children: ReactNod
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [closing, onClose]);
 
   return createPortal(
     <>
-      <div className="fixed inset-0 z-50 bg-black/60" aria-hidden onClick={onClose} />
+      <div
+        className="settings-modal-backdrop fixed inset-0 z-50 bg-black/60"
+        data-closing={closing ? "" : undefined}
+        aria-hidden
+        onClick={onClose}
+      />
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
         // Marks an open floating layer, so the chat behind does not turn typing into composer text.
-        data-slot="dialog"
+        data-slot={closing ? undefined : "dialog"}
+        data-closing={closing ? "" : undefined}
         tabIndex={-1}
-        className="fixed top-1/2 left-1/2 z-50 flex h-[min(720px,calc(100dvh-2rem))] w-[min(960px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-popover-border bg-card text-foreground shadow-xl outline-none"
+        onAnimationEnd={(event) => {
+          if (closing && event.target === event.currentTarget) onClosed();
+        }}
+        className="settings-modal fixed top-1/2 left-1/2 z-50 flex h-[min(720px,calc(100dvh-2rem))] w-[min(960px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl border border-popover-border bg-card text-foreground shadow-xl outline-none"
       >
         <div className="flex items-center gap-3 pt-4 pr-4 pb-3 pl-7">
           <h1 className="text-base font-semibold">Settings</h1>
