@@ -55,8 +55,8 @@ export const openPlateInFusion = async (job: {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api: BRIDGE_API, ...job }),
-    // The add-in gives up on a build after two minutes.
-    signal: AbortSignal.timeout(150_000),
+    // The add-in gives up on a build after a minute.
+    signal: AbortSignal.timeout(75_000),
   }).catch(() => null);
   if (!response) throw new Error("Fusion stopped answering while it built the plate.");
   const body: unknown = await response.json().catch(() => null);

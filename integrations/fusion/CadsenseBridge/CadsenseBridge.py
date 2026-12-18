@@ -26,7 +26,9 @@ EVENT_ID = "cadsense-bridge-job"
 ATTRIBUTE_GROUP = "cadsense"
 CM = 2.54  # Fusion's API works in centimetres; Cadsense sends inches.
 STOCK_MARGIN = 0.25  # inches of sheet left around the plate on each side
-BUILD_TIMEOUT = 120  # seconds
+# A plate builds in about a second. Fusion runs no add-in job while one of its dialogs is open
+# (a sign-in, trial, or document recovery prompt), so a long wait means a dialog, not a big plate.
+BUILD_TIMEOUT = 60  # seconds
 
 app = adsk.core.Application.get()
 handlers = []
@@ -96,7 +98,10 @@ class Handler(BaseHTTPRequestHandler):
             finished = entry["done"].wait(BUILD_TIMEOUT)
             jobs.pop(key, None)
         if not finished:
-            self._send(504, {"error": "Fusion took too long to build the plate."})
+            self._send(
+                504,
+                {"error": "Fusion did not start the build. Close any open dialog in Fusion and try again."},
+            )
         else:
             self._send(entry["status"], entry["body"])
 
