@@ -304,8 +304,9 @@ brings back the Cadsense button.
 
 - The host reading the desktop's `server.json` to attach to the desktop's server.
 - Shipping the host in packaged desktop builds. `NativeHostRegistration` skips packaged apps.
-- The store listing. `BROWSER_EXTENSION_INSTALL_URL` and the download link in `desktop.ts` are
-  placeholders.
+- The store listing and the upload to it. Releases already build, verify and keep the store zip
+  (see "Package a release" in the README), but nothing sends it to the store, and
+  `BROWSER_EXTENSION_INSTALL_URL` is a placeholder.
 
 ## Known limits
 

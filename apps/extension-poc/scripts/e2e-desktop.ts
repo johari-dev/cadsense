@@ -73,6 +73,7 @@ import * as NodeUtil from "node:util";
 import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
 import { chromium, type Frame, type FrameLocator, type Locator, type Page } from "playwright-core";
 
+import { findChromium } from "./chromium.ts";
 import { extensionId, installForUserDataDir } from "./install-host.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
@@ -106,17 +107,6 @@ const out = NodePath.resolve(
     ),
 );
 NodeFS.mkdirSync(out, { recursive: true });
-
-/** The newest full Chromium that Playwright has downloaded. */
-function findChromium() {
-  if (process.env.CADSENSE_CHROMIUM_PATH) return process.env.CADSENSE_CHROMIUM_PATH;
-  const cache = NodePath.join(NodeOS.homedir(), ".cache", "ms-playwright");
-  const newest = NodeFS.readdirSync(cache)
-    .filter((name) => /^chromium-\d+$/.test(name))
-    .sort((left, right) => Number(right.split("-")[1]) - Number(left.split("-")[1]))[0];
-  if (!newest) throw new Error("No Chromium in the Playwright cache. Set CADSENSE_CHROMIUM_PATH.");
-  return NodePath.join(cache, newest, "chrome-linux64", "chrome");
-}
 
 // The model's folder holds only the one file, so the setup screen lists only it.
 const modelDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-model-"));

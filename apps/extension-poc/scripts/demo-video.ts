@@ -23,6 +23,7 @@ import * as NodeUtil from "node:util";
 
 import { type BrowserContext, chromium, type Locator, type Page } from "playwright-core";
 
+import { findChromium } from "./chromium.ts";
 import { extensionId, installForUserDataDir } from "./install-host.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
@@ -37,16 +38,6 @@ const outDir = NodePath.join(packageDir, ".cadsense", "demos", values.label);
 const SIZE = { width: 1440, height: 900 };
 /** Device pixels per CSS pixel in the video: text gets twice the pixels of a 1x capture. */
 const SCALE = 2;
-
-/** The newest Chromium that Playwright has downloaded, whatever version this package pins. */
-function chromiumPath() {
-  const cache = NodePath.join(NodeOS.homedir(), ".cache", "ms-playwright");
-  const build = NodeFS.readdirSync(cache)
-    .filter((name) => /^chromium-\d+$/.test(name))
-    .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))[0];
-  if (!build) throw new Error("No Chromium found in ~/.cache/ms-playwright.");
-  return NodePath.join(cache, build, "chrome-linux64", "chrome");
-}
 
 // --- Cursor and pointer --------------------------------------------------------------------------
 
@@ -322,7 +313,7 @@ const raw = NodePath.join(profile, "frames");
 NodeFS.mkdirSync(raw, { recursive: true });
 const dist = NodePath.join(packageDir, "dist");
 const context = await chromium.launchPersistentContext(profile, {
-  executablePath: chromiumPath(),
+  executablePath: findChromium(),
   headless: true,
   viewport: SIZE,
   deviceScaleFactor: SCALE,

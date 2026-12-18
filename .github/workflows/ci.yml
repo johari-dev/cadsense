@@ -215,6 +215,57 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Packages the browser extension the way a release does, then loads each zip in a real Chromium:
+  # a zip can be well-formed and still be refused by the browser. The zips and the evidence
+  # (checks, a screenshot per zip) are uploaded, so a PR's extension can be installed for review.
+  extension_package:
+    name: Extension Package
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: false
+
+      - name: Install extension dependencies
+        run: vp install --filter=@cadsense/extension-poc...
+
+      - name: Build
+        run: vp run --filter @cadsense/extension-poc build
+
+      - name: Package
+        run: node apps/extension-poc/scripts/package.ts --release 0.0.0 --out "$RUNNER_TEMP/extension/zips"
+
+      # A full Chromium: the headless shell the server's scripts use cannot load extensions.
+      - name: Install Chromium
+        run: node apps/extension-poc/node_modules/playwright-core/cli.js install --with-deps chromium
+
+      - name: Load each package in Chromium
+        run: |
+          for zip in "$RUNNER_TEMP"/extension/zips/*.zip; do
+            node apps/extension-poc/scripts/verify-package.ts --zip "$zip" --out "$RUNNER_TEMP/extension/evidence"
+          done
+
+      - name: Upload packages and evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-extension
+          path: ${{ runner.temp }}/extension
+          if-no-files-found: error
+          retention-days: 14
+
   # Split out of Check and Test: both paid ~7-9s to install a Rust toolchain
   # for checks that take under 3s, on the critical path of every PR.
   rust:
