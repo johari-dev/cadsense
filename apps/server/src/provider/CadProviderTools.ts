@@ -104,7 +104,9 @@ const descriptions = {
   cad_capture:
     "Capture exactly expectedRevision as a PNG image and managed artifact. Returns cameraPose with the actual rendered position, target, up, projection, and zoom, including resolved preset/fit views. Reuse this pose in camera-pose to precisely recenter, change angle, or zoom, then capture again to inspect the result. Capturing does not change the view revision. The captured view is eligible for display to the user. render-* errors are rendering failures, not CAD being off: follow their details to recover.",
   cad_part_drawing:
-    "Open print-ready shop drawings (one formal drawing per part, with a title block and hole table) for parts the user wants made. Shop drawings are for tubing, shafts (round and hex), and other parts cut from stock. Input: {snapshotId, occurrenceIds:[id], title?}. Pass part occurrence IDs from cad_find_parts or cad_hierarchy, or one assembly occurrence to draw every part under it that needs a drawing. For an assembly, bought parts (fasteners, bearings, motors, vendor parts) are skipped, plates are counted as router (CNC) parts, and printed parts as printer parts; notDrawn reports those counts. Parts named one by one are always drawn. Each sheet carries the part's quantity across the assembly. Use it when the user asks for a part drawing, shop drawing, fab sheet, or print. It changes no view state.",
+    "Open print-ready shop drawings (one formal drawing per part, with a title block and hole table) for parts the user wants made. Shop drawings are for tubing, shafts (round and hex), and other parts cut from stock. Input: {snapshotId, occurrenceIds:[id], title?}. Pass part occurrence IDs from cad_find_parts or cad_hierarchy, or one assembly occurrence to draw every part under it that needs a drawing. For an assembly, bought parts (fasteners, bearings, motors, vendor parts) are skipped, plates are counted as sheet parts (open them with cad_plate_cam), and printed parts as printer parts; notDrawn reports those counts. Parts named one by one are always drawn. Each sheet carries the part's quantity across the assembly. Use it when the user asks for a part drawing, shop drawing, fab sheet, or print. It changes no view state.",
+  cad_plate_cam:
+    "Open plates for export: flat parts cut from sheet on a router, laser, or waterjet. Input: {snapshotId, occurrenceIds:[id], title?}. Part occurrence IDs open as asked, and an assembly occurrence takes every plate under it, leaving out parts that are not plates. The user's panel previews each plate's outline, holes, cutouts, and pockets, downloads a layered DXF, and can open the plate in Fusion as a solid with a milling setup. Cadsense makes no toolpaths or G-code; the user does that in their own CAM program. Use it when the user asks to CNC, route, laser, or cut plates, or for a DXF. Tubing and shafts need cad_part_drawing instead. It changes no view state.",
   cad_brief_propose: [
     "Propose a change to the project's design brief; the student sees it as a card under your reply and saves or dismisses it. Call it at most once, at the end of a reply, and only when the user said something lasting about the mechanism in this chat: what it is, what moves, or what is missing or a stand-in, or something that contradicts a sentence of the brief.",
     "Input: {add?: [{text, quote}], replace?: [{from, to, quote}], remove?: [{text, reason}]}, at most 5 changes. Every add and replace quotes the user's own words from one of their messages in this chat, copied exactly; a quote that is not there is refused. Never propose what you only saw in the model. add.text is one plain sentence that says only what its quote says. When the user changes a fact the brief states, use replace: from is the stale text exactly as the brief has it, usually one sentence of a longer line, and to changes only what the user said changed. Never remove or restate a whole paragraph to change one sentence. remove.text is brief text the user said is no longer true, with a reason.",
@@ -132,6 +134,7 @@ export const CAD_READ_ONLY_TOOLS: ReadonlySet<string> = new Set<keyof typeof CAD
 export const CAD_PANEL_TOOLS: ReadonlySet<string> = new Set<keyof typeof CAD_TOOL_INPUTS>([
   "cad_part_drawing",
   "cad_brief_propose",
+  "cad_plate_cam",
 ]);
 
 export const cadToolDefinitions = Object.entries(CAD_TOOL_INPUTS).map(([name, schema]) => {
@@ -368,6 +371,8 @@ export const invokeCadTool = Effect.fn("invokeCadTool")(function* (
       return yield* tools.featureScriptPreview(input);
     case "cad_brief_propose":
       return { result: yield* tools.briefPropose(input) };
+    case "cad_plate_cam":
+      return { result: yield* tools.plateCam(input) };
     default:
       return yield* new CadViewError({ reason: "capability-unavailable" });
   }

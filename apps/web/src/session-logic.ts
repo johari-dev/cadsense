@@ -11,6 +11,7 @@ import {
   type CadBriefProposalOutcome,
   CAD_COMMENTS_PUBLISHED_ACTIVITY,
   CAD_PART_DRAWING_ACTIVITY,
+  CAD_PLATE_CAM_ACTIVITY,
   CadPartDrawingCard,
   CAD_FEATURESCRIPT_PREVIEWED_ACTIVITY,
   CadCaptureCard,
@@ -78,6 +79,8 @@ export interface WorkLogEntry {
     outcome: CadBriefProposalOutcome | null;
     applied: number | null;
   };
+  /** Plates the agent opened for export with cad_plate_cam. */
+  cadCam?: CadPartDrawingCard;
   id: string;
   createdAt: string;
   turnId?: TurnId | null;
@@ -1064,6 +1067,10 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
   if (activity.kind === CAD_PART_DRAWING_ACTIVITY) {
     const drawing = decodeCadPartDrawing(activity.payload);
     if (Option.isSome(drawing)) entry.cadDrawing = drawing.value;
+  }
+  if (activity.kind === CAD_PLATE_CAM_ACTIVITY) {
+    const cam = decodeCadPartDrawing(activity.payload);
+    if (Option.isSome(cam)) entry.cadCam = cam.value;
   }
   if (activity.kind === CAD_COMMENTS_PUBLISHED_ACTIVITY) {
     const comments = decodeCadCommentsPublished(activity.payload);

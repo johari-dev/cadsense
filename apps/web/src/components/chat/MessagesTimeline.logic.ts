@@ -211,6 +211,8 @@ export type MessagesTimelineRow =
       id: string;
       createdAt: string;
       card: CadPartDrawingCard;
+      /** Shop drawings, or plates opened for export. */
+      mode: "drawing" | "cam";
     }
   | {
       /** An agent's design brief proposal; stays visible when the turn folds. */
@@ -719,7 +721,10 @@ function deriveTurnFolds(input: {
       if (entry.kind === "work" && entry.entry.cadComments !== undefined) {
         continue;
       }
-      if (entry.kind === "work" && entry.entry.cadDrawing !== undefined) {
+      if (
+        entry.kind === "work" &&
+        (entry.entry.cadDrawing !== undefined || entry.entry.cadCam !== undefined)
+      ) {
         continue;
       }
       // A brief proposal waits for the student's decision, so folding must not hide it.
@@ -1043,12 +1048,17 @@ export function deriveMessagesTimelineRows(input: {
       continue;
     }
 
-    if (timelineEntry.kind === "work" && timelineEntry.entry.cadDrawing !== undefined) {
+    const shopCard =
+      timelineEntry.kind === "work"
+        ? (timelineEntry.entry.cadDrawing ?? timelineEntry.entry.cadCam)
+        : undefined;
+    if (timelineEntry.kind === "work" && shopCard) {
       nextRows.push({
         kind: "cad-drawing",
         id: timelineEntry.id,
         createdAt: timelineEntry.createdAt,
-        card: timelineEntry.entry.cadDrawing,
+        card: shopCard,
+        mode: timelineEntry.entry.cadCam ? "cam" : "drawing",
       });
       continue;
     }
@@ -1088,6 +1098,7 @@ export function deriveMessagesTimelineRows(input: {
           nextEntry.entry.cadDrawing !== undefined ||
           nextEntry.entry.briefProposal !== undefined ||
           nextEntry.entry.featureScriptPreview !== undefined ||
+          nextEntry.entry.cadCam !== undefined ||
           collapsedEntryIds.has(nextEntry.id) ||
           foldsByAnchorEntryId.has(nextEntry.id)
         ) {
