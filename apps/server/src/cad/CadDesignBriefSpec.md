@@ -1,6 +1,6 @@
 # Design briefs: spec
 
-Status: built, November 28, 2026. First written as a proposal on November 1. [CadDesignBrief.md](CadDesignBrief.md) describes the feature as it works; this file keeps the reasons, the evaluations, and what is still open. The terms below are in `CONTEXT.md`.
+Status: built, November 28, 2026. First written as a proposal on November 1. [CadDesignBrief.md](CadDesignBrief.md) describes the feature as it works; this file keeps the reasons, the evaluations, and what is still open.
 
 A design brief tells review agents what a mechanism is meant to do, so they stop guessing intent from geometry. Cadsense already reads one from `DESIGN.md` (#100). This spec cuts the brief down to what students actually write, gives them a way to create it inside the app, and makes edits reach chats that are already running.
 
@@ -12,8 +12,6 @@ A design brief tells review agents what a mechanism is meant to do, so they stop
 4. **Learnings never reach the chat that created them.** Both providers deliver learnings only when the session starts. Codex re-reads them on every turn (`CodexSessionRuntime.ts:2787-2791`), but it puts them in the same `collaborationMode` text that Codex drops. So a dismissal does not reach the chat it came from.
 
 ## Terms
-
-In `CONTEXT.md`:
 
 **Design brief**:
 The designer's notes on one project's intent: what the mechanism is, what moves, and what is missing or a stand-in in the CAD. `DESIGN.md` at the workspace root unless `designBrief` in `cadsense.json` names another path.
