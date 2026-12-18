@@ -129,23 +129,4 @@ const sections = [
     position: relative;
     overflow: hidden;
   }
-
-  /* On wide pages the art is taller than this box and is still about half visible where the box
-     clips it. This band fades it into the page first. It sits over the art (z-index 0, later in
-     the tree) and under the hero (z-index 1). The eased stops hide where the band starts. */
-  .top::after {
-    content: "";
-    position: absolute;
-    z-index: 0;
-    inset: auto 0 0;
-    height: 280px;
-    background: linear-gradient(
-      transparent,
-      color-mix(in srgb, var(--page) 12%, transparent) 25%,
-      color-mix(in srgb, var(--page) 40%, transparent) 50%,
-      color-mix(in srgb, var(--page) 78%, transparent) 75%,
-      var(--page)
-    );
-    pointer-events: none;
-  }
 </style>

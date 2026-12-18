@@ -124,12 +124,48 @@ import DownloadLink from "./DownloadLink.astro";
      stops at 1600 px, past which the 2880 px source would look soft on a Retina display. If this
      changes, change the image's `sizes` here and in the preload in pages/index.astro to match. */
   .tray {
+    position: relative;
     max-width: clamp(1192px, 83vw, 1600px);
     margin: 48px auto 0;
     padding: 10px;
     border: 1px solid var(--divide);
     border-radius: var(--round-panel);
     background: var(--elev);
+  }
+
+  /* These fade the hero art out behind the app window, so it is gone just before the window ends and
+     nothing of it shows below. Both span the page's width and sit at z-index -1 in the hero's
+     stacking context: over the art, which is behind the hero, and under the window and the chips.
+     The first is the fade, from 35% of the way down the window to 32 px above its bottom, with eased
+     stops so it has no visible start. The second is solid page colour from there down past the
+     chips, to where .top clips the art. */
+  .tray::before,
+  .tray::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: 50%;
+    width: 100vw;
+    translate: -50% 0;
+    pointer-events: none;
+  }
+
+  .tray::before {
+    top: 35%;
+    bottom: 32px;
+    background: linear-gradient(
+      transparent,
+      color-mix(in srgb, var(--page) 12%, transparent) 25%,
+      color-mix(in srgb, var(--page) 40%, transparent) 50%,
+      color-mix(in srgb, var(--page) 78%, transparent) 75%,
+      var(--page)
+    );
+  }
+
+  .tray::after {
+    top: calc(100% - 32px);
+    height: 400px;
+    background: var(--page);
   }
 
   .tray img {
