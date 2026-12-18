@@ -491,7 +491,8 @@ const controlSize = (control: Locator) =>
   control.evaluate((element) => {
     const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
     const fontSize = Number.parseFloat(getComputedStyle(element).fontSize);
-    const height = element.getBoundingClientRect().height;
+    // The laid-out height: the settings window scales in, which changes the box on screen.
+    const height = Number.parseFloat(getComputedStyle(element).height);
     const rem = (px: number) => Math.round((px / root) * 8) / 8;
     return { fontSize, height, root, fontRem: rem(fontSize), heightRem: rem(height) };
   });
