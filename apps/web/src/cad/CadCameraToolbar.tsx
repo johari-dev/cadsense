@@ -2,6 +2,7 @@ import type { CadViewState } from "@cadsense/contracts";
 import { type ReactNode, type RefObject, useState } from "react";
 import {
   ArrowUUpLeftIcon,
+  CameraIcon,
   ComponentsIcon,
   CursorClickIcon,
   SquareHalfIcon,
@@ -10,8 +11,10 @@ import {
 import { cn } from "~/lib/utils";
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { useClientSettings } from "../hooks/useSettings";
 import type { CadSceneRenderer } from "./CadSceneRenderer";
 import { CadViewCube } from "./CadViewCube";
+import { CadSnapshotPanel } from "./snapshot/CadSnapshotPanel";
 
 /** One 32px toolbar button with a 16px icon. Pressed (an applied section, exploded) is
     white; an open popover gets the hover background. In a narrow viewport (under 608px; the
@@ -34,7 +37,8 @@ function ToolbarDivider() {
 }
 
 /**
- * The viewport's bottom toolbar (fit, section, explode, click to draw) and its bottom-right view
+ * The viewport's bottom toolbar (fit, section, explode, click to draw, and Snapshot when the
+ * cadSnapshots setting is on) and its bottom-right view
  * cube. While the viewer is locked, `status` (the lock status bar) takes the toolbar's place.
  * `localView` marks a viewer the user can move while the saved view is locked (comments open
  * during a run), so its changes stay on this screen.
@@ -61,6 +65,9 @@ export function CadCameraToolbar({
   localView?: boolean;
 }) {
   const [sectionOpen, setSectionOpen] = useState(false);
+  const [snapshotOpen, setSnapshotOpen] = useState(false);
+  const snapshots =
+    useClientSettings((settings) => settings.cadSnapshots) && renderer !== undefined;
   const sectionKey = JSON.stringify(view.sectionPlanes ?? []);
   const plane = view.sectionPlanes?.length === 1 ? view.sectionPlanes[0] : undefined;
   const axisIndex =
@@ -191,7 +198,10 @@ export function CadCameraToolbar({
                 data-active={sectionApplied || undefined}
                 disabled={disabled}
                 className={toolbarControl}
-                onClick={() => setSectionOpen(!sectionOpen)}
+                onClick={() => {
+                  setSectionOpen(!sectionOpen);
+                  setSnapshotOpen(false);
+                }}
               >
                 <SquareHalfIcon aria-hidden="true" />
                 <span className="@max-[592px]:sr-only">Section</span>
@@ -246,6 +256,28 @@ export function CadCameraToolbar({
                       ? "Stop picking parts"
                       : "Click a part in the model to make its drawing"}
                   </TooltipPopup>
+                </Tooltip>
+              </>
+            )}
+            {snapshots && snapshotOpen && <CadSnapshotPanel renderer={renderer} />}
+            {snapshots && (
+              <>
+                <ToolbarDivider />
+                <Tooltip>
+                  <TooltipTrigger
+                    aria-label="Snapshot"
+                    aria-expanded={snapshotOpen}
+                    disabled={disabled}
+                    className={toolbarControl}
+                    onClick={() => {
+                      setSnapshotOpen(!snapshotOpen);
+                      setSectionOpen(false);
+                    }}
+                  >
+                    <CameraIcon aria-hidden="true" />
+                    <span className="@max-[592px]:sr-only">Snapshot</span>
+                  </TooltipTrigger>
+                  <TooltipPopup>Render this view with studio lighting</TooltipPopup>
                 </Tooltip>
               </>
             )}

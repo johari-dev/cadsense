@@ -151,8 +151,11 @@ export interface E2eRun {
   readonly startDevApp: (options: DevAppOptions) => Promise<DevApp>;
   /** Starts `src/bin.ts` on a free port, and waits until it logs "Listening on". */
   readonly startServer: (options: ServerOptions) => Promise<Server>;
-  /** Headless Chromium from CADSENSE_CHROMIUM_PATH or Playwright's cache, rendering with SwiftShader. */
-  readonly launchChromium: () => Promise<Browser>;
+  /**
+   * Headless Chromium from CADSENSE_CHROMIUM_PATH or Playwright's cache, rendering with SwiftShader.
+   * `args` adds command-line switches, such as --enable-unsafe-webgpu.
+   */
+  readonly launchChromium: (args?: readonly string[]) => Promise<Browser>;
   /**
    * Returns `step(name, action)`: runs `action` on `page`, then saves NN-<name>.png and records the
    * step with its time and whatever `action` returned. A failing action saves failed-<name>.png
@@ -320,7 +323,7 @@ export const runE2e = async (out: string, body: (run: E2eRun) => Promise<void>):
       return { port, stop };
     },
 
-    launchChromium: async () => {
+    launchChromium: async (args = []) => {
       const browser = await chromium
         .launch({
           ...(process.env.CADSENSE_CHROMIUM_PATH
@@ -330,6 +333,7 @@ export const runE2e = async (out: string, body: (run: E2eRun) => Promise<void>):
             "--use-angle=swiftshader",
             "--enable-unsafe-swiftshader",
             "--ignore-gpu-blocklist",
+            ...args,
           ],
         })
         .catch((error: unknown) => {

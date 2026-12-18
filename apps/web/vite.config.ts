@@ -63,7 +63,16 @@ export default defineConfig(({ command }) => ({
     tailwindcss(),
   ],
   optimizeDeps: {
-    include: ["effect/Array", "effect/Order", "react-dom/client"],
+    include: [
+      "effect/Array",
+      "effect/Order",
+      "react-dom/client",
+      // Only the snapshot worker imports these, on the first Snapshot click. Found that late,
+      // the dev server re-optimizes and reloads the page, which closes the snapshot.
+      "three/webgpu",
+      "three-gpu-pathtracer/webgpu",
+      "three-mesh-bvh/worker",
+    ],
   },
   define: {
     "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
