@@ -515,8 +515,12 @@ export const make = Effect.gen(function* () {
                 yield* Effect.logWarning("CAD operation failed", {
                   cause: Cause.pretty(exit.cause),
                 });
+              const throughBrowser = yield* readThroughBrowser;
+              // The deadline stops this project's next start. A limit Onshape put on the
+              // browser's route is not recorded: it does not limit a key, which the next
+              // operation may run on, and `OnshapeConnections` keeps that route's wait itself.
               const retryAfter =
-                isOnshapeConnectionError(error) && "retryAfterSeconds" in error
+                !throughBrowser && isOnshapeConnectionError(error) && "retryAfterSeconds" in error
                   ? error.retryAfterSeconds
                   : undefined;
               const retryAt =
@@ -547,7 +551,7 @@ export const make = Effect.gen(function* () {
                     : {}),
                   reason: cancelled
                     ? "CAD operation cancelled."
-                    : failureReason(error, source.kind, yield* readThroughBrowser),
+                    : failureReason(error, source.kind, throughBrowser),
                   ...(yield* apiCalls),
                 })
                 .pipe(

@@ -49,6 +49,14 @@
  *     so its next sync picks the tab again.
  * 23. A refusal of the first read, where the operation falls back to the key by itself, is
  *     remembered too. The tab is then left out for hours after the user signs in.
+ *
+ * And Onshape limiting one route (a 429 with Retry-After):
+ *
+ * 24. A 429 through the tab stops every key too. The operation fails without a call on the key,
+ *     though the key is under no limit. The tab reads 16 studios at a time, so it is the route
+ *     most likely to be limited.
+ * 25. A 429 on the key stops the tab, whose calls Onshape does not count against that key.
+ * 26. A limited route is asked again before its Retry-After has passed, or never again after.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -103,7 +111,7 @@ const signedIn = tab({ session: 200, document: 200 });
 const makeHarness = () => {
   /** Calls that went straight to Onshape, which answers `directStatus`. */
   const direct: Array<{ readonly url: string; readonly authorization: string | null }> = [];
-  const state = { directStatus: 200 };
+  const state: { directStatus: number; directRetryAfter?: string } = { directStatus: 200 };
   const logs: string[] = [];
   /** What the operation was told: its route, and each call counted for it. */
   const reported = { routes: [] as OnshapeOperationRoute[], apiCalls: 0 };
@@ -115,7 +123,10 @@ const makeHarness = () => {
       });
       return new Response(JSON.stringify({ via: "api-key" }), {
         status: state.directStatus,
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          ...(state.directRetryAfter ? { "retry-after": state.directRetryAfter } : {}),
+        },
       });
     },
     { preconnect: () => {} },
@@ -714,6 +725,93 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       assert.equal(yield* route(saved.connectionId), "browser-session");
     }).pipe(Effect.provide(harness.layer));
   });
+});
+
+it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
+  /** The fake relay answers every call with `Retry-After: 7`. */
+  const RETRY_AFTER = "7 seconds";
+
+  it.effect(
+    "through the tab leaves the key free, and the tab alone until its time is up (24, 26)",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        let document = 429;
+        const relay = yield* fakeRelay((call) => (call.url === SESSIONINFO_URL ? 200 : document));
+        const saved = yield* connections.create(key);
+        yield* offer(relay);
+
+        // The tab's first read is limited: the operation runs on the key.
+        const first = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+        assert.equal(first.connectionId, saved.connectionId);
+        assert.deepEqual(first.body, { via: "api-key" });
+        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+        assert.lengthOf(relay.calls, 2);
+
+        // Until the tab's Retry-After has passed it is not asked at all.
+        document = 200;
+        const second = yield* connections.begin(firstRead(saved.connectionId));
+        assert.equal(second.connectionId, saved.connectionId);
+        assert.lengthOf(relay.calls, 2);
+
+        yield* TestClock.adjust(RETRY_AFTER);
+        const third = yield* connections.begin(firstRead(saved.connectionId));
+        assert.equal(third.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("through the tab, with no key to use, says so with the time to wait (24)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      yield* offer(yield* fakeRelay(429));
+
+      const error = yield* connections
+        .begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
+        .pipe(Effect.flip);
+
+      assert.equal(error._tag, "OnshapeRateLimitError");
+      assert.equal(error._tag === "OnshapeRateLimitError" && error.retryAfterSeconds, 7);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect(
+    "on the key leaves the tab free, and the key alone until its time is up (25, 26)",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections, session } = yield* services;
+        const relay = yield* fakeRelay(signedIn);
+        const saved = yield* connections.create(key);
+
+        // No browser yet: the operation runs on the key, which Onshape limits for 30 seconds.
+        harness.state.directStatus = 429;
+        harness.state.directRetryAfter = "30";
+        const limited = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+        assert.equal(limited._tag, "OnshapeRateLimitError");
+        const keyCalls = harness.direct.length;
+
+        // A browser arrives. Its tab is under no limit.
+        harness.state.directStatus = 200;
+        yield* offer(relay);
+        const throughTab = yield* connections.begin(firstRead(saved.connectionId));
+        assert.equal(throughTab.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+        assert.deepEqual(throughTab.body, { via: "relay" });
+
+        // The key itself is still left alone: a read on it fails without a call.
+        yield* session.remove(relay.socketPath);
+        const still = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+        assert.equal(still._tag, "OnshapeRateLimitError");
+        assert.lengthOf(harness.direct, keyCalls);
+
+        yield* TestClock.adjust("30 seconds");
+        const after = yield* connections.begin(firstRead(saved.connectionId));
+        assert.equal(after.connectionId, saved.connectionId);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 });
 
 it.layer(NodeServices.layer)("the built-in connection, as relays come and go", (it) => {

@@ -219,6 +219,9 @@ export interface OnshapeOperationStart {
  *   operation whose route fails mid-way fails, and the next one decides again.
  * - Calls a tab makes count on the built-in connection, never on a key. `begin` tells the running
  *   operation its route (`CadProgressReporter.route`), and counts for it only calls on that route.
+ * - Onshape limits each route by itself. After a 429 with Retry-After a route makes no call
+ *   until that time has passed, and the other route goes on. A limited tab counts as a tab that
+ *   cannot, so the operation runs on the key.
  * - A tab that passes those checks can still be refused a later read: its user may view a shared
  *   document and not export it. Such an operation fails, and without more the next one would
  *   pick the tab and fail again, for good. So a read through the tab that Onshape refuses for
@@ -361,7 +364,12 @@ export const make = Effect.gen(function* () {
       readonly operation: OnshapeConnectionPersistenceOperation;
     }
   >();
-  let remoteBlockedUntilMs = 0;
+  /**
+   * Until when Onshape asked for no more calls (a 429 with Retry-After), for each route. The two
+   * are apart: Onshape limits a browser session and an API key separately, so a limit on the tab,
+   * which reads 16 studios at a time, must not stop a key, nor a key's limit the tab.
+   */
+  const blockedUntilMs: Record<OnshapeRoute, number> = { "browser-session": 0, "api-key": 0 };
   /**
    * Documents a tab was refused part way through an operation, by document id: until when that is
    * remembered, and the browser session's change count it was learned under.
@@ -549,19 +557,24 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const checkRemoteCooldown = Effect.fn("OnshapeConnections.checkRemoteCooldown")(function* () {
+  /** Fails, without a call, while Onshape's last Retry-After for `route` has not passed. */
+  const checkRemoteCooldown = Effect.fn("OnshapeConnections.checkRemoteCooldown")(function* (
+    route: OnshapeRoute,
+  ) {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
-    if (remoteBlockedUntilMs > nowMs) {
+    if (blockedUntilMs[route] > nowMs) {
       return yield* new OnshapeRateLimitError({
-        retryAfterSeconds: Math.ceil((remoteBlockedUntilMs - nowMs) / 1_000),
+        retryAfterSeconds: Math.ceil((blockedUntilMs[route] - nowMs) / 1_000),
       });
     }
-    remoteBlockedUntilMs = 0;
+    blockedUntilMs[route] = 0;
   });
 
+  /** Turns an answer that is no success into its error. `route` is the one the call went by. */
   const checkResponse = Effect.fn("OnshapeConnections.checkResponse")(function* (
     response: OnshapeTransport.OnshapeTransportResponse,
+    route: OnshapeRoute,
   ) {
     if (response.status >= 200 && response.status < 300) return;
     if (response.status === 401) return yield* new OnshapeInvalidCredentialsError();
@@ -571,8 +584,8 @@ export const make = Effect.gen(function* () {
     if (response.status === 429) {
       const retryAfterSeconds = parseRetryAfterSeconds(response.retryAfter);
       if (retryAfterSeconds !== undefined) {
-        remoteBlockedUntilMs = Math.max(
-          remoteBlockedUntilMs,
+        blockedUntilMs[route] = Math.max(
+          blockedUntilMs[route],
           DateTime.toEpochMillis(yield* DateTime.now) + retryAfterSeconds * 1_000,
         );
       }
@@ -645,7 +658,7 @@ export const make = Effect.gen(function* () {
     bulkExport?: boolean,
   ) {
     let guardFailure: Option.Option<E> = Option.none();
-    yield* checkRemoteCooldown();
+    yield* checkRemoteCooldown(access.kind);
     const headers =
       access.kind === "browser-session"
         ? { "Content-Type": VERIFY_CONTENT_TYPE }
@@ -704,7 +717,8 @@ export const make = Effect.gen(function* () {
     // Onshape refused the tab's user this document. See `BROWSER_REFUSAL_MEMORY_MS`.
     if (access.kind === "browser-session" && (response.status === 401 || response.status === 403))
       yield* rememberBrowserRefusal(path, query);
-    if (responseType !== "binary" || response.status !== 307) yield* checkResponse(response);
+    if (responseType !== "binary" || response.status !== 307)
+      yield* checkResponse(response, access.kind);
     return response;
   });
 
@@ -713,7 +727,7 @@ export const make = Effect.gen(function* () {
     host: string,
     credentials: StoredCredentials,
   ) {
-    yield* checkRemoteCooldown();
+    yield* checkRemoteCooldown("api-key");
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     while (
       verificationAttempts.length > 0 &&
@@ -820,7 +834,7 @@ export const make = Effect.gen(function* () {
     let url = new URL(`${host}${input.path}${input.query ? `?${input.query}` : ""}`);
     const visited = new Set([url.href]);
     for (let redirects = 0; ; redirects++) {
-      yield* checkRemoteCooldown();
+      yield* checkRemoteCooldown(access.kind);
       if (input.beforeRequest) yield* input.beforeRequest;
       const response = yield* request(
         input.connectionId,

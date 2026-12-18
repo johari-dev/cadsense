@@ -225,6 +225,10 @@ that read on it.
   to a key: the browser's fetch profile reads every Part Studio, 16 at a time, and would spend
   hundreds of metered calls on a key. An operation whose route fails mid-way fails, and the next
   one decides again.
+- Onshape limits each route by itself. After a 429 with Retry-After the server makes no call
+  on that route until the time has passed, and the other route goes on. A limited tab counts as
+  a tab that cannot read, so the operation runs on the key. A project is held back from its
+  next start (`retryAt`) only for a limit on a key.
 - A sync does not get stuck on the tab. A tab can pass both checks and still be refused a later
   read: its user may view a shared document and not export it. When Onshape answers a read
   through the tab with 401 or 403, the server remembers that document, in memory, for 12 hours

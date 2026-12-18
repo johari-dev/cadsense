@@ -412,6 +412,29 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       assert.equal((yield* Ref.get(h.calls)).filter((call) => call === "remote").length, 1);
     }),
   );
+  // The deadline stops the project's next start. A limit on the tab's route is no reason to: the
+  // next operation can run on a key, and `OnshapeConnections` keeps the tab's own wait.
+  it.effect("records no retry deadline for a limit Onshape put on the browser's route", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({
+        rateLimit: true,
+        route: { route: "browser-session", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+      });
+      yield* h.service.start({ projectId, kind: "discover" });
+      const outcome = yield* Deferred.await(h.settled);
+      assert.equal(outcome.type, "project.cad.operation.end");
+      assert.isFalse("retryAt" in outcome);
+      assert.include("reason" in outcome ? outcome.reason : "", "Onshape is limiting requests");
+
+      // On a key the deadline is recorded, as before.
+      const onKey = yield* harness({
+        rateLimit: true,
+        route: { route: "api-key", connectionId: source.connectionId },
+      });
+      yield* onKey.service.start({ projectId, kind: "discover" });
+      assert.isTrue("retryAt" in (yield* Deferred.await(onKey.settled)));
+    }),
+  );
   it.effect(
     "cancellation waits for the matching operation's terminal receipt before returning",
     () =>
