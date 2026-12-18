@@ -23,6 +23,8 @@
  *                  log an error: it arrives as one `$exception` with the code's message and no
  *                  local path
  *   error-repeat   a restart that logs the same error the same day sends nothing new
+ *   do-not-track   DO_NOT_TRACK=1 sends nothing, even with the setting on and a key set
+ *   do-not-track-zero  DO_NOT_TRACK=0 is not an opt-out: a fresh install sends first_launch
  *   no-key         a build with no PostHog key (dev, forks) sends nothing and creates no files
  *
  * Exits non-zero if any check fails.
@@ -115,9 +117,11 @@ await runE2e(out, async (run) => {
 
   /**
    * Starts the server for one phase and returns its stop function. `withKey` decides whether the
-   * run looks like a release build (key set) or a dev/fork build (no key).
+   * run looks like a release build (key set) or a dev/fork build (no key). `doNotTrack` sets
+   * `DO_NOT_TRACK` to that value; otherwise it's cleared, so a machine that sets it can still run
+   * the other phases.
    */
-  const startServer = async (name: string, withKey: boolean) => {
+  const startServer = async (name: string, withKey: boolean, doNotTrack?: string) => {
     phase = name;
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -128,6 +132,8 @@ await runE2e(out, async (run) => {
     };
     if (withKey) env.CADSENSE_POSTHOG_KEY = POSTHOG_KEY;
     else delete env.CADSENSE_POSTHOG_KEY;
+    if (doNotTrack === undefined) delete env.DO_NOT_TRACK;
+    else env.DO_NOT_TRACK = doNotTrack;
     const server = await run.startServer({
       baseDir,
       logPath: NodePath.join(out, `server-${name}.log`),
@@ -326,6 +332,30 @@ await runE2e(out, async (run) => {
     { received: reportsIn("error-repeat").length },
   );
   writeBrokenProviderInstance(false);
+
+  // do-not-track: a fresh install with the setting on and a key set would send first_launch, so
+  // only DO_NOT_TRACK can keep it quiet
+  NodeFS.rmSync(idPath, { force: true });
+  NodeFS.rmSync(statePath, { force: true });
+  stop = await startServer("do-not-track", true, "1");
+  await sleep(5_000);
+  await stop();
+  check("do-not-track: DO_NOT_TRACK=1 sends nothing", eventsIn("do-not-track").length === 0, {
+    received: eventsIn("do-not-track").map((event) => event.event),
+  });
+  check(
+    "do-not-track: no id or state file is created",
+    readId() === null && !NodeFS.existsSync(statePath),
+  );
+
+  // do-not-track-zero: same fresh install, so first_launch proves sending wasn't blocked
+  stop = await startServer("do-not-track-zero", true, "0");
+  await until(() => launchIn("do-not-track-zero") !== undefined, 20_000);
+  await stop();
+  check(
+    "do-not-track-zero: DO_NOT_TRACK=0 doesn't opt out",
+    launchIn("do-not-track-zero") !== undefined,
+  );
 
   // no-key
   NodeFS.rmSync(idPath, { force: true });

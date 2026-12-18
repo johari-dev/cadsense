@@ -62,9 +62,12 @@ const resolveResourcePath = Effect.fn("desktop.assets.resolveResourcePath")(func
 });
 
 // In a source checkout every channel uses the cadsense logo (assets/cadsense).
+// On macOS the png becomes the dock icon, so it uses the padded copy that leaves
+// the dock's margin around the tile, like the packaged .icns does.
 const sourceTreeIconFileNames = {
   ico: "windows.ico",
   png: "logo-1024.png",
+  macPng: "logo-mac-1024.png",
 } as const;
 
 function resolveSourceTreeIconPath(
@@ -72,7 +75,12 @@ function resolveSourceTreeIconPath(
   ext: keyof DesktopIconPaths,
 ): string | undefined {
   if (environment.isPackaged || ext === "icns") return undefined;
-  const fileName = ext === "ico" ? sourceTreeIconFileNames.ico : sourceTreeIconFileNames.png;
+  const fileName =
+    ext === "ico"
+      ? sourceTreeIconFileNames.ico
+      : environment.platform === "darwin"
+        ? sourceTreeIconFileNames.macPng
+        : sourceTreeIconFileNames.png;
   return environment.path.join(environment.rootDir, "assets", "cadsense", fileName);
 }
 

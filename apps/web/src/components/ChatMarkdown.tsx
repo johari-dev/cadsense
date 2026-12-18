@@ -42,6 +42,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
+import { splitMarkdownBlocks } from "./chat/markdownStreamBlocks";
 import { type ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { CHAT_FILE_TAG_CHIP_CLASS_NAME, FileTagChipContent } from "./chat/FileTagChip";
 import { PierreEntryIcon } from "./chat/PierreEntryIcon";
@@ -848,23 +849,109 @@ const CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME = cn(
 );
 const MarkdownLinkContext = React.createContext(false);
 
-/**
- * What the renderers in ChatMarkdown read from the message source. It reaches them through
- * context, not a closure, so the renderers stay the same functions while a reply streams. A
- * renderer that closed over the text would be a new component type on every token, and React
- * would unmount and rebuild the whole message each time.
+/*
+ * What the renderers in ChatMarkdown read from the message source reaches them through context,
+ * not a closure, so the renderers stay the same functions while a reply streams. A renderer that
+ * closed over the text would be a new component type on every token, and React would unmount and
+ * rebuild the whole message each time.
  */
-interface MarkdownSource {
+
+/** The source of the block a renderer sits in, and where that block starts in the message. */
+interface MarkdownBlockSource {
   readonly text: string;
+  readonly offset: number;
+}
+const MarkdownBlockContext = React.createContext<MarkdownBlockSource>({ text: "", offset: 0 });
+
+/**
+ * The message's links and inline code spans that name a file, and the parent folders that tell
+ * apart two linked files with the same name.
+ */
+interface MarkdownFileLinks {
   readonly fileLinkMetaByHref: ReadonlyMap<string, MarkdownFileLinkMeta>;
   readonly inlineCodeFileLinkMetaByText: ReadonlyMap<string, MarkdownFileLinkMeta>;
   readonly fileLinkParentSuffixByPath: ReadonlyMap<string, string>;
 }
-const MarkdownSourceContext = React.createContext<MarkdownSource>({
-  text: "",
+const MarkdownFileLinksContext = React.createContext<MarkdownFileLinks>({
   fileLinkMetaByHref: new Map(),
   inlineCodeFileLinkMetaByText: new Map(),
   fileLinkParentSuffixByPath: new Map(),
+});
+
+const FILE_LINK_KEY_ITEM_SEPARATOR = "\0";
+const FILE_LINK_KEY_GROUP_SEPARATOR = "\u0001";
+
+/**
+ * The hrefs and inline code spans in `text` that resolve to a file, as one string. It changes only
+ * when the text gains a file link, so `resolveMarkdownFileLinks` keyed on it keeps returning the
+ * same maps while streamed text adds plain words.
+ */
+function markdownFileLinksKey(text: string, cwd: string | undefined): string {
+  const hrefs = new Set(
+    extractMarkdownLinkHrefs(text)
+      .map(normalizeMarkdownLinkHrefKey)
+      .filter((href) => resolveMarkdownFileLinkMeta(href, cwd)),
+  );
+  const spans = new Set(
+    extractInlineCodeSpans(text).filter((span) => resolveInlineCodeFileLinkMeta(span, cwd)),
+  );
+  return [
+    [...hrefs].join(FILE_LINK_KEY_ITEM_SEPARATOR),
+    [...spans].join(FILE_LINK_KEY_ITEM_SEPARATOR),
+  ].join(FILE_LINK_KEY_GROUP_SEPARATOR);
+}
+
+/** The file links a `markdownFileLinksKey` names. */
+function resolveMarkdownFileLinks(key: string, cwd: string | undefined): MarkdownFileLinks {
+  const [hrefs = "", spans = ""] = key.split(FILE_LINK_KEY_GROUP_SEPARATOR);
+  const fileLinkMetaByHref = new Map<string, MarkdownFileLinkMeta>();
+  for (const href of hrefs.split(FILE_LINK_KEY_ITEM_SEPARATOR)) {
+    const meta = href ? resolveMarkdownFileLinkMeta(href, cwd) : null;
+    if (meta) fileLinkMetaByHref.set(href, meta);
+  }
+  const inlineCodeFileLinkMetaByText = new Map<string, MarkdownFileLinkMeta>();
+  for (const span of spans.split(FILE_LINK_KEY_ITEM_SEPARATOR)) {
+    const meta = span ? resolveInlineCodeFileLinkMeta(span, cwd) : null;
+    if (meta) inlineCodeFileLinkMetaByText.set(span, meta);
+  }
+  const fileLinkParentSuffixByPath = buildFileLinkParentSuffixByPath([
+    ...[...fileLinkMetaByHref.values()].map((meta) => meta.filePath),
+    ...[...inlineCodeFileLinkMetaByText.values()].map((meta) => meta.filePath),
+  ]);
+  return { fileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath };
+}
+
+/**
+ * One top-level block of a message, parsed on its own. memo skips the parse while the block's
+ * source and the renderers stay the same, so a streamed token re-parses only the block it lands
+ * in.
+ */
+const MarkdownBlock = memo(function MarkdownBlock({
+  text,
+  offset,
+  remarkPlugins,
+  rehypePlugins,
+  components,
+  urlTransform,
+}: MarkdownBlockSource &
+  Pick<ReactMarkdownOptions, "remarkPlugins" | "rehypePlugins" | "components" | "urlTransform">) {
+  const source = useMemo<MarkdownBlockSource>(() => ({ text, offset }), [offset, text]);
+  // react-markdown converts unparsed HTML nodes to text when skipHtml is false.
+  // Keep that behavior explicit because literal mode depends on escaping the
+  // complete source token instead of dropping it from the rendered message.
+  return (
+    <MarkdownBlockContext value={source}>
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        skipHtml={false}
+        components={components}
+        urlTransform={urlTransform}
+      >
+        {text}
+      </ReactMarkdown>
+    </MarkdownBlockContext>
+  );
 });
 
 function expandableMarkdownImageProps(
@@ -1422,6 +1509,7 @@ function ChatMarkdown({
   threadRef,
   environmentId: explicitEnvironmentId,
   onTaskListChange,
+  isStreaming = false,
   skills = EMPTY_MARKDOWN_SKILLS,
   className,
   lineBreaks = false,
@@ -1464,48 +1552,22 @@ function ChatMarkdown({
     },
     [environmentId, openInFileManager],
   );
-  const markdownFileLinkMetaByHref = useMemo(() => {
-    const metaByHref = new Map<
-      string,
-      NonNullable<ReturnType<typeof resolveMarkdownFileLinkMeta>>
-    >();
-    for (const href of extractMarkdownLinkHrefs(text)) {
-      const normalizedHref = normalizeMarkdownLinkHrefKey(href);
-      if (metaByHref.has(normalizedHref)) continue;
-      const meta = resolveMarkdownFileLinkMeta(normalizedHref, cwd);
-      if (meta) {
-        metaByHref.set(normalizedHref, meta);
-      }
-    }
-    return metaByHref;
-  }, [cwd, text]);
-  const inlineCodeFileLinkMetaByText = useMemo(() => {
-    const metaByText = new Map<string, MarkdownFileLinkMeta>();
-    for (const span of extractInlineCodeSpans(text)) {
-      if (metaByText.has(span)) continue;
-      const meta = resolveInlineCodeFileLinkMeta(span, cwd);
-      if (meta) {
-        metaByText.set(span, meta);
-      }
-    }
-    return metaByText;
-  }, [cwd, text]);
-  const fileLinkParentSuffixByPath = useMemo(() => {
-    const filePaths = [
-      ...[...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath),
-      ...[...inlineCodeFileLinkMetaByText.values()].map((meta) => meta.filePath),
-    ];
-    return buildFileLinkParentSuffixByPath(filePaths);
-  }, [inlineCodeFileLinkMetaByText, markdownFileLinkMetaByHref]);
-  const markdownSource = useMemo<MarkdownSource>(
-    () => ({
-      text,
-      fileLinkMetaByHref: markdownFileLinkMetaByHref,
-      inlineCodeFileLinkMetaByText,
-      fileLinkParentSuffixByPath,
-    }),
-    [fileLinkParentSuffixByPath, inlineCodeFileLinkMetaByText, markdownFileLinkMetaByHref, text],
-  );
+  const fileLinksKey = markdownFileLinksKey(text, cwd);
+  const fileLinks = useMemo(() => resolveMarkdownFileLinks(fileLinksKey, cwd), [cwd, fileLinksKey]);
+  // A reply that streamed while mounted stays split into blocks after it finishes, so the end of
+  // the stream rebuilds nothing on screen. A message that mounts finished parses as one piece.
+  const [streamed, setStreamed] = useState(isStreaming);
+  if (isStreaming && !streamed) {
+    setStreamed(true);
+  }
+  const blocks = useMemo(() => {
+    let offset = 0;
+    return ((streamed ? splitMarkdownBlocks(text) : null) ?? [text]).map((source) => {
+      const block: MarkdownBlockSource = { text: source, offset };
+      offset += source.length;
+      return block;
+    });
+  }, [streamed, text]);
   const markdownUrlTransform = useCallback((href: string) => {
     if (isWindowsDrivePathHref(href)) return href;
     return rewriteMarkdownFileUriHref(href) ?? defaultUrlTransform(href);
@@ -1619,13 +1681,13 @@ function ChatMarkdown({
   );
   /* eslint-disable react/no-unstable-nested-components -- ReactMarkdown requires component
    * renderers that close over this message's metadata. useMemo keeps them stable until that
-   * metadata changes. Anything derived from the text comes from MarkdownSourceContext instead,
-   * so a streamed token never changes them. */
+   * metadata changes. Anything derived from the text comes from MarkdownBlockContext or
+   * MarkdownFileLinksContext instead, so a streamed token never changes them. */
   const markdownComponents = useMemo<Components>(() => {
     const fileLinkChip = (
       fileLinkMeta: MarkdownFileLinkMeta,
       copyMarkdown: string,
-      parentSuffixByPath: MarkdownSource["fileLinkParentSuffixByPath"],
+      parentSuffixByPath: MarkdownFileLinks["fileLinkParentSuffixByPath"],
       className?: string,
     ) => {
       const parentSuffix = parentSuffixByPath.get(fileLinkMeta.filePath.replaceAll("\\", "/"));
@@ -1687,10 +1749,14 @@ function ChatMarkdown({
         );
       },
       li: function MarkdownListItem({ node, children, ...props }) {
-        const { text } = use(MarkdownSourceContext);
+        // Positions count from the start of this item's block, offsets from the message's.
+        const block = use(MarkdownBlockContext);
         const listItemStart = node?.position?.start.offset;
-        const markerOffset =
-          typeof listItemStart === "number" ? findTaskListMarkerOffset(text, listItemStart) : null;
+        const blockMarkerOffset =
+          typeof listItemStart === "number"
+            ? findTaskListMarkerOffset(block.text, listItemStart)
+            : null;
+        const markerOffset = blockMarkerOffset === null ? null : block.offset + blockMarkerOffset;
         return (
           <li {...props} data-task-marker-offset={markerOffset ?? undefined}>
             {renderSkillInlineMarkdownChildren(children, skills)}
@@ -1727,10 +1793,10 @@ function ChatMarkdown({
         );
       },
       a: function MarkdownAnchor({ node, href, children, title: _title, ...props }) {
-        const source = use(MarkdownSourceContext);
+        const fileLinks = use(MarkdownFileLinksContext);
         const normalizedHref = href ? normalizeMarkdownLinkHrefKey(href) : "";
         const fileLinkMeta = normalizedHref
-          ? (source.fileLinkMetaByHref.get(normalizedHref) ??
+          ? (fileLinks.fileLinkMetaByHref.get(normalizedHref) ??
             resolveMarkdownFileLinkMeta(normalizedHref, cwd))
           : null;
         if (!fileLinkMeta) {
@@ -1806,19 +1872,23 @@ function ChatMarkdown({
         return fileLinkChip(
           fileLinkMeta,
           `[${fileLinkMeta.basename}](${normalizedHref})`,
-          source.fileLinkParentSuffixByPath,
+          fileLinks.fileLinkParentSuffixByPath,
           props.className,
         );
       },
       code: function MarkdownCode({ node, children, className, ...props }) {
-        const source = use(MarkdownSourceContext);
+        const fileLinks = use(MarkdownFileLinksContext);
         if (node?.properties?.dataInlineCode != null) {
           const codeText = nodeToPlainText(children);
           const fileLinkMeta =
-            source.inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
+            fileLinks.inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
             resolveInlineCodeFileLinkMeta(codeText, cwd);
           if (fileLinkMeta) {
-            return fileLinkChip(fileLinkMeta, `\`${codeText}\``, source.fileLinkParentSuffixByPath);
+            return fileLinkChip(
+              fileLinkMeta,
+              `\`${codeText}\``,
+              fileLinks.fileLinkParentSuffixByPath,
+            );
           }
         }
         return (
@@ -1926,9 +1996,6 @@ function ChatMarkdown({
   ]);
   /* eslint-enable react/no-unstable-nested-components */
 
-  // react-markdown converts unparsed HTML nodes to text when skipHtml is false.
-  // Keep that behavior explicit because literal mode depends on escaping the
-  // complete source token instead of dropping it from the rendered message.
   return (
     <div
       className={cn(
@@ -1940,19 +2007,23 @@ function ChatMarkdown({
       )}
       onCopy={handleCopy}
     >
-      <MarkdownSourceContext value={markdownSource}>
-        <ReactMarkdown
-          remarkPlugins={
-            lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS
-          }
-          rehypePlugins={parseRawHtml ? CHAT_MARKDOWN_REHYPE_PLUGINS : undefined}
-          skipHtml={false}
-          components={markdownComponents}
-          urlTransform={markdownUrlTransform}
-        >
-          {text}
-        </ReactMarkdown>
-      </MarkdownSourceContext>
+      <MarkdownFileLinksContext value={fileLinks}>
+        {blocks.map((block, index) => (
+          <MarkdownBlock
+            // Blocks change only at the end of a streaming reply, so an index names the same
+            // block from one token to the next.
+            key={index}
+            text={block.text}
+            offset={block.offset}
+            remarkPlugins={
+              lineBreaks ? CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS : CHAT_MARKDOWN_REMARK_PLUGINS
+            }
+            rehypePlugins={parseRawHtml ? CHAT_MARKDOWN_REHYPE_PLUGINS : undefined}
+            components={markdownComponents}
+            urlTransform={markdownUrlTransform}
+          />
+        ))}
+      </MarkdownFileLinksContext>
     </div>
   );
 }

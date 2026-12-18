@@ -3,6 +3,7 @@ import { CadCaptureId, CadSnapshotId, MessageId, TurnId } from "@cadsense/contra
 import type { TimelineEntry } from "../../session-logic";
 import {
   collapsedUserMessagePreview,
+  computeStableMessagesTimelineRows,
   deriveMessagesTimelineRows,
   computeMessageDurationStart,
   knownToolActionLabel,
@@ -10,6 +11,7 @@ import {
   timelineShowsCadActivity,
   resolveAssistantMessageCopyState,
   shouldPreserveAssistantLineBreaks,
+  type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
 
 it("labels CAD tools the same way for every provider title format", () => {
@@ -163,6 +165,30 @@ describe("captured images in turn folds", () => {
       ...entries.map((entry) => (entry.kind === "work" ? `cad-filmstrip:${entry.id}` : entry.id)),
     ]);
   });
+});
+
+it("keeps the latest stable rows when a text change is followed by a reorder", () => {
+  const row = (id: string, label: string): Extract<MessagesTimelineRow, { kind: "turn-fold" }> => ({
+    kind: "turn-fold",
+    id,
+    createdAt: "2026-01-01T00:00:00Z",
+    turnId: TurnId.make(id),
+    label,
+    expandable: true,
+    expanded: false,
+  });
+  const first = row("a", "one");
+  const initial = computeStableMessagesTimelineRows([first, row("b", "two")], {
+    result: [],
+    byId: new Map(),
+  });
+  const latest = row("b", "updated");
+  const changed = computeStableMessagesTimelineRows([first, latest], initial);
+  expect(changed.byId).toBe(initial.byId);
+  const moved = computeStableMessagesTimelineRows([{ ...latest }, { ...first }], changed);
+  expect(moved.result[0]).toBe(latest);
+  expect(moved.result[1]).toBe(first);
+  expect(computeStableMessagesTimelineRows([{ ...first }], moved).result[0]).toBe(first);
 });
 
 describe("shouldPreserveAssistantLineBreaks", () => {

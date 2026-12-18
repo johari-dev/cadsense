@@ -64,12 +64,25 @@ function settledTurnStateForSessionStatus(
   }
 }
 
+// Runs for every thread event, streamed deltas included, against every thread
+// the read model holds. Copy the array instead of mapping it. A missing thread
+// returns the input array, and untouched threads keep their identity.
 function updateThread(
   threads: ReadonlyArray<OrchestrationThread>,
   threadId: ThreadId,
   patch: ThreadPatch,
-): OrchestrationThread[] {
-  return threads.map((thread) => (thread.id === threadId ? { ...thread, ...patch } : thread));
+): ReadonlyArray<OrchestrationThread> {
+  const index = threads.findIndex((thread) => thread.id === threadId);
+  return index === -1 ? threads : patchThreadAt(threads, index, patch);
+}
+
+/** For callers that already found the thread's index, so they do not scan again. */
+function patchThreadAt(
+  threads: ReadonlyArray<OrchestrationThread>,
+  index: number,
+  patch: ThreadPatch,
+): ReadonlyArray<OrchestrationThread> {
+  return threads.with(index, { ...threads[index]!, ...patch });
 }
 
 function decodeForEvent<A>(
@@ -263,31 +276,35 @@ export function projectEvent(
                 "payload",
               ).pipe(Effect.asVoid)
       ).pipe(
-        Effect.map(() => ({
-          ...nextBase,
-          threads: nextBase.threads.map((thread) =>
-            thread.id !== event.payload.threadId
-              ? thread
-              : {
-                  ...thread,
-                  turnAdmission:
-                    event.type === "thread.turn-start-requested"
-                      ? requestTurnAdmission(
-                          thread.turnAdmission,
-                          event.payload.messageId,
-                          event.payload.createdAt,
-                        )
-                      : event.type === "thread.turn-start-settled"
-                        ? settleTurnAdmission(
-                            thread.turnAdmission,
-                            event.payload.messageId,
-                            event.payload.turnId,
-                          )
-                        : completeTurnAdmission(thread.turnAdmission, event.payload.turnId),
-                  updatedAt: event.occurredAt,
-                },
-          ),
-        })),
+        Effect.map(() => {
+          const threadIndex = nextBase.threads.findIndex(
+            (entry) => entry.id === event.payload.threadId,
+          );
+          const thread = nextBase.threads[threadIndex];
+          if (!thread) {
+            return nextBase;
+          }
+          return {
+            ...nextBase,
+            threads: patchThreadAt(nextBase.threads, threadIndex, {
+              turnAdmission:
+                event.type === "thread.turn-start-requested"
+                  ? requestTurnAdmission(
+                      thread.turnAdmission,
+                      event.payload.messageId,
+                      event.payload.createdAt,
+                    )
+                  : event.type === "thread.turn-start-settled"
+                    ? settleTurnAdmission(
+                        thread.turnAdmission,
+                        event.payload.messageId,
+                        event.payload.turnId,
+                      )
+                    : completeTurnAdmission(thread.turnAdmission, event.payload.turnId),
+              updatedAt: event.occurredAt,
+            }),
+          };
+        }),
       );
     case "project.created":
       return decodeForEvent(ProjectCreatedPayload, event.payload, event.type, "payload").pipe(
@@ -407,7 +424,7 @@ export function projectEvent(
           event.type,
           "thread",
         );
-        const existing = nextBase.threads.find((entry) => entry.id === thread.id);
+        const existingIndex = nextBase.threads.findIndex((entry) => entry.id === thread.id);
         return {
           ...nextBase,
           cadComments: (nextBase.cadComments ?? []).filter((c) => c.threadId !== thread.id),
@@ -417,9 +434,11 @@ export function projectEvent(
           cadCommentReviews: (nextBase.cadCommentReviews ?? []).filter(
             (c) => c.threadId !== thread.id,
           ),
-          threads: existing
-            ? nextBase.threads.map((entry) => (entry.id === thread.id ? thread : entry))
-            : [...nextBase.threads, thread],
+          // A re-created thread replaces the old one whole, so this is not a patch.
+          threads:
+            existingIndex === -1
+              ? [...nextBase.threads, thread]
+              : nextBase.threads.with(existingIndex, thread),
         };
       });
 
@@ -546,7 +565,8 @@ export function projectEvent(
           event.type,
           "payload",
         );
-        const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+        const threadIndex = nextBase.threads.findIndex((entry) => entry.id === payload.threadId);
+        const thread = nextBase.threads[threadIndex];
         if (!thread) {
           return nextBase;
         }
@@ -592,7 +612,7 @@ export function projectEvent(
 
         return {
           ...nextBase,
-          threads: updateThread(nextBase.threads, payload.threadId, {
+          threads: patchThreadAt(nextBase.threads, threadIndex, {
             messages: cappedMessages,
             updatedAt: event.occurredAt,
           }),
@@ -602,20 +622,20 @@ export function projectEvent(
     case "thread.message-rating-set": {
       // A rating is not thread activity, so it leaves both updatedAt stamps alone.
       const { threadId, messageId, rating } = event.payload;
+      const threadIndex = nextBase.threads.findIndex((entry) => entry.id === threadId);
+      const thread = nextBase.threads[threadIndex];
+      if (!thread) {
+        return Effect.succeed(nextBase);
+      }
       return Effect.succeed({
         ...nextBase,
-        threads: nextBase.threads.map((thread) =>
-          thread.id !== threadId
-            ? thread
-            : {
-                ...thread,
-                messages: thread.messages.map((message) => {
-                  if (message.id !== messageId) return message;
-                  const { rating: _previous, ...unrated } = message;
-                  return rating === null ? unrated : { ...unrated, rating };
-                }),
-              },
-        ),
+        threads: patchThreadAt(nextBase.threads, threadIndex, {
+          messages: thread.messages.map((message) => {
+            if (message.id !== messageId) return message;
+            const { rating: _previous, ...unrated } = message;
+            return rating === null ? unrated : { ...unrated, rating };
+          }),
+        }),
       });
     }
 
@@ -627,7 +647,8 @@ export function projectEvent(
           event.type,
           "payload",
         );
-        const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+        const threadIndex = nextBase.threads.findIndex((entry) => entry.id === payload.threadId);
+        const thread = nextBase.threads[threadIndex];
         if (!thread) {
           return nextBase;
         }
@@ -644,7 +665,7 @@ export function projectEvent(
         const settledTurnState = settledTurnStateForSessionStatus(session.status);
         return {
           ...nextBase,
-          threads: updateThread(nextBase.threads, payload.threadId, {
+          threads: patchThreadAt(nextBase.threads, threadIndex, {
             session,
             latestTurn:
               session.status === "running" && session.activeTurnId !== null
@@ -690,7 +711,8 @@ export function projectEvent(
           event.type,
           "payload",
         );
-        const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+        const threadIndex = nextBase.threads.findIndex((entry) => entry.id === payload.threadId);
+        const thread = nextBase.threads[threadIndex];
         if (!thread) {
           return nextBase;
         }
@@ -707,7 +729,7 @@ export function projectEvent(
 
         return {
           ...nextBase,
-          threads: updateThread(nextBase.threads, payload.threadId, {
+          threads: patchThreadAt(nextBase.threads, threadIndex, {
             proposedPlans,
             updatedAt: event.occurredAt,
           }),
@@ -722,7 +744,8 @@ export function projectEvent(
         "payload",
       ).pipe(
         Effect.map((payload) => {
-          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          const threadIndex = nextBase.threads.findIndex((entry) => entry.id === payload.threadId);
+          const thread = nextBase.threads[threadIndex];
           if (!thread) {
             return nextBase;
           }
@@ -736,7 +759,7 @@ export function projectEvent(
 
           return {
             ...nextBase,
-            threads: updateThread(nextBase.threads, payload.threadId, {
+            threads: patchThreadAt(nextBase.threads, threadIndex, {
               activities,
               updatedAt: event.occurredAt,
             }),

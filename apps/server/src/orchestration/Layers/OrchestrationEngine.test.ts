@@ -107,6 +107,8 @@ describe("OrchestrationEngine", () => {
             detail: "historical replay should not be used during bootstrap",
           }),
         ),
+      readAggregateRange: () => Stream.empty,
+      countAggregateRange: () => Effect.succeed(0),
       hasEventAfter: () => Effect.succeed(false),
     };
 
@@ -611,6 +613,8 @@ describe("OrchestrationEngine", () => {
       readAll() {
         return Stream.fromIterable(events);
       },
+      readAggregateRange: () => Stream.empty,
+      countAggregateRange: () => Effect.succeed(0),
       hasEventAfter: () => Effect.succeed(false),
     };
 
@@ -837,6 +841,8 @@ describe("OrchestrationEngine", () => {
       readAll() {
         return Stream.fromIterable(events);
       },
+      readAggregateRange: () => Stream.empty,
+      countAggregateRange: () => Effect.succeed(0),
       hasEventAfter: () => Effect.succeed(false),
     };
 

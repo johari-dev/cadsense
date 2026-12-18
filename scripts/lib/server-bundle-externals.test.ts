@@ -216,68 +216,63 @@ it.layer(NodeServices.layer)("external package dependency closure", (it) => {
 });
 
 // Configuring the bundler is not the same as checking what it emitted. These
-// exercise the scanner against the marker shape rolldown actually produces.
+// exercise the scanner against the module paths rolldown writes to a chunk's
+// source map `sources`.
 describe("findInlinedExternalPackages", () => {
-  const region = (path: string) => `//#region ${path}
-var x = 1;
-//#endregion
-`;
-
   it("flags an external package that was inlined", () => {
-    const source =
-      region("../../node_modules/.pnpm/detect-libc@2.1.2/node_modules/detect-libc/lib/process.js") +
-      region(
-        "../../node_modules/.pnpm/msgpackr-extract@3.0.4/node_modules/msgpackr-extract/index.js",
-      );
-    const result = findInlinedExternalPackages(source);
+    const result = findInlinedExternalPackages([
+      "\0rolldown/runtime.js",
+      "../../node_modules/.pnpm/detect-libc@2.1.2/node_modules/detect-libc/lib/process.js",
+      "../../node_modules/.pnpm/msgpackr-extract@3.0.4/node_modules/msgpackr-extract/index.js",
+    ]);
 
     assert.deepStrictEqual(result.inlined, ["detect-libc", "msgpackr-extract"]);
-    assert.strictEqual(result.regionCount, 2);
+    assert.strictEqual(result.moduleCount, 3);
   });
 
   it("flags scoped external packages", () => {
-    const result = findInlinedExternalPackages(
-      region("../../node_modules/@ff-labs/fff-node/dist/src/index.js"),
-    );
+    const result = findInlinedExternalPackages([
+      "../../node_modules/@ff-labs/fff-node/dist/src/index.js",
+    ]);
     assert.deepStrictEqual(result.inlined, ["@ff-labs/fff-node"]);
   });
 
   it("ignores packages that are meant to be bundled", () => {
-    const source =
-      region("../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js") +
-      region("../../src/server/main.ts");
-    const result = findInlinedExternalPackages(source);
+    const result = findInlinedExternalPackages([
+      "../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js",
+      "../src/server/main.ts",
+    ]);
 
     assert.deepStrictEqual(result.inlined, []);
-    assert.strictEqual(result.regionCount, 2);
+    assert.strictEqual(result.moduleCount, 2);
   });
 
-  // regionCount is what separates "clean" from "this scan went blind because the
-  // marker format changed". A caller that ignores it gets a vacuous pass.
   // The scan has to answer both directions. Checking only that externals are
   // absent still passes on a bundle that externalized everything, which is the
   // failure this whole change prevents.
   it("reports the packages that were inlined, not just the violations", () => {
-    const source =
-      region("../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js") +
-      region("../../node_modules/.pnpm/yaml@2.4.0/node_modules/yaml/dist/index.js") +
-      region("../../src/server/main.ts");
-    const result = findInlinedExternalPackages(source);
+    const result = findInlinedExternalPackages([
+      "../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js",
+      "../../node_modules/.pnpm/yaml@2.4.0/node_modules/yaml/dist/index.js",
+      "../src/server/main.ts",
+    ]);
 
     assert.deepStrictEqual(result.inlinedPackages, ["effect", "yaml"]);
     assert.deepStrictEqual(result.inlined, []);
   });
 
   it("does not report the pnpm store directory as a package", () => {
-    const result = findInlinedExternalPackages(
-      region("../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js"),
-    );
+    const result = findInlinedExternalPackages([
+      "../../node_modules/.pnpm/effect@4.0.0/node_modules/effect/dist/index.js",
+    ]);
     assert.deepStrictEqual(result.inlinedPackages, ["effect"]);
   });
 
-  it("reports no regions when the marker format is absent", () => {
-    const result = findInlinedExternalPackages("var x = 1; // node_modules/detect-libc/lib.js");
-    assert.strictEqual(result.regionCount, 0);
+  // moduleCount is what separates "clean" from "this scan saw nothing", such as
+  // a build without source maps. A caller that ignores it gets a vacuous pass.
+  it("reports no modules when there are no source-mapped paths", () => {
+    const result = findInlinedExternalPackages([]);
+    assert.strictEqual(result.moduleCount, 0);
     assert.deepStrictEqual(result.inlined, []);
   });
 });

@@ -27,6 +27,10 @@ The worktree-local default deliberately outranks an ambient `CADSENSE_HOME`; do 
 through to a worktree dev server. Ports derive from the worktree path but can move when occupied, so
 never assume the defaults.
 
+One base directory runs one server. A second server on a base directory that a running server
+uses exits at startup with code 75 and names that server's PID. Stop the server you started
+earlier, or give the new one its own `--home-dir`.
+
 Development is single-origin: Vite proxies `/api` and `/ws`. Never set `VITE_HTTP_URL` or
 `VITE_WS_URL`, and do not ask a system browser to open automatically during automated testing.
 

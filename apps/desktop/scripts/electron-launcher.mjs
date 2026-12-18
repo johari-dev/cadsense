@@ -21,8 +21,9 @@ export const APP_BUNDLE_ID = isDevelopment
   : "com.cadsense.cadsense";
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["cadsense-dev"] : ["cadsense"];
 const LAUNCHER_VERSION = 15;
-// Development and production share the cadsense logo (assets/cadsense).
-const macIconPngPath = NodePath.join(repoRoot, "assets", "cadsense", "logo-1024.png");
+// Development and production share the cadsense logo (assets/cadsense), in the
+// padded macOS copy that sits on the dock's icon grid.
+const macIconPngPath = NodePath.join(repoRoot, "assets", "cadsense", "logo-mac-1024.png");
 // oxlint-disable-next-line cadsense/no-global-process-runtime -- Standalone launcher script has no Effect runtime.
 const hostPlatform = NodeOS.platform();
 
