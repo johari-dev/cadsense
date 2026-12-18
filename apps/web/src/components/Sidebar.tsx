@@ -523,7 +523,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const rowButtonRender = useMemo(() => <div role="button" tabIndex={0} />, []);
 
   return (
-    <SidebarMenuSubItem className="w-full" data-thread-item>
+    <SidebarMenuSubItem
+      className="w-full"
+      data-thread-item
+      data-thread-tree-item
+      data-thread-status={threadStatus ? "" : undefined}
+    >
       <SidebarMenuSubButton
         render={rowButtonRender}
         size="sm"
@@ -538,11 +543,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         onKeyDown={handleRowKeyDown}
         onContextMenu={handleRowContextMenu}
       >
-        {/* The status dot sits in the gutter under the project thumbnail, so titles never shift. */}
+        {/* The status dot sits in the gutter on the tree line under the project thumbnail, so
+            titles never shift. w-12 centers it on the thumbnail. */}
         {threadStatus ? (
           <span
             aria-label={threadStatus.label}
-            className="pointer-events-none absolute inset-y-0 start-0 flex w-11 items-center justify-center"
+            className="pointer-events-none absolute inset-y-0 start-0 flex w-12 items-center justify-center"
           >
             <ThreadStatusDot status={threadStatus} className="size-2" />
           </span>
@@ -778,7 +784,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
         })}
 
       {projectExpanded && hasOverflowingThreads && !isThreadListExpanded && (
-        <SidebarMenuSubItem className="w-full">
+        <SidebarMenuSubItem className="w-full" data-thread-tree-item>
           <SidebarMenuSubButton
             render={showMoreButtonRender}
             data-thread-selection-safe
@@ -796,7 +802,7 @@ const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
         </SidebarMenuSubItem>
       )}
       {projectExpanded && hasOverflowingThreads && isThreadListExpanded && (
-        <SidebarMenuSubItem className="w-full">
+        <SidebarMenuSubItem className="w-full" data-thread-tree-item>
           <SidebarMenuSubButton
             render={showLessButtonRender}
             data-thread-selection-safe

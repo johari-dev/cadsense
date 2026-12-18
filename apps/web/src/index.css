@@ -2226,3 +2226,48 @@ code {
 [data-app-sidebar] [aria-current="page"] svg {
   color: var(--primary);
 }
+
+/* Tree guide lines: each thread row draws a hairline down from its project's thumbnail center,
+   with an elbow on the last row, so a glance shows which model a chat belongs to. Rows opt in
+   with data-thread-tree-item. The lines sit above the row surface (z-index 1) so hover and
+   selection don't cut them, and rows with a status dot (data-thread-status) leave a gap for it. */
+[data-thread-tree-item]::before,
+[data-thread-tree-item]::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  /* The thumbnail's center: the project row's inset plus half of its size-7 tile. */
+  inset-inline-start: calc(var(--sidebar-row-content-inset) + 0.875rem - 0.5px);
+  border: 0 solid color-mix(in oklab, var(--color-sidebar-muted-foreground) 28%, transparent);
+}
+[data-thread-tree-item]::before {
+  top: 0;
+  /* Bridges the thread list's gap-0.5 so the line runs unbroken between rows. */
+  bottom: -0.125rem;
+  border-inline-start-width: 1px;
+}
+[data-thread-tree-item]::after {
+  top: 50%;
+  width: 0.625rem;
+  border-top-width: 1px;
+}
+[data-thread-tree-item]:last-child::before {
+  bottom: 50%;
+  width: 0.625rem;
+  border-bottom-width: 1px;
+  border-end-start-radius: 0.375rem;
+}
+[data-thread-tree-item]:last-child::after,
+[data-thread-tree-item][data-thread-status]::after {
+  display: none;
+}
+/* Rows are h-9, so the dot's center is 1.125rem down; the gap clears its size-2 dot by 3px. */
+[data-thread-tree-item][data-thread-status]::before {
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0.6875rem,
+    transparent 0.6875rem 1.5625rem,
+    #000 1.5625rem
+  );
+}
