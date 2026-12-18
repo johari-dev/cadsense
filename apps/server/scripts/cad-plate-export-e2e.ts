@@ -28,6 +28,9 @@
  *   dev.log        dev runner, server, and web output
  *   summary.json   the checks, with each DXF's ezdxf report in their details
  *
+ * Nothing may listen on 127.0.0.1:27190 when it starts: quit Fusion, or stop its Cadsense Bridge
+ * add-in, first. Otherwise step 2 reaches the real add-in and Fusion opens the spacer.
+ *
  * ezdxf runs through `uv run --with ezdxf==1.4.2`, so uv must be on PATH. Chromium comes from
  * CADSENSE_CHROMIUM_PATH or Playwright's browser cache.
  */
@@ -142,6 +145,20 @@ const startBridge = () =>
     server.once("error", reject);
     server.listen(BRIDGE_PORT, "127.0.0.1", () => resolve(server));
   });
+
+// Step 2 needs the add-in's port empty, and the stand-in in step 3 needs to bind it.
+const portTaken = await fetch(`http://127.0.0.1:${BRIDGE_PORT}/health`, {
+  signal: AbortSignal.timeout(2000),
+}).then(
+  () => true,
+  () => false,
+);
+if (portTaken) {
+  console.error(
+    `Something answers on 127.0.0.1:${BRIDGE_PORT}, likely Fusion with the Cadsense Bridge add-in. Quit Fusion or stop the add-in, then run this again.`,
+  );
+  process.exit(1);
+}
 
 await runE2e(out, async (run) => {
   const { url } = await run.startDevApp({
