@@ -11,6 +11,18 @@ dimension lines, rim, and paper texture are unchanged. The ICO files hold PNG-en
 entries: 16, 32, and 48 px for the favicon, plus 24, 64, 128, and 256 px for Windows.
 The marketing site's icons in `apps/marketing/public` are exported from the same render.
 
+`logo-mac-1024.png` is the macOS dock and app icon. The dock expects the tile inset on
+Apple's icon grid (an 824 px tile centered on the 1024 px canvas), so a full-bleed tile
+looks about 24% larger than its neighbors. It is `logo-1024.png` scaled to 824 px with a
+soft shadow. Rebuild it whenever `logo-1024.png` changes:
+
+```sh
+ffmpeg -y -i assets/cadsense/logo-1024.png -filter_complex "\
+[0:v]format=rgba,scale=824:824:flags=lanczos,split[tile][sh];\
+[sh]colorchannelmixer=rr=0:gg=0:bb=0:aa=0.3,pad=1024:1024:100:112:color=black@0,gblur=sigma=12:planes=15[shadow];\
+[shadow][tile]overlay=100:100:format=auto,format=rgba" -frames:v 1 assets/cadsense/logo-mac-1024.png
+```
+
 Development, nightly, and production share this CS artwork and use these files
 directly. Run `vp run icons:export` to refresh the web app's copies in
 `apps/web/public`, or `vp run icons:check` to verify they match byte for byte.
