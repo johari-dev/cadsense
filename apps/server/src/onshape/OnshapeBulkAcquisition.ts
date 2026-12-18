@@ -354,10 +354,25 @@ export const makeBulkAcquisition = Effect.gen(function* () {
   ) {
     const { root } = context;
     const progress = yield* CadProgressReporter;
+    // One checkpoint for each route of a root. A project's syncs change route from one to the
+    // next (`OnshapeConnections.begin`), and the routes tessellate differently, so a snapshot of
+    // one is no baseline for the other. With one checkpoint for both, a browser sync would
+    // replace the key's: the key's next sync of an unchanged model would read the document
+    // again, a changed one would have nothing to carry forward, and an export the key had not
+    // finished would be submitted again, all on metered calls.
+    //
+    // A route's checkpoint names a snapshot only while the store still has it, which retention
+    // decides (`pruneCadSnapshots`: a root's current and rollback snapshots). So a route finds
+    // its own snapshot after one sync on the other route, and not after two that both changed
+    // the root. Then it syncs in full, as it did before.
+    //
+    // The key's checkpoint keeps the name earlier versions gave it.
+    const route = onshapeAccessKind(source.connectionId);
     const cacheKey = NodeCrypto.createHash("sha256")
       .update(context.projectId)
       .update("\0")
       .update(context.rootId)
+      .update(route === "api-key" ? "" : `\0${route}`)
       .digest("hex");
     const revisionKey = NodeCrypto.createHash("sha256")
       .update(cacheKey)
@@ -386,8 +401,8 @@ export const makeBulkAcquisition = Effect.gen(function* () {
       Effect.gen(function* () {
         let checkpoint = yield* entry.read();
         let initialStatus: typeof Translation.Type | undefined;
-        // The last published snapshot of this root. A changed revision may reuse its geometry
-        // and metadata, so it stays on disk until a newer checkpoint replaces it.
+        // The last snapshot of this root published on this route. A changed revision may reuse
+        // its geometry and metadata, so it stays on disk until a newer checkpoint replaces it.
         const last = checkpoint?.phase === "complete" ? checkpoint : null;
         // Studio revisions at this revision, recorded with every later checkpoint.
         let studios = checkpoint?.revisionKey === revisionKey ? checkpoint.studios : undefined;

@@ -245,8 +245,15 @@ that read on it.
   used instead, so the next sync runs on the key. With no key the tab is still tried, because
   its refusal is what the user must see. A 404, a 5xx, a timeout and a missing tab are not
   remembered.
-- The two routes store geometry under different keys. A project whose route changes reads its
-  geometry again under the other profile.
+- The two routes tessellate differently and store geometry under different keys, so a snapshot
+  made on one is no baseline for the other. Each route keeps its own sync checkpoint for a root
+  (`OnshapeBulkAcquisition`). A key sync after a browser sync finds the key's last snapshot: an
+  unchanged model costs the one call that says so, a changed one carries the unchanged parts
+  forward, and an export the key had not finished is not submitted again. This holds while the
+  store still has that snapshot, which is while it is the root's current or rollback snapshot:
+  after one sync on the other route, and not after two that both changed the root. Then the
+  route syncs in full. A root whose route changes back on an unchanged model shows that route's
+  earlier snapshot again, with the time it was made.
 - The operation's outcome records its route (`CadOperationApiCalls.route`). The sync toast says
   "Through your browser, not metered" or "With your API key", with that key's remaining calls.
 - Only `https://cad.onshape.com` goes to a relay. A document on another Onshape host uses its

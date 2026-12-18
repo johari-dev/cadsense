@@ -1,3 +1,31 @@
+/**
+ * Bulk snapshot acquisition, through the real `OnshapeSnapshotAcquisition`, snapshot store and
+ * sync state on disk. Only Onshape is faked: `OnshapeConnections` answers from a fixture and
+ * records every call with the connection that made it.
+ *
+ * A project's syncs can change route from one to the next: a browser tab while one is open, an
+ * API key when not (`OnshapeConnections.begin`). The two routes tessellate differently, so a
+ * snapshot of one is no baseline for the other. Ways a sync after a route change could fail,
+ * written before the code (the last `describe`):
+ *
+ * 1. A key sync of a model that did not change reads the document again, or exports it again,
+ *    because a browser sync in between replaced the key's checkpoint. Those calls are metered.
+ * 2. The same the other way: the browser reads every studio again after a key sync in between.
+ * 3. A key sync after an edit has no baseline of its own left, so it exports the assembly where
+ *    a key sync with no browser sync in between reads two things.
+ * 4. A route is handed the other route's snapshot, so the key shows the browser's tessellation
+ *    or the browser the key's.
+ * 5. An export the key submitted and did not finish is thrown away by a browser sync, and the
+ *    next key sync submits it again.
+ * 6. The key's checkpoint moves on disk, so the first key sync after an upgrade finds none and
+ *    exports a model that did not change.
+ * 7. A route's last snapshot is gone from the store (it is no longer the root's current or
+ *    rollback snapshot), and the sync fails or returns a snapshot that does not exist.
+ */
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   OnshapeAnnualQuotaExceededError,
@@ -20,7 +48,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import { normalizeCadGeometry } from "../cad/CadGeometry.ts";
-import { layerTest } from "../config.ts";
+import { layerTest, ServerConfig } from "../config.ts";
 import * as Store from "../cad/CadSnapshotStore.ts";
 import {
   OnshapeConnections,
@@ -122,6 +150,7 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
     const statusRead = yield* Deferred.make<void>();
     const pollScheduled = yield* Deferred.make<Duration.Duration>();
     const clock = yield* Clock.Clock;
+    const { stateDir } = yield* ServerConfig;
     // A change during export moves the workspace revision after submission.
     let exported = false;
     const store = yield* Store.make.pipe(
@@ -267,6 +296,12 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       elements,
       bulkMetadata,
       readAsset: store.readAsset,
+      removeSnapshot: (snapshotId: string) => store.remove([snapshotId], []),
+      /** The names of the sync checkpoints on disk. */
+      checkpoints: () =>
+        NodeFS.readdirSync(NodePath.join(stateDir, "onshape-sync")).filter((name) =>
+          name.endsWith(".json"),
+        ),
       requests,
       options,
       statusRead,
@@ -1173,6 +1208,146 @@ describe("bulk snapshot acquisition", () => {
         }),
       5,
       ownStudios,
+    ),
+  );
+});
+
+const viaBrowser = {
+  ...bulkInput,
+  source: { ...bulkInput.source, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+};
+/** What each call since `from` read, and whether a key made it. */
+const callsSince = (h: Harness, from: number) =>
+  h.requests.slice(from).map((request) => ({
+    read: request.path.split("/").slice(3, 4)[0],
+    onKey: request.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+  }));
+const KEY_PROFILE = "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5";
+const BROWSER_PROFILE = "onshape-source-angle-0.2-chord-1mm-meters-z-up-opacity-v1";
+
+describe("a sync after the route changed", () => {
+  it.effect("costs a key what its second sync costs, when the model did not change (1, 2, 4)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorInRootDocument(h);
+          const first = yield* h.acquire();
+          let mark = h.requests.length;
+          yield* h.acquire();
+          // What a second key sync costs: the one read that says nothing changed.
+          const secondKeySync = callsSince(h, mark);
+          assert.deepEqual(secondKeySync, [{ read: "assemblies", onKey: true }]);
+
+          const inBrowser = yield* h.acquire(viaBrowser);
+          assert.equal(first.root.tessellationProfile, KEY_PROFILE);
+          assert.equal(inBrowser.root.tessellationProfile, BROWSER_PROFILE);
+
+          mark = h.requests.length;
+          const back = yield* h.acquire();
+          assert.deepEqual(callsSince(h, mark), secondKeySync);
+          // The key's own snapshot again, not the browser's.
+          assert.equal(back.snapshotId, first.snapshotId);
+
+          // And the browser's next sync finds its own.
+          mark = h.requests.length;
+          const browserAgain = yield* h.acquire(viaBrowser);
+          assert.deepEqual(callsSince(h, mark), [{ read: "assemblies", onKey: false }]);
+          assert.equal(browserAgain.snapshotId, inBrowser.snapshotId);
+        }),
+      3,
+    ),
+  );
+
+  it.effect("carries a key's own last snapshot forward over a browser sync (3)", () => {
+    /** The key's calls for a sync after an assembly edit, with or without a browser sync before it. */
+    const afterEdit = (browserBetween: boolean) =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            authorInRootDocument(h);
+            const first = yield* h.acquire();
+            if (browserBetween) yield* h.acquire(viaBrowser);
+            advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+            editRootAssembly(h);
+            const mark = h.requests.length;
+            const changed = yield* h.acquire();
+            assert.equal(changed.root.tessellationProfile, KEY_PROFILE);
+            assert.deepEqual(
+              changed.assets.map((asset) => asset.sha256),
+              first.assets.map((asset) => asset.sha256),
+            );
+            return callsSince(h, mark);
+          }),
+        3,
+      );
+    return Effect.gen(function* () {
+      const plain = yield* afterEdit(false);
+      assert.deepEqual(plain, [
+        { read: "assemblies", onKey: true },
+        { read: "documents", onKey: true },
+      ]);
+      assert.deepEqual(yield* afterEdit(true), plain);
+    });
+  });
+
+  it.effect("keeps an export the key did not finish, over a browser sync (5)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          h.options.failDownload = true;
+          yield* h.acquire().pipe(Effect.flip);
+          h.options.failDownload = false;
+          yield* h.acquire(viaBrowser);
+
+          const manifest = yield* h.acquire();
+          assert.equal(manifest.root.tessellationProfile, KEY_PROFILE);
+          assert.lengthOf(
+            h.requests.filter((request) => request.method === "POST"),
+            1,
+          );
+        }),
+      5,
+      ownStudios,
+    ),
+  );
+
+  it.effect("keeps the key's checkpoint where it was, and the browser's beside it (6)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          const manifest = yield* h.acquire();
+          const keyCheckpoint = `${NodeCrypto.createHash("sha256")
+            .update(bulkInput.projectId)
+            .update("\0")
+            .update(manifest.rootId)
+            .digest("hex")}.json`;
+          assert.deepEqual(h.checkpoints(), [keyCheckpoint]);
+
+          yield* h.acquire(viaBrowser);
+          assert.lengthOf(h.checkpoints(), 2);
+          assert.include(h.checkpoints(), keyCheckpoint);
+        }),
+      3,
+    ),
+  );
+
+  it.effect("syncs in full when a route's last snapshot is gone from the store (7)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorInRootDocument(h);
+          const first = yield* h.acquire();
+          yield* h.acquire(viaBrowser);
+          yield* h.removeSnapshot(first.snapshotId);
+
+          const mark = h.requests.length;
+          const again = yield* h.acquire();
+          assert.notEqual(again.snapshotId, first.snapshotId);
+          assert.equal(again.root.tessellationProfile, KEY_PROFILE);
+          assert.lengthOf(again.assets, 3);
+          assert.isTrue(callsSince(h, mark).every((call) => call.onKey));
+        }),
+      3,
     ),
   );
 });
