@@ -2230,26 +2230,32 @@ code {
 /* Tree guide lines: each thread row draws a hairline down from its project's thumbnail center,
    with an elbow on the last row, so a glance shows which model a chat belongs to. Rows opt in
    with data-thread-tree-item. The lines sit above the row surface (z-index 1) so hover and
-   selection don't cut them, and rows with a status dot (data-thread-status) leave a gap for it. */
+   selection don't cut them, and rows with a status dot (data-thread-status) leave a gap for it.
+   The stroke is translucent, so no two strokes may cover the same pixel: overlaps paint brighter. */
+[data-thread-tree-item] {
+  /* The thumbnail's center: the project row's inset plus half of its size-7 tile. */
+  --thread-tree-x: calc(var(--sidebar-row-content-inset) + 0.875rem - 0.5px);
+}
 [data-thread-tree-item]::before,
 [data-thread-tree-item]::after {
   content: "";
   position: absolute;
   z-index: 1;
   pointer-events: none;
-  /* The thumbnail's center: the project row's inset plus half of its size-7 tile. */
-  inset-inline-start: calc(var(--sidebar-row-content-inset) + 0.875rem - 0.5px);
+  inset-inline-start: var(--thread-tree-x);
   border: 0 solid color-mix(in oklab, var(--color-sidebar-muted-foreground) 28%, transparent);
 }
 [data-thread-tree-item]::before {
   top: 0;
-  /* Bridges the thread list's gap-0.5 so the line runs unbroken between rows. */
+  /* Bridges the thread list's gap-0.5 up to the next row's line, without overlapping it. */
   bottom: -0.125rem;
   border-inline-start-width: 1px;
 }
+/* The tick starts right of the line, not on it. */
 [data-thread-tree-item]::after {
   top: 50%;
-  width: 0.625rem;
+  inset-inline-start: calc(var(--thread-tree-x) + 1px);
+  width: calc(0.625rem - 1px);
   border-top-width: 1px;
 }
 [data-thread-tree-item]:last-child::before {

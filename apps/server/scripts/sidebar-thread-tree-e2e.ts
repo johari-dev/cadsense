@@ -9,6 +9,8 @@
  *   - the line runs unbroken between rows and ends in an elbow on the last row
  *     (the "Show more" row when a project has more chats than the preview shows)
  *   - the line draws above a hovered or selected row's surface
+ *   - no pixel where strokes meet (a tick, a seam between rows) is brighter than the line: the
+ *     stroke is translucent, so two strokes on one pixel would paint a bright square
  *
  * Evidence goes under --out:
  *
@@ -213,6 +215,26 @@ const seed = async () => {
 };
 
 /**
+ * The brightest pixel (R + G + B) in a PNG, read back through a canvas. Plain text, as MEASURE.
+ */
+const BRIGHTEST = (png: Buffer) => String.raw`
+(async () => {
+  const image = new Image();
+  image.src = "data:image/png;base64,${png.toString("base64")}";
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const context = canvas.getContext("2d");
+  context.drawImage(image, 0, 0);
+  const { data } = context.getImageData(0, 0, image.width, image.height);
+  let max = 0;
+  for (let i = 0; i < data.length; i += 4) max = Math.max(max, data[i] + data[i + 1] + data[i + 2]);
+  return max;
+})()
+`;
+
+/**
  * Measures every project's tree in the page. Plain text because this package has no DOM types.
  * For each thread list: the thumbnail's center x, and per row its line x, whether it ends in an
  * elbow, its status dot's center x, its line's vertical extent, and its z-index.
@@ -348,6 +370,30 @@ await runE2e(out, async (run) => {
     "the line draws above the row surface",
     trees.every((tree) => tree.rows.every((row) => row.zIndex === "1")),
   );
+
+  // A middle row with a tick and no dot: compare the junction and the seam above the row with a
+  // stretch of plain line, in the rendered pixels. The mouse is away, so no row is hovered.
+  const middle = trees.find((tree) => tree.project === "End effector")!.rows[2]!;
+  const decoder = await browser.newPage();
+  const brightest = async (clip: { x: number; y: number; width: number; height: number }) =>
+    (await decoder.evaluate(BRIGHTEST(await page.screenshot({ clip })))) as number;
+  const pixels = {
+    line: await brightest({ x: middle.lineX - 2, y: middle.top + 4, width: 4, height: 8 }),
+    junction: await brightest({ x: middle.lineX - 2, y: middle.top + 14, width: 16, height: 8 }),
+    seam: await brightest({ x: middle.lineX - 2, y: middle.top - 4, width: 4, height: 8 }),
+    background: await brightest({ x: middle.lineX + 4, y: middle.top + 4, width: 4, height: 8 }),
+  };
+  run.check(
+    "no pixel where strokes meet is brighter than the line",
+    pixels.line > pixels.background + 6 &&
+      pixels.junction <= pixels.line + 3 &&
+      pixels.seam <= pixels.line + 3,
+    { row: middle.title, pixels },
+  );
+  await page.screenshot({
+    path: NodePath.join(out, "junction.png"),
+    clip: { x: middle.lineX - 8, y: middle.top - 8, width: 40, height: 40 },
+  });
 
   await step("hovered", (page) =>
     page.getByText("Plate Fabrication Methods", { exact: true }).hover(),
