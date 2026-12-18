@@ -2019,7 +2019,7 @@ const UserMessageBody = memo(function UserMessageBody(props: {
  *  hasn't changed since last call, the previous object reference is reused. */
 function useStableRows(rows: MessagesTimelineRow[]): MessagesTimelineRow[] {
   const prevState = useRef<StableMessagesTimelineRowsState>({
-    byId: new Map<string, MessagesTimelineRow>(),
+    byId: new Map(),
     result: [],
   });
 
