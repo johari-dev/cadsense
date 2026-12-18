@@ -9,6 +9,9 @@
  *   await desktop.open()    // { httpUrl, token }, or it throws DesktopNotRunning
  *   await desktop.close()   // when the host exits
  *
+ * Between the two it also gives its relay to each server the desktop starts, unasked (see "The
+ * watch" below).
+ *
  * Hidden behind `open`, which runs for every `open_backend`:
  *
  * - The file is read again each time. The desktop may have closed, or started its server again on
@@ -22,8 +25,19 @@
  *   this browser the first one the server tries. A server that will not take the relay still
  *   serves the app, so that failure is logged and `open` answers.
  *
- * `close` takes the relay back from the server it was last given to. It is best effort: the
- * server drops a relay whose socket is gone anyway.
+ * The watch. A server keeps its relays in memory, so one that starts has none. A page that asks
+ * (`open`) gives it this host's, but nothing asks when the desktop's server process stops and
+ * starts again on the same port with the same token: the app in an open page reconnects by
+ * itself, and with no page open nobody is there to ask. So the host watches the runtime file's
+ * folder. The desktop removes its file when its server stops and writes it again each time a
+ * server is ready (`DesktopBackendPool.ts`, `onReady`), and at each write the host proves that
+ * server as `open` does and gives it the relay. This is an event from the file system: no timer
+ * and no request while nothing changes. It tells the browser nothing. If the folder cannot be
+ * watched, the host logs that and goes on, and `open` is then the only way a server gets the
+ * relay.
+ *
+ * `close` ends the watch and takes the relay back from the server it was last given to. That is
+ * best effort: the server drops a relay whose socket is gone anyway.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -134,15 +148,64 @@ export function attachToDesktop(options: {
     return server;
   };
 
+  /** Gives `server` this host's relay. True when it took it. */
+  const give = async (server: Server) => {
+    const registered = await relayCall(server, "PUT", relay);
+    if (registered === true) holder = server;
+    else log(`${server.httpUrl} did not take this browser's relay: ${registered}`);
+    return registered === true;
+  };
+
+  let giving = false;
+  let writtenAgain = false;
+  /**
+   * The runtime file was written: gives the relay to the server it names, if that server can be
+   * proven. One at a time. A write that comes in the meantime is looked at once this one is done,
+   * so the last write always is.
+   */
+  const onFileWritten = async () => {
+    writtenAgain = true;
+    if (giving) return;
+    giving = true;
+    try {
+      while (writtenAgain) {
+        writtenAgain = false;
+        // No server to prove is the usual case here: the desktop took its file away.
+        const server = await provenServer().catch(() => null);
+        if (server !== null && (await give(server)))
+          log(`${server.httpUrl} started, and took this browser's relay`);
+      }
+    } finally {
+      giving = false;
+    }
+  };
+
+  const fileName = NodePath.basename(runtimeFile);
+  let watch: NodeFS.FSWatcher | null = null;
+  try {
+    // The folder, not the file: the desktop replaces the file, and a watch on a file follows the
+    // one that was replaced. Only events that name the runtime file count. The host's own log is
+    // in this folder, and so is the desktop's temporary file.
+    watch = NodeFS.watch(
+      NodePath.dirname(runtimeFile),
+      { persistent: false },
+      (_event, changed) => {
+        if (changed === fileName && NodeFS.existsSync(runtimeFile)) void onFileWritten();
+      },
+    );
+    watch.on("error", (cause) => log(`the watch on ${runtimeFile} stopped: ${String(cause)}`));
+  } catch (cause) {
+    log(`${runtimeFile} cannot be watched: ${String(cause)}`);
+  }
+
   return {
     open: async (): Promise<Server> => {
       const server = await provenServer();
-      const registered = await relayCall(server, "PUT", relay);
-      if (registered === true) holder = server;
-      else log(`${server.httpUrl} did not take this browser's relay: ${registered}`);
+      await give(server);
       return server;
     },
     close: async () => {
+      watch?.close();
       if (holder === null) return;
       const removed = await relayCall(holder, "DELETE", { socketPath: relay.socketPath });
       if (removed !== true) log(`${holder.httpUrl} did not give the relay back: ${removed}`);

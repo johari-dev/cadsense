@@ -27,10 +27,14 @@
  * 3. With --onshape-url: the attached server reads the Onshape document through the tab. The
  *    host's log names the relayed call, so the relay it registered with the server works. The
  *    model the sidebar makes for the document shows in the "desktop" tab, too.
- * 4. The desktop closes: an open page ends on the card, and so does a page whose frame never got
+ * 4. With --onshape-url: the desktop's server stops and starts again on the same port with the
+ *    same token, as the desktop restarts a server process that crashed. No page asks the host
+ *    anything, the host gives the new server its relay because the desktop wrote its file, and
+ *    the new server's read of the document goes through the tab.
+ * 5. The desktop closes: an open page ends on the card, and so does a page whose frame never got
  *    the app. It starts again on another port with another token: Try again reaches the new
  *    server, with the same models.
- * 5. The extension's own page asks the server nothing, idle or not. It learns that the server is
+ * 6. The extension's own page asks the server nothing, idle or not. It learns that the server is
  *    gone from the app it frames. An open page left alone for 20 seconds sends no request that
  *    asks whether the server is there.
  *
@@ -140,11 +144,14 @@ const authenticates = (httpUrl: string, token: string) =>
 
 /**
  * Starts the server as the desktop app starts its own, on `baseDir`, and publishes its runtime
- * file once it answers. `close` is the desktop closing: the file goes, then the server.
+ * file once it answers. `close` is the desktop closing, or its server process stopping: the file
+ * goes, then the server. With `place`, the server starts where an earlier one was, as the desktop
+ * starts a server process again: it keeps its port and its token for as long as the app runs
+ * (`DesktopBackendConfiguration.ts`).
  */
-async function startDesktop() {
-  const port = await freePort();
-  const token = NodeCrypto.randomBytes(32).toString("base64url");
+async function startDesktop(place?: { readonly port: number; readonly token: string }) {
+  const port = place?.port ?? (await freePort());
+  const token = place?.token ?? NodeCrypto.randomBytes(32).toString("base64url");
   const httpUrl = `http://127.0.0.1:${port}/`;
   NodeFS.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
   const log = NodeFS.openSync(NodePath.join(baseDir, "desktop-server.log"), "a", 0o600);
@@ -186,6 +193,7 @@ async function startDesktop() {
   NodeFS.renameSync(`${runtimeFile}.tmp`, runtimeFile);
   return {
     httpUrl,
+    port,
     token,
     close: async () => {
       NodeFS.rmSync(runtimeFile, { force: true });
@@ -242,6 +250,49 @@ const isNotRunningCard = (shown: Awaited<ReturnType<typeof settled>>) =>
 /** Where an extension page's framed app is served from. */
 const appOrigin = async (page: Page) =>
   new URL((await (await page.$("#app"))?.contentFrame())?.url() ?? "about:blank").origin;
+
+/** Waits until `text()` matches `pattern`, for at most `limitMs`. The match, or null. */
+async function waitForText(text: () => string, pattern: RegExp, limitMs: number) {
+  for (let waited = 0; waited < limitMs; waited += 250) {
+    const found = pattern.exec(text());
+    if (found) return found;
+    await sleep(250);
+  }
+  return pattern.exec(text());
+}
+
+/**
+ * Makes the server read the Onshape document `documentId` again, and says whether that read went
+ * through the tab: the host's log, from `logStart` on, names the relayed call and the status
+ * Onshape gave the tab for it. Any status counts. A signed-out tab is refused the assembly (401),
+ * and a call with no tab to make it is logged with status 0.
+ *
+ * `sidebarApp` is the app in the Onshape sidebar, on the signed-out profile this run uses. Its
+ * import ended on the sign-in step, whose Try again starts the server's read of the document.
+ */
+async function readThroughTab(sidebarApp: FrameLocator, documentId: string, logStart: number) {
+  const logged = () => NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
+  const again = sidebarApp
+    .locator('[data-embed-import] [data-embed-failure="sign-in"]')
+    .getByRole("button", { name: "Try again" });
+  const read = new RegExp(`onshape call (\\d+): GET \\S*/d/${documentId}/`);
+  // The sign-in step is in the Chat tab.
+  await sidebarApp.locator('[data-embed-tab="chat"]').click({ timeout: 60_000 });
+  let asked: RegExpExecArray | null = null;
+  for (let tries = 0; asked === null && tries < 30; tries++) {
+    // A click while the app is still reconnecting starts nothing, so it is made again.
+    if (await again.isVisible()) await again.click({ timeout: 5_000 }).catch(() => undefined);
+    asked = await waitForText(logged, read, 4_000);
+  }
+  const answer = asked
+    ? await waitForText(logged, new RegExp(`onshape call ${asked[1]} answered (\\d+)`), 60_000)
+    : null;
+  return {
+    call: asked?.[0] ?? null,
+    status: answer ? Number(answer[1]) : null,
+    answered: answer !== null && Number(answer[1]) >= 200,
+  };
+}
 
 const checks: Record<string, boolean> = {};
 const seen: Record<string, unknown> = { baseDir, runtimeFile };
@@ -334,7 +385,7 @@ try {
 
   // The desktop starts. Try again reaches its app.
   desktop = await startDesktop();
-  const first = desktop;
+  let first = desktop;
   seen.first = { httpUrl: first.httpUrl };
   await toolbar.bringToFront();
   await toolbar.getByRole("button", { name: "Try again" }).click();
@@ -481,6 +532,29 @@ try {
     await desktopTab.waitForTimeout(LIST_FADE_MS);
     await desktopTab.screenshot({ path: NodePath.join(out, "desktop-tab-onshape.png") });
     checks["the desktop tab lists the model the Onshape sidebar made"] = inDesktop;
+
+    // 4. The desktop's server process stops and starts again in the same place. The apps in the
+    // open pages reconnect by themselves, and nothing asks the host. The new server knows no
+    // relay until the host, which watches the runtime file, gives it this browser's.
+    const restartLogStart = NodeFS.statSync(hostLog).size;
+    const sinceRestart = () => NodeFS.readFileSync(hostLog, "utf8").slice(restartLogStart);
+    const given = `${first.httpUrl} started, and took this browser's relay`;
+    await first.close();
+    desktop = null;
+    desktop = await startDesktop({ port: first.port, token: first.token });
+    first = desktop;
+    for (let waited = 0; !sinceRestart().includes(given) && waited < 30_000; waited += 100)
+      await sleep(100);
+    // Read now, before anything is done to a page.
+    const unasked = sinceRestart();
+    checks[
+      "a server started again on the same port and token gets the host's relay with no page asking"
+    ] = unasked.includes(given) && !unasked.includes("server ready at");
+    await tab.bringToFront();
+    const readAgain = await readThroughTab(inTab, documentId, restartLogStart);
+    seen.samePlaceRestart = readAgain;
+    checks["that server's Onshape read of the document went through the tab"] =
+      readAgain.answered && unasked.includes(given);
   }
 
   const origins = [...new Set(apiCalls.map(({ origin }) => origin))];
@@ -505,7 +579,7 @@ try {
     "an open page left idle for 20 seconds sends no request that asks if the server is there"
   ] = whileIdle.every(({ path }) => path !== "/api/auth/session");
 
-  // 4. The desktop closes. A page that shows its app ends on the card by itself: the app says
+  // 5. The desktop closes. A page that shows its app ends on the card by itself: the app says
   // its connection is gone, and the page asks the host. So does a page whose frame never got the
   // app, which stands for a server that went away between the host's answer and the frame's load:
   // here the frame's requests to the server are cut, and it holds a browser error page.

@@ -28,6 +28,20 @@
  *     under `CADSENSE_HOME` or `~/.cadsense`.
  * 13. The server's token or the relay's secret is written to the host's log.
  *
+ * And a desktop whose server starts while the browser stays open and no page asks. The desktop
+ * writes its file each time its server is ready, and the host watches for that:
+ *
+ * 15. The desktop's server stops and starts again on the same port with the same token (its
+ *     server process crashed). The new server has no relay, the app in an open page reconnects
+ *     by itself, and nothing asks the host, so the desktop reads Onshape without this browser.
+ * 16. The desktop starts after the host did. Its server gets no relay until a page asks.
+ * 17. The host's own log is in the folder it watches. It takes each line it writes for a new
+ *     runtime file and gives the relay again, without end.
+ * 18. A file the host cannot prove (another program holds its port) gets the relay and its
+ *     secret when it appears, because the watch skips the checks an asked-for answer makes.
+ * 19. The host sends the browser an answer nobody asked for when the file changes.
+ * 20. The watch keeps the host from exiting when the browser goes (covered by 11).
+ *
  * And standalone mode, which development and the end-to-end run still use:
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
@@ -65,7 +79,12 @@ const makeHome = () => {
  */
 async function startDesktopServer(
   token: string,
-  options: { readonly anyToken?: boolean; readonly withoutRelayRoutes?: boolean } = {},
+  options: {
+    readonly anyToken?: boolean;
+    readonly withoutRelayRoutes?: boolean;
+    /** The port to listen on. Any free one without it. */
+    readonly port?: number;
+  } = {},
 ) {
   /** Every token a request carried, and each relay registration and removal that was accepted. */
   const tokens: string[] = [];
@@ -91,7 +110,7 @@ async function startDesktopServer(
       response.writeHead(204).end();
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(options.port ?? 0, "127.0.0.1", resolve));
   const address = server.address();
   if (typeof address !== "object" || address === null) throw new Error("No port.");
   const stop = () =>
@@ -100,7 +119,14 @@ async function startDesktopServer(
       server.close(() => resolve());
     });
   cleanups.push(stop);
-  return { httpUrl: `http://127.0.0.1:${address.port}/`, token, tokens, relayCalls, stop };
+  return {
+    httpUrl: `http://127.0.0.1:${address.port}/`,
+    port: address.port,
+    token,
+    tokens,
+    relayCalls,
+    stop,
+  };
 }
 
 /** Writes the desktop's runtime file for `server`, owned by the process `pid`. */
@@ -113,6 +139,21 @@ const writeRuntimeFile = (
   NodeFS.writeFileSync(path, JSON.stringify({ httpUrl: server.httpUrl, token: server.token, pid }));
 };
 
+/** Writes the runtime file as the desktop does: a temporary file, then a rename over it. */
+const publishRuntimeFile = (
+  path: string,
+  server: { readonly httpUrl: string; readonly token: string },
+) => {
+  writeRuntimeFile(`${path}.${process.pid}.tmp`, server);
+  NodeFS.renameSync(`${path}.${process.pid}.tmp`, path);
+};
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** Waits until `done` holds, for at most 10 seconds. */
+const until = async (done: () => boolean) => {
+  for (let waited = 0; !done() && waited < 10_000; waited += 25) await sleep(25);
+};
+
 /** The id of a process that has exited. */
 const deadPid = () => {
   const child = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]);
@@ -122,8 +163,8 @@ const deadPid = () => {
 /**
  * Starts the host as a browser does, with `home` as the user's home and only the environment
  * given. `ask` sends `open_backend` and gives the host's answer. `next` waits for one more
- * message from the host. `end` closes the port, as a browser that goes away does, and gives the
- * host's exit code.
+ * message from the host. `unread` counts the messages the host sent that no one waited for. `end`
+ * closes the port, as a browser that goes away does, and gives the host's exit code.
  */
 function startHost(home: string, args: ReadonlyArray<string>, env: Record<string, string> = {}) {
   const child = NodeChildProcess.spawn(process.execPath, [hostPath, ...args], {
@@ -168,6 +209,7 @@ function startHost(home: string, args: ReadonlyArray<string>, env: Record<string
   return {
     send,
     next,
+    unread: () => received.length,
     ask: () => {
       send({ type: "open_backend" });
       return next();
@@ -365,14 +407,75 @@ describe("the host in attach mode", () => {
       httpUrl: second.httpUrl,
       token: "second-token",
     });
-    expect(second.relayCalls.map((call) => call.method)).toEqual(["PUT"]);
-    expect(second.relayCalls[0]!.body.socketPath).toBe(first.relayCalls[0]!.body.socketPath);
+    // Given for the ask, and once more if the watch on the file saw the write first.
+    expect(second.relayCalls.length).toBeGreaterThan(0);
+    for (const call of second.relayCalls) expect(call).toEqual(first.relayCalls[0]);
 
     // The desktop closes: it removes its file and its server stops.
     NodeFS.rmSync(runtimeFile);
     await second.stop();
     expect(await host.ask()).toMatchObject(notRunning);
   });
+
+  it("15, 17, 19: gives its relay to a server that starts again in the same place, unasked", async () => {
+    const home = makeHome();
+    const first = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    publishRuntimeFile(runtimeFile, first);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+    await host.ask();
+
+    // The desktop's server process stops and starts again: the desktop takes its file away, and
+    // writes the same one when the new server is ready.
+    NodeFS.rmSync(runtimeFile);
+    await first.stop();
+    const again = await startDesktopServer("desktop-token", { port: first.port });
+    expect(again.httpUrl).toBe(first.httpUrl);
+    publishRuntimeFile(runtimeFile, again);
+
+    await until(() => again.relayCalls.length > 0);
+    expect(again.relayCalls[0]).toEqual(first.relayCalls[0]);
+    // 17: and then the host is quiet, though it wrote its log into the watched folder.
+    await sleep(300);
+    const given = again.relayCalls.length;
+    await sleep(700);
+    expect(again.relayCalls).toHaveLength(given);
+    expect(again.relayCalls.every((call) => call.method === "PUT")).toBe(true);
+    // 19: the browser was told nothing, and an ask is still answered.
+    expect(host.unread()).toBe(0);
+    expect(await host.ask()).toMatchObject({ type: "backend", httpUrl: again.httpUrl });
+  }, 20_000);
+
+  it("16: gives its relay to a desktop that starts after the host, unasked", async () => {
+    const home = makeHome();
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+    expect(await host.ask()).toMatchObject(notRunning);
+
+    const server = await startDesktopServer("desktop-token");
+    publishRuntimeFile(runtimeFile, server);
+
+    await until(() => server.relayCalls.length > 0);
+    expect(server.relayCalls[0]?.method).toBe("PUT");
+    expect(host.unread()).toBe(0);
+  }, 20_000);
+
+  it("18: gives nothing to a file it cannot prove when one appears", async () => {
+    const home = makeHome();
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+    expect(await host.ask()).toMatchObject(notRunning);
+
+    const impostor = await startDesktopServer("desktop-token", { anyToken: true });
+    publishRuntimeFile(runtimeFile, impostor);
+
+    // The host asked it, with tokens that are not the file's.
+    await until(() => impostor.tokens.length > 0);
+    await sleep(500);
+    expect(impostor.tokens.length).toBeGreaterThan(0);
+    expect(impostor.tokens).not.toContain("desktop-token");
+    expect(impostor.relayCalls).toEqual([]);
+  }, 20_000);
 
   it("10: still answers when the server has no relay routes", async () => {
     const home = makeHome();

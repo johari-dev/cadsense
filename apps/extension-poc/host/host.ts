@@ -19,7 +19,8 @@
  * - Attach, the default. The server is the Cadsense desktop app's, so the extension and the
  *   desktop app show one database. The host starts nothing: it reads the desktop's runtime file,
  *   proves the server, and gives it the relay through the server's relay route (`attach.ts`).
- *   With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
+ *   It does that for each `open_backend`, and by itself each time the desktop writes the file,
+ *   so a server the desktop starts again has the relay with no page asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
  *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
  *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
  * - Standalone, exactly when `CADSENSE_POC_HOME` is set. The host starts its own server on that

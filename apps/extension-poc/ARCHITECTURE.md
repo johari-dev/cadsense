@@ -131,6 +131,13 @@ It has two modes (`hostMode` in `attach.ts`).
   socket path and secret. It does this on every `open_backend`, which also makes this browser
   the first the server tries. A server that will not take the relay still serves the app, so
   that failure is only logged.
+- A server keeps its relays in memory, so one that starts has none, and not every start has a
+  page that asks. The desktop's server process can stop and start again on the same port with
+  the same token: the app in an open page reconnects by itself and asks nothing. So the host
+  also watches the runtime file's folder (`fs.watch`, an event from the file system, with no
+  timer and no request). The desktop removes its file when its server stops and writes it each
+  time a server is ready (`DesktopBackendPool.ts`). At each write the host proves that server
+  the same way and gives it the relay, and tells the browser nothing.
 - It answers with the file's `httpUrl` and `token`.
 - No file, a `pid` that is gone, a token the server refuses, or a server that does not answer:
   the host answers `backend_failed` with reason `desktop_not_running`. It starts nothing and
