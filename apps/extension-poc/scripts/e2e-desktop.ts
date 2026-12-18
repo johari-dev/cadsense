@@ -77,6 +77,11 @@ import { launchWithExtension } from "./chromium.ts";
 import { extensionId } from "./install-host.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
+/**
+ * How long after a part drawing arrives a page that first shows its card opens the drawing by
+ * itself: `AUTO_OPEN_WINDOW_MS` in `apps/web/src/cad/CadChatRows.tsx` (20 seconds), and a margin.
+ */
+const DRAWING_OPENS_ITSELF_MS = 25_000;
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
@@ -1249,8 +1254,8 @@ try {
 
   // Enter sends at the sidebar's width, as on a desktop, and the composer keeps the focus. A
   // phone as narrow gets a new line and loses the focus.
-  const sent = sidebar.locator('[data-message-role="user"]');
-  const sentBefore = await sent.count();
+  // The agent's part drawing is the chat card the Model tab is checked with below.
+  const drawingPrompt = "Make a part drawing of one bolt, and reply in one sentence.";
   // The desktop layout shows the same thread. With its model panel closed, the agent's CAD work
   // floats a view over its chat, as before. The sidebar has the Model tab for that, so a view
   // floating over its 420 px chat covered the chat's cards. Each frame notes whether one showed.
@@ -1275,22 +1280,35 @@ try {
       };
       new MutationObserver(note).observe(body, { childList: true, subtree: true });
     }, floatingSelector);
+  // Whether the composer holds the focus at the moment the sent message shows in the chat, or
+  // null when it never shows. The page itself looks, as the row arrives, for two reasons. A
+  // quick agent's drawing card opens the Model tab a second or two after the message is sent,
+  // which hides the chat and its composer. And the timeline is a virtual list, so an earlier
+  // message can leave the page as this one arrives: the row is found by its text, not counted.
+  const sentWithFocus = sidebar.locator("body").evaluate(
+    (body, text) =>
+      new Promise<boolean | null>((resolve) => {
+        const look = () => {
+          const row = [...body.querySelectorAll('[data-message-role="user"]')].find((message) =>
+            message.textContent?.includes(text),
+          );
+          if (!row) return;
+          observer.disconnect();
+          const composer = body.querySelector('[data-chat-composer-surface="true"]');
+          resolve(composer?.contains(document.activeElement) === true);
+        };
+        const observer = new MutationObserver(look);
+        observer.observe(body, { childList: true, subtree: true, characterData: true });
+        look();
+        setTimeout(() => resolve(null), 30_000);
+      }),
+    drawingPrompt,
+  );
   await seeded.click();
-  // The agent's part drawing is the chat card the Model tab is checked with below.
-  await seeded.pressSequentially(" Make a part drawing of one bolt, and reply in one sentence.", {
-    delay: 5,
-  });
+  await seeded.pressSequentially(` ${drawingPrompt}`, { delay: 5 });
   await seeded.press("Enter");
-  await sidebar
-    .locator('[data-message-role="user"]')
-    .nth(sentBefore)
-    .waitFor({ timeout: 30_000 })
-    .catch(() => undefined);
   checks["Enter sends from the sidebar at 420 px, and the composer keeps the focus"] =
-    (await sent.count()) === sentBefore + 1 &&
-    (await sidebar
-      .locator('[data-chat-composer-surface="true"]')
-      .evaluate((surface) => surface.contains(document.activeElement)));
+    (await sentWithFocus) === true;
   // Once the desktop floats its view, the agent is at work on the CAD, and the sidebar's chat
   // shows its tool rows with nothing over them.
   await frame
@@ -1308,6 +1326,7 @@ try {
     () => true,
     () => false,
   );
+  const drawingArrivedAt = Date.now();
   const floatingSeen = (view: Frame | FrameLocator) =>
     view.locator("body").evaluate((body) => "e2eFloatingSeen" in body.dataset);
   floatingView.sidebar = await floatingSeen(sidebar);
@@ -1698,6 +1717,12 @@ try {
     );
     checks["archiving from a thread row archives it, and Undo brings it back"] =
       archivedGone && undoneBack;
+    // The local thread holds the drawing card from the run above. A page that first shows a card
+    // under 20 seconds old opens its drawing in the Model tab by itself, and this check is of the
+    // Chat tab, so it waits that time out. A quick agent leaves less than that between the two.
+    await tab.waitForTimeout(
+      Math.max(0, DRAWING_OPENS_ITSELF_MS - (Date.now() - drawingArrivedAt)),
+    );
     await localThreadRow.locator('[data-testid^="thread-title-"]').click();
     await inTab
       .locator('[data-embed-tab="chat"][aria-selected="true"]')
