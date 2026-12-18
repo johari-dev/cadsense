@@ -34,6 +34,7 @@ import { readOnshapeThreeMf } from "./OnshapeThreeMf.ts";
 import {
   completeSnapshotManifest,
   snapshotPartStudioKey,
+  snapshotShapeKeys,
   parseAssemblySnapshotDraft,
   parsePartStudioSnapshotDraft,
 } from "./OnshapeSnapshotManifest.ts";
@@ -355,25 +356,36 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     const { root } = context;
     const progress = yield* CadProgressReporter;
     // One checkpoint for each route of a root. A project's syncs change route from one to the
-    // next (`OnshapeConnections.begin`), and the routes tessellate differently, so a snapshot of
-    // one is no baseline for the other. With one checkpoint for both, a browser sync would
-    // replace the key's: the key's next sync of an unchanged model would read the document
-    // again, a changed one would have nothing to carry forward, and an export the key had not
-    // finished would be submitted again, all on metered calls.
+    // next (`OnshapeConnections.begin`), and the routes tessellate differently, so the geometry
+    // of one is no baseline for the other. With one checkpoint for both, a browser sync of an
+    // edit would replace the key's: the key's next sync would have nothing to carry forward, and
+    // an export the key had not finished would be submitted again, all on metered calls.
     //
     // A route's checkpoint names a snapshot only while the store still has it, which retention
     // decides (`pruneCadSnapshots`: a root's current and rollback snapshots). So a route finds
     // its own snapshot after one sync on the other route, and not after two that both changed
     // the root. Then it syncs in full, as it did before.
     //
+    // A model that did not change gets no second snapshot when the route changes: the sync keeps
+    // the one the other route made of this revision (`elsewhere`, below).
+    //
     // The key's checkpoint keeps the name earlier versions gave it.
     const route = onshapeAccessKind(source.connectionId);
-    const cacheKey = NodeCrypto.createHash("sha256")
-      .update(context.projectId)
-      .update("\0")
-      .update(context.rootId)
-      .update(route === "api-key" ? "" : `\0${route}`)
-      .digest("hex");
+    const checkpointKey = (of: typeof route) =>
+      NodeCrypto.createHash("sha256")
+        .update(context.projectId)
+        .update("\0")
+        .update(context.rootId)
+        .update(of === "api-key" ? "" : `\0${of}`)
+        .digest("hex");
+    const cacheKey = checkpointKey(route);
+    // What the other route last made of this root. When that is this revision, this sync keeps
+    // it (see below). A checkpoint that cannot be read is no reason to fail this route's sync.
+    const elsewhere = yield* state
+      .withEntry(checkpointKey(route === "api-key" ? "browser-session" : "api-key"), (entry) =>
+        entry.read(),
+      )
+      .pipe(Effect.orElseSucceed(() => null));
     const revisionKey = NodeCrypto.createHash("sha256")
       .update(cacheKey)
       .update(root.microversionId)
@@ -425,13 +437,43 @@ export const makeBulkAcquisition = Effect.gen(function* () {
           yield* entry.clear();
           checkpoint = null;
         }
+        // The other route already made a snapshot of this revision: the model did not change
+        // since, so the root keeps that snapshot, for the one read that told the revision. A
+        // second snapshot in this route's tessellation would be the same model again under
+        // other geometry keys, at the cost of every read of a first sync.
+        if (elsewhere?.phase === "complete") {
+          const same = yield* store.load(elsewhere.snapshotId).pipe(Effect.option);
+          if (
+            same._tag === "Some" &&
+            same.value.projectId === context.projectId &&
+            same.value.rootId === context.rootId &&
+            same.value.root.microversionId === root.microversionId
+          )
+            return same.value;
+        }
         // A failed export keeps the last published snapshot as this root's reuse baseline.
         const abandonExport = () => (last === null ? entry.clear() : entry.write(last));
         const complete = Effect.fn(function* (draft: CadSnapshotDraft, assets: CadGeometryAsset[]) {
           yield* progress.step("saving");
           const partOrder = new Map(draft.parts.map((part, index) => [part.geometryKey, index]));
           assets.sort((a, b) => partOrder.get(a.geometryKey)! - partOrder.get(b.geometryKey)!);
-          const manifest: CadSnapshotManifest = yield* completeSnapshotManifest(draft, assets);
+          // What says a part is the same shape in a snapshot of the other route. A part of the
+          // root's own workspace is also known by its studio's revision, when that was read.
+          const manifest: CadSnapshotManifest = yield* completeSnapshotManifest(
+            {
+              ...draft,
+              parts: draft.parts.map((part) => ({
+                ...part,
+                shapeKeys: snapshotShapeKeys(
+                  part.source,
+                  isWorkspacePart(part, root.documentId)
+                    ? studios?.[part.source.elementId]
+                    : undefined,
+                ),
+              })),
+            },
+            assets,
+          );
           yield* store.publish(manifest);
           yield* entry.write({
             phase: "complete",

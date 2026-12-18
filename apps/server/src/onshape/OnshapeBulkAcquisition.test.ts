@@ -4,23 +4,41 @@
  * records every call with the connection that made it.
  *
  * A project's syncs can change route from one to the next: a browser tab while one is open, an
- * API key when not (`OnshapeConnections.begin`). The two routes tessellate differently, so a
- * snapshot of one is no baseline for the other. Ways a sync after a route change could fail,
- * written before the code (the last `describe`):
+ * API key when not (`OnshapeConnections.begin`). The two routes tessellate differently, so the
+ * same part has other geometry keys and other bytes on each. Ways a sync after a route change
+ * could fail, written before the code (the last two `describe`s).
  *
- * 1. A key sync of a model that did not change reads the document again, or exports it again,
- *    because a browser sync in between replaced the key's checkpoint. Those calls are metered.
- * 2. The same the other way: the browser reads every studio again after a key sync in between.
- * 3. A key sync after an edit has no baseline of its own left, so it exports the assembly where
- *    a key sync with no browser sync in between reads two things.
- * 4. A route is handed the other route's snapshot, so the key shows the browser's tessellation
- *    or the browser the key's.
- * 5. An export the key submitted and did not finish is thrown away by a browser sync, and the
- *    next key sync submits it again.
- * 6. The key's checkpoint moves on disk, so the first key sync after an upgrade finds none and
+ * What the sync reads and makes:
+ *
+ * 1. A sync on the other route of a model that did not change makes a second snapshot of it. It
+ *    reads the document again, on metered calls when the route is a key.
+ * 2. Such a sync points the root at an older snapshot (the route's own, from before), so the
+ *    root's time goes backwards after a sync.
+ * 3. A key sync after an edit has no baseline of its own left, because a browser sync in between
+ *    replaced the key's checkpoint. It exports the assembly where a key sync reads two things.
+ * 4. An export the key submitted and did not finish is submitted again after a browser sync.
+ * 5. The key's checkpoint moves on disk, so the first key sync after an upgrade finds none and
  *    exports a model that did not change.
- * 7. A route's last snapshot is gone from the store (it is no longer the root's current or
+ * 6. A route's last snapshot is gone from the store (it is no longer the root's current or
  *    rollback snapshot), and the sync fails or returns a snapshot that does not exist.
+ * 7. A route takes the other route's snapshot of an earlier revision for the current one.
+ *
+ * What the diff and the comments say of two snapshots made on different routes (the real
+ * `diffCadManifests` and `cadCommentOutdatedCheck`, on manifests the real acquisition made):
+ *
+ * 8. Every part of an unchanged model reads "geometry-changed", because the bytes of two
+ *    tessellations never match. Every comment on the model reads outdated, and `cad_diff` tells
+ *    the review agent the whole model changed.
+ * 9. After an edit in one studio, every part reads changed, not only that studio's. A comment on
+ *    an untouched part of another studio reads outdated.
+ * 10. A part whose studio did change reads unchanged, and its comment stays current.
+ * 11. A part linked at a document version reads changed, though a version never changes.
+ * 12. Occurrence ids differ between the routes, so a comment's target no longer resolves.
+ * 13. Snapshots with no shape keys (made before the field, local CAD, SolidWorks) compare
+ *     otherwise than before: across tessellations they read changed, as they always did.
+ * 14. Two snapshots of one tessellation compare otherwise than before, where bytes decide.
+ * 15. One route knew the studios' revisions and the other did not (that read failed), and the
+ *     parts read changed though the document did not move.
  */
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
@@ -28,6 +46,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  type CadSnapshotManifest,
   OnshapeAnnualQuotaExceededError,
   OnshapeInsufficientPermissionsError,
   OnshapeInvalidCredentialsError,
@@ -47,6 +66,8 @@ import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
+import { cadCommentOutdatedCheck } from "../cad/CadCommentOutdated.ts";
+import { diffCadManifests } from "../cad/CadDiff.ts";
 import { normalizeCadGeometry } from "../cad/CadGeometry.ts";
 import { layerTest, ServerConfig } from "../config.ts";
 import * as Store from "../cad/CadSnapshotStore.ts";
@@ -137,7 +158,20 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       batchFailure: undefined as OnshapeResponseError | undefined,
       batchMissingPart: false,
       failElements: false,
+      /** Onshape answers the elements list with something the sync carries on without. */
+      unreadableElements: false,
     };
+    // The same triangle at the browser route's coarser tolerance: one vertex is elsewhere, so
+    // the bytes differ from the key route's, as two tessellations of one shape do.
+    const coarseBuffer = Buffer.from(
+      new Float32Array([0, 0, 0, 1, 0, 0, 0.5, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1]).buffer,
+    );
+    const coarseBuffers = [
+      {
+        byteLength: coarseBuffer.length,
+        uri: `data:application/octet-stream;base64,${coarseBuffer.toString("base64")}`,
+      },
+    ];
     // Root-document elements and their revisions, as the elements list reports them.
     const elements = [
       { id: bulkInput.root.elementId, elementType: "ASSEMBLY", microversionId: "a".repeat(24) },
@@ -203,6 +237,8 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
           }
           if (request.path.endsWith("/elements")) {
             if (options.failElements) return yield* new OnshapeRateLimitError({});
+            if (options.unreadableElements)
+              return yield* new OnshapeResponseError({ reason: "too-large" });
             return elements;
           }
           if (request.path.includes("/assemblies/")) return fixture.definition;
@@ -248,6 +284,9 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
               new TextEncoder().encode(
                 encodeFixture({
                   ...fixture.gltf,
+                  ...(new URLSearchParams(request.query).get("chordTolerance") === "0.001"
+                    ? { buffers: coarseBuffers }
+                    : {}),
                   nodes: fixture.gltf.nodes.slice(0, count),
                   scenes: [{ nodes }],
                 }),
@@ -1224,9 +1263,12 @@ const callsSince = (h: Harness, from: number) =>
   }));
 const KEY_PROFILE = "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5";
 const BROWSER_PROFILE = "onshape-source-angle-0.2-chord-1mm-meters-z-up-opacity-v1";
+/** Adds the fixture's second Part Studio to the document's elements, at its first revision. */
+const addSecondStudio = (h: Harness) =>
+  h.elements.push({ id: studioId(1), elementType: "PARTSTUDIO", microversionId: studioId(1) });
 
 describe("a sync after the route changed", () => {
-  it.effect("costs a key what its second sync costs, when the model did not change (1, 2, 4)", () =>
+  it.effect("keeps the one snapshot of a model that did not change, for one read (1, 2)", () =>
     harness(
       (h) =>
         Effect.gen(function* () {
@@ -1238,37 +1280,39 @@ describe("a sync after the route changed", () => {
           const secondKeySync = callsSince(h, mark);
           assert.deepEqual(secondKeySync, [{ read: "assemblies", onKey: true }]);
 
+          mark = h.requests.length;
           const inBrowser = yield* h.acquire(viaBrowser);
-          assert.equal(first.root.tessellationProfile, KEY_PROFILE);
-          assert.equal(inBrowser.root.tessellationProfile, BROWSER_PROFILE);
+          assert.deepEqual(callsSince(h, mark), [{ read: "assemblies", onKey: false }]);
+          assert.equal(inBrowser.snapshotId, first.snapshotId);
 
           mark = h.requests.length;
           const back = yield* h.acquire();
           assert.deepEqual(callsSince(h, mark), secondKeySync);
-          // The key's own snapshot again, not the browser's.
           assert.equal(back.snapshotId, first.snapshotId);
-
-          // And the browser's next sync finds its own.
-          mark = h.requests.length;
-          const browserAgain = yield* h.acquire(viaBrowser);
-          assert.deepEqual(callsSince(h, mark), [{ read: "assemblies", onKey: false }]);
-          assert.equal(browserAgain.snapshotId, inBrowser.snapshotId);
+          // No second snapshot of the model was made, on either route.
+          assert.lengthOf(h.checkpoints(), 1);
         }),
       3,
     ),
   );
 
-  it.effect("carries a key's own last snapshot forward over a browser sync (3)", () => {
-    /** The key's calls for a sync after an assembly edit, with or without a browser sync before it. */
-    const afterEdit = (browserBetween: boolean) =>
+  it.effect("carries a key's own last snapshot forward over a browser sync of an edit (3)", () => {
+    /** The key's calls for a sync after two assembly edits, the first synced in a browser or not. */
+    const afterEdits = (browserBetween: boolean) =>
       harness(
         (h) =>
           Effect.gen(function* () {
             authorInRootDocument(h);
             const first = yield* h.acquire();
-            if (browserBetween) yield* h.acquire(viaBrowser);
             advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
             editRootAssembly(h);
+            if (browserBetween)
+              assert.equal(
+                (yield* h.acquire(viaBrowser)).root.tessellationProfile,
+                BROWSER_PROFILE,
+              );
+            advanceRevision(h, "cccccccccccccccccccccccc");
+            h.elements[0]!.microversionId = "7".repeat(24);
             const mark = h.requests.length;
             const changed = yield* h.acquire();
             assert.equal(changed.root.tessellationProfile, KEY_PROFILE);
@@ -1281,37 +1325,43 @@ describe("a sync after the route changed", () => {
         3,
       );
     return Effect.gen(function* () {
-      const plain = yield* afterEdit(false);
+      const plain = yield* afterEdits(false);
       assert.deepEqual(plain, [
         { read: "assemblies", onKey: true },
         { read: "documents", onKey: true },
       ]);
-      assert.deepEqual(yield* afterEdit(true), plain);
+      assert.deepEqual(yield* afterEdits(true), plain);
     });
   });
 
-  it.effect("keeps an export the key did not finish, over a browser sync (5)", () =>
-    harness(
-      (h) =>
-        Effect.gen(function* () {
-          h.options.failDownload = true;
-          yield* h.acquire().pipe(Effect.flip);
-          h.options.failDownload = false;
-          yield* h.acquire(viaBrowser);
+  it.effect(
+    "does not submit again an export the key did not finish, after a browser sync (4)",
+    () =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            h.options.failDownload = true;
+            yield* h.acquire().pipe(Effect.flip);
+            h.options.failDownload = false;
+            const inBrowser = yield* h.acquire(viaBrowser);
+            assert.equal(inBrowser.root.tessellationProfile, BROWSER_PROFILE);
 
-          const manifest = yield* h.acquire();
-          assert.equal(manifest.root.tessellationProfile, KEY_PROFILE);
-          assert.lengthOf(
-            h.requests.filter((request) => request.method === "POST"),
-            1,
-          );
-        }),
-      5,
-      ownStudios,
-    ),
+            // The browser finished this revision, so the key has nothing left to export.
+            const mark = h.requests.length;
+            const manifest = yield* h.acquire();
+            assert.equal(manifest.snapshotId, inBrowser.snapshotId);
+            assert.deepEqual(callsSince(h, mark), [{ read: "assemblies", onKey: true }]);
+            assert.lengthOf(
+              h.requests.filter((request) => request.method === "POST"),
+              1,
+            );
+          }),
+        5,
+        ownStudios,
+      ),
   );
 
-  it.effect("keeps the key's checkpoint where it was, and the browser's beside it (6)", () =>
+  it.effect("keeps the key's checkpoint where it was, and the browser's beside it (5)", () =>
     harness(
       (h) =>
         Effect.gen(function* () {
@@ -1323,6 +1373,7 @@ describe("a sync after the route changed", () => {
             .digest("hex")}.json`;
           assert.deepEqual(h.checkpoints(), [keyCheckpoint]);
 
+          h.definition.rootAssembly.documentMicroversion = "aaaaaaaaaaaaaaaaaaaaaaaa";
           yield* h.acquire(viaBrowser);
           assert.lengthOf(h.checkpoints(), 2);
           assert.include(h.checkpoints(), keyCheckpoint);
@@ -1331,21 +1382,224 @@ describe("a sync after the route changed", () => {
     ),
   );
 
-  it.effect("syncs in full when a route's last snapshot is gone from the store (7)", () =>
+  it.effect("syncs in full when the last snapshot is gone from the store (6)", () =>
     harness(
       (h) =>
         Effect.gen(function* () {
           authorInRootDocument(h);
           const first = yield* h.acquire();
-          yield* h.acquire(viaBrowser);
           yield* h.removeSnapshot(first.snapshotId);
+
+          // Neither route hands out the snapshot that is gone.
+          const inBrowser = yield* h.acquire(viaBrowser);
+          assert.notEqual(inBrowser.snapshotId, first.snapshotId);
+          assert.equal(inBrowser.root.tessellationProfile, BROWSER_PROFILE);
+          assert.lengthOf(inBrowser.assets, 3);
+          yield* h.removeSnapshot(inBrowser.snapshotId);
 
           const mark = h.requests.length;
           const again = yield* h.acquire();
-          assert.notEqual(again.snapshotId, first.snapshotId);
           assert.equal(again.root.tessellationProfile, KEY_PROFILE);
           assert.lengthOf(again.assets, 3);
           assert.isTrue(callsSince(h, mark).every((call) => call.onKey));
+        }),
+      3,
+    ),
+  );
+});
+
+const otherProject = ProjectId.make("bulk-test-other");
+/** The occurrences that show a part, each with the Part Studio its part is from. */
+const partOccurrences = (manifest: CadSnapshotManifest) => {
+  const studios = new Map(manifest.parts.map((part) => [part.geometryKey, part.source.elementId]));
+  return manifest.nodes.flatMap((node) =>
+    node.sourcePartKey === null ? [] : [{ node, studio: studios.get(node.sourcePartKey) }],
+  );
+};
+/** A comment on one occurrence, as the outdated check reads it. */
+const commentOn = (node: CadSnapshotManifest["nodes"][number]) => ({
+  targets: [
+    {
+      kind: "part" as const,
+      label: node.name,
+      occurrenceId: node.id,
+      preciseLocationLimitation: "No point was inspected.",
+    },
+  ],
+});
+/** The occurrences a diff lists, and for which change. */
+const changedOccurrences = (base: CadSnapshotManifest, target: CadSnapshotManifest) =>
+  diffCadManifests(base, target).entries.map((entry) => ({
+    occurrenceId: entry.targetOccurrenceId,
+    status: entry.status,
+    changes: entry.changes,
+  }));
+const sharesShapeKey = (
+  a: CadSnapshotManifest["parts"][number],
+  b: CadSnapshotManifest["parts"][number],
+) => (a.shapeKeys ?? []).some((key) => (b.shapeKeys ?? []).includes(key));
+
+describe("the diff and the comments across the two routes", () => {
+  for (const workspace of [true, false])
+    it.effect(
+      `read an unchanged model of ${workspace ? "parts in its own document" : "parts linked at a version"} as unchanged (8, 11, 12)`,
+      () =>
+        harness(
+          (h) =>
+            Effect.gen(function* () {
+              if (workspace) authorInRootDocument(h);
+              const onKey = yield* h.acquire();
+              // The same model in another project, so the browser makes a snapshot of its own.
+              const inBrowser = yield* h.acquire({ ...viaBrowser, projectId: otherProject });
+              assert.equal(onKey.root.tessellationProfile, KEY_PROFILE);
+              assert.equal(inBrowser.root.tessellationProfile, BROWSER_PROFILE);
+              // Two tessellations: no asset of one is an asset of the other.
+              const keyBytes = new Set(onKey.assets.map((asset) => asset.sha256));
+              assert.isFalse(inBrowser.assets.some((asset) => keyBytes.has(asset.sha256)));
+
+              // 12: a comment's target is an occurrence id, and both routes give the same ones.
+              assert.deepEqual(
+                inBrowser.nodes.map((node) => node.id),
+                onKey.nodes.map((node) => node.id),
+              );
+              for (const [from, to] of [
+                [onKey, inBrowser],
+                [inBrowser, onKey],
+              ] as const) {
+                const diff = diffCadManifests(from, to);
+                assert.deepEqual(diff.entries, []);
+                assert.equal(diff.counts.unchanged, to.nodes.length);
+                const outdated = cadCommentOutdatedCheck(from, to);
+                for (const { node } of partOccurrences(from))
+                  assert.isNull(outdated(commentOn(node)));
+              }
+            }),
+          3,
+        ),
+    );
+
+  it.effect("read it as unchanged when only one route knew the studios' revisions (15)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorInRootDocument(h);
+          h.options.unreadableElements = true;
+          const onKey = yield* h.acquire();
+          h.options.unreadableElements = false;
+          const inBrowser = yield* h.acquire({ ...viaBrowser, projectId: otherProject });
+
+          assert.deepEqual(diffCadManifests(onKey, inBrowser).entries, []);
+          assert.deepEqual(diffCadManifests(inBrowser, onKey).entries, []);
+        }),
+      3,
+    ),
+  );
+
+  it.effect("read only the edited studio's parts as changed after an edit (7, 9, 10)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorInRootDocument(h);
+          addSecondStudio(h);
+          const first = yield* h.acquire();
+
+          // One Part Studio changes (the fixture's first), and the browser syncs the edit.
+          advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+          editElement(h, "PARTSTUDIO");
+          const edited = yield* h.acquire(viaBrowser);
+          assert.notEqual(edited.snapshotId, first.snapshotId);
+          assert.equal(edited.root.tessellationProfile, BROWSER_PROFILE);
+
+          const inEditedStudio = partOccurrences(edited).filter(
+            ({ studio }) => studio === studioId(0),
+          );
+          const untouched = partOccurrences(first).filter(({ studio }) => studio === studioId(1));
+          assert.lengthOf(inEditedStudio, 2);
+          assert.lengthOf(untouched, 2);
+          assert.sameDeepMembers(
+            changedOccurrences(first, edited),
+            inEditedStudio.map(({ node }) => ({
+              occurrenceId: node.id,
+              status: "modified" as const,
+              changes: ["geometry-changed" as const],
+            })),
+          );
+          const outdated = cadCommentOutdatedCheck(first, edited);
+          for (const { node } of untouched) assert.isNull(outdated(commentOn(node)));
+          for (const { node } of inEditedStudio)
+            assert.equal(outdated(commentOn(node)), "geometry-changed");
+
+          // The key syncs next, and nothing moved since: it keeps the browser's snapshot.
+          const mark = h.requests.length;
+          assert.equal((yield* h.acquire()).snapshotId, edited.snapshotId);
+          assert.deepEqual(callsSince(h, mark), [{ read: "assemblies", onKey: true }]);
+
+          // Then an edit of the assembly alone, synced with the key: no part changed since the
+          // browser's snapshot, and the first snapshot's comments read as they did.
+          advanceRevision(h, "cccccccccccccccccccccccc");
+          editRootAssembly(h);
+          const onKey = yield* h.acquire();
+          assert.equal(onKey.root.tessellationProfile, KEY_PROFILE);
+          assert.deepEqual(changedOccurrences(edited, onKey), []);
+          const later = cadCommentOutdatedCheck(first, onKey);
+          for (const { node } of untouched) assert.isNull(later(commentOn(node)));
+        }),
+      4,
+      twoStudios,
+    ),
+  );
+
+  it.effect("read snapshots with no shape keys as changed, as before (13)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorInRootDocument(h);
+          const onKey = yield* h.acquire();
+          const inBrowser = yield* h.acquire({ ...viaBrowser, projectId: otherProject });
+          // A snapshot from before the field.
+          const before = {
+            ...onKey,
+            parts: onKey.parts.map(({ shapeKeys: _, ...part }) => part),
+          };
+
+          for (const [from, to] of [
+            [before, inBrowser],
+            [inBrowser, before],
+          ] as const) {
+            assert.sameDeepMembers(
+              changedOccurrences(from, to),
+              partOccurrences(to).map(({ node }) => ({
+                occurrenceId: node.id,
+                status: "modified" as const,
+                changes: ["geometry-changed" as const],
+              })),
+            );
+            const outdated = cadCommentOutdatedCheck(from, to);
+            for (const { node } of partOccurrences(from))
+              assert.equal(outdated(commentOn(node)), "geometry-changed");
+          }
+        }),
+      3,
+    ),
+  );
+
+  it.effect("let bytes decide between two snapshots of one tessellation, as before (14)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorInRootDocument(h);
+          const first = yield* h.acquire();
+          // The studio's revision moves and its parts come out the same, byte for byte.
+          advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+          editElement(h, "PARTSTUDIO");
+          const second = yield* h.acquire();
+          assert.equal(second.root.tessellationProfile, first.root.tessellationProfile);
+          assert.notEqual(second.snapshotId, first.snapshotId);
+          // The shape keys say "may have changed" ...
+          assert.isNotEmpty(first.parts[0]!.shapeKeys ?? []);
+          assert.isFalse(sharesShapeKey(first.parts[0]!, second.parts[0]!));
+          // ... and the bytes prove it did not.
+          assert.deepEqual(changedOccurrences(first, second), []);
         }),
       3,
     ),

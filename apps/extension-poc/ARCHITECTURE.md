@@ -249,15 +249,25 @@ that read on it.
   used instead, so the next sync runs on the key. With no key the tab is still tried, because
   its refusal is what the user must see. A 404, a 5xx, a timeout and a missing tab are not
   remembered.
-- The two routes tessellate differently and store geometry under different keys, so a snapshot
-  made on one is no baseline for the other. Each route keeps its own sync checkpoint for a root
-  (`OnshapeBulkAcquisition`). A key sync after a browser sync finds the key's last snapshot: an
-  unchanged model costs the one call that says so, a changed one carries the unchanged parts
-  forward, and an export the key had not finished is not submitted again. This holds while the
-  store still has that snapshot, which is while it is the root's current or rollback snapshot:
-  after one sync on the other route, and not after two that both changed the root. Then the
-  route syncs in full. A root whose route changes back on an unchanged model shows that route's
-  earlier snapshot again, with the time it was made.
+- The two routes tessellate differently, so the same part has other geometry keys and other
+  bytes on each. Three rules keep a change of route from looking like a change of the model.
+  - A model that did not change gets no second snapshot. A sync that finds the other route
+    already made a snapshot of this revision keeps it, for the one call that told the revision
+    (`OnshapeBulkAcquisition`). Nothing the user sees changes but the time of the sync
+    (`syncedAt` on the root, which the settings show).
+  - Each route keeps its own sync checkpoint for a root. A key sync after a browser sync of an
+    edit carries the unchanged parts forward from the key's last snapshot, and an export the key
+    had not finished is not submitted again. This holds while the store still has that
+    snapshot, which is while it is the root's current or rollback snapshot: after one sync on
+    the other route, and not after two that both changed the root. Then the route syncs in
+    full.
+  - A snapshot's parts carry `shapeKeys`, names for the shape that do not depend on the
+    tessellation: the source at its document microversion, and for a part of the root's own
+    workspace its Part Studio at the studio's revision. The diff (`diffCadManifests`) uses them
+    for two snapshots of different tessellations, where bytes prove nothing. So after an edit
+    synced on the other route, `cad_diff` and the outdated mark on comments name the parts of
+    the studios that changed, and no others. Snapshots made before the field have none, and
+    such a pair reads all changed, as bytes say.
 - The operation's outcome records its route (`CadOperationApiCalls.route`). The sync toast says
   "Through your browser, not metered" or "With your API key", with that key's remaining calls.
 - Only `https://cad.onshape.com` goes to a relay. A document on another Onshape host uses its
