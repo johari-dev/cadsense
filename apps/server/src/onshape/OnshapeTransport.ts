@@ -228,8 +228,12 @@ export const layer = Layer.effect(
  *   replaces that relay and moves it to the front.
  * - A relay nothing listens on, or one that refuses this server's secret, is dropped when a call
  *   finds it so.
- * - A tab's own answer is the call's answer, whatever its status. Only a relay that could not hand
- *   the call to a tab passes it to the next relay.
+ * - A tab's own answer is the call's answer, whatever its status. A call goes on to the next
+ *   relay only when this one provably handed it to no tab: no connection to it could be made, or
+ *   it answered so itself (no tab, or it refused the secret).
+ * - A call that may have been delivered is never sent again. When a relay took the connection
+ *   and the answer did not come (the connection broke, or the deadline passed), the call fails,
+ *   no other relay gets it, and the relay stays. A POST therefore runs in one browser at most.
  * - Relays live in this process's memory only: never on disk, in the environment or in a log.
  * - `changes` grows with every `register`, `remove` and dropped relay, a new offer of a relay
  *   the session holds included. What a caller learned about the browsers behind one count, such
@@ -290,6 +294,8 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
         Effect.provideService(ReadDeadline, RELAYED_READ_DEADLINE),
         Effect.exit,
       );
+      // No verdict: a tab answered, or the call may have reached one and then failed. Either
+      // way it must not go to another browser.
       if (decided.verdict === null) return yield* exit;
       // A browser with no tab may open one, so its relay stays.
       if (decided.verdict !== "no-tab") yield* drop(relay, decided.verdict);

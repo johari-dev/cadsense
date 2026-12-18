@@ -508,6 +508,15 @@ describe("bounded Onshape JSON transport", () => {
  * - The count of changes stands still when a browser registers again, leaves, or is dropped, so
  *   what a caller learned about the old browsers is held against the new ones. Or it moves with
  *   a plain call, and what was learned is forgotten at once.
+ *
+ * And a call that may have been delivered. A call may move to another relay only when it never
+ * left (no connection could be made) or the relay said it handed it to nobody:
+ * - A relay takes a call and its reply is lost, on a connection kept from an earlier call. The
+ *   transport takes "no new connection was made" for "the call never left", and sends the same
+ *   call to the next browser. A POST then runs in two browsers, and the caller sees success.
+ * - The same on a new connection: the reply is lost after the relay took the call.
+ * - The HTTP client keeps connections and sends a call again by itself when a kept one fails.
+ * - A relay whose reply was lost is dropped as if its host had gone, though it still listens.
  */
 describe("browser session relay transport", () => {
   /** The browser session of a server whose bootstrap envelope named `onshapeSessionRelay`, or none. */
@@ -727,6 +736,56 @@ describe("browser session relay transport", () => {
         assert.equal((yield* relayed.execute(request).pipe(Effect.flip)).reason, "no-browser-tab");
         assert.isFalse(yield* relayed.available);
       }).pipe(Effect.provide(browserSessionLayer()));
+    }),
+  );
+
+  it.effect("fails a call whose reply was lost, and sends it to no other browser", () =>
+    Effect.gen(function* () {
+      let loseReply = false;
+      const other = yield* fakeRelay(200, { name: "other" });
+      const lossy = yield* fakeRelay(200, { name: "lossy", loseReply: () => loseReply });
+      yield* Effect.gen(function* () {
+        const relayed = yield* session;
+        yield* relayed.register(registration(other));
+        yield* relayed.register(registration(lossy));
+        // An earlier call that worked: an HTTP client that keeps connections now holds one.
+        assert.deepEqual((yield* relayed.execute(request)).body, { via: "lossy" });
+        const changes = yield* relayed.changes;
+        loseReply = true;
+        for (const method of ["POST", "GET"] as const) {
+          const failure = yield* relayed
+            .execute({ ...request, method, ...(method === "POST" ? { body: "{}" } : {}) })
+            .pipe(Effect.flip);
+          assert.equal(failure._tag, "OnshapeTransportFailure");
+          assert.isUndefined(failure.reason);
+        }
+        // The relay took each call once, and still listens: it is not dropped.
+        assert.deepEqual(
+          lossy.calls.map((call) => call.method),
+          ["GET", "POST", "GET"],
+        );
+        assert.equal(yield* relayed.changes, changes);
+        loseReply = false;
+        assert.deepEqual((yield* relayed.execute(request)).body, { via: "lossy" });
+      }).pipe(Effect.provide(browserSessionLayer()));
+
+      assert.lengthOf(other.calls, 0);
+    }),
+  );
+
+  it.effect("makes a new connection for each call, so none is sent again on a kept one", () =>
+    Effect.gen(function* () {
+      const relay = yield* fakeRelay(200);
+      yield* Effect.gen(function* () {
+        const relayed = yield* session;
+        yield* relayed.execute(request);
+        yield* relayed.execute({ ...request, method: "POST", body: "{}" });
+      }).pipe(Effect.provide(browserSessionLayer(registration(relay))));
+
+      assert.deepEqual(
+        relay.calls.map((call) => call.headers.connection),
+        ["close", "close"],
+      );
     }),
   );
 

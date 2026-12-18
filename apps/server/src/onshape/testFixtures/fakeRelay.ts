@@ -32,7 +32,9 @@ export interface FakeRelayCall {
  * the call, for a tab that can read one document and not another. A call without the relay's secret is refused as the host
  * refuses it, and recorded in `refused` instead. With `slow`, it answers only after `slow.answer`
  * resolves, and completes `slow.asked` when a call arrives, as a tab that takes its time does.
- * While `noTab()` is true, it answers as a host with no Onshape tab open.
+ * While `noTab()` is true, it answers as a host with no Onshape tab open. While `loseReply()` is
+ * true, it takes the call and then cuts the connection without an answer, as a host that dies
+ * with the call in a tab does.
  */
 export const fakeRelay = (
   status: number | ((call: FakeRelayCall) => number),
@@ -42,6 +44,7 @@ export const fakeRelay = (
     readonly body?: (call: FakeRelayCall) => unknown;
     readonly slow?: { readonly asked: Deferred.Deferred<void>; readonly answer: Promise<void> };
     readonly noTab?: () => boolean;
+    readonly loseReply?: () => boolean;
   },
 ) =>
   Effect.acquireRelease(
@@ -67,6 +70,7 @@ export const fakeRelay = (
             headers: incoming.headers,
           };
           calls.push(call);
+          if (options?.loseReply?.()) return void incoming.socket.destroy();
           if (options?.noTab?.())
             return outgoing.writeHead(503, { "x-cadsense-relay": "no-tab" }).end();
           const slow = options?.slow;

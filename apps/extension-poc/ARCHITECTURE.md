@@ -203,8 +203,14 @@ The server the desktop app runs. In standalone mode the host starts the same ser
   A PUT on a socket it already holds replaces that relay.
 - Several browsers can each run a host, so the server keeps the relays in order, the most recent
   first. A call goes to the first. If that host answers `no-tab`, the call goes to the next. A
-  relay whose socket cannot be reached, or which refuses the secret, is dropped. A tab's own
-  answer, whatever its status, is the call's answer.
+  relay whose socket cannot be reached, or which refuses the secret, is dropped, and the call
+  goes to the next. A tab's own answer, whatever its status, is the call's answer.
+- A call is never sent twice. It moves to another relay only in those cases, where it provably
+  reached no tab. Once a relay took the connection, the call may have been delivered: if the
+  answer then does not come (the host died, the deadline passed), the call fails and no other
+  browser gets it. Each call has a connection of its own (`agent: false` in
+  `OnshapeSessionRelay.ts`), so the HTTP client never sends one again on a kept connection
+  either. This is what keeps a POST from running in two browsers.
 - When no relay hands a call to a tab, the call fails as `OnshapeResponseError` with reason
   `no-browser-tab`: "Open the document in Onshape in this browser, then try again."
 - The relay in a standalone server's bootstrap envelope is that server's first registration.
