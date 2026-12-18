@@ -278,6 +278,7 @@ it.effect("registers the typed provider tool and dispatches a measurement", () =
       updateView: unused,
       partDrawing: unused,
       briefPropose: unused,
+      plateCam: unused,
       measure: (value: unknown) => measureCad(snapshot, state, value, unused),
     };
     const delivered = yield* invokeCadTool(tools, "cad_measure", input);

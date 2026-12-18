@@ -12,6 +12,7 @@ import {
   IntersectIcon as Blend,
   MagnifyingGlassIcon,
   PartDrawingIcon,
+  PlateExportIcon,
 } from "~/lib/icons";
 import { ScrollArea as ScrollAreaPrimitive } from "@base-ui/react/scroll-area";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -62,6 +63,7 @@ export function CadHierarchyTree({
   onChange,
   fullHeight = false,
   onOpenDrawing,
+  onOpenCam,
 }: {
   manifest: CadSnapshotManifest;
   view: CadViewState;
@@ -70,6 +72,8 @@ export function CadHierarchyTree({
   fullHeight?: boolean;
   /** Right-clicking a row offers a part drawing, or a packet of drawings for an assembly. */
   onOpenDrawing?: (occurrenceIds: string[], title: string) => void;
+  /** Right-clicking also offers a plate export, or exports for the plates in an assembly. */
+  onOpenCam?: (occurrenceIds: string[], title: string) => void;
 }) {
   const index = useMemo(() => indexCadSnapshot(manifest), [manifest]);
   const highlighted = useMemo(
@@ -471,6 +475,21 @@ export function CadHierarchyTree({
                     ? "No made parts to draw"
                     : "Make drawings for this group"}
               </button>
+              {onOpenCam && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={count === 0}
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent disabled:opacity-50"
+                  onClick={() => {
+                    setMenu(null);
+                    onOpenCam([menu.id], partName(node));
+                  }}
+                >
+                  <PlateExportIcon size={14} />
+                  {single ? "Export plate for CAM" : "Export plates for CAM"}
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
