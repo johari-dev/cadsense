@@ -120,6 +120,21 @@ export function resolveImport(from: string, path: string): string | null {
 }
 
 /**
+ * Import paths in `source` that load a workspace file: not Onshape's std, not an Onshape element
+ * (document) import. [] when the source doesn't parse. Paths are as written, in source order; see
+ * {@link resolveImport} for the file each names.
+ */
+export function workspaceImports(source: string): readonly string[] {
+  const { module, diagnostics } = parseModule(sourceFile("<imports>", source));
+  if (diagnostics.length) return [];
+  return module.declarations.flatMap((node) =>
+    node.kind === "Import" && !node.path.startsWith(STD_PREFIX) && !isOnshapeElementPath(node.path)
+      ? [node.path]
+      : [],
+  );
+}
+
+/**
  * Loads modules and resolves names between them. `read` returns a module's source by import path:
  * `onshape/std/x.fs` for std, anything else for user modules.
  */

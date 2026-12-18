@@ -53,6 +53,23 @@ export function creatorOf(
   return undefined;
 }
 
+/** An open feature: its id, the state `abort` returns to, and the version it runs at. */
+interface Transaction {
+  readonly id: string;
+  readonly state: ContextState;
+  readonly version: FsValue;
+}
+
+/** A context at one moment, from `ModelContext.checkpoint`; its values are immutable. */
+export interface ContextCheckpoint {
+  readonly state: ContextState;
+  readonly statuses: ReadonlyMap<string, FsMap>;
+  readonly transactions: ReadonlyMap<number, Transaction>;
+  readonly nextToken: number;
+  readonly lastActiveId: FsValue;
+  readonly started: ReadonlyMap<string, number>;
+}
+
 const OK_STATUS = FsMap.fromEntries([["statusType", "OK"]]);
 
 /**
@@ -102,10 +119,7 @@ export class ModelContext {
    * Open features by token, innermost last, each with the version it runs at: its parent's, or
    * lower when its definition holds it back with `asVersion`.
    */
-  private readonly transactions = new Map<
-    number,
-    { readonly id: string; readonly state: ContextState; readonly version: FsValue }
-  >();
+  private readonly transactions = new Map<number, Transaction>();
   private nextToken = 1;
   /** Id of the most recently started top-level feature. */
   lastActiveId: FsValue = [];
@@ -217,6 +231,35 @@ export class ModelContext {
   }
   restore(snapshot: ContextState) {
     this.state = snapshot;
+  }
+
+  /**
+   * Everything a caller with the context can change: `snapshot`, plus what a rollback keeps
+   * (statuses), the open features and the ids started. `rewind` puts it all back, so a reading
+   * (a preview check) leaves no trace on the features run after it.
+   */
+  checkpoint(): ContextCheckpoint {
+    return {
+      state: this.state,
+      statuses: new Map(this.statuses),
+      transactions: new Map(this.transactions),
+      nextToken: this.nextToken,
+      lastActiveId: this.lastActiveId,
+      started: new Map(this.started),
+    };
+  }
+  /** Puts the context back as `checkpoint` read it; see {@link checkpoint}. */
+  rewind(checkpoint: ContextCheckpoint) {
+    const refill = <K, V>(target: Map<K, V>, from: ReadonlyMap<K, V>) => {
+      target.clear();
+      for (const [key, value] of from) target.set(key, value);
+    };
+    this.state = checkpoint.state;
+    refill(this.statuses, checkpoint.statuses);
+    refill(this.transactions, checkpoint.transactions);
+    this.nextToken = checkpoint.nextToken;
+    this.lastActiveId = checkpoint.lastActiveId;
+    refill(this.started, checkpoint.started);
   }
 
   /**

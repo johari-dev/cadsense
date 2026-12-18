@@ -1,0 +1,11 @@
+[
+  {
+    "label": "Hole edge distance at least 2x its diameter",
+    "measure": "evDistance(context, { \"side0\" : qGeometry(qCreatedBy(makeId(\"Feature1\"), EntityType.FACE), GeometryType.CYLINDER), \"side1\" : qContainsPoint(qCreatedBy(makeId(\"Base\"), EntityType.FACE), vector(100, 30, 5) * millimeter) }).distance",
+    "atLeast": "12 * millimeter"
+  },
+  {
+    "label": "Still one solid",
+    "measure": "size(evaluateQuery(context, qBodyType(qEverything(EntityType.BODY), BodyType.SOLID))) == 1"
+  }
+]

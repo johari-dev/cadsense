@@ -2,6 +2,7 @@ import {
   CAD_REVIEW_LEARNINGS_LIMIT,
   CadComment,
   CadCommentOutdated,
+  CadCommentFix,
   CadCommentProposal,
   CadCommentReceipt,
   CadCommentReviewed,
@@ -32,6 +33,7 @@ const encodeLearning = Schema.encodeEffect(Schema.fromJsonString(CadReviewLearni
 const encodeReceipt = Schema.encodeEffect(Schema.fromJsonString(CadCommentReceipt));
 const encodeReview = Schema.encodeEffect(Schema.fromJsonString(CadCommentReviewed));
 const encodeProposal = Schema.encodeEffect(Schema.fromJsonString(CadCommentProposal));
+const encodeFix = Schema.encodeEffect(Schema.fromJsonString(CadCommentFix));
 const encodeOutdated = Schema.encodeEffect(Schema.fromJsonString(CadCommentOutdated));
 export const readThreadCadComments = Effect.fn("readThreadCadComments")(function* (
   threadId: ThreadId,
@@ -123,6 +125,8 @@ export const projectCadCommentEvent = Effect.fn("projectCadCommentEvent")(functi
       yield* sql`INSERT INTO projection_cad_comment_receipts(thread_id, publication_key, record_json) VALUES(${receipt.threadId},${receipt.key},${yield* encodeReceipt(receipt)}) ON CONFLICT(thread_id, publication_key) DO NOTHING`;
     for (const { commentId, proposal } of event.payload.proposals)
       yield* sql`UPDATE projection_cad_comments SET record_json=json_set(record_json,'$.proposal',json(${yield* encodeProposal(proposal)})) WHERE comment_id=${commentId} AND thread_id=${event.payload.threadId}`;
+    for (const { commentId, fix } of event.payload.fixes)
+      yield* sql`UPDATE projection_cad_comments SET record_json=json_set(record_json,'$.fix',json(${yield* encodeFix(fix)})) WHERE comment_id=${commentId} AND thread_id=${event.payload.threadId}`;
   } else if (event.type === "thread.cad-comment-reviewed") {
     const p = event.payload;
     // The latest review owns the reason: a reopen or reason-less review clears the previous one.

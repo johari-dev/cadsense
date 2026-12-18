@@ -1,0 +1,11 @@
+[
+  {
+    "label": "The top edge is rounded",
+    "measure": "size(evaluateQuery(context, qGeometry(qOwnedByBody(qBodyType(qEverything(EntityType.BODY), BodyType.SOLID), EntityType.FACE), GeometryType.CYLINDER)))",
+    "atLeast": "1"
+  },
+  {
+    "label": "Still one solid",
+    "measure": "size(evaluateQuery(context, qBodyType(qEverything(EntityType.BODY), BodyType.SOLID))) == 1"
+  }
+]

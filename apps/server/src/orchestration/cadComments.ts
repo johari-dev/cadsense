@@ -56,10 +56,18 @@ export const decideCadComments = Effect.fn("decideCadComments")(function* (
         return yield* fail("comment-unavailable");
       if (entry.reason === null) {
         if (comment.outdated !== null) entries.push({ commentId: comment.id, outdated: null });
-      } else if (comment.outdated?.reason !== entry.reason)
+      } else if (
+        comment.outdated?.reason !== entry.reason ||
+        // A newer snapshot for the same reason: its rechecks read that revision.
+        comment.outdated.snapshotId !== command.snapshotId
+      )
         entries.push({
           commentId: comment.id,
-          outdated: { snapshotId: command.snapshotId, reason: entry.reason },
+          outdated: {
+            snapshotId: command.snapshotId,
+            reason: entry.reason,
+            rechecks: entry.rechecks,
+          },
         });
     }
     if (entries.length === 0) return yield* fail("outdated-unchanged");
@@ -80,8 +88,9 @@ export const decideCadComments = Effect.fn("decideCadComments")(function* (
       return yield* fail("invalid-comment-link");
     ids.add(c.id);
   }
-  for (const p of command.proposals) {
-    const comment = comments.find((c) => c.id === p.commentId);
+  // Proposals and fixes annotate an open finding of this chat; the user's review owns the rest.
+  for (const { commentId } of [...command.proposals, ...command.fixes]) {
+    const comment = comments.find((c) => c.id === commentId);
     if (!comment || comment.state !== "open") return yield* fail("comment-not-open");
   }
   for (const r of command.receipts) {
@@ -101,6 +110,7 @@ export const decideCadComments = Effect.fn("decideCadComments")(function* (
       comments: command.comments,
       receipts: command.receipts,
       proposals: command.proposals,
+      fixes: command.fixes,
     },
   };
 });

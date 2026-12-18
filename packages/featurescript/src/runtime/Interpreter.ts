@@ -143,7 +143,7 @@ function missingImportHint(module: ModuleInstance, namespace: readonly string[])
 export class Interpreter {
   readonly loader: ModuleLoader;
   private readonly builtins: BuiltinTable;
-  private readonly maxSteps: number;
+  private maxSteps: number;
   private readonly maxDepth: number;
   private steps = 0;
   private readonly calls: CallRecord[] = [];
@@ -206,6 +206,20 @@ export class Interpreter {
       throw error;
     } finally {
       this.calls.length = 0;
+    }
+  }
+
+  /**
+   * Runs `run` with `maxSteps` as the step budget of each top-level call in it (a preview check,
+   * which must not hold up the preview like a feature may), then puts the usual budget back.
+   */
+  withMaxSteps<T>(maxSteps: number, run: () => T): T {
+    const usual = this.maxSteps;
+    this.maxSteps = maxSteps;
+    try {
+      return run();
+    } finally {
+      this.maxSteps = usual;
     }
   }
 

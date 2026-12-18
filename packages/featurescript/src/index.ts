@@ -33,16 +33,19 @@ export {
   VIEWS,
   writePreview,
   type PreviewChanges,
+  type PreviewCheck,
   type PreviewResult,
   type PreviewStep,
   type SolidSummary,
   type SourceLocation,
+  type StepInput,
 } from "./preview/Preview.ts";
 export { dialogInputs, type DialogInput } from "./preview/Inputs.ts";
+export { measureChecks, type MeasureScope, type MeasuredCheck } from "./preview/Measure.ts";
 export { toGlb } from "./geometry/Glb.ts";
 export type { View } from "./preview/Render.ts";
 export { FsFault, FsThrow, type FsFrame } from "./runtime/Errors.ts";
-export { ModuleLoadError, type ModuleInstance } from "./runtime/Modules.ts";
+export { ModuleLoadError, workspaceImports, type ModuleInstance } from "./runtime/Modules.ts";
 export { equals, formatValue, FsMap, FsTagged, type FsValue } from "./runtime/Value.ts";
 export {
   defaultDefinition,
