@@ -70,6 +70,14 @@ describe("contextWindow", () => {
     expect(formatContextWindowTokens(258_000)).toBe("258k");
   });
 
+  it("rolls over to the next unit instead of printing 1000 of the smaller one", () => {
+    expect(formatContextWindowTokens(999.6)).toBe("1k");
+    expect(formatContextWindowTokens(999_499)).toBe("999k");
+    expect(formatContextWindowTokens(999_500)).toBe("1m");
+    expect(formatContextWindowTokens(999_999)).toBe("1m");
+    expect(formatContextWindowTokens(1_200_000)).toBe("1.2m");
+  });
+
   it("includes total processed tokens when available", () => {
     const snapshot = deriveLatestContextWindowSnapshot([
       makeActivity("activity-1", "context-window.updated", {

@@ -31,6 +31,16 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     expect(notes).toEqual([{ version: "1.0.0", items: ["Fix & polish 😀"] }]);
   });
 
+  it("keeps unknown named entities that match Object.prototype members", () => {
+    const notes = normalizeDesktopUpdateReleaseNotes(
+      "- Fix &constructor; and &toString; handling",
+      "1.0.0",
+    );
+    expect(notes).toEqual([
+      { version: "1.0.0", items: ["Fix &constructor; and &toString; handling"] },
+    ]);
+  });
+
   it("ignores malformed entries instead of throwing", () => {
     const notes = normalizeDesktopUpdateReleaseNotes(
       [

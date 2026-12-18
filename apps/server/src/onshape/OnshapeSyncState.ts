@@ -49,6 +49,7 @@ export const MAX_EXPORT_BYTES = MAX_ASSEMBLY_EXPORT_BYTES;
 const missing = (error: unknown) =>
   Predicate.isObject(error) && "code" in error && error.code === "ENOENT";
 const corrupt = () => new CadSnapshotStoreError({ reason: "corrupt" });
+const isStoreError = Schema.is(CadSnapshotStoreError);
 const digest = (bytes: Uint8Array) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
 
 export interface OnshapeSyncEntry {
@@ -85,10 +86,12 @@ export const make = Effect.gen(function* () {
   const directory = NodePath.join(config.stateDir, "onshape-sync");
   // Serialize checkpoint ownership; no background task spends Onshape quota.
   const lock = yield* Semaphore.make(1);
+  // A store error thrown by `run` keeps its reason; any other failure is "unavailable".
   const io = <A>(run: () => Promise<A>) =>
     Effect.tryPromise({
       try: run,
-      catch: () => new CadSnapshotStoreError({ reason: "unavailable" }),
+      catch: (error) =>
+        isStoreError(error) ? error : new CadSnapshotStoreError({ reason: "unavailable" }),
     });
   const assertDirectory = async () => {
     const stat = await NodeFSP.lstat(directory);

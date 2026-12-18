@@ -9,9 +9,10 @@ export function providerInstanceInitials(label: string): string {
   const words = label.replace(/[_-]+/g, " ").split(/\s+/u).filter(Boolean);
   if (words.length === 0) return "";
   if (words.length === 1) return clip(words[0]!, 2).toUpperCase();
+  // Each word's first code point, not its first UTF-16 unit, so an emoji is not cut in half.
   return words
     .slice(0, 2)
-    .map((word) => word[0]?.toUpperCase() ?? "")
+    .map((word) => Array.from(word)[0]?.toUpperCase() ?? "")
     .join("");
 }
 

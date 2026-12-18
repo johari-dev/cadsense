@@ -95,6 +95,78 @@ describe("orchestration projector", () => {
     ]);
   });
 
+  it("drops a deleted thread's CAD sessions and user view when its id is created again", async () => {
+    const now = "2026-01-01T00:00:00.000Z";
+    const created = (sequence: number, threadId: string) =>
+      makeEvent({
+        sequence,
+        type: "thread.created",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: now,
+        commandId: `cmd-create-${sequence}`,
+        payload: {
+          threadId,
+          projectId: "project-1",
+          title: "demo",
+          modelSelection: { provider: ProviderDriverKind.make("codex"), model: "gpt-5-codex" },
+          runtimeMode: "full-access",
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+    const cadEvents = (sequence: number, threadId: string) => [
+      makeEvent({
+        sequence,
+        type: "thread.cad-context-ensured",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: now,
+        commandId: `cmd-context-${sequence}`,
+        payload: {
+          session: { contextId: `context-${threadId}`, threadId, childKey: null, revision: 3 },
+        },
+      }),
+      makeEvent({
+        sequence: sequence + 1,
+        type: "thread.cad-user-view-set",
+        aggregateKind: "thread",
+        aggregateId: threadId,
+        occurredAt: now,
+        commandId: `cmd-user-view-${sequence}`,
+        payload: { threadId, view: { revision: 4 } },
+      }),
+    ];
+    const events = [
+      created(1, "thread-1"),
+      created(2, "thread-2"),
+      ...cadEvents(3, "thread-1"),
+      ...cadEvents(5, "thread-2"),
+      makeEvent({
+        sequence: 7,
+        type: "thread.deleted",
+        aggregateKind: "thread",
+        aggregateId: "thread-1",
+        occurredAt: now,
+        commandId: "cmd-delete",
+        payload: { threadId: "thread-1", deletedAt: now },
+      }),
+      created(8, "thread-1"),
+    ];
+
+    let model = createEmptyReadModel(now);
+    for (const event of events) {
+      model = await Effect.runPromise(projectEvent(model, event));
+    }
+
+    // The SQL projection clears these rows on thread.created, and the command
+    // read model must agree with it: the recreated thread starts at no revision.
+    expect(model.cadSessions).toEqual([
+      { contextId: "context-thread-2", threadId: "thread-2", childKey: null, revision: 3 },
+    ]);
+    expect(model.cadUserViews).toEqual([{ threadId: "thread-2", revision: 4 }]);
+  });
+
   it("fails when event payload cannot be decoded by runtime schema", async () => {
     const now = "2026-01-01T00:00:00.000Z";
     const model = createEmptyReadModel(now);

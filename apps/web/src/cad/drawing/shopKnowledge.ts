@@ -275,7 +275,8 @@ export interface Stock {
 /** Stock sizes print in the inches they are sold by; lengths to cut follow the sheet's units. */
 export const stockFor = (part: PartAnalysis, material: string, units: Units): Stock => {
   const { shape } = part;
-  if (/3d print|pla|petg|onyx|nylon|tpu/i.test(material)) {
+  // The same rule as `shopRoute`: "pla" ends there, so plate, plastic and plain steel are not prints.
+  if (/3d print|pla\b|petg|onyx|nylon|tpu/i.test(material)) {
     return { description: `3D print (${material})`, note: null };
   }
   if (shape.kind === "turned") {

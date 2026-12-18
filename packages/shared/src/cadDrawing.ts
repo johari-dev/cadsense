@@ -50,9 +50,14 @@ export const resolveDrawingSheets = (
     }
     return result;
   };
-  const wholeAssembly = counts(
-    manifest.nodes.filter((node) => node.kind === "part" && !node.suppressed),
+  // Every part that is built: a part under a suppressed assembly is suppressed with it.
+  const built = new Map(
+    manifest.nodes
+      .filter((node) => node.parentId === null)
+      .flatMap((root) => partsUnder(root.id))
+      .map((part) => [part.id, part]),
   );
+  const wholeAssembly = counts([...built.values()]);
   const assets = new Map(manifest.assets.map((asset) => [asset.geometryKey, asset]));
   const metadata = new Map(manifest.parts.map((part) => [part.geometryKey, part]));
   // Part occurrences under the selected assemblies, each counted once even when the selection
@@ -64,11 +69,11 @@ export const resolveDrawingSheets = (
     const node = nodes.get(id);
     if (!node) continue;
     if (node.kind === "part") {
-      if (!node.suppressed && node.sourcePartKey) named.set(node.sourcePartKey, node);
+      if (built.has(node.id) && node.sourcePartKey) named.set(node.sourcePartKey, node);
       continue;
     }
     for (const part of partsUnder(id)) {
-      if (isBoughtPart(partName(part))) continue;
+      if (!built.has(part.id) || isBoughtPart(partName(part))) continue;
       grouped.set(part.id, part);
       if (part.sourcePartKey && !examples.has(part.sourcePartKey))
         examples.set(part.sourcePartKey, part);

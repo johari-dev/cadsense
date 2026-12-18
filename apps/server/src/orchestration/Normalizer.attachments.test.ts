@@ -316,6 +316,25 @@ describe("normalizeDispatchCommand attachments", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("removes earlier inline images when a later attachment cannot be normalized", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+
+      const failure = yield* normalizeDispatchCommand(
+        turnStartCommand({
+          attachments: [
+            { dataUrl: "data:image/png;base64,cGl4ZWxz", sizeBytes: 6 },
+            { id: `pending-${attachmentUuid}`, sizeBytes: 6 },
+          ],
+        }),
+      ).pipe(Effect.flip);
+
+      expect(failure.message).toContain("not found");
+      // The rejected command never reaches a thread, so nothing may keep the file.
+      expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("rejects uploaded attachments with the wrong size or thread", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

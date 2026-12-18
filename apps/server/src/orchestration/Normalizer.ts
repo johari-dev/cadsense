@@ -133,7 +133,9 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
       return canonicalCommand as OrchestrationCommand;
     }
 
-    const claimedAttachmentPaths: string[] = [];
+    // Files this call created for the thread, claimed copies and inline images alike. A later
+    // attachment that fails removes them, because the rejected command never reaches the thread.
+    const createdAttachmentPaths: string[] = [];
     const normalizedAttachments = yield* Effect.forEach(
       canonicalCommand.message.attachments,
       (attachment) =>
@@ -193,7 +195,7 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
                   }),
               ),
             );
-            claimedAttachmentPaths.push(claim.finalPath);
+            createdAttachmentPaths.push(claim.finalPath);
 
             return normalizedAttachment;
           }
@@ -253,11 +255,12 @@ export const normalizeDispatchCommand = (command: ClientOrchestrationCommand) =>
                 }),
             ),
           );
+          createdAttachmentPaths.push(attachmentPath);
 
           return persistedAttachment;
         }),
       { concurrency: 1 },
-    ).pipe(Effect.tapError(() => removeClaimedAttachmentPaths(claimedAttachmentPaths)));
+    ).pipe(Effect.tapError(() => removeClaimedAttachmentPaths(createdAttachmentPaths)));
 
     return {
       ...canonicalCommand,

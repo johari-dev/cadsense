@@ -158,6 +158,21 @@ describe("preview meshes", () => {
     for (const bufferView of json.bufferViews) expect(bufferView.byteOffset % 4).toBe(0);
   });
 
+  it("pads the GLB's JSON chunk by its bytes, so a non-ASCII body name keeps it aligned", () => {
+    // A body is named after the feature that made it, and a feature id can be any string.
+    for (const name of ["é", "éé", "ééé", "Tôle 😀"]) {
+      const glb = toGlb([{ bodyId: "b", name, groups: [] }]);
+      const view = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+      const jsonLength = view.getUint32(12, true);
+      expect(jsonLength % 4).toBe(0);
+      expect(view.getUint32(20 + jsonLength + 4, true)).toBe(0x004e4942);
+      const json = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + jsonLength))) as {
+        nodes: { name: string }[];
+      };
+      expect(json.nodes[0]!.name).toBe(name);
+    }
+  });
+
   it("reads each location's transformation once, not per face and edge, and frees it", () => {
     // Two boxes in one body, each moved its own way: 12 faces and 24 edges at two locations.
     const moved = (x: number) => {

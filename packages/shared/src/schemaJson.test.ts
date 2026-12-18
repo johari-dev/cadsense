@@ -53,6 +53,16 @@ Done.`),
     });
   });
 
+  it("reads each comment whole, whatever comment marker sits inside it", () => {
+    expect(
+      decodeLenientJson(`{
+        /* docs: https://example.com/schema */
+        "a": 1, // closes nothing: /*
+        "b": "// not a comment, /* nor this */"
+      }`),
+    ).toEqual({ a: 1, b: "// not a comment, /* nor this */" });
+  });
+
   it("rejects malformed JSON after lenient preprocessing", () => {
     expect(() => decodeLenientJson('{ "enabled": true,, }')).toThrow();
   });

@@ -1,8 +1,22 @@
-import { CadSnapshotId, CadSnapshotManifest, CadViewState, ProjectId } from "@cadsense/contracts";
+import {
+  CadSnapshotId,
+  CadSnapshotManifest,
+  CadViewState,
+  OnshapeProjectSource,
+  ProjectId,
+  type ProjectSourceFields,
+} from "@cadsense/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { indexCadSnapshot, initialCadView, rebaseCadView, updateCadView } from "./CadViewState.ts";
+import { localCadElementId } from "../localCad/LocalCadFiles.ts";
+import {
+  defaultCadRoot,
+  indexCadSnapshot,
+  initialCadView,
+  rebaseCadView,
+  updateCadView,
+} from "./CadViewState.ts";
 import { readCadHierarchy } from "./CadHierarchy.ts";
 
 const id = (value: number) => value.toString(16).padStart(64, "0");
@@ -403,3 +417,64 @@ it.effect("rejects invalid inspection batches without partial changes", () =>
     }
   }),
 );
+
+// Ways the default root can fail: an Onshape link saved without a configuration ("") never
+// matches the root its sync stored as "default", so a project with two roots opens nothing; a
+// local project opens another configuration of its file, or another file's root; a project with
+// several roots and no link opens an arbitrary one, so the agent reviews CAD the user is not
+// looking at.
+const decodeOnshapeSource = Schema.decodeUnknownSync(OnshapeProjectSource);
+describe("defaultCadRoot", () => {
+  const element = "e".repeat(24);
+  const other = "f".repeat(24);
+  const onshape = (source: { elementId?: string; configuration: string }) => ({
+    onshapeSource: decodeOnshapeSource({
+      connectionId: "00000000-0000-4000-8000-000000000009",
+      host: "https://cad.onshape.com",
+      documentId: "a".repeat(24),
+      workspaceType: "w",
+      workspaceId: "c".repeat(24),
+      ...source,
+    }),
+  });
+  const root = (elementId: string, configuration: string) => ({ elementId, configuration });
+  const roots = [root(other, "default"), root(element, "Size=Large"), root(element, "default")];
+
+  it("opens the linked Onshape element in its linked configuration", () => {
+    assert.deepStrictEqual(
+      defaultCadRoot(onshape({ elementId: element, configuration: "" }), roots),
+      root(element, "default"),
+    );
+    assert.deepStrictEqual(
+      defaultCadRoot(onshape({ elementId: element, configuration: "Size=Large" }), roots),
+      root(element, "Size=Large"),
+    );
+  });
+
+  it("opens a local project's file as it was saved, not another configuration or file", () => {
+    const arm = localCadElementId("cad/arm.sldasm");
+    const local = { localCadSource: { filePath: "cad/arm.sldasm" } };
+    assert.deepStrictEqual(
+      defaultCadRoot(local, [
+        root(localCadElementId("cad/base.step"), "default"),
+        root(arm, "Stowed"),
+        root(arm, "default"),
+      ]),
+      root(arm, "default"),
+    );
+  });
+
+  it("falls back to the only root, and to none when several could be meant", () => {
+    const unsynced = onshape({ elementId: "9".repeat(24), configuration: "" });
+    const document = onshape({ configuration: "" });
+    const folder: ProjectSourceFields = {};
+    for (const project of [unsynced, document, folder]) {
+      assert.deepStrictEqual(defaultCadRoot(project, [root(other, "default")]), {
+        elementId: other,
+        configuration: "default",
+      });
+      assert.isUndefined(defaultCadRoot(project, roots));
+      assert.isUndefined(defaultCadRoot(project, []));
+    }
+  });
+});

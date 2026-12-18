@@ -327,5 +327,97 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
         expect(escapedStat).toBeNull();
       }),
     );
+
+    it.effect("rejects writes through a symlinked directory that leaves the workspace root", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcessPlatform) === "win32") return;
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const outsideDir = yield* makeTempDir;
+        yield* fileSystem.symlink(outsideDir, path.join(cwd, "linked"));
+
+        const error = yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "linked/nested/escape.md", contents: "# nope\n" })
+          .pipe(Effect.flip);
+
+        expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+        expect(error).toMatchObject({
+          workspaceRoot: cwd,
+          relativePath: "linked/nested/escape.md",
+          resolvedWorkspaceRoot: yield* fileSystem.realPath(cwd),
+          resolvedPath: yield* fileSystem.realPath(outsideDir),
+        });
+        expect(yield* fileSystem.readDirectory(outsideDir)).toEqual([]);
+      }),
+    );
+
+    it.effect("rejects writes through a symlinked file that leaves the workspace root", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcessPlatform) === "win32") return;
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const outsideDir = yield* makeTempDir;
+        yield* writeTextFile(outsideDir, "target.md", "outside\n");
+        yield* fileSystem.symlink(path.join(outsideDir, "target.md"), path.join(cwd, "linked.md"));
+        // A dangling link has no real path, but a write would still create its target.
+        yield* fileSystem.symlink(path.join(outsideDir, "missing.md"), path.join(cwd, "new.md"));
+
+        const existing = yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "linked.md", contents: "overwritten\n" })
+          .pipe(Effect.flip);
+        const dangling = yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "new.md", contents: "created\n" })
+          .pipe(Effect.flip);
+
+        expect(existing).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+        expect(dangling).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+        expect(yield* fileSystem.readFileString(path.join(outsideDir, "target.md"))).toBe(
+          "outside\n",
+        );
+        expect(yield* fileSystem.readDirectory(outsideDir)).toEqual(["target.md"]);
+      }),
+    );
+
+    it.effect("still writes through a symlink that stays inside the workspace root", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcessPlatform) === "win32") return;
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        yield* fileSystem.makeDirectory(path.join(cwd, "real"));
+        yield* fileSystem.symlink(path.join(cwd, "real"), path.join(cwd, "alias"));
+
+        const result = yield* workspaceFileSystem.writeFile({
+          cwd,
+          relativePath: "alias/notes/plan.md",
+          contents: "# Plan\n",
+        });
+
+        expect(result).toEqual({ relativePath: "alias/notes/plan.md" });
+        expect(yield* fileSystem.readFileString(path.join(cwd, "real/notes/plan.md"))).toBe(
+          "# Plan\n",
+        );
+      }),
+    );
+
+    it.effect("reports a file used as a parent directory as a failed directory creation", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "plan.md", "# Plan\n");
+
+        const error = yield* workspaceFileSystem
+          .writeFile({ cwd, relativePath: "plan.md/child.md", contents: "nope\n" })
+          .pipe(Effect.flip);
+
+        expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFileSystemOperationError);
+        expect(error).toMatchObject({ operation: "make-directory" });
+      }),
+    );
   });
 });

@@ -22,12 +22,13 @@ function fileName(path: string): string {
 function findMatchIndices(value: string, query: string): number[] | null {
   if (!query) return [];
 
-  const normalizedValue = value.toLowerCase();
   const indices: number[] = [];
   let queryIndex = 0;
 
-  for (let valueIndex = 0; valueIndex < normalizedValue.length; valueIndex += 1) {
-    if (normalizedValue[valueIndex] !== query[queryIndex]) continue;
+  // Lowercase one unit at a time. Lowercasing the whole value can lengthen it ("İ" becomes
+  // two units), which would shift every later index off the text the caller highlights.
+  for (let valueIndex = 0; valueIndex < value.length; valueIndex += 1) {
+    if (value[valueIndex]?.toLowerCase() !== query[queryIndex]) continue;
     indices.push(valueIndex);
     queryIndex += 1;
     if (queryIndex === query.length) return indices;

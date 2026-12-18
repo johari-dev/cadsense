@@ -227,6 +227,31 @@ export function block(context is Context, id is Id)
     ),
   );
 
+  it.live("runs a script, and its import, from a folder whose name starts with two dots", () =>
+    run(
+      Effect.gen(function* () {
+        // Failure mode: "..drafts" read as the parent folder "..", so a file inside the workspace
+        // is refused, or its import reads as missing.
+        const h = yield* harness({
+          "..drafts/block.fs": `FeatureScript 3083;
+import(path : "onshape/std/geometry.fs", version : "3083.0");
+export function block(context is Context, id is Id)
+{
+    fCuboid(context, id + "c", { "corner1" : vector(0, 0, 0) * millimeter, "corner2" : vector(10, 10, 10) * millimeter });
+}
+`,
+          "..drafts/robot.fs": feature("block(context, id);").replace(
+            'version : "3083.0");',
+            'version : "3083.0");\nimport(path : "block.fs", version : "");',
+          ),
+        });
+        const { result } = yield* h.preview({ path: "..drafts/robot.fs" });
+        assert.equal(result.status, "OK", result.summary);
+        assert.closeTo(result.solids[0]!.volumeMm3, 1000, 1e-6);
+      }),
+    ),
+  );
+
   it.live("stops a preview that runs too long and serves the next one from a fresh worker", () =>
     run(
       Effect.gen(function* () {

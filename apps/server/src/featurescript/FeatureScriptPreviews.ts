@@ -205,7 +205,11 @@ export const make = (options: Partial<FeatureScriptPreviewOptions> = {}) =>
     /** A workspace-relative module path for `relative`, refusing paths that leave the workspace. */
     const workspacePath = (root: string, field: string, relative: string) => {
       const inside = path.relative(root, path.resolve(root, relative));
-      return inside.startsWith("..") || path.isAbsolute(inside) || inside === ""
+      // Only a ".." segment leaves the workspace; a name may start with two dots ("..drafts").
+      return inside === ".." ||
+        inside.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(inside) ||
+        inside === ""
         ? Effect.fail(invalid(`${field} must be a file inside the project workspace.`))
         : Effect.succeed(inside.split(path.sep).join("/"));
     };

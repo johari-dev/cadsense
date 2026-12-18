@@ -1,9 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// @effect-diagnostics nodeBuiltinImport:off globalTimers:off
 import * as NodeZlib from "node:zlib";
 import { describe, expect, it } from "vite-plus/test";
 import {
   acceptsPreparedCadEncoding,
+  CAD_BUNDLE_RANGE_BYTES,
   createCadBundlePlan,
+  createCadBundleRange,
   makePreparedCadTransferCache,
 } from "./CadPreparedTransfer.ts";
 
@@ -59,6 +61,68 @@ describe("prepared CAD transfers", () => {
         slices: [{ sha256: "b", byteLength: 2, start: 1, end: 2 }],
       },
     ]);
+  });
+
+  it("cuts a requested range into the asset bytes it covers, at asset edges too", () => {
+    // Failure modes: a range that starts or ends on an asset's first or last byte takes a byte
+    // from its neighbor, or returns an empty slice; a repeated asset shifts every later offset.
+    const plan = createCadBundlePlan({
+      snapshotId: "snapshot-a",
+      assets: [asset("a", 3), asset("b", 5), asset("a", 3), asset("c", 2)],
+    });
+    const slices = (start: number, end: number) =>
+      createCadBundleRange(plan, start, end).slices.map((slice) => [
+        slice.sha256,
+        slice.start,
+        slice.end,
+      ]);
+    expect(plan.totalBytes).toBe(10);
+    expect(slices(0, 2)).toEqual([["a", 0, 3]]);
+    expect(slices(2, 3)).toEqual([
+      ["a", 2, 3],
+      ["b", 0, 1],
+    ]);
+    expect(slices(3, 7)).toEqual([["b", 0, 5]]);
+    expect(slices(7, 8)).toEqual([
+      ["b", 4, 5],
+      ["c", 0, 1],
+    ]);
+    expect(slices(9, 9)).toEqual([["c", 1, 2]]);
+    for (let start = 0; start < plan.totalBytes; start++)
+      for (let end = start; end < plan.totalBytes; end++)
+        expect(
+          createCadBundleRange(plan, start, end).slices.reduce(
+            (total, slice) => total + slice.end - slice.start,
+            0,
+          ),
+        ).toBe(end - start + 1);
+  });
+
+  it("refuses ranges outside the bundle, reversed, fractional, or over the HTTP limit", () => {
+    const plan = createCadBundlePlan({ snapshotId: "snapshot-a", assets: [asset("a", 4)] });
+    const large = createCadBundlePlan({
+      snapshotId: "snapshot-b",
+      assets: [asset("a", CAD_BUNDLE_RANGE_BYTES + 1)],
+    });
+    for (const [start, end] of [
+      [0, 4],
+      [-1, 2],
+      [3, 2],
+      [0.5, 2],
+      [0, Number.NaN],
+    ] as const)
+      expect(() => createCadBundleRange(plan, start, end), `${start}-${end}`).toThrow(RangeError);
+    expect(() => createCadBundleRange(large, 0, CAD_BUNDLE_RANGE_BYTES)).toThrow(RangeError);
+    expect(createCadBundleRange(large, 1, CAD_BUNDLE_RANGE_BYTES).slices).toEqual([
+      { ...asset("a", CAD_BUNDLE_RANGE_BYTES + 1), start: 1, end: CAD_BUNDLE_RANGE_BYTES + 1 },
+    ]);
+    expect(large.ranges.map((range) => [range.start, range.end])).toEqual([
+      [0, CAD_BUNDLE_RANGE_BYTES - 1],
+      [CAD_BUNDLE_RANGE_BYTES, CAD_BUNDLE_RANGE_BYTES],
+    ]);
+    expect(() =>
+      createCadBundlePlan({ snapshotId: "snapshot-c", assets: [asset("a", 0)] }),
+    ).toThrow(RangeError);
   });
 
   it("recognizes Brotli without overriding an explicit zero quality", () => {
@@ -226,6 +290,52 @@ describe("prepared CAD transfers", () => {
       retainedIdentities: 1,
       warmJobs: 0,
     });
+  });
+
+  it("keeps a finished preparation's slot for the waiter it woke", async () => {
+    const plan = createCadBundlePlan(
+      { snapshotId: "snapshot-a", assets: [asset("a", 4)] },
+      { rangeBytes: 4 },
+    );
+    const first = pending();
+    const rest = pending();
+    let encodes = 0;
+    let active = 0;
+    let peak = 0;
+    const cache = makePreparedCadTransferCache({
+      maxConcurrentPreparations: 1,
+      encode: async (input) => {
+        const gate = encodes++ === 0 ? first : rest;
+        active++;
+        peak = Math.max(peak, active);
+        await gate.promise;
+        active--;
+        return input;
+      },
+    });
+    const read = async () => bytes("abcd");
+    const macrotask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    // No scene retains the plan, so every request prepares on its own.
+    const requests = [
+      cache.get(plan, plan.ranges[0]!, read),
+      cache.get(plan, plan.ranges[0]!, read),
+    ];
+    await macrotask();
+    expect({ encodes, active }).toEqual({ encodes: 1, active: 1 });
+
+    // Requests arriving on every microtask around the moment the first one finishes: the slot it
+    // gives up belongs to the request already waiting, not to one of these.
+    first.resolve();
+    for (let depth = 1; depth <= 8; depth++) {
+      let arrival = Promise.resolve();
+      for (let hop = 1; hop < depth; hop++) arrival = arrival.then(() => undefined);
+      requests.push(arrival.then(() => cache.get(plan, plan.ranges[0]!, read)));
+    }
+    await macrotask();
+    rest.resolve();
+
+    expect(await Promise.all(requests)).toEqual(requests.map(() => bytes("abcd")));
+    expect(peak).toBe(1);
   });
 
   it("evicts an identity only after its final scene owner releases", async () => {

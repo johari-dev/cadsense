@@ -7,10 +7,18 @@ interface ParsedSemver {
 
 const SEMVER_NUMBER_SEGMENT = /^\d+$/;
 
+/** Splits at the first hyphen only: prerelease identifiers may hold hyphens ("rc-1"). */
+function splitPrerelease(version: string): readonly [main: string, prerelease: string | undefined] {
+  const hyphen = version.indexOf("-");
+  return hyphen === -1
+    ? [version, undefined]
+    : [version.slice(0, hyphen), version.slice(hyphen + 1)];
+}
+
 export function normalizeSemverVersion(version: string): string {
-  const [main, prerelease] = version.trim().split("-", 2);
+  const [main, prerelease] = splitPrerelease(version.trim());
   const segments: string[] = [];
-  for (const segment of (main ?? "").split(".")) {
+  for (const segment of main.split(".")) {
     const trimmed = segment.trim();
     if (trimmed.length > 0) {
       segments.push(trimmed);
@@ -31,7 +39,7 @@ export function normalizeSemverVersion(version: string): string {
 
 export function parseSemver(value: string): ParsedSemver | null {
   const normalized = normalizeSemverVersion(value).replace(/^v/, "");
-  const [main = "", prerelease] = normalized.split("-", 2);
+  const [main, prerelease] = splitPrerelease(normalized);
   const segments = main.split(".");
   if (segments.length !== 3) {
     return null;
@@ -167,7 +175,12 @@ export const satisfiesSemverRange: (rawVersion: string, range: string) => boolea
     };
 
     return range.split("||").some((group) => {
-      const comparators = group.trim().split(/\s+/).filter(Boolean);
+      // ">= 24.10" is one comparator: join an operator to the version after it before splitting.
+      const comparators = group
+        .trim()
+        .replace(/(\^|>=|<=|>|<|=)\s+/g, (_match, operator) => operator)
+        .split(/\s+/)
+        .filter(Boolean);
       if (comparators.length === 0) {
         return false;
       }

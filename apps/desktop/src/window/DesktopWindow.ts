@@ -177,12 +177,18 @@ function buildConnectingSplashDataUrl(): string {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
+// Compares scheme and host rather than `origin`: the main process uses Node's
+// URL, which reports the opaque origin "null" for every non-web scheme, so the
+// app's own custom scheme would otherwise match mailto:, file:, data: and any
+// other custom-scheme URL.
 export function isSameOriginRendererNavigation(input: {
   readonly applicationUrl: string;
   readonly navigationUrl: string;
 }): boolean {
   try {
-    return new URL(input.applicationUrl).origin === new URL(input.navigationUrl).origin;
+    const application = new URL(input.applicationUrl);
+    const navigation = new URL(input.navigationUrl);
+    return application.protocol === navigation.protocol && application.host === navigation.host;
   } catch {
     return false;
   }

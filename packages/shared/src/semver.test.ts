@@ -46,6 +46,12 @@ describe("semver helpers", () => {
     expect(compareSemverVersions("2.1.111-beta.1", "2.1.111")).toBeLessThan(0);
   });
 
+  it("keeps hyphens inside prerelease identifiers", () => {
+    expect(parseSemver("1.0.0-rc-1.2")?.prerelease).toEqual(["rc-1", "2"]);
+    expect(compareSemverVersions("1.0.0-rc-1", "1.0.0-rc-2")).toBeLessThan(0);
+    expect(normalizeSemverVersion("20-rc-1")).toBe("20.0.0-rc-1");
+  });
+
   it("falls back to lexical comparison for malformed numeric segments", () => {
     expect(compareSemverVersions("1.2.3abc", "1.2.10")).toBeGreaterThan(0);
   });
@@ -53,6 +59,13 @@ describe("semver helpers", () => {
   it("supports comparison comparators", () => {
     expect(satisfiesSemverRange("24.9.0", ">=24.0 <24.10")).toBe(true);
     expect(satisfiesSemverRange("24.10.0", ">=24.0 <24.10")).toBe(false);
+  });
+
+  it("accepts whitespace between an operator and its version", () => {
+    expect(satisfiesSemverRange("24.10.0", ">= 24.10")).toBe(true);
+    expect(satisfiesSemverRange("24.9.0", ">= 24.10")).toBe(false);
+    expect(satisfiesSemverRange("24.9.0", ">= 24.0 < 24.10 || ^ 26")).toBe(true);
+    expect(satisfiesSemverRange("25.0.0", ">= 24.0 < 24.10 || ^ 26")).toBe(false);
   });
 
   it("honors caret range upper bounds for zero-major versions", () => {

@@ -241,20 +241,25 @@ export function tokenize(file: SourceFile): { tokens: Token[]; diagnostics: Diag
         if (ch === "\n" || ch === "\r") break;
         if (ch === "\\") {
           const next = text[i + 1];
+          // A backslash can't carry the string past the end of its line or of the file.
+          if (next === undefined || next === "\n" || next === "\r") {
+            i++;
+            break;
+          }
           if (next === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
             value += String.fromCharCode(Number.parseInt(text.slice(i + 2, i + 6), 16));
             i += 6;
-          } else if (next !== undefined && next in ESCAPES) {
+          } else if (next in ESCAPES) {
             value += ESCAPES[next];
             i += 2;
           } else {
             // Keep the text; Onshape accepts some escapes it doesn't document (e.g. regex `\\.` is `\\` + `.`).
             diagnostics.push({
               code: "invalid-escape",
-              message: `Unknown escape \\${next ?? ""} in a string.`,
+              message: `Unknown escape \\${next} in a string.`,
               span: { start: i, end: i + 2 },
             });
-            value += next ?? "";
+            value += next;
             i += 2;
           }
           continue;

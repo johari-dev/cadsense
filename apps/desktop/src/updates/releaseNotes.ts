@@ -38,8 +38,9 @@ function decodeCodePoint(codePoint: number, entity: string): string {
 }
 
 function decodeHtmlEntity(entity: string): string {
-  const named = HTML_ENTITY_REPLACEMENTS[entity];
-  if (named) return named;
+  if (Object.hasOwn(HTML_ENTITY_REPLACEMENTS, entity)) {
+    return HTML_ENTITY_REPLACEMENTS[entity] ?? `&${entity};`;
+  }
   if (entity.startsWith("#x")) {
     return decodeCodePoint(Number.parseInt(entity.slice(2), 16), entity);
   }

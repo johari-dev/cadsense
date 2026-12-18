@@ -24,12 +24,21 @@ import {
   localCadMicroversionId,
   localCadRootIdentity,
 } from "./LocalCadFiles.ts";
-import { buildLocalCadDraft, make as makeImport } from "./LocalCadImport.ts";
-import { LOCAL_CAD_TESSELLATION_PROFILE, type LocalCadModel } from "./LocalCadTessellation.ts";
+import { readCadTriangleMesh } from "../cad/CadChecks.ts";
+import { transformCadMeshPoint } from "../cad/CadMeshGeometry.ts";
+import { buildLocalCadDraft, localCadMeshGlb, make as makeImport } from "./LocalCadImport.ts";
+import {
+  LOCAL_CAD_TESSELLATION_PROFILE,
+  type LocalCadMesh,
+  type LocalCadModel,
+  type Rgb,
+} from "./LocalCadTessellation.ts";
 import { SolidWorks, type SolidWorksNode } from "./SolidWorksBridge.ts";
 import {
   buildSolidWorksDraft,
+  mergeLocalCadMeshes,
   reusableSolidWorksParts,
+  solidWorksTransform,
   type SolidWorksPartGeometry,
 } from "./SolidWorksImport.ts";
 
@@ -330,4 +339,193 @@ describe("SolidWorks import profile", () => {
         Effect.scoped,
       ),
   );
+});
+
+describe("solidWorksTransform", () => {
+  // Ways this can fail: the rotation is read transposed, so every turned part turns the other
+  // way; the scale reaches the translation; a root or a short array is not the identity.
+  it("turns a part the way SolidWorks placed it", () => {
+    // SolidWorks multiplies row vectors: this turns +X to +Y, then moves by (10, 20, 30).
+    const placed = solidWorksTransform([0, 1, 0, -1, 0, 0, 0, 0, 1, 10, 20, 30, 1, 0, 0, 0]);
+    assert.deepStrictEqual(transformCadMeshPoint([1, 0, 0], placed), [10, 21, 30]);
+    assert.deepStrictEqual(transformCadMeshPoint([0, 1, 0], placed), [9, 20, 30]);
+  });
+
+  it("scales the part but not where it sits, and reads a zero scale as one", () => {
+    const doubled = solidWorksTransform([1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 20, 30, 2, 0, 0, 0]);
+    assert.deepStrictEqual(transformCadMeshPoint([1, 2, 3], doubled), [12, 24, 36]);
+    const unscaled = solidWorksTransform([1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 20, 30, 0, 0, 0, 0]);
+    assert.deepStrictEqual(transformCadMeshPoint([1, 2, 3], unscaled), [11, 22, 33]);
+  });
+
+  it("places the root, and a transform too short to read, at the identity", () => {
+    for (const data of [null, [1, 0, 0, 0, 1, 0, 0, 0, 1, 5, 5, 5]])
+      assert.deepStrictEqual(
+        transformCadMeshPoint([1, 2, 3], solidWorksTransform(data)),
+        [1, 2, 3],
+      );
+  });
+});
+
+const RED: Rgb = [1, 0, 0];
+const GREEN: Rgb = [0, 1, 0];
+const BLUE: Rgb = [0, 0, 1];
+const GRAY: Rgb = [0.5, 0.5, 0.5];
+/** A body of separate triangles in the XY plane, triangle `t` at x = `offset + t`. */
+const body = (triangles: number, offset: number, extra: Partial<LocalCadMesh> = {}) => {
+  const position: number[] = [];
+  for (let t = 0; t < triangles; t++)
+    position.push(offset + t, 0, 0, offset + t + 1, 0, 0, offset + t, 1, 0);
+  return {
+    name: "body",
+    color: null,
+    faces: [],
+    position: Float32Array.from(position),
+    normal: null,
+    index: Uint32Array.from({ length: triangles * 3 }, (_, i) => i),
+    ...extra,
+  } satisfies LocalCadMesh;
+};
+const decodeGlbJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      accessors: Schema.Array(Schema.Struct({ bufferView: Schema.Number, count: Schema.Number })),
+      bufferViews: Schema.Array(
+        Schema.Struct({ byteOffset: Schema.Number, byteLength: Schema.Number }),
+      ),
+      materials: Schema.Array(
+        Schema.Struct({
+          pbrMetallicRoughness: Schema.Struct({ baseColorFactor: Schema.Array(Schema.Number) }),
+        }),
+      ),
+      meshes: Schema.Array(
+        Schema.Struct({
+          primitives: Schema.Array(
+            Schema.Struct({ indices: Schema.Number, material: Schema.Number }),
+          ),
+        }),
+      ),
+    }),
+  ),
+);
+/**
+ * What a part's GLB draws: each triangle's color by the x of its first vertex, and the normals.
+ * Triangles come from `body`, so that x names the triangle.
+ */
+const drawn = (mesh: LocalCadMesh) => {
+  const glb = localCadMeshGlb(mesh, "part");
+  const header = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+  const jsonLength = header.getUint32(12, true);
+  const document = decodeGlbJson(new TextDecoder().decode(glb.subarray(20, 20 + jsonLength)));
+  const bin = new DataView(glb.buffer, glb.byteOffset + 28 + jsonLength);
+  const view = (accessor: number) =>
+    document.bufferViews[document.accessors[accessor]!.bufferView]!;
+  const colors = new Map<number, readonly number[]>();
+  for (const primitive of document.meshes[0]!.primitives) {
+    const { byteOffset } = view(primitive.indices);
+    for (let i = 0; i < document.accessors[primitive.indices]!.count; i += 3) {
+      const vertex = bin.getUint32(byteOffset + i * 4, true);
+      colors.set(
+        bin.getFloat32(view(0).byteOffset + vertex * 12, true),
+        document.materials[primitive.material]!.pbrMetallicRoughness.baseColorFactor.slice(0, 3),
+      );
+    }
+  }
+  const normals = Array.from({ length: document.accessors[1]!.count * 3 }, (_, i) =>
+    bin.getFloat32(view(1).byteOffset + i * 4, true),
+  );
+  return { glb, colors: [...colors].sort(([a], [b]) => a - b), normals };
+};
+
+describe("mergeLocalCadMeshes", () => {
+  // Ways this can fail: a second body's triangles point at the first body's vertices; a body's
+  // color spreads to the body beside it, or covers a face that has its own; a body with no
+  // triangles is merged; normals from one body are kept while another has none.
+  it("returns nothing for no usable body, and a lone body as it is", () => {
+    const empty = body(0, 0);
+    const one = body(1, 0);
+    assert.isNull(mergeLocalCadMeshes([]));
+    assert.isNull(mergeLocalCadMeshes([empty]));
+    assert.strictEqual(mergeLocalCadMeshes([empty, one]), one);
+  });
+
+  it("keeps every body's triangles on its own vertices", () => {
+    const merged = mergeLocalCadMeshes([body(2, 0), body(0, 50), body(1, 10)]);
+    assert.isNotNull(merged);
+    assert.deepStrictEqual([...merged.index], [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    // The third triangle is the last body's: its first vertex sits at x = 10.
+    assert.strictEqual(merged.position[merged.index[6]! * 3], 10);
+    const mesh = readCadTriangleMesh(localCadMeshGlb(merged, "part"));
+    assert.strictEqual(mesh?.indices.length, 9);
+  });
+
+  it("colors each triangle by its face, then its body, then gray", () => {
+    const merged = mergeLocalCadMeshes([
+      body(2, 0, { color: GREEN, faces: [{ first: 1, last: 1, color: RED }] }),
+      body(2, 10),
+      body(1, 20, { color: BLUE }),
+    ]);
+    assert.isNotNull(merged);
+    assert.deepStrictEqual(drawn(merged).colors, [
+      [0, GREEN],
+      [1, RED],
+      [10, GRAY],
+      [11, GRAY],
+      [20, BLUE],
+    ]);
+  });
+
+  it("drops normals unless every body has them", () => {
+    const up = (triangles: number) =>
+      Float32Array.from({ length: triangles * 9 }, (_, i) => (i % 3 === 2 ? 1 : 0));
+    assert.isNull(mergeLocalCadMeshes([body(1, 0, { normal: up(1) }), body(1, 10)])?.normal);
+    assert.deepStrictEqual(
+      mergeLocalCadMeshes([body(1, 0, { normal: up(1) }), body(2, 10, { normal: up(2) })])?.normal,
+      up(3),
+    );
+  });
+});
+
+describe("localCadMeshGlb", () => {
+  // Ways this can fail: a face without a color loses its triangles, or a triangle is drawn twice;
+  // a part with no colors is not gray; missing normals are left zero, which renders black.
+  it("draws a part with no colors gray, in one primitive", () => {
+    assert.deepStrictEqual(drawn(body(2, 0)).colors, [
+      [0, GRAY],
+      [1, GRAY],
+    ]);
+  });
+
+  it("gives triangles outside every colored face the body's color, each triangle once", () => {
+    const { glb, colors } = drawn(
+      body(4, 0, {
+        color: BLUE,
+        faces: [
+          { first: 0, last: 1, color: RED },
+          { first: 1, last: 2, color: GREEN },
+          // A range past the mesh is ignored whole.
+          { first: 3, last: 9, color: RED },
+        ],
+      }),
+    );
+    assert.deepStrictEqual(colors, [
+      [0, RED],
+      [1, RED],
+      [2, GREEN],
+      [3, BLUE],
+    ]);
+    assert.strictEqual(readCadTriangleMesh(glb)?.indices.length, 12);
+  });
+
+  it("computes unit normals when the tessellator gave none", () => {
+    // Counterclockwise in XY, so +Z. The second triangle has no area and falls back to +Z.
+    const flat = body(1, 0, {
+      position: new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0, 5, 5, 5, 5, 5, 5, 5, 5, 5]),
+      index: new Uint32Array([0, 1, 2, 3, 4, 5]),
+    });
+    assert.deepStrictEqual(
+      drawn(flat).normals,
+      Array.from({ length: 18 }, (_, i) => (i % 3 === 2 ? 1 : 0)),
+    );
+  });
 });

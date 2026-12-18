@@ -148,4 +148,34 @@ describe("registerComposerInlineTokenPaste", () => {
       "<mention:@scope/pkg/sub> ",
     );
   });
+
+  it("pastes Windows line endings around a mention as plain line breaks", () => {
+    vi.stubGlobal("ClipboardEvent", TestClipboardEvent);
+    const editor = createEditor();
+
+    editor.update(
+      () => {
+        const paragraph = $createParagraphNode();
+        $getRoot().append(paragraph);
+        paragraph.selectEnd();
+      },
+      { discrete: true },
+    );
+    registerComposerInlineTokenPaste(editor, {
+      createMentionNode: (path) => $createTextNode(`<mention:${path}>`),
+      getExpandedAbsoluteOffsetForPoint: () => 0,
+    });
+
+    const event = new TestClipboardEvent("Check\r\n[a.md](docs/a.md)\r\nthen run it");
+    editor.update(
+      () => {
+        editor.dispatchCommand(PASTE_COMMAND, event as ClipboardEvent);
+      },
+      { discrete: true },
+    );
+
+    expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+      "Check\n<mention:docs/a.md>\nthen run it",
+    );
+  });
 });

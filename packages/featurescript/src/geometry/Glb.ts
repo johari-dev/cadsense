@@ -148,8 +148,10 @@ export function toGlb(meshes: readonly BodyMesh[]): Uint8Array {
     buffers: [{ byteLength }],
   };
   const pad = (n: number) => (4 - (n % 4)) % 4;
+  // Padded by encoded length: a non-ASCII body name takes more bytes than characters.
+  const text = JSON.stringify(json);
   const jsonBytes = new TextEncoder().encode(
-    JSON.stringify(json) + " ".repeat(pad(JSON.stringify(json).length)),
+    text + " ".repeat(pad(new TextEncoder().encode(text).length)),
   );
   const binLength = byteLength + pad(byteLength);
   const out = new Uint8Array(12 + 8 + jsonBytes.length + 8 + binLength);

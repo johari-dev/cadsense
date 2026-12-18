@@ -95,6 +95,8 @@ describe("lambdas", () => {
     ["(a is number) returns number => a", "(lambda (a:number) number a)"],
     ['i => { "index" : i }', '(lambda (i) _ (map ("index" i)))'],
     ["i => {}", "(lambda (i) _ (map))"],
+    // `?[` opens a bracket like `[`, so the `]` closing it doesn't end the map-or-block scan.
+    ["x => { (a?[0]) : 1 }", "(lambda (x) _ (map ((?[] a 0) 1)))"],
     [
       "(a, b) => { const c = a ^ 2; return b * c; }",
       "(lambda (a b) _ (block (const c _ (^ a 2)) (return (* b c))))",

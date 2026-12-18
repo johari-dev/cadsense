@@ -403,6 +403,39 @@ describe("DesktopWindow", () => {
     );
   });
 
+  // The main process uses Node's URL, where every custom scheme has the opaque origin "null".
+  it("does not treat other custom-scheme or opaque-origin URLs as the renderer origin", () => {
+    for (const navigationUrl of [
+      "cadsense://other/",
+      "cadsense-dev://app/",
+      "mailto:someone@example.com",
+      "file:///etc/passwd",
+      "data:text/html,<p>hi</p>",
+    ]) {
+      assert.isFalse(
+        DesktopWindow.isSameOriginRendererNavigation({
+          applicationUrl: "cadsense://app/",
+          navigationUrl,
+        }),
+        navigationUrl,
+      );
+    }
+    assert.isFalse(
+      DesktopWindow.isSameOriginRendererNavigation({
+        applicationUrl: "http://127.0.0.1:5733/",
+        navigationUrl: "http://127.0.0.1:5734/",
+      }),
+    );
+    assert.isFalse(
+      DesktopWindow.isRetryableDevelopmentRendererLoadFailure({
+        applicationUrl: "cadsense-dev://app/",
+        errorCode: -102,
+        isMainFrame: true,
+        validatedUrl: "mailto:someone@example.com",
+      }),
+    );
+  });
+
   it.effect("does not open a development window until the backend is ready", () =>
     Effect.gen(function* () {
       const fakeWindow = makeFakeBrowserWindow();

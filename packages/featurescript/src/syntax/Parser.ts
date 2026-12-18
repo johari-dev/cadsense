@@ -959,7 +959,7 @@ class Parser {
     for (let i = this.index + 1, depth = 0; i < this.tokens.length; i++) {
       const t = this.tokens[i]!;
       if (t.kind !== "punctuator") continue;
-      if (t.value === "(" || t.value === "[" || t.value === "{") depth++;
+      if (t.value === "(" || t.value === "[" || t.value === "{" || t.value === "?[") depth++;
       else if (t.value === ")" || t.value === "]" || t.value === "}") {
         if (depth === 0) return false;
         depth--;

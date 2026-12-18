@@ -408,8 +408,16 @@ export function projectEvent(
           "thread",
         );
         const existing = nextBase.threads.find((entry) => entry.id === thread.id);
+        // A recreated thread is a new owner of its id. The SQL projections drop the prior
+        // incarnation's CAD rows on this event, so the command read model drops them too.
         return {
           ...nextBase,
+          ...(nextBase.cadSessions
+            ? { cadSessions: nextBase.cadSessions.filter((s) => s.threadId !== thread.id) }
+            : {}),
+          ...(nextBase.cadUserViews
+            ? { cadUserViews: nextBase.cadUserViews.filter((v) => v.threadId !== thread.id) }
+            : {}),
           cadComments: (nextBase.cadComments ?? []).filter((c) => c.threadId !== thread.id),
           cadCommentReceipts: (nextBase.cadCommentReceipts ?? []).filter(
             (c) => c.threadId !== thread.id,
