@@ -64,6 +64,10 @@ import {
   normalizeDispatchCommand,
 } from "./orchestration/Normalizer.ts";
 import * as OrchestrationEngine from "./orchestration/Services/OrchestrationEngine.ts";
+import {
+  OrchestrationEventStore,
+  type OrchestrationEventStoreShape,
+} from "./persistence/Services/OrchestrationEventStore.ts";
 import * as ProjectionSnapshotQuery from "./orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ThreadDeletionReactor } from "./orchestration/Services/ThreadDeletionReactor.ts";
 import {
@@ -263,12 +267,50 @@ const PROVIDER_STATUS_DEBOUNCE_MS = 200;
 // Matches the event store's default page size (DEFAULT_READ_FROM_SEQUENCE_LIMIT).
 const SHELL_RESUME_MAX_GAP = 1_000;
 
-// Same bound for thread resume. The replay reads the *global* event range and
-// filters per-thread afterwards, so a stale cursor far behind the head would
-// otherwise decode every intervening event's payload — reconnects with cursors
-// hundreds of thousands of events behind have OOM-killed servers on large
-// databases. Past this gap the client is reset with a fresh thread snapshot.
-const THREAD_RESUME_MAX_GAP = 1_000;
+// Thread resume replays at most this many of the thread's own events. A larger
+// backlog resets the client with a fresh thread snapshot instead, which also
+// bounds how many payloads one reconnect decodes.
+const THREAD_RESUME_MAX_EVENTS = 1_000;
+
+/**
+ * Reads the persisted catch-up for a thread resume: this thread's events in
+ * (afterSequence, headSequence]. Other threads' events in that range are never
+ * read, so a busy server does not push a resume into a snapshot reset.
+ *
+ * Returns none when the client needs a snapshot instead: the cursor is ahead
+ * of the head, or the thread has more than THREAD_RESUME_MAX_EVENTS events in
+ * the range. The count reads only the index, so an oversized backlog decodes
+ * nothing.
+ */
+export const readThreadResumeEvents = (
+  eventStore: OrchestrationEventStoreShape,
+  input: {
+    readonly threadId: ThreadId;
+    readonly afterSequence: number;
+    readonly headSequence: number;
+  },
+) =>
+  Effect.gen(function* () {
+    if (input.afterSequence > input.headSequence) {
+      return Option.none();
+    }
+    const range = {
+      aggregateKind: "thread",
+      aggregateId: input.threadId,
+      fromSequenceExclusive: input.afterSequence,
+      toSequenceInclusive: input.headSequence,
+    } as const;
+    const eventCount = yield* eventStore.countAggregateRange({
+      ...range,
+      limit: THREAD_RESUME_MAX_EVENTS + 1,
+    });
+    if (eventCount > THREAD_RESUME_MAX_EVENTS) {
+      return Option.none();
+    }
+    return Option.some(
+      eventStore.readAggregateRange({ ...range, limit: THREAD_RESUME_MAX_EVENTS }),
+    );
+  });
 
 const isClientSurface = Schema.is(ClientSurface);
 const MAX_CLIENT_APP_VERSION_LENGTH = 64;
@@ -304,6 +346,7 @@ const makeWsRpcLayer = (
       const crypto = yield* Crypto.Crypto;
       const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
       const orchestrationEngine = yield* OrchestrationEngine.OrchestrationEngineService;
+      const orchestrationEventStore = yield* OrchestrationEventStore;
       const threadDeletionReactor = yield* ThreadDeletionReactor;
       const analytics = yield* AnalyticsService.AnalyticsService;
       // Every command dispatched on this connection carries the connecting
@@ -1253,36 +1296,44 @@ const makeWsRpcLayer = (
               // catch-up followed by the buffered/ongoing live events. Overlapping
               // events are deduped by sequence on the client.
               //
-              // The replay is bounded to the projection head captured below. The
-              // catch-up range is normally tiny (a fresh HTTP snapshot sequence),
-              // but a stale cached cursor can sit hundreds of thousands of global
-              // events behind — replaying that decodes every intervening event
-              // (including every other thread's tool payloads) only to discard
-              // almost all of them, which has OOM-killed servers on large
-              // databases. A truncated replay would silently drop this thread's
-              // events, so past the gap cap we reset the client with a fresh
-              // thread snapshot instead, exactly like subscribeShell above.
+              // The replay reads only this thread's events, bounded above by the
+              // authoritative head captured here; newer events arrive through
+              // the live buffer. A stale cached cursor can sit far behind the
+              // global head, but other threads' events in that gap are never
+              // read. A truncated replay would silently drop this thread's
+              // events, so a cursor ahead of the head or a backlog past
+              // THREAD_RESUME_MAX_EVENTS resets the client with a fresh thread
+              // snapshot instead.
               if (input.afterSequence !== undefined) {
-                const afterSequence = input.afterSequence;
                 const headSequence = yield* orchestrationEngine.latestSequence;
-                const replayGap = headSequence - afterSequence;
-                if (replayGap >= 0 && replayGap <= THREAD_RESUME_MAX_GAP) {
-                  const catchUpStream = orchestrationEngine
-                    .readEvents(afterSequence, replayGap)
-                    .pipe(
-                      Stream.filter(isThisThreadDetailEvent),
-                      Stream.map((event) => ({
-                        kind: "event" as const,
-                        event: projectActivityEvent(event),
-                      })),
-                      Stream.mapError(
-                        (cause) =>
-                          new OrchestrationGetSnapshotError({
-                            message: `Failed to replay thread ${input.threadId} events`,
-                            cause,
-                          }),
-                      ),
-                    );
+                const persistedCatchUp = yield* readThreadResumeEvents(orchestrationEventStore, {
+                  threadId: input.threadId,
+                  afterSequence: input.afterSequence,
+                  headSequence,
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new OrchestrationGetSnapshotError({
+                        message: `Failed to measure thread ${input.threadId} replay range`,
+                        cause,
+                      }),
+                  ),
+                );
+                if (Option.isSome(persistedCatchUp)) {
+                  const catchUpStream = persistedCatchUp.value.pipe(
+                    Stream.filter(isThisThreadDetailEvent),
+                    Stream.map((event) => ({
+                      kind: "event" as const,
+                      event: projectActivityEvent(event),
+                    })),
+                    Stream.mapError(
+                      (cause) =>
+                        new OrchestrationGetSnapshotError({
+                          message: `Failed to replay thread ${input.threadId} events`,
+                          cause,
+                        }),
+                    ),
+                  );
                   const afterCatchUp =
                     input.requestCompletionMarker === true
                       ? Stream.concat(
@@ -1294,9 +1345,9 @@ const makeWsRpcLayer = (
                       : bufferedLiveStream;
                   return Stream.concat(catchUpStream, afterCatchUp);
                 }
-                // Gap too large (or cursor ahead of authoritative state): fall
-                // through to the snapshot path so the client converges from a
-                // fresh thread detail instead of an unbounded replay.
+                // Backlog too large (or cursor ahead of authoritative state):
+                // fall through to the snapshot path so the client converges
+                // from a fresh thread detail instead of an unbounded replay.
               }
 
               const snapshot = yield* projectionSnapshotQuery
