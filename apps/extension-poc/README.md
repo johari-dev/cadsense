@@ -138,7 +138,7 @@ The real desktop app is Electron and needs a display, so the script stands in fo
 the server with the desktop's bootstrap envelope on a new base folder under `--out`, and writes
 `runtime/server.json` there as the desktop does. The host is registered as the desktop registers
 it, with `--runtime-file`. The server, the web app, the host and the extension are real. No agent
-runs, so it spends nothing of a Claude or Codex plan. It takes about a minute.
+runs, so it spends nothing of a Claude or Codex plan. It takes about two minutes.
 
 - With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
   running". After the stand-in starts, Try again reaches the app.
@@ -148,8 +148,10 @@ runs, so it spends nothing of a Claude or Codex plan. It takes about a minute.
 - With `--onshape-url`, the attached server reads the document through the tab, which the host's
   log shows, and the model the sidebar makes shows in the plain tab. The profile is signed out of
   Onshape.
-- The stand-in closes: an open page ends on the card. It starts again on another port with
-  another token: Try again reaches the new server.
+- The stand-in closes: an open page ends on the card, and so does a page whose frame never got
+  the app. It starts again on another port with another token: Try again reaches the new server.
+- The extension's own page sends the server no request, from start to end. A page left alone for
+  20 seconds sends none that asks whether the server is there.
 
 Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-attach/<timestamp>/`, with the
 stand-in's base folder in `base/`.

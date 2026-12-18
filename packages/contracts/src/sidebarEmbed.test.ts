@@ -17,6 +17,9 @@
  *     the user opened the sidebar there, or who is signed in. Or a broken one passes: an `opened`
  *     that is not true or false, a session with no sign-in flag, a name that is not text, a key
  *     present with no value. The two decoders must agree on each.
+ *  9. The app's word on its server ("connected", "lost") is dropped on the way to desktop.html,
+ *     so a page whose server went away stays a dead frame. Or another word passes, and
+ *     desktop.html starts over for nothing. Or the word carries an address along.
  */
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -104,6 +107,12 @@ const messages: ReadonlyArray<readonly [string, unknown]> = [
       },
     },
   ],
+  ["a connected server", { cadsenseServer: "connected" }],
+  ["a lost server", { cadsenseServer: "lost" }],
+  ["another word on the server", { cadsenseServer: "reconnecting" }],
+  ["a server word that is not text", { cadsenseServer: true }],
+  ["a lost server with an address", { cadsenseServer: "lost", httpUrl: "http://evil.example/" }],
+  ["a bad route and a lost server", { cadsenseOpenTab: "//evil.example", cadsenseServer: "lost" }],
   ["nothing known", { type: "other" }],
   ["an array", [{ cadsensePanel: "ready" }]],
   ["text", "cadsensePanel"],
@@ -136,7 +145,20 @@ describe("decodeSidebarEmbedMessage", () => {
       "a tab with a session",
       "a tab with a nameless session",
       "an extra key in a session",
+      "a connected server",
+      "a lost server",
+      "a lost server with an address",
+      "a bad route and a lost server",
     ]);
+  });
+
+  it("9: keeps the app's word on its server, and nothing else", () => {
+    expect(
+      decodeSidebarEmbedMessage({ cadsenseServer: "lost", httpUrl: "http://evil.example/" }),
+    ).toEqual({ cadsenseServer: "lost" });
+    expect(decodeSidebarEmbedMessage({ cadsenseServer: "connected" })).toEqual({
+      cadsenseServer: "connected",
+    });
   });
 
   it("8: keeps a tab's opened flag and session, and nothing else", () => {

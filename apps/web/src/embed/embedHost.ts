@@ -37,6 +37,9 @@ export function embedHostOrigin(win: EmbedWindow): string | null {
 
 const hostOrigin = typeof window === "undefined" ? null : embedHostOrigin(window);
 
+/** Whether an extension page frames this app, in the sidebar layout or in a full tab. */
+export const framedByExtension = hostOrigin !== null;
+
 /** Whether the extension has put this sidebar inside an Onshape page, which can show and hide it. */
 const inOnshapePage =
   hostOrigin !== null && window.location.ancestorOrigins?.[1] === ONSHAPE_PUBLIC_STACK_ORIGIN;
@@ -44,6 +47,13 @@ const inOnshapePage =
 const toHost = (message: SidebarEmbedMessage) => {
   if (hostOrigin) window.parent.postMessage(message, hostOrigin);
 };
+
+/**
+ * Tells the extension page how this app's connection to its server is doing: "connected" once
+ * the app has it, "lost" when it has been gone for a while. The extension page then asks its host
+ * whether the desktop closed or moved its server. `EmbedServerReport` decides when.
+ */
+export const reportServer = (server: "connected" | "lost") => toHost({ cadsenseServer: server });
 
 /**
  * Tells the Onshape page, through the extension page between them, that the sidebar has drawn,

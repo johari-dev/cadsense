@@ -7,8 +7,12 @@
  * or it is not running.
  *
  * A framed app whose server goes away, because the desktop closed or started its server again,
- * would be a dead frame. So this page keeps asking the server it framed whether it is there
- * (`watchServer`), and when it is not, starts over: it ends on the new server, or on the card.
+ * would be a dead frame. The app itself says when that happens (`cadsenseServer: "lost"`): it
+ * holds a connection to the server and knows when it is gone. This page then asks the host where
+ * the server is now, and starts over unless it is the same one (`recheckServer`): it ends on the
+ * new server, or on the card. An app that never says it connected, such as a browser error page
+ * in the frame, gets the same check once, `APP_START_LIMIT_MS` after the frame loaded. This page
+ * sends the server nothing itself, and runs no repeating timer.
  *
  * It is also the Onshape sidebar's page (`?embed=sidebar`), framed by `content.ts`. The app runs
  * in the server's origin and has no extension APIs, so this page carries its messages:
@@ -18,6 +22,7 @@
  *   (`cadsensePanel`).
  * - From the app to the background: open the app in a full tab (`cadsenseOpenTab`). The new tab
  *   is this page again, at `?path=<the app's route>`, so the token is passed again.
+ * - From the app to this page: how its server connection is doing (`cadsenseServer`).
  *
  * `@cadsense/contracts/sidebarEmbed` holds these messages and the addresses.
  */
@@ -153,45 +158,29 @@ const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }
 const openBackend = (): Promise<BackendAnswer> =>
   chrome.runtime.sendMessage({ type: "open_backend" });
 
-/** How often a page that shows the app asks its server whether it is still there. */
-const SERVER_CHECK_MS = 5_000;
-
 /**
- * Starts this page over once the server `framed` is gone: it then asks for the server again, and
- * shows the new one or the card that says why there is none.
- *
- * - A check is one request to the server with nothing in it. This page may not read the answer
- *   (the server allows no cross-origin reads), and only needs to know that one came.
- * - Two checks in a row must fail, and then the host must no longer name the same server. The
- *   host proves a server before it names it, so a server that is only slow is left alone.
- * - Only a page the user can see checks, and it checks at once when they come back to it.
+ * How long the app in a loaded frame gets to say it has connected to its server. A working app
+ * says so within a second or two of loading. A frame that holds a browser error page, because the
+ * server went away between the host's answer and the load, never does.
  */
-function watchServer(framed: Extract<BackendAnswer, { ok: true }>) {
-  let missed = 0;
-  let checking = false;
-  const check = async () => {
-    if (checking || document.visibilityState !== "visible") return;
-    checking = true;
-    try {
-      const answered = await fetch(new URL("api/auth/session", framed.httpUrl), {
-        mode: "no-cors",
-        cache: "no-store",
-        signal: AbortSignal.timeout(SERVER_CHECK_MS),
-      }).then(
-        () => true,
-        () => false,
-      );
-      missed = answered ? 0 : missed + 1;
-      if (missed < 2) return;
-      const now = await openBackend();
-      if (now.ok && now.httpUrl === framed.httpUrl && now.token === framed.token) missed = 0;
-      else location.reload();
-    } finally {
-      checking = false;
-    }
-  };
-  setInterval(() => void check(), SERVER_CHECK_MS);
-  document.addEventListener("visibilitychange", () => void check());
+const APP_START_LIMIT_MS = 20_000;
+
+let rechecking = false;
+/**
+ * Asks the host where the server is now, and starts this page over unless the host still proves
+ * the server `framed`. Starting over shows the desktop's new server, or the card that says why
+ * there is none. The host proves a server before it names it, so an app that only lost its
+ * connection for a while, to a server that is still there, is left alone. One check at a time.
+ */
+async function recheckServer(framed: Extract<BackendAnswer, { ok: true }>) {
+  if (rechecking) return;
+  rechecking = true;
+  try {
+    const now = await openBackend();
+    if (!now.ok || now.httpUrl !== framed.httpUrl || now.token !== framed.token) location.reload();
+  } finally {
+    rechecking = false;
+  }
 }
 
 status.replaceChildren(loadingMark());
@@ -203,6 +192,8 @@ if (answer.ok) {
   // this page's own: the route to open the app at.
   app.src = embeddedAppUrl({ server: server.href, search: location.search, token: answer.token });
   let loaded = false;
+  /** The one wait for the app in a frame that just loaded to say it has connected. */
+  let startLimit: ReturnType<typeof setTimeout> | undefined;
   app.addEventListener("load", () => {
     loaded = true;
     status.hidden = true;
@@ -211,14 +202,20 @@ if (answer.ok) {
     // The Onshape page shows its own loading mark until the sidebar has drawn, which the app
     // reports. This is for an app that never does: the frame shows anyway, with what it has.
     setTimeout(() => toPage({ cadsensePanel: "ready" }), 10_000);
+    clearTimeout(startLimit);
+    startLimit = setTimeout(() => void recheckServer(answer), APP_START_LIMIT_MS);
   });
-  watchServer(answer);
 
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     const message = decodeSidebarEmbedMessage(event.data);
     if (message === null) return;
     // From the app in the frame, and only from the server this page loaded it from.
     if (event.source === app.contentWindow && event.origin === server.origin) {
+      if ("cadsenseServer" in message) {
+        // The app has started, so the wait for that is over.
+        clearTimeout(startLimit);
+        if (message.cadsenseServer === "lost") void recheckServer(answer);
+      }
       if ("cadsensePanel" in message) toPage(message);
       if ("cadsenseOpenTab" in message)
         void chrome.runtime.sendMessage({

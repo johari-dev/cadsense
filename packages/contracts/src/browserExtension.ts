@@ -99,5 +99,6 @@ export const SidebarEmbedMessage = Schema.Union([
       session: Schema.optionalKey(OnshapePageSession),
     }),
   }),
+  Schema.Struct({ cadsenseServer: Schema.Literals(["connected", "lost"]) }),
 ]);
 export type SidebarEmbedMessage = typeof SidebarEmbedMessage.Type;

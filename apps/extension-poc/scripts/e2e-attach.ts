@@ -27,8 +27,12 @@
  * 3. With --onshape-url: the attached server reads the Onshape document through the tab. The
  *    host's log names the relayed call, so the relay it registered with the server works. The
  *    model the sidebar makes for the document shows in the "desktop" tab, too.
- * 4. The desktop closes: an open page ends on the card. It starts again on another port with
- *    another token: Try again reaches the new server, with the same models.
+ * 4. The desktop closes: an open page ends on the card, and so does a page whose frame never got
+ *    the app. It starts again on another port with another token: Try again reaches the new
+ *    server, with the same models.
+ * 5. The extension's own page asks the server nothing, idle or not. It learns that the server is
+ *    gone from the app it frames. An open page left alone for 20 seconds sends no request that
+ *    asks whether the server is there.
  *
  * The profile is signed out of Onshape, and the run never signs in. No agent runs, so it spends
  * nothing of a Claude or Codex plan.
@@ -44,6 +48,7 @@
  *   onshape-sidebar.png       with --onshape-url: the sidebar after the server read the document
  *   desktop-tab-onshape.png   with --onshape-url: the "desktop" tab listing the document's model
  *   closed-toolbar.png        the toolbar page after the desktop closed
+ *   closed-stuck.png          a page whose frame never got the app, after the desktop closed
  *   restarted-toolbar.png     the toolbar page on the restarted server
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
@@ -102,6 +107,8 @@ NodeFS.copyFileSync(NodePath.resolve(packageDir, values.file), modelFile);
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** The thread sidebar fades its rows in. A screenshot waits for that, so it shows them. */
 const LIST_FADE_MS = 1_000;
+/** How long an open page is left alone to see that it sends its server nothing. */
+const IDLE_MS = 20_000;
 
 // --- The stand-in desktop -----------------------------------------------------------------------
 
@@ -256,6 +263,31 @@ try {
         origin: url.origin,
         call: `${response.status()} ${response.request().method()} ${url.pathname}`,
       });
+  });
+  /**
+   * Each request any page of this browser sent to a server on this machine, with when, and whether
+   * the extension's own page sent it (its script, not the app it frames, and not the frame's own
+   * load). The extension's page is to send none: the app tells it when the server is gone.
+   */
+  const serverRequests: Array<{
+    readonly at: number;
+    readonly path: string;
+    readonly byExtensionPage: boolean;
+  }> = [];
+  browser.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.hostname !== "127.0.0.1") return;
+    let sender = "";
+    try {
+      sender = request.frame().url();
+    } catch {
+      // A request with no frame, such as a worker's.
+    }
+    serverRequests.push({
+      at: Date.now(),
+      path: url.pathname,
+      byExtensionPage: sender.startsWith("chrome-extension://") && !request.isNavigationRequest(),
+    });
   });
 
   // 1. No desktop is running: there is no runtime file yet.
@@ -462,8 +494,32 @@ try {
   checks["the host's log, beside the runtime file, holds no token"] =
     logged.includes(first.httpUrl) && !logged.includes(first.token);
 
-  // 4. The desktop closes. A page that shows its app ends on the card by itself.
+  // An open page that nobody touches costs the server nothing: for 20 seconds no page asks the
+  // server whether it is there. (The extension's page used to, every 5 seconds.)
   await toolbar.bringToFront();
+  const idleFrom = Date.now();
+  await toolbar.waitForTimeout(IDLE_MS);
+  const whileIdle = serverRequests.filter(({ at }) => at >= idleFrom);
+  seen.idle = { ms: IDLE_MS, requests: whileIdle.map(({ path }) => path) };
+  checks[
+    "an open page left idle for 20 seconds sends no request that asks if the server is there"
+  ] = whileIdle.every(({ path }) => path !== "/api/auth/session");
+
+  // 4. The desktop closes. A page that shows its app ends on the card by itself: the app says
+  // its connection is gone, and the page asks the host. So does a page whose frame never got the
+  // app, which stands for a server that went away between the host's answer and the frame's load:
+  // here the frame's requests to the server are cut, and it holds a browser error page.
+  const stuck = await browser.newPage();
+  await stuck.route(`${first.httpUrl}**`, (route) => route.abort());
+  await stuck.goto(toolbarUrl);
+  const stuckLoaded = await stuck
+    .waitForSelector('body[data-backend="ready"]', { timeout: 30_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  await toolbar.bringToFront();
+  const closedAt = Date.now();
   await first.close();
   desktop = null;
   const closed = await toolbar
@@ -472,10 +528,23 @@ try {
       () => settled(toolbar),
       () => null,
     );
+  const closedAfterMs = Date.now() - closedAt;
   await toolbar.screenshot({ path: NodePath.join(out, "closed-toolbar.png") });
   checks["when the desktop closes, an open toolbar page ends on the isn't-running card"] =
     closed !== null && isNotRunningCard(closed);
-  seen.closed = closed;
+  await stuck.bringToFront();
+  const stuckClosed = await stuck
+    .waitForSelector('body[data-backend="error"]', { timeout: 60_000 })
+    .then(
+      () => settled(stuck),
+      () => null,
+    );
+  await stuck.screenshot({ path: NodePath.join(out, "closed-stuck.png") });
+  checks["a page whose frame never got the app ends on the card too, once the desktop is closed"] =
+    stuckLoaded && stuckClosed !== null && isNotRunningCard(stuckClosed);
+  await stuck.close();
+  await toolbar.bringToFront();
+  seen.closed = { toolbar: closed, afterMs: closedAfterMs, stuck: stuckClosed, stuckLoaded };
 
   // It starts again: another port, another token, the same base dir.
   desktop = await startDesktop();
@@ -504,6 +573,15 @@ try {
     !afterRestart.includes("did not take this browser's relay");
   checks["the extension's pages had no script errors"] = pageErrors.length === 0;
   seen.pageErrors = pageErrors;
+  // Through all of it, the card and the new server included, the extension's own page asked the
+  // server nothing. It learned of the server from the host, and of its loss from the app.
+  const byExtensionPage = serverRequests.filter((request) => request.byExtensionPage);
+  seen.requests = {
+    toServers: serverRequests.length,
+    byExtensionPage: byExtensionPage.map(({ path }) => path),
+  };
+  checks["the extension's own page sent no request to a server, from start to end"] =
+    serverRequests.length > 0 && byExtensionPage.length === 0;
 } catch (cause) {
   checks["the run finished"] = false;
   console.error(cause);

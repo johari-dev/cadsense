@@ -95,11 +95,18 @@ The page the toolbar button opens, and the page the sidebar frames.
     standalone host starts a server.
   - "Cadsense desktop stopped before it answered".
   - Each card has Try again, and in the Onshape sidebar also Close, so a card never traps the page.
-- A page that shows the app watches its server (`watchServer`). Every 5 seconds, while the page
-  is visible, it sends the server a request with nothing in it. After two that get no answer it
-  asks the host again, and unless the host still proves the same server, the page starts over. It
+- A page that shows the app learns from the app when its server is gone. The app holds a
+  connection to the server, and tells this page `cadsenseServer: "connected"` once it has it, and
+  `"lost"` when it has been gone for 10 seconds. That is past the app's own first two reconnects,
+  3 and 7 seconds after a drop, so a blip sends nothing. On "lost" the page asks the host again
+  (`recheckServer`), and unless the host still proves the same server, the page starts over. It
   then shows the desktop's new server, or the card. So a desktop that closes or restarts leaves
   no dead frame. The reload loses the page's place in the app.
+- A frame whose app never says "connected" within 20 seconds of loading gets that check once.
+  That is a browser error page in the frame, when the server went away between the host's answer
+  and the load.
+- The page sends the server nothing and runs no repeating timer. An idle sidebar costs the
+  desktop's server no requests.
 - Passes sidebar messages between the Onshape page and the app. It checks each message's source
   window and origin.
 
@@ -259,7 +266,12 @@ that read on it.
   It creates a project only for an asked-for tab. A tab the sidebar only followed to shows
   "Review <tab>" in the import card's place, and nothing downloads until the user presses it.
 - `EmbedSetup.tsx`: the import card shown in the Chat tab until the thread is open.
-- `embedHost.ts`: messages to `desktop.html` (ready, close, open a full tab). It only talks to a
+- `EmbedServerReport.tsx`, mounted at the app's root in both layouts when an extension page
+  frames it: tells `desktop.html` that the app has connected, and when its connection has been
+  gone for 10 seconds (`embedServerReport.logic.ts`). It reads the connection the app already
+  keeps. It is in the desktop's startup code too, so it imports nothing heavy.
+- `embedHost.ts`: messages to `desktop.html` (ready, close, open a full tab, the server
+  connection). It only talks to a
   `chrome-extension://` parent.
 - `apps/web/src/platform`: the extension's frame uses the browser platform. It has no native
   pickers, and `openExternal` needs a click (`openExternalNeedsUserGesture`), so sign-in shows a

@@ -21,6 +21,12 @@
  *   `session` is the page's Onshape sign-in once the page has asked Onshape (`sessioninfo`), and
  *   the page sends its tab again when that changes. It rides on this kind because desktop.html
  *   passes only this kind from the page to the app.
+ * - `cadsenseServer`: the app to desktop.html, about the server desktop.html framed it from.
+ *   "connected" once, when the app first has its connection. "lost" when that connection has been
+ *   gone for a while (see `embedServerReport.logic.ts` in the app), once for each time it goes.
+ *   desktop.html then asks the host where the server is now, and starts over if it has moved or
+ *   gone. This is how the extension learns that the desktop closed or restarted its server: the
+ *   app already holds a connection to it, so nothing asks the server on a timer.
  *
  * This file has no runtime imports beyond `onshapeUrls.ts`, so the content script can bundle it.
  * The web app decodes with the Schema; the extension's pages with `decodeSidebarEmbedMessage`,
@@ -81,6 +87,10 @@ export function decodeSidebarEmbedMessage(data: unknown): SidebarEmbedMessage | 
         },
       };
     }
+  }
+  if ("cadsenseServer" in data) {
+    const server = data.cadsenseServer;
+    if (server === "connected" || server === "lost") return { cadsenseServer: server };
   }
   return null;
 }
