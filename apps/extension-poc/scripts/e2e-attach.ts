@@ -6,8 +6,11 @@
  * `pnpm --filter @cadsense/web build` first. `e2e-desktop.ts` is the run of the host's other
  * mode, standalone.
  *
- *   node scripts/e2e-attach.ts [--out <dir>] [--file <cad file>]
- *                              [--onshape-url <public Onshape tab url>]
+ *   node scripts/e2e-attach.ts --onshape-url <public Onshape tab url>
+ *                              [--out <dir>] [--file <cad file>]
+ *
+ * `pnpm e2e:attach` passes a public document. Without `--onshape-url` the run stops at once: the
+ * relay is half of what attach mode is for, and a run that skipped it would pass without it.
  *
  * The real desktop app is Electron and needs a display, so the stand-in does what the desktop
  * does for its server and nothing else: it starts `apps/server/src/bin.ts` with the desktop's
@@ -22,18 +25,19 @@
  * 1. With no desktop running, the toolbar page and the Onshape sidebar show the "Cadsense desktop
  *    isn't running" card. After the stand-in starts, Try again reaches the app.
  * 2. A model and a thread made in a plain browser tab on the server's own address (the "desktop")
- *    show in the extension's toolbar page and, with --onshape-url, in the Onshape sidebar's
- *    Threads tab. The extension's API calls go to the runtime file's address.
- * 3. With --onshape-url: the attached server reads the Onshape document through the tab. The
- *    host's log names the relayed call, so the relay it registered with the server works. The
- *    model the sidebar makes for the document shows in the "desktop" tab, too.
- * 4. With --onshape-url: the desktop's server stops and starts again on the same port with the
- *    same token, as the desktop restarts a server process that crashed. No page asks the host
- *    anything, the host gives the new server its relay because the desktop wrote its file, and
- *    the new server's read of the document goes through the tab.
+ *    show in the extension's toolbar page and in the Onshape sidebar's Threads tab. The
+ *    extension's API calls go to the runtime file's address.
+ * 3. The attached server reads the Onshape document through the tab. The host's log names the
+ *    relayed call, so the relay it registered with the server works. The model the sidebar makes
+ *    for the document shows in the "desktop" tab, too.
+ * 4. The desktop's server stops and starts again on the same port with the same token, as the
+ *    desktop restarts a server process that crashed. No page asks the host anything, the host
+ *    gives the new server its relay because the desktop wrote its file, and the new server's
+ *    read of the document goes through the tab.
  * 5. The desktop closes: an open page ends on the card, and so does a page whose frame never got
  *    the app. It starts again on another port with another token: Try again reaches the new
- *    server, with the same models.
+ *    server, with the same models, and that server's read of the document goes through the tab.
+ *    From start to end the host has started no process: every server here is the stand-in's.
  * 6. The extension's own page asks the server nothing, idle or not. It learns that the server is
  *    gone from the app it frames. An open page left alone for 20 seconds sends no request that
  *    asks whether the server is there.
@@ -44,13 +48,13 @@
  * Keeps under --out (default `.cadsense/e2e-attach/<timestamp>`):
  *
  *   not-running-toolbar.png   the toolbar page with no desktop running
- *   not-running-sidebar.png   with --onshape-url: the Onshape sidebar with no desktop running
+ *   not-running-sidebar.png   the Onshape sidebar with no desktop running
  *   try-again-toolbar.png     the toolbar page after the desktop started and Try again
  *   desktop-tab.png           the plain tab on the server, with the model and thread made there
  *   toolbar-shared.png        the extension's toolbar page listing that model and thread
- *   onshape-threads.png       with --onshape-url: the sidebar's Threads tab listing them
- *   onshape-sidebar.png       with --onshape-url: the sidebar after the server read the document
- *   desktop-tab-onshape.png   with --onshape-url: the "desktop" tab listing the document's model
+ *   onshape-threads.png       the sidebar's Threads tab listing them
+ *   onshape-sidebar.png       the sidebar after the server read the document
+ *   desktop-tab-onshape.png   the "desktop" tab listing the document's model
  *   closed-toolbar.png        the toolbar page after the desktop closed
  *   closed-stuck.png          a page whose frame never got the app, after the desktop closed
  *   restarted-toolbar.png     the toolbar page on the restarted server
@@ -84,10 +88,17 @@ const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
     file: { type: "string", default: "../server/src/localCad/testFixtures/dm1-id-214.stp" },
-    /** A public Onshape tab to open the sidebar on. Without it the sidebar parts are skipped. */
+    /** A public Onshape tab to open the sidebar on, and to read through. Required. */
     "onshape-url": { type: "string" },
   },
 });
+const onshapeUrl = values["onshape-url"];
+if (!onshapeUrl) {
+  console.error(
+    "FAIL no --onshape-url. The run needs a public Onshape tab to prove the relay. `pnpm e2e:attach` passes one.",
+  );
+  process.exit(1);
+}
 const out = NodePath.resolve(
   values.out ??
     NodePath.join(
@@ -294,6 +305,37 @@ async function readThroughTab(sidebarApp: FrameLocator, documentId: string, logS
   };
 }
 
+/**
+ * The native hosts this run's browser started, and the processes they started. A host in attach
+ * mode starts none: the server is the desktop's. Read from `/proc`, as these scripts run on Linux.
+ */
+function hostProcesses() {
+  const processes = NodeFS.readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .flatMap((pid) => {
+      try {
+        const command = NodeFS.readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+        // The parent's id follows the name, which is in brackets and may hold spaces.
+        const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+        const parent = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] ?? "";
+        return [{ pid, parent, command }];
+      } catch {
+        // It exited while this read.
+        return [];
+      }
+    });
+  const hosts = processes.filter(
+    ({ command }) =>
+      command.some((argument) => argument.endsWith(NodePath.join("host", "host.ts"))) &&
+      command.includes(runtimeFile),
+  );
+  const started = processes.filter(({ parent }) => hosts.some((host) => host.pid === parent));
+  return {
+    hosts: hosts.map(({ pid }) => Number(pid)),
+    started: started.map(({ pid, command }) => ({ pid: Number(pid), command: command.join(" ") })),
+  };
+}
+
 const checks: Record<string, boolean> = {};
 const seen: Record<string, unknown> = { baseDir, runtimeFile };
 let browser: BrowserContext | null = null;
@@ -349,39 +391,31 @@ try {
     isNotRunningCard(idle);
   checks["the isn't-running card in a tab offers Try again, and no Close"] =
     idle.buttons.includes("Try again") && !idle.buttons.includes("Close");
-  checks["the host started no server of its own"] =
-    !NodeFS.existsSync(NodePath.join(baseDir, "app")) &&
-    !NodeFS.existsSync(NodePath.join(baseDir, "userdata"));
+  const hostsAtStart = hostProcesses();
+  checks["with no desktop running, the host runs and has started no process"] =
+    hostsAtStart.hosts.length === 1 && hostsAtStart.started.length === 0;
   seen.notRunning = { toolbar: idle };
 
-  let onshapeTab: Page | null = null;
-  const sidebarPage = () => {
-    if (!onshapeTab) throw new Error("No Onshape tab.");
-    return onshapeTab.frameLocator("#cadsense-poc-panel iframe");
-  };
-  if (values["onshape-url"]) {
-    onshapeTab = await browser.newPage();
-    await onshapeTab.setViewportSize({ width: 1440, height: 900 });
-    await onshapeTab.goto(values["onshape-url"], { waitUntil: "domcontentloaded" });
-    await onshapeTab.waitForFunction(() => document.title.includes(" | "), null, {
-      timeout: 120_000,
-    });
-    await onshapeTab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
-    await onshapeTab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
-    const idleSidebar = await settled(sidebarPage());
-    // The page's own loading mark fades out over the card.
-    await onshapeTab.waitForTimeout(LIST_FADE_MS);
-    await onshapeTab
-      .screenshot({ path: NodePath.join(out, "not-running-sidebar.png"), timeout: 60_000 })
-      .catch(() => undefined);
-    checks[
-      "with no desktop running, the Onshape sidebar shows the card, with Try again and Close"
-    ] =
-      isNotRunningCard(idleSidebar) &&
-      idleSidebar.buttons.includes("Try again") &&
-      idleSidebar.buttons.includes("Close");
-    seen.notRunning = { toolbar: idle, sidebar: idleSidebar };
-  }
+  const onshapeTab = await browser.newPage();
+  const sidebarPage = () => onshapeTab.frameLocator("#cadsense-poc-panel iframe");
+  await onshapeTab.setViewportSize({ width: 1440, height: 900 });
+  await onshapeTab.goto(onshapeUrl, { waitUntil: "domcontentloaded" });
+  await onshapeTab.waitForFunction(() => document.title.includes(" | "), null, {
+    timeout: 120_000,
+  });
+  await onshapeTab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
+  await onshapeTab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
+  const idleSidebar = await settled(sidebarPage());
+  // The page's own loading mark fades out over the card.
+  await onshapeTab.waitForTimeout(LIST_FADE_MS);
+  await onshapeTab
+    .screenshot({ path: NodePath.join(out, "not-running-sidebar.png"), timeout: 60_000 })
+    .catch(() => undefined);
+  checks["with no desktop running, the Onshape sidebar shows the card, with Try again and Close"] =
+    isNotRunningCard(idleSidebar) &&
+    idleSidebar.buttons.includes("Try again") &&
+    idleSidebar.buttons.includes("Close");
+  seen.notRunning = { toolbar: idle, sidebar: idleSidebar };
 
   // The desktop starts. Try again reaches its app.
   desktop = await startDesktop();
@@ -459,103 +493,101 @@ try {
     (await toolbarApp.locator(threadRow).innerText()).includes(threadTitle) &&
     (await toolbarApp.getByText(model.title).count()) > 0;
 
-  if (onshapeTab) {
-    const tab = onshapeTab;
-    const documentId = parseOnshapeTabUrl(tab.url())?.documentId ?? "";
-    const logStart = NodeFS.existsSync(hostLog) ? NodeFS.statSync(hostLog).size : 0;
-    // The sidebar still shows the card from before the desktop started.
-    await tab.bringToFront();
-    await sidebarPage().getByRole("button", { name: "Try again" }).click();
-    const inTab = sidebarPage().frameLocator("#app");
-    await inTab.locator("[data-embed-shell][data-embed-project]").waitFor({ timeout: 120_000 });
-    checks["after the desktop starts, Try again reaches its app in the Onshape sidebar"] = true;
+  const tab = onshapeTab;
+  const documentId = parseOnshapeTabUrl(tab.url())?.documentId ?? "";
+  const logStart = NodeFS.existsSync(hostLog) ? NodeFS.statSync(hostLog).size : 0;
+  // The sidebar still shows the card from before the desktop started.
+  await tab.bringToFront();
+  await sidebarPage().getByRole("button", { name: "Try again" }).click();
+  const inTab = sidebarPage().frameLocator("#app");
+  await inTab.locator("[data-embed-shell][data-embed-project]").waitFor({ timeout: 120_000 });
+  checks["after the desktop starts, Try again reaches its app in the Onshape sidebar"] = true;
 
-    // 3. The sidebar makes the document's model and the server reads Onshape for it. This profile
-    // is signed out, so the import ends asking the user to sign in. A signed-in one ends at the
-    // composer.
-    const composer = inTab.locator(
-      '[data-embed-shell]:not(:has([data-embed-import])) [data-chat-composer-surface="true"]',
-    );
-    const signIn = inTab.locator('[data-embed-import] [data-embed-failure="sign-in"]');
-    await composer.or(signIn).first().waitFor({ timeout: 900_000 });
-    await tab
-      .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
-      .catch(() => undefined);
-    const relayed = NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
-    const relayedCalls = relayed.match(/onshape call \d+: \S+ \S+/g) ?? [];
-    const answers = relayed.match(/onshape call \d+ answered \d+/g) ?? [];
-    seen.relayed = { calls: relayedCalls, answers, signedOut: await signIn.isVisible() };
-    checks["the attached server's Onshape read of the document went through the tab"] =
-      relayedCalls.some((call) => call.includes(`/d/${documentId}/`)) &&
-      answers.some((answer) => / answered 2\d\d$/.test(answer)) &&
-      !relayed.includes("refused relay request");
-    const documentModel = (await shell(first)).projects.find(
-      (project) => project.onshapeSource?.documentId === documentId,
-    );
-    seen.documentModel = documentModel ?? null;
-    checks["the sidebar's model for the document is in the desktop's database"] =
-      documentModel !== undefined;
+  // 3. The sidebar makes the document's model and the server reads Onshape for it. This profile
+  // is signed out, so the import ends asking the user to sign in. A signed-in one ends at the
+  // composer.
+  const composer = inTab.locator(
+    '[data-embed-shell]:not(:has([data-embed-import])) [data-chat-composer-surface="true"]',
+  );
+  const signIn = inTab.locator('[data-embed-import] [data-embed-failure="sign-in"]');
+  await composer.or(signIn).first().waitFor({ timeout: 900_000 });
+  await tab
+    .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
+    .catch(() => undefined);
+  const relayed = NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
+  const relayedCalls = relayed.match(/onshape call \d+: \S+ \S+/g) ?? [];
+  const answers = relayed.match(/onshape call \d+ answered \d+/g) ?? [];
+  seen.relayed = { calls: relayedCalls, answers, signedOut: await signIn.isVisible() };
+  checks["the attached server's Onshape read of the document went through the tab"] =
+    relayedCalls.some((call) => call.includes(`/d/${documentId}/`)) &&
+    answers.some((answer) => / answered 2\d\d$/.test(answer)) &&
+    !relayed.includes("refused relay request");
+  const documentModel = (await shell(first)).projects.find(
+    (project) => project.onshapeSource?.documentId === documentId,
+  );
+  seen.documentModel = documentModel ?? null;
+  checks["the sidebar's model for the document is in the desktop's database"] =
+    documentModel !== undefined;
 
-    // The sidebar's Threads tab lists the desktop's model, under this document's, with its thread.
-    await inTab.locator('[data-embed-tab="threads"]').click();
-    const threads = inTab.locator('[data-embed-panel="threads"]');
-    await threads.waitFor({ timeout: 10_000 });
-    const modelRow = threads.locator("[data-sidebar-project]", { hasText: model.title });
-    await modelRow.first().waitFor({ timeout: 60_000 });
-    if ((await modelRow.first().getAttribute("data-expanded")) !== "true")
-      await modelRow.first().locator('> [data-sidebar="menu-button"]').click();
-    const sharedThread = threads.locator(threadRow);
-    const listed = await sharedThread.waitFor({ timeout: 30_000 }).then(
-      () => true,
+  // The sidebar's Threads tab lists the desktop's model, under this document's, with its thread.
+  await inTab.locator('[data-embed-tab="threads"]').click();
+  const threads = inTab.locator('[data-embed-panel="threads"]');
+  await threads.waitFor({ timeout: 10_000 });
+  const modelRow = threads.locator("[data-sidebar-project]", { hasText: model.title });
+  await modelRow.first().waitFor({ timeout: 60_000 });
+  if ((await modelRow.first().getAttribute("data-expanded")) !== "true")
+    await modelRow.first().locator('> [data-sidebar="menu-button"]').click();
+  const sharedThread = threads.locator(threadRow);
+  const listed = await sharedThread.waitFor({ timeout: 30_000 }).then(
+    () => true,
+    () => false,
+  );
+  // The rows fade in.
+  await tab.waitForTimeout(400);
+  await tab
+    .locator("#cadsense-poc-panel")
+    .screenshot({ path: NodePath.join(out, "onshape-threads.png"), timeout: 60_000 })
+    .catch(() => undefined);
+  checks["the Onshape sidebar's Threads tab lists the model and thread made in the desktop tab"] =
+    listed && (await sharedThread.innerText()).includes(threadTitle);
+
+  // And the other way: the desktop tab lists the model the sidebar made.
+  await desktopTab.bringToFront();
+  const title = documentModel?.title ?? "";
+  const inDesktop = await desktopTab
+    .locator("[data-sidebar-project]", { hasText: title })
+    .first()
+    .waitFor({ timeout: 60_000 })
+    .then(
+      () => title !== "",
       () => false,
     );
-    // The rows fade in.
-    await tab.waitForTimeout(400);
-    await tab
-      .locator("#cadsense-poc-panel")
-      .screenshot({ path: NodePath.join(out, "onshape-threads.png"), timeout: 60_000 })
-      .catch(() => undefined);
-    checks["the Onshape sidebar's Threads tab lists the model and thread made in the desktop tab"] =
-      listed && (await sharedThread.innerText()).includes(threadTitle);
+  await desktopTab.waitForTimeout(LIST_FADE_MS);
+  await desktopTab.screenshot({ path: NodePath.join(out, "desktop-tab-onshape.png") });
+  checks["the desktop tab lists the model the Onshape sidebar made"] = inDesktop;
 
-    // And the other way: the desktop tab lists the model the sidebar made.
-    await desktopTab.bringToFront();
-    const title = documentModel?.title ?? "";
-    const inDesktop = await desktopTab
-      .locator("[data-sidebar-project]", { hasText: title })
-      .first()
-      .waitFor({ timeout: 60_000 })
-      .then(
-        () => title !== "",
-        () => false,
-      );
-    await desktopTab.waitForTimeout(LIST_FADE_MS);
-    await desktopTab.screenshot({ path: NodePath.join(out, "desktop-tab-onshape.png") });
-    checks["the desktop tab lists the model the Onshape sidebar made"] = inDesktop;
-
-    // 4. The desktop's server process stops and starts again in the same place. The apps in the
-    // open pages reconnect by themselves, and nothing asks the host. The new server knows no
-    // relay until the host, which watches the runtime file, gives it this browser's.
-    const restartLogStart = NodeFS.statSync(hostLog).size;
-    const sinceRestart = () => NodeFS.readFileSync(hostLog, "utf8").slice(restartLogStart);
-    const given = `${first.httpUrl} started, and took this browser's relay`;
-    await first.close();
-    desktop = null;
-    desktop = await startDesktop({ port: first.port, token: first.token });
-    first = desktop;
-    for (let waited = 0; !sinceRestart().includes(given) && waited < 30_000; waited += 100)
-      await sleep(100);
-    // Read now, before anything is done to a page.
-    const unasked = sinceRestart();
-    checks[
-      "a server started again on the same port and token gets the host's relay with no page asking"
-    ] = unasked.includes(given) && !unasked.includes("server ready at");
-    await tab.bringToFront();
-    const readAgain = await readThroughTab(inTab, documentId, restartLogStart);
-    seen.samePlaceRestart = readAgain;
-    checks["that server's Onshape read of the document went through the tab"] =
-      readAgain.answered && unasked.includes(given);
-  }
+  // 4. The desktop's server process stops and starts again in the same place. The apps in the
+  // open pages reconnect by themselves, and nothing asks the host. The new server knows no
+  // relay until the host, which watches the runtime file, gives it this browser's.
+  const restartLogStart = NodeFS.statSync(hostLog).size;
+  const sinceRestart = () => NodeFS.readFileSync(hostLog, "utf8").slice(restartLogStart);
+  const given = `${first.httpUrl} started, and took this browser's relay`;
+  await first.close();
+  desktop = null;
+  desktop = await startDesktop({ port: first.port, token: first.token });
+  first = desktop;
+  for (let waited = 0; !sinceRestart().includes(given) && waited < 30_000; waited += 100)
+    await sleep(100);
+  // Read now, before anything is done to a page.
+  const unasked = sinceRestart();
+  checks[
+    "a server started again on the same port and token gets the host's relay with no page asking"
+  ] = unasked.includes(given) && !unasked.includes("server ready at");
+  await tab.bringToFront();
+  const readAgain = await readThroughTab(inTab, documentId, restartLogStart);
+  seen.samePlaceRestart = readAgain;
+  checks["that server's Onshape read of the document went through the tab"] =
+    readAgain.answered && unasked.includes(given);
 
   const origins = [...new Set(apiCalls.map(({ origin }) => origin))];
   seen.apiCalls = { origins, count: apiCalls.length, sample: apiCalls.slice(0, 20) };
@@ -639,6 +671,22 @@ try {
   await reopened.waitForSelector('body[data-backend="ready"]', { timeout: 120_000 });
   checks["a toolbar page opened after the restart reaches the new server"] =
     (await appOrigin(reopened)) === new URL(second.httpUrl).origin;
+  // The Onshape sidebar ended on the card as well. Its Try again reaches the new server, and that
+  // server's read of the document goes through the tab: the host gave it the relay, and it works.
+  await tab.bringToFront();
+  const secondLogStart = NodeFS.statSync(hostLog).size;
+  await sidebarPage().getByRole("button", { name: "Try again" }).click({ timeout: 60_000 });
+  await inTab.locator("[data-embed-shell][data-embed-project]").waitFor({ timeout: 120_000 });
+  const readOnSecond = await readThroughTab(inTab, documentId, secondLogStart);
+  seen.secondServerRead = readOnSecond;
+  checks["after the restart on another port, the new server's Onshape read went through the tab"] =
+    readOnSecond.answered;
+  const hostsAtEnd = hostProcesses();
+  seen.hostProcesses = { atStart: hostsAtStart, atEnd: hostsAtEnd };
+  checks["by the end the same host still runs, and has started no process"] =
+    hostsAtEnd.hosts.length === 1 &&
+    hostsAtEnd.hosts[0] === hostsAtStart.hosts[0] &&
+    hostsAtEnd.started.length === 0;
   // The host gave the new server its relay: the log has no failed registration.
   const afterRestart = NodeFS.readFileSync(hostLog, "utf8");
   checks["the host attached to both servers without a refused relay registration"] =

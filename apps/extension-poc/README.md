@@ -130,26 +130,33 @@ profile. Each run exits non-zero when a check fails, and writes screenshots and 
 
 ```sh
 cd apps/extension-poc
-node scripts/e2e-attach.ts [--out <dir>] [--file <cad file>]
-                           [--onshape-url <public Onshape tab url>]
+pnpm e2e:attach [--out <dir>] [--file <cad file>]
 ```
+
+The package script passes `--onshape-url` with a public document. `node scripts/e2e-attach.ts`
+without that argument stops at once and exits non-zero: a run that skipped the Onshape parts would
+pass without the relay.
 
 The real desktop app is Electron and needs a display, so the script stands in for it. It starts
 the server with the desktop's bootstrap envelope on a new base folder under `--out`, and writes
 `runtime/server.json` there as the desktop does. The host is registered as the desktop registers
 it, with `--runtime-file`. The server, the web app, the host and the extension are real. No agent
-runs, so it spends nothing of a Claude or Codex plan. It takes about two minutes.
+runs, so it spends nothing of a Claude or Codex plan. It takes about three minutes.
 
 - With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
   running". After the stand-in starts, Try again reaches the app.
 - A model and a thread made in a plain browser tab on the server's own address show in the
   extension's toolbar page and in the Onshape sidebar's Threads tab. The extension's API calls go
   to the runtime file's address.
-- With `--onshape-url`, the attached server reads the document through the tab, which the host's
-  log shows, and the model the sidebar makes shows in the plain tab. The profile is signed out of
-  Onshape.
+- The attached server reads the document through the tab, which the host's log shows, and the
+  model the sidebar makes shows in the plain tab. The profile is signed out of Onshape.
+- The stand-in's server stops and starts again on the same port with the same token, as the
+  desktop restarts a server process that crashed. The host gives the new server its relay with no
+  page asking, and that server's read of the document goes through the tab.
 - The stand-in closes: an open page ends on the card, and so does a page whose frame never got
-  the app. It starts again on another port with another token: Try again reaches the new server.
+  the app. It starts again on another port with another token: Try again reaches the new server,
+  and that server's read of the document goes through the tab too.
+- The host has started no process, at the first card and at the end (read from `/proc`).
 - The extension's own page sends the server no request, from start to end. A page left alone for
   20 seconds sends none that asks whether the server is there.
 
