@@ -90,6 +90,19 @@ export const onshapeAccessKind = (connectionId: OnshapeConnectionId): OnshapeRou
 /** Onshape's own sign-in check: 200 with the user when signed in, 204 for a visitor. */
 const SESSION_PATH = `${ONSHAPE_API_BASE_PATH}/users/sessioninfo`;
 /**
+ * How long `begin` waits for a tab to answer the sign-in check before the operation runs on the
+ * key. A relayed call has a minute (`RELAYED_READ_DEADLINE`), which a tab that takes a call and
+ * never answers (a frozen background tab) would add to every operation. Five seconds:
+ *
+ * - The check is a GET with a small answer. Through a real tab it took 148 ms, and the relayed
+ *   calls of that run took 52 ms to 1.2 s (the host log of an e2e run), so five seconds is about
+ *   four times the slowest and thirty times the check itself.
+ * - What it costs when it is wrong: a tab busy enough to take longer (one relayed call took 17
+ *   seconds) loses that one operation to the key, 1 to 7 metered calls, and the next operation
+ *   asks the tab again.
+ */
+const SESSION_CHECK_DEADLINE = "5 seconds";
+/**
  * How long a document stays off the browser route after a tab was refused it part way through an
  * operation, while a key can read it instead. Twelve hours, about a working day:
  *
@@ -222,6 +235,8 @@ export interface OnshapeOperationStart {
  * - Onshape limits each route by itself. After a 429 with Retry-After a route makes no call
  *   until that time has passed, and the other route goes on. A limited tab counts as a tab that
  *   cannot, so the operation runs on the key.
+ * - A tab has `SESSION_CHECK_DEADLINE` to answer the sign-in check. One that takes the call and
+ *   does not answer in that time cannot, for this operation only.
  * - A tab that passes those checks can still be refused a later read: its user may view a shared
  *   document and not export it. Such an operation fails, and without more the next one would
  *   pick the tab and fail again, for good. So a read through the tab that Onshape refuses for
@@ -1015,6 +1030,12 @@ export const make = Effect.gen(function* () {
               { kind: "browser-session" },
               SESSION_PATH,
               "",
+            ).pipe(
+              // A tab that does not answer in time cannot, for this operation.
+              Effect.timeoutOrElse({
+                duration: SESSION_CHECK_DEADLINE,
+                orElse: () => Effect.fail(new OnshapeNetworkError()),
+              }),
             );
             if (session.status !== 200) return yield* new OnshapeInvalidCredentialsError();
           }

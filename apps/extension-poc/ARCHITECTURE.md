@@ -213,7 +213,9 @@ that read on it.
 - The browser first. The tab can read the document when the operation's first read answers
   through a relay. When an API key could be used instead, the tab must also be signed in, which
   the server asks Onshape's `sessioninfo` through the relay. That check is needed because a
-  signed-out tab can list a public document and is then refused its geometry.
+  signed-out tab can list a public document and is then refused its geometry. The tab has 5
+  seconds to answer it (`SESSION_CHECK_DEADLINE`). A frozen tab that takes the call and never
+  answers would otherwise add the relay's full minute to every operation.
 - Else an API key: the connection the project saved. For a project saved on the built-in
   connection (made in the sidebar) it is the one saved connection for the project's Onshape
   host. With none or several, the operation fails and says what to do: sign in or open the

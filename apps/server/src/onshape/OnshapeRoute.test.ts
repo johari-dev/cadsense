@@ -57,6 +57,11 @@
  *     most likely to be limited.
  * 25. A 429 on the key stops the tab, whose calls Onshape does not count against that key.
  * 26. A limited route is asked again before its Retry-After has passed, or never again after.
+ *
+ * And a tab that takes a call and does not answer (a frozen background tab):
+ *
+ * 27. Every operation waits the relay's full minute on the sign-in check before it uses the key.
+ * 28. A tab that answers the check slowly, but does answer, is given up on.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -69,8 +74,10 @@ import {
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
@@ -723,6 +730,62 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       // The user signs in as someone who may read it.
       document = 200;
       assert.equal(yield* route(saved.connectionId), "browser-session");
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("a tab that does not answer the sign-in check", (it) => {
+  it.effect("is given 5 seconds, and then the operation runs on the key (27)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      const relay = yield* fakeRelay(signedIn, { slow: { asked, answer: answer.promise } });
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+
+      const pending = yield* connections
+        .begin(firstRead(saved.connectionId))
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(asked);
+      yield* TestClock.adjust("4 seconds");
+      assert.isUndefined(pending.pollUnsafe());
+      yield* TestClock.adjust("1 second");
+      const started = yield* Fiber.join(pending);
+
+      assert.equal(started.connectionId, saved.connectionId);
+      assert.deepEqual(started.body, { via: "api-key" });
+      // Only the check went to the tab. The first read did not wait on it too.
+      assert.deepEqual(
+        relay.calls.map((call) => call.url),
+        [SESSIONINFO_URL],
+      );
+      // Lets the relay's server close.
+      answer.resolve();
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("is waited for while it is only slow (28)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      const relay = yield* fakeRelay(signedIn, { slow: { asked, answer: answer.promise } });
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+
+      const pending = yield* connections
+        .begin(firstRead(saved.connectionId))
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(asked);
+      yield* TestClock.adjust("4 seconds");
+      answer.resolve();
+      const started = yield* Fiber.join(pending);
+
+      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      assert.lengthOf(harness.direct, 1);
     }).pipe(Effect.provide(harness.layer));
   });
 });
