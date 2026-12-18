@@ -1,9 +1,19 @@
 # Cadsense browser extension (prototype)
 
 A Chrome extension that shows the Cadsense web app in a toolbar tab and in a sidebar beside
-Onshape. A native messaging host starts a real Cadsense server, and the server reads Onshape
-through the user's signed-in tab, with no API key. [ARCHITECTURE.md](ARCHITECTURE.md) has the
-design, the security model and what is not built yet.
+Onshape. A native messaging host attaches it to the server the Cadsense desktop app runs, so the
+extension and the desktop app share one database: the same projects, threads and review comments.
+The server reads Onshape through the user's signed-in tab when it can, with no API key.
+[ARCHITECTURE.md](ARCHITECTURE.md) has the design, the security model and what is not built yet.
+
+## The host's two modes
+
+- **Attach, the default.** The host starts nothing. It finds the running desktop app's server
+  through `<base dir>/runtime/server.json`, proves it, and gives it this browser's relay. With no
+  desktop running, the extension says "Cadsense desktop isn't running".
+- **Standalone, exactly when the launcher sets `CADSENSE_POC_HOME`.** The host starts a server of
+  its own on that data folder, apart from the desktop app's. This is for development without a
+  desktop app, and for `scripts/e2e-desktop.ts`.
 
 ## Build
 
@@ -13,15 +23,25 @@ pnpm --filter @cadsense/web build            # the server serves apps/web/dist
 pnpm --filter @cadsense/extension-poc build  # writes apps/extension-poc/dist
 ```
 
-The host runs `apps/server/src/bin.ts` and `host/host.ts` from this checkout with Node, so it needs
-the repo's `node_modules`. Rebuild the web app after web changes, and the extension after
-extension changes.
+The host runs `host/host.ts` from this checkout with Node, and in standalone mode
+`apps/server/src/bin.ts` too, so it needs the repo's `node_modules`. Rebuild the web app after web
+changes, and the extension after extension changes.
 
 ## Install the host for development
 
 The host manifest allows only this extension's ID, which the `key` in `public/manifest.json`
 fixes. Each install below writes that manifest and a launcher with the full path to Node, because a
 browser starts the host without the shell's PATH.
+
+Each install is of a standalone host unless you add `--attach`:
+
+```sh
+node scripts/install-host.ts --user-data-dir <dir> --attach [--runtime-file <path>]
+```
+
+`--runtime-file` is the `runtime/server.json` of the desktop app to attach to. Without it the host
+looks under `CADSENSE_HOME`, else `~/.cadsense`. A desktop app run from this repo registers such a
+host by itself (see "Through the desktop app").
 
 ### Linux
 
@@ -32,7 +52,8 @@ node scripts/install-host.ts --user-data-dir ~/.config/google-chrome
 
 `--user-data-dir` is the browser's profile folder. The script writes
 `<dir>/NativeMessagingHosts/app.cadsense.extension_poc.json` and the launcher `<dir>/run-host.sh`. Use `~/.config/chromium` for Chromium, or the folder you pass to
-`--user-data-dir` when you start a browser with its own profile.
+`--user-data-dir` when you start a browser with its own profile. A standalone host keeps its data
+in `CADSENSE_POC_HOME` as set when you run the script, else `~/.cadsense-extension-poc`.
 
 ### macOS
 
@@ -61,7 +82,7 @@ the Linux symlinks pnpm made there. It does this:
 - Adds the manifest under `HKCU\Software\Chromium\...` and `HKCU\Software\Google\Chrome\...`.
   Helium and other Chromium-branded browsers read the first, Chrome the second.
 
-Set `CADSENSE_POC_HOME` when you run it to keep the host's data somewhere other than
+Set `CADSENSE_POC_HOME` when you run it to keep a standalone host's data somewhere other than
 `%LOCALAPPDATA%\CadsenseExtensionPoc\home`. The importer wants 2 GiB free there. Set
 `PLAYWRIGHT_BROWSERS_PATH` to keep the headless Chromium out of `%LOCALAPPDATA%\ms-playwright`.
 
@@ -74,15 +95,18 @@ reg delete "HKCU\Software\Google\Chrome\NativeMessagingHosts\app.cadsense.extens
 ```
 
 Run inside WSL, `install-host --windows` instead registers a host that runs in WSL through
-`wsl.exe`. Its launcher is `apps/extension-poc/.cadsense/run-host.sh`, and its data is in
-`apps/extension-poc/.cadsense/home`.
+`wsl.exe`. Its launcher is `apps/extension-poc/.cadsense/run-host.sh`, and a standalone host's
+data is in `apps/extension-poc/.cadsense/home`. A host in WSL attaches only to a desktop app that
+also runs in WSL: it checks the runtime file's process and its `127.0.0.1` address there.
 
 ### Through the desktop app
 
 A desktop app run from this repo (not a packaged build) registers the host for Chrome, Edge and
-Chromium when you start it with `CADSENSE_REGISTER_EXTENSION_HOST=1`. Its launcher sets no data
-folder, so the host uses its default. It leaves alone a registration that points at another file
-that still exists, such as one `install-host.ts` wrote.
+Chromium when you start it with `CADSENSE_REGISTER_EXTENSION_HOST=1`. With that variable it also
+publishes `<base dir>/runtime/server.json` while its server runs. Its launcher sets no data
+folder and passes `--runtime-file` with that file's path, so the host attaches to that app's
+server, whichever folder the app keeps its data in. It leaves alone a registration that points at
+another file that still exists, such as one `install-host.ts` wrote.
 
 ## Load the extension
 
@@ -90,10 +114,47 @@ that still exists, such as one `install-host.ts` wrote.
 2. Click "Load unpacked" and pick `apps/extension-poc/dist`. On Windows pick
    `%LOCALAPPDATA%\CadsenseExtensionPoc\extension`, which `install-host --windows` copies there.
    Run the install again after each extension build to refresh that copy.
-3. Click the toolbar button for the app in a tab, or open a part studio or assembly on
+3. With an attached host, start the Cadsense desktop app first.
+4. Click the toolbar button for the app in a tab, or open a part studio or assembly on
    cad.onshape.com and click the Cadsense button under Onshape's top bar.
 
-## Run the end-to-end test
+## Run the end-to-end tests
+
+There is one run for each of the host's modes. Both run on Linux. They need both builds and a
+full Chromium from Playwright's cache (`~/.cache/ms-playwright/chromium-*`), or
+`CADSENSE_CHROMIUM_PATH`. Headless Chromium loads `dist` with the host registered for a throwaway
+profile. Each run exits non-zero when a check fails, and writes screenshots and `summary.json`
+(pass or fail for each check) under `--out`. The header of each script lists every file.
+
+### Attach mode: one server, one database
+
+```sh
+cd apps/extension-poc
+node scripts/e2e-attach.ts [--out <dir>] [--file <cad file>]
+                           [--onshape-url <public Onshape tab url>]
+```
+
+The real desktop app is Electron and needs a display, so the script stands in for it. It starts
+the server with the desktop's bootstrap envelope on a new base folder under `--out`, and writes
+`runtime/server.json` there as the desktop does. The host is registered as the desktop registers
+it, with `--runtime-file`. The server, the web app, the host and the extension are real. No agent
+runs, so it spends nothing of a Claude or Codex plan. It takes about a minute.
+
+- With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
+  running". After the stand-in starts, Try again reaches the app.
+- A model and a thread made in a plain browser tab on the server's own address show in the
+  extension's toolbar page and in the Onshape sidebar's Threads tab. The extension's API calls go
+  to the runtime file's address.
+- With `--onshape-url`, the attached server reads the document through the tab, which the host's
+  log shows, and the model the sidebar makes shows in the plain tab. The profile is signed out of
+  Onshape.
+- The stand-in closes: an open page ends on the card. It starts again on another port with
+  another token: Try again reaches the new server.
+
+Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-attach/<timestamp>/`, with the
+stand-in's base folder in `base/`.
+
+### Standalone mode
 
 ```sh
 cd apps/extension-poc
@@ -101,9 +162,7 @@ node scripts/e2e-desktop.ts [--out <dir>] [--file <cad file>] [--prompt <text>] 
                             [--onshape-url <public Onshape tab url>] [--first-run-only]
 ```
 
-It runs on Linux. It needs both builds and a full Chromium from Playwright's cache
-(`~/.cache/ms-playwright/chromium-*`), or `CADSENSE_CHROMIUM_PATH`. Headless Chromium loads `dist`
-with the host registered for a throwaway profile. There are no fakes.
+The host starts its own server here. There are no fakes.
 
 - It checks the toolbar page with no host ("isn't installed") and with a host whose server cannot
   start.
@@ -124,39 +183,58 @@ with the host registered for a throwaway profile. There are no fakes.
   following, close and reopen, full tab, and an extension reload. The profile is signed out of
   Onshape, so the import ends at "Sign in to Onshape".
 
-Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-desktop/<timestamp>/`:
-screenshots, `summary.json` with pass or fail for each check, and `home/`, the host's data with
-the server's under `app/`. The header of `scripts/e2e-desktop.ts` lists every file. The run exits
-non-zero when a check fails.
+Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-desktop/<timestamp>/`, with
+`home/`, the host's data with the server's under `app/`.
 
 ## Logs
+
+An attached host:
+
+- `extension-host.log` beside the desktop's `runtime/server.json`: the host's own lines (which
+  server it found, or why none) and the Onshape calls it relayed and refused.
+- The desktop app's own logs have the server's output.
+
+A standalone host:
 
 - `<home>/host.log`: the host's own lines, Onshape calls relayed and refused, and the server's
   stdout and stderr.
 - `<home>/app/userdata/logs/`: the server's own logs.
+- `<home>` is the `CADSENSE_POC_HOME` its launcher sets. `install-host.ts` uses
+  `~/.cadsense-extension-poc` on Linux and macOS, `%LOCALAPPDATA%\CadsenseExtensionPoc\home` on
+  Windows, and `apps/extension-poc/.cadsense/home` for a WSL host.
+
+Either:
+
 - The background's console: click "service worker" on the extension's card in
   `chrome://extensions`. It warns when a call goes through a tab that shows another document.
-
-`<home>` is `~/.cadsense-extension-poc` on Linux and macOS,
-`%LOCALAPPDATA%\CadsenseExtensionPoc\home` on Windows, `apps/extension-poc/.cadsense/home` for a
-WSL host, or `CADSENSE_POC_HOME` if the launcher sets it.
 
 ## Troubleshooting
 
 - **"Cadsense desktop isn't installed".** The browser found no host manifest. Check that the
   install wrote it for this browser, and that the extension was loaded from this repo's build (its
   ID comes from the manifest `key`).
-- **"Cadsense desktop stopped before it answered".** The host started and exited. `host.log` in its
-  data folder says why. To see errors from before the log opens, run its launcher in a terminal:
-  `run-host.sh` prints them, and for `host.bat` run its node command by hand without `2>nul`.
-- **"Cadsense desktop is installed, but its server did not start".** The card shows the reason.
-  `host.log` has the server's output. "Another Cadsense host ... holds ..." means another browser's
-  host owns the data folder and its server does not answer. Close that browser, or delete the lock
-  file the message names.
+- **"Cadsense desktop isn't running".** The host found no desktop server to attach to.
+  `extension-host.log` says which check failed: no runtime file, a file whose desktop process is
+  gone, or a server that does not answer as that file's. Open the desktop app, started with
+  `CADSENSE_REGISTER_EXTENSION_HOST=1`, and press Try again. If the app runs and the log names a
+  file in another folder, the host's launcher is not the one this app wrote: start the app again
+  to register it, or pass `--runtime-file` to `install-host.ts --attach`.
+- **"Cadsense desktop stopped before it answered".** The host started and exited. Its log says
+  why. To see errors from before the log opens, run its launcher in a terminal: `run-host.sh`
+  prints them, and for `host.bat` run its node command by hand without `2>nul`.
+- **"Cadsense desktop is installed, but its server did not start".** A standalone host's server
+  failed. The card shows the reason, and `host.log` has the server's output. "Another Cadsense
+  host ... holds ..." means another browser's host owns the data folder and its server does not
+  answer. Close that browser, or delete the lock file the message names.
 - **The import fails with "Sign in to Onshape".** Sign in on cad.onshape.com in this browser, then
   click Try again.
-- **An Onshape call fails with a 502.** Look in `host.log`. "refused onshape call" means the call
-  broke the allowed-call rule. Otherwise no Onshape tab was open to make it, or the tab could not.
+- **A sync in the desktop app says to open the extension or add an API key.** The project was
+  made in the sidebar, no browser with the extension is connected, and the server will not pick
+  an API key: it has none saved for the project's Onshape host, or several. Open the document in
+  Onshape in a browser with the extension, or choose a connection in the project's settings.
+- **An Onshape call fails with a 502.** Look in the host's log. "refused onshape call" means the
+  call broke the allowed-call rule. Otherwise no Onshape tab was open to make it, or the tab
+  could not.
 - **A page answers 421 "only answers requests addressed to this computer".** Open the server by
   `127.0.0.1`, `localhost` or an IP address, not a DNS name.
 
@@ -199,6 +277,9 @@ settles. It writes a JSON file and a screenshot per zip.
 
 - **Ship the host in the desktop app.** Today the host is TypeScript that runs from this repo.
   Packaged desktop builds register nothing (`host-not-packaged` in `NativeHostRegistration.ts`).
+- **Turn the desktop's side on.** The desktop publishes `runtime/server.json` and registers the
+  host only with `CADSENSE_REGISTER_EXTENSION_HOST=1` (`extensionCompanion.ts`). Without both, the
+  extension says the desktop isn't running.
 - **Create the store item, then adopt its ID.** Upload the store zip once by hand. The store gives
   the item its own ID and public key. Put that key in `public/manifest.json` and its ID in
   `BROWSER_EXTENSION_ID` (`packages/contracts/src/browserExtension.ts`), so the sideload zip, the
