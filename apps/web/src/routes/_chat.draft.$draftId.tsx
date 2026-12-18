@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import ChatView from "../components/ChatView";
 import {
   resolveDraftPromotionNavigationTarget,
-  threadHasStarted,
+  threadSendTakenUp,
 } from "../components/ChatView.logic";
 import {
   DraftId,
@@ -30,11 +30,10 @@ function DraftChatThreadRouteView() {
     : null;
   const serverThreadRef = draftSession?.promotedTo ?? inferredThreadRef;
   const serverThread = useThread(serverThreadRef);
-  const serverThreadStarted = threadHasStarted(serverThread);
   const backgroundSubmissionPending = useBackgroundDraftSubmissionPending(serverThreadRef);
   const canonicalThreadRef = resolveDraftPromotionNavigationTarget({
     serverThreadRef,
-    serverThreadStarted,
+    serverTookSend: threadSendTakenUp(serverThread),
     backgroundSubmissionPending,
   });
 

@@ -1425,15 +1425,20 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   }
   // A reply that arrives while its turn runs rises in once. The list mounts rows again as they
   // scroll back into view, and those must not replay it, so only a reply made just now does.
-  const [entersOnMount] = useState(
-    () =>
-      row.assistantCopyStreaming &&
-      Math.abs(Date.now() - Date.parse(row.message.createdAt)) < REPLY_ENTER_WINDOW_MS,
+  // A reply that ends the "Thinking" line shows where that line was, the same frame it goes, so
+  // it brightens from the line's weight in place: fading from nothing would blank the line.
+  const [entrance] = useState(() =>
+    row.assistantCopyStreaming &&
+    Math.abs(Date.now() - Date.parse(row.message.createdAt)) < REPLY_ENTER_WINDOW_MS
+      ? row.takesThinkingPlace
+        ? "timeline-reply-enter-in-place"
+        : "timeline-reply-enter"
+      : null,
   );
 
   return (
     <>
-      <div className={cn("relative min-w-0 px-1 py-0.5", entersOnMount && "timeline-reply-enter")}>
+      <div className={cn("relative min-w-0 px-1 py-0.5", entrance)}>
         <ChatMarkdown
           text={messageText}
           cwd={ctx.markdownCwd}
