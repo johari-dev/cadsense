@@ -56,6 +56,8 @@ import { ExtensionMessage, type HostMessage } from "../src/protocol.ts";
 /** Whether this runs on Windows, where sockets are named pipes. */
 const onWindows = Effect.runSync(isHostWindows);
 
+// A launcher written wrong (`--runtime-file` with no path) ends the host here, before it makes a
+// folder or a log. The error is on standard error, and the browser tells the page the host went.
 const mode = hostMode(process.env, process.argv.slice(2), NodeOS.homedir());
 const workDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-extension-poc-"));
 /** The relay's local socket: a named pipe on Windows, which has no Unix sockets for Node. */

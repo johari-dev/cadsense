@@ -123,7 +123,8 @@ It has two modes (`hostMode` in `attach.ts`).
 - On each `open_backend` the host reads the desktop's runtime file, `runtime/server.json` under
   the desktop's base folder (`httpUrl`, `token`, `pid`). The file is the one `--runtime-file <path>`
   names, which the desktop's launcher passes. Without that argument it is under `CADSENSE_HOME`,
-  else under `~/.cadsense`.
+  else under `~/.cadsense`. With the argument and no path after it, the host exits with an error
+  and makes no folder: it does not fall back to the default, which is another database.
 - The file alone is not trusted. Its `pid` must be a running process, and the server must pass
   `provesToken`: it is on `http://127.0.0.1`, refuses a random token, and accepts its own. The
   real token is sent only after the random one was refused.

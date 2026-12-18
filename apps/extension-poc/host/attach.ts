@@ -71,6 +71,12 @@ export type HostMode =
  * `--runtime-file <path>` (the desktop app writes it into the launcher it registers, because a
  * development desktop keeps its data in a folder the host cannot guess), else the desktop's
  * default: `runtime/server.json` under `CADSENSE_HOME`, or under `~/.cadsense`.
+ *
+ * It throws when `--runtime-file` is there with no path after it. Such a launcher was written
+ * wrong, and the default would put the extension on another database than the one it was written
+ * for, with nothing to say so. What follows the flag is no path either when it is another flag or
+ * an address: a browser adds its own arguments after the launcher's (the extension's origin, and
+ * on Windows `--parent-window`).
  */
 export function hostMode(
   environment: Readonly<Record<string, string | undefined>>,
@@ -81,9 +87,13 @@ export function hostMode(
     return { kind: "standalone", home: environment.CADSENSE_POC_HOME };
   const flag = "--runtime-file";
   const at = args.indexOf(flag);
-  const named =
-    at >= 0 ? args[at + 1] : args.find((arg) => arg.startsWith(`${flag}=`))?.slice(flag.length + 1);
-  if (named) return { kind: "attach", runtimeFile: named };
+  const joined = args.find((arg) => arg.startsWith(`${flag}=`));
+  if (at >= 0 || joined !== undefined) {
+    const named = at >= 0 ? args[at + 1] : joined?.slice(flag.length + 1);
+    if (!named || named.startsWith("--") || named.includes("://"))
+      throw new Error(`${flag} needs the path of a runtime file.`);
+    return { kind: "attach", runtimeFile: named };
+  }
   const baseDir = environment.CADSENSE_HOME?.trim() || NodePath.join(homeDirectory, ".cadsense");
   return {
     kind: "attach",

@@ -42,6 +42,12 @@
  * 19. The host sends the browser an answer nobody asked for when the file changes.
  * 20. The watch keeps the host from exiting when the browser goes (covered by 11).
  *
+ * And a launcher that was written wrong:
+ *
+ * 21. `--runtime-file` has no path after it. The host takes the desktop's default folder instead,
+ *     and the extension is on the user's real database with nothing to say so. Or it takes the
+ *     argument a browser adds after the launcher's own for the path.
+ *
  * And standalone mode, which development and the end-to-end run still use:
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
@@ -164,7 +170,8 @@ const deadPid = () => {
  * Starts the host as a browser does, with `home` as the user's home and only the environment
  * given. `ask` sends `open_backend` and gives the host's answer. `next` waits for one more
  * message from the host. `unread` counts the messages the host sent that no one waited for. `end`
- * closes the port, as a browser that goes away does, and gives the host's exit code.
+ * closes the port, as a browser that goes away does, and gives the host's exit code. `errors` is
+ * what the host wrote to its standard error so far.
  */
 function startHost(home: string, args: ReadonlyArray<string>, env: Record<string, string> = {}) {
   const child = NodeChildProcess.spawn(process.execPath, [hostPath, ...args], {
@@ -176,6 +183,10 @@ function startHost(home: string, args: ReadonlyArray<string>, env: Record<string
     child.kill();
     await exited;
   });
+  let errors = "";
+  child.stderr.on("data", (chunk: Buffer) => (errors += chunk.toString("utf8")));
+  // A host that has exited takes no more input.
+  child.stdin.on("error", () => {});
   const received: HostMessage[] = [];
   const waiting: Array<(message: HostMessage) => void> = [];
   let buffered: Buffer = Buffer.alloc(0);
@@ -210,6 +221,7 @@ function startHost(home: string, args: ReadonlyArray<string>, env: Record<string
     send,
     next,
     unread: () => received.length,
+    errors: () => errors,
     ask: () => {
       send({ type: "open_backend" });
       return next();
@@ -243,6 +255,20 @@ describe("where the host looks for the desktop's runtime file", () => {
     });
   });
 
+  it("21: refuses --runtime-file with no path, and never falls back to the default", () => {
+    for (const args of [
+      ["--runtime-file"],
+      ["--runtime-file="],
+      ["--runtime-file", ""],
+      // What a browser adds after the launcher's own arguments.
+      ["--runtime-file", "chrome-extension://abc/"],
+      ["--runtime-file", "--parent-window=0"],
+    ])
+      expect(() => hostMode({ CADSENSE_HOME: "/data" }, args, home)).toThrow(
+        "--runtime-file needs the path of a runtime file",
+      );
+  });
+
   it("12: else looks under CADSENSE_HOME, else under ~/.cadsense", () => {
     expect(hostMode({ CADSENSE_HOME: NodePath.join(NodePath.sep, "data") }, [], home)).toEqual({
       kind: "attach",
@@ -268,6 +294,15 @@ describe("where the host looks for the desktop's runtime file", () => {
 });
 
 describe("the host in attach mode", () => {
+  it("21: with --runtime-file and no path, exits with an error and touches no folder", async () => {
+    const home = makeHome();
+    const host = startHost(home, ["--runtime-file"]);
+
+    expect(await host.end()).not.toBe(0);
+    expect(host.errors()).toContain("--runtime-file needs the path of a runtime file");
+    expect(NodeFS.readdirSync(home)).toEqual([]);
+  });
+
   it("1: with no runtime file, says the desktop is not running and starts no server", async () => {
     const home = makeHome();
     const host = startHost(home, []);
