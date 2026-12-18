@@ -2,7 +2,7 @@
 // The landing page's headline block: the pitch, the download button, the app window, and what
 // Cadsense works with under it. It sits on top of HeroWave, so it carries its own shadow for
 // readability. The spacing is kept tight so the top of the app window shows on a laptop's first
-// screen (about 250 px of it at 1440x790).
+// screen (about 280 px of it at 1440x790).
 import { LAUNCH_POST_PATH } from "../../lib/site";
 import WorksWith from "../WorksWith.astro";
 import DownloadLink from "./DownloadLink.astro";
@@ -17,8 +17,7 @@ import DownloadLink from "./DownloadLink.astro";
   </a>
   <h1>Accelerate CAD review <br />for FRC teams</h1>
   <p class="lede">
-    Cadsense does the first pass on every revision, before your mentor sees it. It catches the overlaps, tight
-    clearances and missing bolts, so design review time goes to the design.
+    Cadsense catches overlaps, tight clearances and missing bolts before design review, not during it.
   </p>
   <div class="actions">
     <DownloadLink />
@@ -110,6 +109,8 @@ import DownloadLink from "./DownloadLink.astro";
     font-size: 18px;
     line-height: 1.6;
     color: var(--text-2);
+    /* Even line lengths, so a phone does not leave the last words alone on a line. */
+    text-wrap: balance;
   }
 
   .actions {
