@@ -1,0 +1,562 @@
+/**
+ * Which way one operation on a project's Onshape document goes: through a browser's signed-in
+ * tab, or with an API key. Everything here goes through the real `OnshapeConnections`, with real
+ * relays on local sockets (`testFixtures/fakeRelay.ts`) as the browsers, a `fetch` that stands in
+ * for Onshape itself, a real secret store and an in-memory database.
+ *
+ * Ways this can fail, written before the code:
+ *
+ *  1. A usable tab is ignored: an API-key project spends metered calls though the browser could
+ *     have read the document for nothing.
+ *  2. A call through the tab is signed with the key, or counted against the key.
+ *  3. The operation's later reads do not follow its first: the every-studio fetch profile of the
+ *     browser route runs on the key, and burns hundreds of metered calls.
+ *  4. A tab that cannot read the document fails the operation, though a key could: no relay, a
+ *     tab signed out of a private document (401), a tab signed out of a public document (which
+ *     it can list, but whose geometry it is refused), another Onshape user's tab (403, 404), no
+ *     tab, a host that is gone, a host that refuses this server's secret.
+ *  5. The first read is made twice on the route that was chosen.
+ *  6. The calls that tried the tab show in the count of an operation that then ran on the key, or
+ *     the key's own calls are not counted.
+ *  7. A project made in the sidebar (the built-in connection) with no browser: one saved key is
+ *     not used. With none, or several, a key is picked anyway, or the failure does not say what
+ *     to do. A key for another Onshape host is used.
+ *  8. A sidebar project with a signed-out tab and no key loses the advice to sign in.
+ *  9. Two browsers, and the most recent has no Onshape tab: the operation fails, or uses the key.
+ * 10. The browser goes away mid-operation and the next read falls through to the key.
+ * 11. A route sticks: the next operation does not decide again.
+ * 12. The built-in connection is listed with no relay, hidden with one, or stays listed after the
+ *     last relay went.
+ * 13. A document on an enterprise Onshape host is sent to a relay, which only serves
+ *     cad.onshape.com.
+ * 14. The operation is not told its route, so its outcome cannot say which it was.
+ * 15. A relay's secret reaches a log line or an error.
+ * 16. A caller picks its own route: catalog discovery reads with the project's saved connection
+ *     after the decision said otherwise.
+ */
+import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+  OnshapeConnectionHost,
+  OnshapeDocumentId,
+  OnshapeWorkspaceId,
+  type OnshapeConnectionId,
+  type OnshapeProjectSource,
+} from "@cadsense/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import { FetchHttpClient } from "effect/unstable/http";
+
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { CadProgressReporter, type OnshapeOperationRoute } from "../cad/CadOperationProgress.ts";
+import * as ServerConfig from "../config.ts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { onshapeBulkTessellationProfile } from "./OnshapeBulkAcquisition.ts";
+import * as OnshapeCadRoots from "./OnshapeCadRoots.ts";
+import * as OnshapeConnections from "./OnshapeConnections.ts";
+import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
+import * as OnshapeTransport from "./OnshapeTransport.ts";
+import { FAKE_RELAY_SECRET, fakeRelay, type FakeRelayCall } from "./testFixtures/fakeRelay.ts";
+
+const HOST = "https://cad.onshape.com";
+const DOCUMENT_ID = "aaaaaaaaaaaaaaaaaaaaaaaa";
+const WORKSPACE_ID = "bbbbbbbbbbbbbbbbbbbbbbbb";
+const ELEMENTS_PATH = `/api/v17/documents/d/${DOCUMENT_ID}/w/${WORKSPACE_ID}/elements`;
+const SESSIONINFO_URL = `${HOST}/api/v17/users/sessioninfo`;
+/** An operation's first read: the document's element list. */
+const firstRead = (connectionId: OnshapeConnectionId) => ({
+  connectionId,
+  host: HOST,
+  path: ELEMENTS_PATH,
+  query: "withThumbnails=false",
+});
+const key = { name: "Team CAD", host: "cad.onshape.com", accessKeyId: "access", secretKey: "s" };
+const BROWSER_PROFILE = onshapeBulkTessellationProfile(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+
+/** A tab's answer by what is asked: Onshape's sign-in check, or anything about the document. */
+const tab =
+  (answers: { readonly session: number; readonly document: number }) => (call: FakeRelayCall) =>
+    call.url === SESSIONINFO_URL ? answers.session : answers.document;
+const signedIn = tab({ session: 200, document: 200 });
+
+const makeHarness = () => {
+  /** Calls that went straight to Onshape, which answers `directStatus`. */
+  const direct: Array<{ readonly url: string; readonly authorization: string | null }> = [];
+  const state = { directStatus: 200 };
+  const logs: string[] = [];
+  /** What the operation was told: its route, and each call counted for it. */
+  const reported = { routes: [] as OnshapeOperationRoute[], apiCalls: 0 };
+  const onshape = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      direct.push({
+        url: input instanceof Request ? input.url : String(input),
+        authorization: new Headers(init?.headers).get("authorization"),
+      });
+      return new Response(JSON.stringify({ via: "api-key" }), {
+        status: state.directStatus,
+        headers: { "content-type": "application/json" },
+      });
+    },
+    { preconnect: () => {} },
+  );
+  const http = FetchHttpClient.layer.pipe(
+    Layer.provide(Layer.succeed(FetchHttpClient.Fetch, onshape)),
+  );
+  const config = ServerConfig.layerTest(process.cwd(), { prefix: "cadsense-route-test-" });
+  const directTransport = OnshapeTransport.layer.pipe(Layer.provide(http));
+  const dependencies = Layer.mergeAll(
+    SqlitePersistenceMemory,
+    ServerSecretStore.layer.pipe(Layer.provide(config)),
+    directTransport,
+    // No relay in the bootstrap: this server is one the desktop app started.
+    OnshapeTransport.layerBrowserSession.pipe(
+      Layer.provide(directTransport),
+      Layer.provide(config),
+    ),
+    OnshapeRequestSigner.layer,
+  );
+  const connections = OnshapeConnections.layer.pipe(Layer.provide(dependencies));
+  const capture = Logger.layer(
+    [Logger.map(Logger.formatStructured, (entry) => void logs.push(JSON.stringify(entry)))],
+    { mergeWithExisting: false },
+  );
+  return {
+    direct,
+    state,
+    logs,
+    reported,
+    layer: Layer.mergeAll(
+      dependencies,
+      connections,
+      OnshapeCadRoots.layer.pipe(Layer.provide(connections)),
+      capture,
+    ),
+    /** Runs `operation` as a tracked CAD operation runs, so what it reports can be read. */
+    tracked: <A, E, R>(operation: Effect.Effect<A, E, R>) =>
+      operation.pipe(
+        Effect.provideService(CadProgressReporter, {
+          step: () => Effect.void,
+          apiCall: Effect.sync(() => void reported.apiCalls++),
+          route: (route) => Effect.sync(() => void reported.routes.push(route)),
+        }),
+      ),
+  };
+};
+
+const services = Effect.all({
+  connections: OnshapeConnections.OnshapeConnections,
+  session: OnshapeTransport.OnshapeBrowserSession,
+});
+const offer = (relay: { readonly socketPath: string; readonly secret: string }) =>
+  Effect.flatMap(OnshapeTransport.OnshapeBrowserSession, (session) =>
+    session.register({ socket: relay.socketPath, secret: relay.secret }),
+  );
+
+it.layer(NodeServices.layer)("an API-key project", (it) => {
+  it.effect("runs through a tab that can read the document: unsigned and unmetered (1, 2)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const relay = yield* fakeRelay(signedIn);
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+
+      const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+
+      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      assert.deepEqual(started.body, { via: "relay" });
+      // The operation's later reads name the connection it was given.
+      yield* harness.tracked(connections.readBinary(firstRead(started.connectionId)));
+      // Onshape itself heard only the key's verification, when it was saved.
+      assert.lengthOf(harness.direct, 1);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+      // The sign-in check, then the first read once (5), then the later read.
+      assert.deepEqual(
+        relay.calls.map((call) => new URL(call.url).pathname),
+        ["/api/v17/users/sessioninfo", ELEMENTS_PATH, ELEMENTS_PATH],
+      );
+      for (const call of relay.calls) {
+        assert.isUndefined(call.headers.authorization);
+        assert.isUndefined(call.headers["on-nonce"]);
+      }
+      assert.deepEqual(harness.reported.routes, [
+        { route: "browser-session", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+      ]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("fetches with the browser's profile on the tab, and the key's on the key (3)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections, session } = yield* services;
+      const relay = yield* fakeRelay(signedIn);
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+      const throughTab = yield* connections.begin(firstRead(saved.connectionId));
+      yield* session.remove(relay.socketPath);
+      const withKey = yield* connections.begin(firstRead(saved.connectionId));
+
+      // The importer picks its tolerances, concurrency and geometry key from this id alone.
+      assert.equal(onshapeBulkTessellationProfile(throughTab.connectionId), BROWSER_PROFILE);
+      assert.notEqual(onshapeBulkTessellationProfile(withKey.connectionId), BROWSER_PROFILE);
+      assert.equal(
+        OnshapeConnections.onshapeAccessKind(throughTab.connectionId),
+        "browser-session",
+      );
+      assert.equal(OnshapeConnections.onshapeAccessKind(withKey.connectionId), "api-key");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  const cannot: ReadonlyArray<{
+    readonly name: string;
+    /** What the browser side is, if anything. `tabCalls` is how many calls reach a tab. */
+    readonly browser: null | {
+      readonly status: Parameters<typeof fakeRelay>[0];
+      readonly noTab?: boolean;
+      readonly gone?: boolean;
+      readonly secret?: string;
+    };
+  }> = [
+    { name: "no relay", browser: null },
+    {
+      name: "a tab signed out of a private document (401)",
+      browser: { status: tab({ session: 204, document: 401 }) },
+    },
+    {
+      name: "a tab signed out of a public document, which it can list",
+      browser: { status: tab({ session: 204, document: 200 }) },
+    },
+    {
+      name: "a tab whose session Onshape refuses for this document (401)",
+      browser: { status: tab({ session: 200, document: 401 }) },
+    },
+    {
+      name: "another Onshape user's tab, forbidden this document (403)",
+      browser: { status: tab({ session: 200, document: 403 }) },
+    },
+    {
+      name: "another Onshape user's tab, shown no such document (404)",
+      browser: { status: tab({ session: 200, document: 404 }) },
+    },
+    { name: "a browser with no Onshape tab", browser: { status: 200, noTab: true } },
+    { name: "a host that is gone", browser: { status: 200, gone: true } },
+    { name: "a host that refuses the secret", browser: { status: 200, secret: "another" } },
+  ];
+  for (const { name, browser } of cannot)
+    it.effect(`runs on its key, signed and counted, with ${name} (4, 6)`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections, session } = yield* services;
+        const saved = yield* connections.create(key);
+        if (browser) {
+          const relay = yield* fakeRelay(browser.status, { noTab: () => browser.noTab === true });
+          yield* session.register({
+            socket: relay.socketPath,
+            secret: browser.secret ?? relay.secret,
+          });
+          if (browser.gone) yield* relay.close;
+        }
+
+        const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+
+        assert.equal(started.connectionId, saved.connectionId);
+        assert.deepEqual(started.body, { via: "api-key" });
+        // The verification when the key was saved, then the first read, once (5).
+        assert.lengthOf(harness.direct, 2);
+        assert.equal(harness.direct[1]!.url, `${HOST}${ELEMENTS_PATH}?withThumbnails=false`);
+        assert.match(harness.direct[1]!.authorization ?? "", /^On access:HmacSHA256:/);
+        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+        // Only the key's call is the operation's: what the tab was asked is not.
+        assert.equal(harness.reported.apiCalls, 1);
+        assert.deepEqual(harness.reported.routes, [
+          { route: "api-key", connectionId: saved.connectionId },
+        ]);
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+  it.effect("goes to the next browser when the most recent has no Onshape tab (9)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const withTab = yield* fakeRelay(signedIn, { name: "with-tab" });
+      const withoutTab = yield* fakeRelay(200, { name: "without-tab", noTab: () => true });
+      const saved = yield* connections.create(key);
+      yield* offer(withTab);
+      yield* offer(withoutTab);
+
+      const started = yield* connections.begin(firstRead(saved.connectionId));
+
+      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      assert.deepEqual(started.body, { via: "with-tab" });
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect(
+    "fails when its browser goes mid-operation, and decides again next time (10, 11)",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        const relay = yield* fakeRelay(signedIn);
+        const saved = yield* connections.create(key);
+        yield* offer(relay);
+        const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+        assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+
+        yield* relay.close;
+        const json = yield* connections
+          .readJson(firstRead(started.connectionId))
+          .pipe(Effect.asVoid, Effect.flip);
+        const binary = yield* connections
+          .readBinary(firstRead(started.connectionId))
+          .pipe(Effect.flip);
+
+        // The failure says to open the browser again. Nothing went to Onshape with the key.
+        assert.deepEqual(
+          [json._tag, binary._tag],
+          ["OnshapeResponseError", "OnshapeConnectionNotFoundError"],
+        );
+        assert.lengthOf(harness.direct, 1);
+        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+
+        const next = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+        assert.equal(next.connectionId, saved.connectionId);
+        assert.deepEqual(
+          harness.reported.routes.map(({ route }) => route),
+          ["browser-session", "api-key"],
+        );
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("on an enterprise Onshape host never goes to a relay (13)", () => {
+    const harness = makeHarness();
+    const enterprise = "https://acme.onshape.com";
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const relay = yield* fakeRelay(signedIn);
+      const saved = yield* connections.create({ ...key, host: enterprise });
+      yield* offer(relay);
+
+      const started = yield* connections.begin({
+        ...firstRead(saved.connectionId),
+        host: enterprise,
+      });
+
+      assert.equal(started.connectionId, saved.connectionId);
+      assert.lengthOf(relay.calls, 0);
+      assert.isTrue(harness.direct[1]!.url.startsWith(`${enterprise}/api/v17/documents/`));
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("has its catalog read by the route that was decided (16)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const roots = yield* OnshapeCadRoots.OnshapeCadRoots;
+      // A tab that lists the document's elements without their revisions, so discovery goes on
+      // to read the document's revision.
+      const relay = yield* fakeRelay(signedIn, {
+        body: (call) =>
+          call.url.includes("/elements")
+            ? [{ id: "c".repeat(24), name: "Arm", elementType: "ASSEMBLY" }]
+            : { microversion: "d".repeat(24) },
+      });
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+      const source: OnshapeProjectSource = {
+        connectionId: saved.connectionId,
+        host: OnshapeConnectionHost.make(HOST),
+        documentId: OnshapeDocumentId.make(DOCUMENT_ID),
+        workspaceType: "w",
+        workspaceId: OnshapeWorkspaceId.make(WORKSPACE_ID),
+        configuration: "",
+      };
+
+      const catalog = yield* roots.discover(source);
+
+      assert.deepEqual(
+        catalog.roots.map((root) => root.name),
+        ["Arm"],
+      );
+      assert.deepEqual(
+        relay.calls.map((call) => new URL(call.url).pathname.split("/").at(-1)),
+        ["sessioninfo", "elements", "currentmicroversion"],
+      );
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
+  const builtIn = firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+
+  it.effect("with no browser, uses the one saved key for its Onshape host (7)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      // A key for another Onshape host is not a choice.
+      yield* connections.create({ ...key, name: "Acme", host: "acme.onshape.com" });
+
+      const started = yield* harness.tracked(connections.begin(builtIn));
+
+      assert.equal(started.connectionId, saved.connectionId);
+      assert.deepEqual(started.body, { via: "api-key" });
+      assert.match(harness.direct.at(-1)!.authorization ?? "", /^On access:HmacSHA256:/);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+      assert.deepEqual(harness.reported.routes, [
+        { route: "api-key", connectionId: saved.connectionId },
+      ]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("with no browser and no saved key, says to open the extension or add a key (7)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      yield* connections.create({ ...key, name: "Acme", host: "acme.onshape.com" });
+
+      const error = yield* connections.begin(builtIn).pipe(Effect.flip);
+
+      assert.equal(error._tag, "OnshapeApiKeyRequiredError");
+      assert.match(error.message, /browser that has the extension, or add an Onshape API key/);
+      // Only the other host's key was ever sent anywhere, when it was saved.
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("with no browser and several saved keys, picks none and says to choose (7)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      yield* connections.create(key);
+      yield* connections.create({ ...key, name: "Second" });
+
+      const error = yield* connections.begin(builtIn).pipe(Effect.flip);
+
+      assert.equal(error._tag, "OnshapeApiKeyRequiredError");
+      assert.match(error.message, /or choose a saved connection in project settings/);
+      assert.lengthOf(harness.direct, 2);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("reads through a signed-out tab that can list the document, as before (8)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const relay = yield* fakeRelay(tab({ session: 204, document: 200 }));
+      yield* offer(relay);
+
+      const started = yield* connections.begin(builtIn);
+
+      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      // With no key to choose instead, the sign-in is not asked about.
+      assert.deepEqual(
+        relay.calls.map((call) => new URL(call.url).pathname),
+        [ELEMENTS_PATH],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("with a signed-out tab and no saved key, keeps the advice to sign in (8)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      yield* offer(yield* fakeRelay(tab({ session: 204, document: 401 })));
+      assert.equal(
+        (yield* connections.begin(builtIn).pipe(Effect.flip))._tag,
+        "OnshapeInvalidCredentialsError",
+      );
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("with a browser that has no Onshape tab and no saved key, says to open one (8)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      yield* offer(yield* fakeRelay(200, { noTab: () => true }));
+      const error = yield* connections.begin(builtIn).pipe(Effect.flip);
+      assert.equal(error._tag, "OnshapeResponseError");
+      assert.match(error.message, /Open the document in Onshape/);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("with a signed-out tab and one saved key, runs on the key (4)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay(tab({ session: 204, document: 200 })));
+      assert.equal((yield* connections.begin(builtIn)).connectionId, saved.connectionId);
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("the built-in connection, as relays come and go", (it) => {
+  const listed = Effect.flatMap(OnshapeConnections.OnshapeConnections, (connections) =>
+    Effect.map(connections.list(), ({ connections: all }) =>
+      all.some((entry) => entry.connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID),
+    ),
+  );
+
+  it.effect("is listed exactly while the server holds a relay (12)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections, session } = yield* services;
+      const relay = yield* fakeRelay(signedIn);
+      assert.isFalse(yield* listed);
+
+      yield* offer(relay);
+      assert.isTrue(yield* listed);
+
+      yield* session.remove(relay.socketPath);
+      assert.isFalse(yield* listed);
+
+      // A host that went without saying so is found out by the next call through it.
+      yield* offer(relay);
+      yield* relay.close;
+      assert.isTrue(yield* listed);
+      yield* connections
+        .readJson(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
+        .pipe(Effect.asVoid, Effect.flip);
+      assert.isFalse(yield* listed);
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("a relay's secret", (it) => {
+  it.effect("reaches no log line and no error (15)", () => {
+    const harness = makeHarness();
+    const secret = "the-secret-of-a-second-relay";
+    return Effect.gen(function* () {
+      const { connections, session } = yield* services;
+      const saved = yield* connections.create(key);
+      const good = yield* fakeRelay(signedIn);
+      const gone = yield* fakeRelay(signedIn, { secret });
+      const refusing = yield* fakeRelay(signedIn);
+      yield* offer(good);
+      yield* connections.begin(firstRead(saved.connectionId));
+      yield* session.remove(good.socketPath);
+
+      // Each of these relays is dropped, which is logged, and the read fails.
+      yield* offer(gone);
+      yield* gone.close;
+      yield* session.register({ socket: refusing.socketPath, secret });
+      const failure = yield* connections
+        .readJson(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
+        .pipe(Effect.asVoid, Effect.sandbox, Effect.flip);
+
+      assert.deepEqual(refusing.refused, [secret]);
+      assert.isAbove(harness.logs.length, 0);
+      const written = [...harness.logs, Cause.pretty(failure), String(Cause.squash(failure))].join(
+        "\n",
+      );
+      for (const hidden of [secret, FAKE_RELAY_SECRET]) assert.notInclude(written, hidden);
+    }).pipe(Effect.provide(harness.layer));
+  });
+});

@@ -177,8 +177,9 @@ function useLocalSourceStatus(
  * disabled while any chat in the project runs, as the server would refuse the sync, and its tooltip
  * names those chats. While an Onshape sync runs, a loading toast shows its step. Once the server
  * records the outcome of a sync it started, that toast (a new one for a local file) says whether
- * the model changed, stayed the same, or failed and why, and how many of the Onshape connection's
- * yearly API calls remain. The calls the sync used show only with `showOnshapeSyncApiCalls`. For an
+ * the model changed, stayed the same, or failed and why, and whether it read through the browser
+ * or with an API key, with how many of that key's yearly API calls remain. The calls the sync
+ * used show only with `showOnshapeSyncApiCalls`. For an
  * Onshape project that was never refreshed, the click refreshes the catalog and then syncs the
  * linked element. Renders nothing
  * without a root to sync. While `prompted`, the panel's empty state tells the user to press Sync,

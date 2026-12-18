@@ -24,6 +24,7 @@ import { layerTest } from "../config.ts";
 import * as Store from "../cad/CadSnapshotStore.ts";
 import {
   OnshapeConnections,
+  type OnshapeConnectionsShape,
   type OnshapeJsonRequest,
   type OnshapeReadRequest,
 } from "./OnshapeConnections.ts";
@@ -128,7 +129,7 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
         availableBytes: () => Effect.succeed(10 * 1024 ** 3),
       }),
     );
-    const connections = OnshapeConnections.of({
+    const connections: OnshapeConnectionsShape = OnshapeConnections.of({
       list: unused,
       create: unused,
       rename: unused,
@@ -136,6 +137,13 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       apiUsage: unused,
       remove: unused,
       replaceCredentials: unused,
+      // The sync's first read, on the connection its source names: these tests fix the route by
+      // the connection they pass. The decision itself is in `OnshapeRoute.test.ts`.
+      begin: (request) =>
+        Effect.map(connections.readJson(request), (body) => ({
+          connectionId: request.connectionId,
+          body,
+        })),
       readJson: (request: OnshapeJsonRequest) =>
         Effect.gen(function* () {
           requests.push(request);

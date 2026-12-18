@@ -40,9 +40,25 @@ export function cadSyncStepText(progress: CadOperationProgress, elapsedSeconds: 
   }
 }
 
-/** Calls left of the connection's yearly limit, never below zero. */
-export function cadSyncRemainingText({ usage }: CadOperationApiCalls): string {
-  return `${count.format(Math.max(0, usage.limit - usage.used))} remaining this year`;
+/**
+ * The calls a finished sync made. Only a key's are "API calls": Onshape meters those, and not the
+ * ones a browser tab makes.
+ */
+export function cadSyncCallsText(apiCalls: CadOperationApiCalls): string {
+  return apiCalls.route === "browser-session"
+    ? `${count.format(apiCalls.calls)} ${apiCalls.calls === 1 ? "call" : "calls"}`
+    : calls(apiCalls.calls);
+}
+
+/**
+ * How a finished sync reached Onshape, and what that leaves: through the browser nothing is
+ * metered, and with an API key the calls left of its yearly limit, never below zero. An outcome
+ * recorded before syncs chose a route has none, and shows the count alone.
+ */
+export function cadSyncRouteText({ usage, route }: CadOperationApiCalls): string {
+  if (route === "browser-session") return "Through your browser, not metered";
+  const remaining = `${count.format(Math.max(0, usage.limit - usage.used))} remaining this year`;
+  return route === "api-key" ? `With your API key, ${remaining}` : remaining;
 }
 
 function ToastFooter({ start, end }: { start: ReactNode; end: ReactNode }) {
@@ -106,8 +122,8 @@ export function CadSyncProgressDescription({
 }
 
 /**
- * A finished sync's toast description: what happened, then the connection's remaining yearly
- * calls, and with `showApiCalls` the calls this sync used.
+ * A finished sync's toast description: what happened, then whether it read through the browser
+ * or with an API key (`cadSyncRouteText`), and with `showApiCalls` the calls this sync used.
  */
 export function CadSyncOutcomeDescription({
   text,
@@ -122,8 +138,8 @@ export function CadSyncOutcomeDescription({
     <span className="block">
       {text ? <span className="block">{text}</span> : null}
       <ToastFooter
-        start={showApiCalls ? calls(apiCalls.calls) : null}
-        end={cadSyncRemainingText(apiCalls)}
+        start={showApiCalls ? cadSyncCallsText(apiCalls) : null}
+        end={cadSyncRouteText(apiCalls)}
       />
     </span>
   );
@@ -136,6 +152,6 @@ export function cadSyncFailureText(
   showApiCalls: boolean,
 ): string {
   if (!apiCalls) return reason;
-  const used = showApiCalls ? `Used ${calls(apiCalls.calls)}. ` : "";
-  return `${reason} ${used}${cadSyncRemainingText(apiCalls)}.`;
+  const used = showApiCalls ? `Used ${cadSyncCallsText(apiCalls)}. ` : "";
+  return `${reason} ${used}${cadSyncRouteText(apiCalls)}.`;
 }

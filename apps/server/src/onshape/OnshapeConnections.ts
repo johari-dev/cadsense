@@ -16,7 +16,9 @@ import {
   type OnshapeConnectionReplaceCredentialsInput,
   type OnshapeConnectionSetApiLimitInput,
   type OnshapeApiUsage,
+  OnshapeApiKeyRequiredError,
   OnshapeBuiltInConnectionError,
+  type OnshapeRoute,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   isBrowserSessionConnectionId,
   DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
@@ -41,6 +43,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -78,9 +81,14 @@ type OnshapeAccess =
  * through a browser tab, every other connection with its API key. Onshape meters API-key calls
  * against a yearly allowance and not a browser session's, so the importer spends calls more
  * freely on "browser-session" (`sourceGeometry` in `OnshapeBulkAcquisition.ts`).
+ *
+ * Ask it of the connection `OnshapeConnections.begin` gave an operation, not of the one a
+ * project saved: `begin` decides which of the two an operation runs on.
  */
-export const onshapeAccessKind = (connectionId: OnshapeConnectionId): OnshapeAccess["kind"] =>
+export const onshapeAccessKind = (connectionId: OnshapeConnectionId): OnshapeRoute =>
   isBrowserSessionConnectionId(connectionId) ? "browser-session" : "api-key";
+/** Onshape's own sign-in check: 200 with the user when signed in, 204 for a visitor. */
+const SESSION_PATH = `${ONSHAPE_API_BASE_PATH}/users/sessioninfo`;
 /** Reserved for the built-in connection, so a user's connection can never take its row's name. */
 const BROWSER_SESSION_CONNECTION_NAME = "Browser session";
 const isReservedName = (name: string) =>
@@ -141,11 +149,42 @@ export interface OnshapeBinaryReadResult {
   readonly contentType: string | null;
 }
 
+/** What `begin` gives an operation: the connection to name on every later read, and its first. */
+export interface OnshapeOperationStart {
+  /**
+   * The connection this operation runs on, which may not be the one the project saved. Pass it to
+   * every later `readJson` and `readBinary`, and to whatever keys off a connection.
+   */
+  readonly connectionId: OnshapeConnectionId;
+  /** The JSON answer to the operation's first read, made on that connection. */
+  readonly body: unknown;
+}
+
 /**
  * Saved Onshape connections and every read through them. A caller names a connection by id and
  * never chooses how its calls travel: this module signs and sends an API-key connection's calls
  * straight to Onshape, and relays the built-in browser session connection's calls to a signed-in
  * tab (`BROWSER_SESSION_ONSHAPE_CONNECTION_ID`).
+ *
+ * An operation on a project's document (a catalog refresh, a sync) starts with `begin`, which
+ * decides its route once and makes its first read on it:
+ *
+ *   const { connectionId, body } = yield* connections.begin({ ...firstRead, connectionId: saved });
+ *   yield* connections.readJson({ ...nextRead, connectionId });   // and every later read
+ *
+ * - A browser tab first, when a tab can read the document: its calls are not metered. That means
+ *   the first read answers through a relay, and, when a key could be used instead, that the tab
+ *   is signed in. A signed-out tab lists a public document and is then refused its geometry, so
+ *   the first read alone would send such an operation to a route that cannot finish it.
+ * - Else an API key: the project's saved connection, or for a project saved on the built-in
+ *   connection the one saved connection for its Onshape host. With none or several, `begin` fails
+ *   with the tab's own refusal if it has one to act on, else `OnshapeApiKeyRequiredError`.
+ * - The route is the connection `begin` returns, and it is fixed for the operation: a read through
+ *   the built-in connection never falls back to a key. The fetch profiles differ (see
+ *   `sourceGeometry`), and the browser's would spend hundreds of metered calls on a key. An
+ *   operation whose route fails mid-way fails, and the next one decides again.
+ * - Calls a tab makes count on the built-in connection, never on a key. `begin` tells the running
+ *   operation its route (`CadProgressReporter.route`), and counts for it only calls on that route.
  *
  * The built-in connection exists only while the server holds a browser session relay. Without one
  * it is absent from `list` and every read through it fails with `OnshapeConnectionNotFoundError`.
@@ -154,6 +193,10 @@ export interface OnshapeBinaryReadResult {
  * answer `OnshapeConnectionConflictError` for it.
  */
 export interface OnshapeConnectionsShape {
+  /** `input` is the operation's first read, a GET, naming the connection the project saved. */
+  readonly begin: (
+    input: OnshapeReadRequest,
+  ) => Effect.Effect<OnshapeOperationStart, OnshapeConnectionError>;
   readonly readBinary: <E = never, R = never>(
     input: OnshapeBinaryReadRequest<E, R>,
   ) => Effect.Effect<OnshapeBinaryReadResult, OnshapeConnectionError | E, R>;
@@ -824,6 +867,87 @@ export const make = Effect.gen(function* () {
       );
   });
 
+  /**
+   * The API-key connection an operation falls back to: the one the project saved, or for a
+   * project on the built-in connection the only saved connection for `host`. Otherwise how many
+   * there are to choose from.
+   */
+  const fallbackKey = Effect.fn("OnshapeConnections.fallbackKey")(function* (
+    connectionId: OnshapeConnectionId,
+    host: string,
+  ) {
+    if (onshapeAccessKind(connectionId) === "api-key") return Result.succeed(connectionId);
+    const rows = yield* queryRows("list").pipe(Effect.mapError(() => new OnshapeNetworkError()));
+    const saved = rows.flatMap((row) =>
+      row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID && row.host === host
+        ? [OnshapeConnectionId.make(row.connectionId)]
+        : [],
+    );
+    const only = saved.length === 1 ? saved[0] : undefined;
+    return only === undefined
+      ? Result.fail(saved.length === 0 ? ("none" as const) : ("several" as const))
+      : Result.succeed(only);
+  });
+
+  const begin: OnshapeConnectionsShape["begin"] = Effect.fn("OnshapeConnections.begin")(
+    function* (input) {
+      const reporter = yield* CadProgressReporter;
+      const host = yield* normalizeHost(input.host);
+      const key = yield* fallbackKey(input.connectionId, host);
+      const started = (connectionId: OnshapeConnectionId, body: unknown) =>
+        reporter
+          .route({ route: onshapeAccessKind(connectionId), connectionId })
+          .pipe(Effect.as({ connectionId, body }));
+
+      let refusal = Option.none<OnshapeConnectionError>();
+      // A relay serves the public stack only (`allowedOnshapeCall`).
+      if (host === ONSHAPE_PUBLIC_STACK_ORIGIN && (yield* browserSessionReady)) {
+        const viaTab = { ...input, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID };
+        // What the tab is asked counts for the operation only if it then runs through the tab.
+        let asked = 0;
+        const attempt = yield* Effect.gen(function* () {
+          // Asked only when a key could be used instead. With none, the operation's own failure
+          // is what tells the user to sign in.
+          if (Result.isSuccess(key)) {
+            const session = yield* request(
+              viaTab.connectionId,
+              host,
+              { kind: "browser-session" },
+              SESSION_PATH,
+              "",
+            );
+            if (session.status !== 200) return yield* new OnshapeInvalidCredentialsError();
+          }
+          return yield* readJson(viaTab);
+        }).pipe(
+          Effect.provideService(CadProgressReporter, {
+            ...reporter,
+            apiCall: Effect.sync(() => {
+              asked++;
+            }),
+          }),
+          Effect.result,
+        );
+        if (Result.isSuccess(attempt)) {
+          for (let counted = 0; counted < asked; counted++) yield* reporter.apiCall;
+          return yield* started(viaTab.connectionId, attempt.success);
+        }
+        refusal = Option.some(attempt.failure);
+      }
+      if (Result.isSuccess(key))
+        return yield* started(
+          key.success,
+          yield* readJson({ ...input, connectionId: key.success }),
+        );
+      // A project saved on the built-in connection, with no one key to use instead. What the
+      // browser side answered says what to do there: sign in, or open the document. An answer
+      // that is no more than "could not reach Onshape" does not.
+      if (Option.isSome(refusal) && refusal.value._tag !== "OnshapeNetworkError")
+        return yield* refusal.value;
+      return yield* new OnshapeApiKeyRequiredError({ saved: key.failure });
+    },
+  );
+
   const list: OnshapeConnectionsShape["list"] = Effect.fn("OnshapeConnections.list")(function* () {
     // The browser session row outlives the relays it needs: hide it without one.
     const browserSessionListed = yield* browserSessionReady;
@@ -1162,6 +1286,7 @@ export const make = Effect.gen(function* () {
   yield* browserSessionReady;
 
   return OnshapeConnections.of({
+    begin,
     list,
     create,
     rename,
