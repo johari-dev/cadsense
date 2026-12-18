@@ -1280,35 +1280,47 @@ try {
       };
       new MutationObserver(note).observe(body, { childList: true, subtree: true });
     }, floatingSelector);
-  // Whether the composer holds the focus at the moment the sent message shows in the chat, or
-  // null when it never shows. The page itself looks, as the row arrives, for two reasons. A
-  // quick agent's drawing card opens the Model tab a second or two after the message is sent,
-  // which hides the chat and its composer. And the timeline is a virtual list, so an earlier
-  // message can leave the page as this one arrives: the row is found by its text, not counted.
-  const sentWithFocus = sidebar.locator("body").evaluate(
+  // What the chat shows of the sent message: whether the composer holds the focus at the moment
+  // its row arrives, and the most rows with its text that showed together in the two seconds
+  // from then. One row is one send: a second send would show its row with the first or just
+  // after it. Null when the message never shows. The page itself looks, for two reasons. A quick
+  // agent's drawing card opens the Model tab a second or two after the message is sent, which
+  // hides the chat and its composer. And the timeline is a virtual list, so an earlier message
+  // can leave the page as this one arrives: the rows are found by their text, and the count of
+  // all rows before and after says nothing.
+  const sent = sidebar.locator("body").evaluate(
     (body, text) =>
-      new Promise<boolean | null>((resolve) => {
+      new Promise<{ readonly focused: boolean; readonly rows: number } | null>((resolve) => {
+        let seen: { focused: boolean; rows: number } | null = null;
         const look = () => {
-          const row = [...body.querySelectorAll('[data-message-role="user"]')].find((message) =>
+          const rows = [...body.querySelectorAll('[data-message-role="user"]')].filter((message) =>
             message.textContent?.includes(text),
-          );
-          if (!row) return;
-          observer.disconnect();
+          ).length;
+          if (rows === 0) return;
+          if (seen !== null) {
+            seen.rows = Math.max(seen.rows, rows);
+            return;
+          }
           const composer = body.querySelector('[data-chat-composer-surface="true"]');
-          resolve(composer?.contains(document.activeElement) === true);
+          seen = { focused: composer?.contains(document.activeElement) === true, rows };
+          setTimeout(() => {
+            observer.disconnect();
+            resolve(seen);
+          }, 2_000);
         };
         const observer = new MutationObserver(look);
         observer.observe(body, { childList: true, subtree: true, characterData: true });
         look();
-        setTimeout(() => resolve(null), 30_000);
+        setTimeout(() => resolve(seen), 30_000);
       }),
     drawingPrompt,
   );
   await seeded.click();
   await seeded.pressSequentially(` ${drawingPrompt}`, { delay: 5 });
   await seeded.press("Enter");
-  checks["Enter sends from the sidebar at 420 px, and the composer keeps the focus"] =
-    (await sentWithFocus) === true;
+  const sentRows = await sent;
+  checks["Enter sends from the sidebar at 420 px, once, and the composer keeps the focus"] =
+    sentRows !== null && sentRows.rows === 1 && sentRows.focused;
   // Once the desktop floats its view, the agent is at work on the CAD, and the sidebar's chat
   // shows its tool rows with nothing over them.
   await frame
