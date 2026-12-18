@@ -2,6 +2,7 @@ import {
   DesktopBackendBootstrap,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
   DesktopTelemetryControlMessage,
+  SERVER_STORE_LOCKED_EXIT_CODE,
 } from "@cadsense/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -119,6 +120,7 @@ interface MakeInstanceInput {
   readonly onPreflightFailed?: (
     failure: DesktopBackendManager.PreflightFailure,
   ) => Effect.Effect<boolean>;
+  readonly onStoreLocked?: Effect.Effect<void>;
   readonly config?: DesktopBackendManager.DesktopBackendStartConfig;
   readonly configResolve?: Effect.Effect<
     DesktopBackendManager.DesktopBackendStartConfig,
@@ -176,6 +178,7 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...(input.onReady ? { onReady: () => input.onReady! } : {}),
     ...(input.onShutdown ? { onShutdown: () => input.onShutdown! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
+    ...(input.onStoreLocked ? { onStoreLocked: () => input.onStoreLocked! } : {}),
   });
 
   return instance.pipe(Effect.provide(servicesLayer));
@@ -1196,6 +1199,78 @@ describe("DesktopBackendManager", () => {
         assert.equal(yield* Queue.take(starts), 3);
       }).pipe(Effect.provide(TestClock.layer())),
     ),
+  );
+
+  it.effect(
+    "reports a data folder held by another server once per streak and keeps restarting",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const starts = yield* Queue.unbounded<number>();
+          const lockReports = yield* Queue.unbounded<void>();
+          const ready = yield* Deferred.make<void>();
+          const releaseReadyRun = yield* Deferred.make<void>();
+          let startCount = 0;
+          const exitWith = (code: number) =>
+            Queue.offer(starts, startCount).pipe(Effect.as(ChildProcessSpawner.ExitCode(code)));
+
+          // Run 1 crashes, runs 2 and 3 find the folder held, run 4 becomes ready and later exits
+          // finding it held again, as when another server took the folder after a restart.
+          const spawnerLayer = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.sync(() => {
+                startCount += 1;
+                const run = startCount;
+                return makeProcess({
+                  exitCode:
+                    run === 1
+                      ? exitWith(1)
+                      : run === 4
+                        ? Deferred.await(releaseReadyRun).pipe(
+                            Effect.andThen(exitWith(SERVER_STORE_LOCKED_EXIT_CODE)),
+                          )
+                        : exitWith(SERVER_STORE_LOCKED_EXIT_CODE),
+                });
+              }),
+            ),
+          );
+
+          const instance = yield* makeTestInstance({
+            spawnerLayer,
+            // Only run 4 ever answers readiness.
+            httpClientLayer: httpClientLayer((request) =>
+              startCount === 4 ? Effect.succeed(responseForRequest(request, 200)) : Effect.never,
+            ),
+            onReady: Deferred.succeed(ready, void 0).pipe(Effect.asVoid),
+            onStoreLocked: Queue.offer(lockReports, void 0).pipe(Effect.asVoid),
+          });
+
+          yield* instance.start;
+          assert.equal(yield* Queue.take(starts), 1);
+          // A crash is not a held folder.
+          assert.equal(yield* Queue.size(lockReports), 0);
+
+          yield* TestClock.adjust(Duration.millis(500));
+          assert.equal(yield* Queue.take(starts), 2);
+          yield* Queue.take(lockReports);
+
+          // The next held-folder exit still restarts, without a second report.
+          yield* TestClock.adjust(Duration.seconds(1));
+          assert.equal(yield* Queue.take(starts), 3);
+          yield* TestClock.adjust(Duration.seconds(2));
+          yield* Deferred.await(ready);
+          assert.equal(yield* Queue.size(lockReports), 0);
+
+          // After a ready run, a held folder is a new streak and is reported again.
+          yield* Deferred.succeed(releaseReadyRun, void 0);
+          assert.equal(yield* Queue.take(starts), 4);
+          yield* Queue.take(lockReports);
+          yield* TestClock.adjust(Duration.millis(500));
+          assert.equal(yield* Queue.take(starts), 5);
+          assert.equal(yield* Queue.size(lockReports), 0);
+        }).pipe(Effect.provide(TestClock.layer())),
+      ),
   );
 
   it.effect("does not notify shutdown when a scheduled restart starts from non-ready state", () =>
