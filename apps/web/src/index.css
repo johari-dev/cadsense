@@ -426,6 +426,22 @@
   }
 }
 
+/* A reply that takes the "Thinking" line's place: it starts near that muted line's weight and
+   brightens where it stands, so the line never goes blank and nothing moves. */
+@keyframes timeline-reply-enter-in-place {
+  from {
+    opacity: 0.6;
+  }
+}
+
+@utility timeline-reply-enter-in-place {
+  animation: timeline-reply-enter-in-place 180ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
 /* A tool call row's entrance into a live card: plays once on mount, never loops. */
 @keyframes tool-call-enter {
   from {

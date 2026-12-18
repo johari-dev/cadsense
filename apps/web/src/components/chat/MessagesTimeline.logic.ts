@@ -279,6 +279,11 @@ export type MessagesTimelineRow =
        * takes that space.
        */
       reservesAssistantMeta: boolean;
+      /**
+       * The running turn's first visible content: the reply that ends its "Thinking" line and
+       * shows where that line was. Its entrance starts from the line's look, not from nothing.
+       */
+      takesThinkingPlace: boolean;
       showAssistantCopyButton: boolean;
       assistantCopyStreaming: boolean;
       /** The thread's latest settled reply while nothing runs; offers redo with feedback. */
@@ -849,7 +854,7 @@ export function deriveMessagesTimelineRows(input: {
   const activeEntries = input.isWorking
     ? input.timelineEntries.filter((entry, index) => entryBelongsToActiveTurn(entry, index))
     : [];
-  const activeTurnHasVisibleContent = activeEntries.some((entry) => {
+  const activeTurnFirstVisibleContent = activeEntries.find((entry) => {
     if (entry.kind === "message") {
       return entry.message.role === "assistant" && (entry.message.text?.trim().length ?? 0) > 0;
     }
@@ -863,6 +868,7 @@ export function deriveMessagesTimelineRows(input: {
     if (entry.kind === "proposed-plan" || entry.kind === "turn-plan") return true;
     return false;
   });
+  const activeTurnHasVisibleContent = activeTurnFirstVisibleContent !== undefined;
 
   // The running turn's trailing tool calls form its live card: more calls may still join it,
   // so it stays open (and in the present tense) until the turn moves on.
@@ -1166,6 +1172,7 @@ export function deriveMessagesTimelineRows(input: {
         assistantTurnStillInProgress &&
         index === input.timelineEntries.length - 1 &&
         terminalAssistantMessageIds.has(timelineEntry.message.id),
+      takesThinkingPlace: timelineEntry === activeTurnFirstVisibleContent,
       showAssistantCopyButton: showAssistantMeta,
       assistantCopyStreaming: timelineEntry.message.streaming || assistantTurnStillInProgress,
       canRedoWithFeedback:
@@ -1295,6 +1302,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.durationStart === bm.durationStart &&
         a.showAssistantMeta === bm.showAssistantMeta &&
         a.reservesAssistantMeta === bm.reservesAssistantMeta &&
+        a.takesThinkingPlace === bm.takesThinkingPlace &&
         a.showAssistantCopyButton === bm.showAssistantCopyButton &&
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
         a.canRedoWithFeedback === bm.canRedoWithFeedback

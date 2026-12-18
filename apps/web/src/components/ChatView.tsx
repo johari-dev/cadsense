@@ -502,7 +502,10 @@ function useLocalDispatchState(input: {
     resetLocalDispatch,
     localDispatchStartedAt: activeLocalDispatch?.startedAt ?? null,
     latestUserMessageAt: latestUserMessage?.createdAt ?? null,
-    isSendBusy: activeLocalDispatch !== null,
+    // A session the server is starting is a turn on its way, so the send is still busy. That
+    // holds on a ChatView that did not send it: a new chat's draft view hands over to the
+    // thread's own view while the session starts, and the local dispatch stays behind.
+    isSendBusy: activeLocalDispatch !== null || input.phase === "connecting",
     backgroundSubmissionPending: localDispatch?.submissionIntent === "background",
   };
 }
@@ -2953,7 +2956,11 @@ function ChatViewContent(props: ChatViewProps) {
             downloadable: false,
           },
     );
+    // A draft hands the chat over to the thread's own view while the session starts, before any
+    // reply, and the anchor does not survive that remount: the message would sit 16px high until
+    // then and drop back. So only a chat already on its own view anchors its first message.
     const shouldAnchorFirstMessage =
+      routeKind === "server" &&
       activeThread.latestTurn === null &&
       !timelineMessages.some((message) => message.role === "user");
     if (shouldAnchorFirstMessage) {

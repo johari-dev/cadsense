@@ -11,16 +11,19 @@
  *   steer         a message sent while a turn runs
  *   thread-switch another chat opened, then the first one again
  *   popups        the model picker, the Add project dialog and Settings, opened and closed
+ *   new-thread    a new chat's first message, the turn thinking for a while, then the first
+ *                 reply streaming in after a thinking block
  *
  * Claude Code answers from a gateway this script runs (ANTHROPIC_BASE_URL in a brand-new Claude
  * config directory), as in chat-streaming-e2e.ts, so every delta takes the app's real path and no
  * tokens are spent. `claude` must be on PATH.
  *
  *   node apps/server/scripts/motion-e2e.ts --out .cadsense/e2e/motion-$(date +%s) \
- *     [--only send] [--video]
+ *     [--only send] [--video] [--cli-start-ms 2500]
  *
  * --video records the whole run and notes where each scenario sits in the recording, so clips
- * can be cut from it.
+ * can be cut from it. --cli-start-ms holds each Claude Code session in "starting" that long, as
+ * a real config with MCP servers and plugins does. A brand-new config starts in about 250 ms.
  *
  * Headless Chromium paints with SwiftShader, so the frame times here show main-thread stalls, not
  * what a GPU would hold. The checks are about what a frame shows: a control state that lasts a
@@ -68,10 +71,16 @@ import { OrchestrationEventStoreLive } from "../src/persistence/Layers/Orchestra
 import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
 import { isolatedCliEnv, parseE2eArgs, repo, runE2e, waitFor } from "./e2e-harness.ts";
 
-const { out, values: flags } = parseE2eArgs("--out <dir> [--only <scenario>] [--video]", {
-  only: { type: "string" },
-  video: { type: "boolean" },
-});
+const { out, values: flags } = parseE2eArgs(
+  "--out <dir> [--only <scenario>] [--video] [--cli-start-ms <ms>]",
+  {
+    only: { type: "string" },
+    video: { type: "boolean" },
+    "cli-start-ms": { type: "string" },
+  },
+);
+/** How long each Claude Code session takes to start, as with a config full of MCP servers. */
+const cliStartMs = Number(flags["cli-start-ms"] ?? 0);
 const home = NodePath.join(out, "home");
 const workspace = NodePath.join(out, "bracket-rig");
 const requestLog = NodePath.join(out, "gateway-requests.log");
@@ -85,6 +94,9 @@ const paragraph = (turn: number, index: number) =>
   `Paragraph ${index} of answer ${turn}. The bracket carries the load through both flanges, so the hole spacing and the plate thickness have to change together or the bolts end up in shear.`;
 const assistantText = (turn: number) =>
   [1, 2, 3].map((index) => paragraph(turn, index)).join("\n\n");
+const THINKING =
+  "The user wants to know whether the bracket still fits. I should check the flange spacing first.";
+const NEW_THREAD_REPLY = [1, 2].map((index) => paragraph(97, index)).join("\n\n");
 const LONG_REPLY = Array.from({ length: 14 }, (_, index) => paragraph(99, index + 1)).join("\n\n");
 
 /** Writes one local CAD project and two finished chats into the state database. */
@@ -224,6 +236,11 @@ interface Gateway {
   readonly url: string;
   /** Resolves once a turn's request is open at the gateway. */
   readonly turnOpen: () => Promise<void>;
+  /**
+   * Sends the open turn a thinking block, as a model with extended thinking opens its reply,
+   * a few characters per delta, `delayMs` apart. Call it before `stream`.
+   */
+  readonly think: (text: string, delayMs?: number) => Promise<void>;
   /** Streams `text` to the open turn, a few characters per delta, `delayMs` apart. */
   readonly stream: (text: string, delayMs?: number) => Promise<void>;
   /** Ends the open turn's reply, which ends the turn unless a steer is waiting. */
@@ -238,10 +255,18 @@ interface Gateway {
  */
 const startGateway = async (): Promise<Gateway> => {
   type Send = (event: string, data: Record<string, unknown>) => void;
-  let turn: { send: Send; end: () => void } | undefined;
-  const textDelta = (text: string) => ({
+  /** The held turn. Its text block opens at the first text, after any thinking block. */
+  let turn:
+    | {
+        think: (text: string) => void;
+        endThinking: () => void;
+        text: (text: string) => void;
+        end: () => void;
+      }
+    | undefined;
+  const textDelta = (text: string, index = 0) => ({
     type: "content_block_delta",
-    index: 0,
+    index,
     delta: { type: "text_delta", text },
   });
   const server = NodeHttp.createServer((request, response) => {
@@ -289,8 +314,8 @@ const startGateway = async (): Promise<Gateway> => {
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       const send: Send = (event, data) =>
         response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      const end = (stopReason = "end_turn") => {
-        send("content_block_stop", { type: "content_block_stop", index: 0 });
+      const end = (stopReason = "end_turn", index = 0) => {
+        send("content_block_stop", { type: "content_block_stop", index });
         send("message_delta", {
           type: "message_delta",
           delta: { stop_reason: stopReason, stop_sequence: null },
@@ -322,21 +347,53 @@ const startGateway = async (): Promise<Gateway> => {
         end("tool_use");
         return;
       }
-      send("content_block_start", {
-        type: "content_block_start",
-        index: 0,
-        content_block: { type: "text", text: "" },
-      });
+      const startBlock = (index: number, content_block: Record<string, unknown>) =>
+        send("content_block_start", { type: "content_block_start", index, content_block });
       if (isTurn) {
-        turn = {
-          send,
+        let index = 0;
+        let block: "thinking" | "text" | undefined;
+        const openText = () => {
+          if (block === "text") return;
+          if (block === "thinking") turnRef.endThinking();
+          startBlock(index, { type: "text", text: "" });
+          block = "text";
+        };
+        const turnRef = {
+          think: (text: string) => {
+            if (block === undefined) {
+              startBlock(index, { type: "thinking", thinking: "", signature: "" });
+              block = "thinking";
+            }
+            send("content_block_delta", {
+              type: "content_block_delta",
+              index,
+              delta: { type: "thinking_delta", thinking: text },
+            });
+          },
+          endThinking: () => {
+            send("content_block_delta", {
+              type: "content_block_delta",
+              index,
+              delta: { type: "signature_delta", signature: "motion-fixture" },
+            });
+            send("content_block_stop", { type: "content_block_stop", index });
+            index += 1;
+            block = undefined;
+          },
+          text: (text: string) => {
+            openText();
+            send("content_block_delta", textDelta(text, index));
+          },
           end: () => {
             turn = undefined;
-            end();
+            openText();
+            end("end_turn", index);
           },
         };
+        turn = turnRef;
         return;
       }
+      startBlock(0, { type: "text", text: "" });
       send("content_block_delta", textDelta("ok"));
       end();
     });
@@ -350,10 +407,17 @@ const startGateway = async (): Promise<Gateway> => {
     turnOpen: async () => {
       await open();
     },
+    think: async (text, delayMs = 10) => {
+      const held = await open();
+      for (let at = 0; at < text.length; at += 4) {
+        held.think(text.slice(at, at + 4));
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    },
     stream: async (text, delayMs = 10) => {
       const held = await open();
       for (let at = 0; at < text.length; at += 4) {
-        held.send("content_block_delta", textDelta(text.slice(at, at + 4)));
+        held.text(text.slice(at, at + 4));
         await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     },
@@ -377,6 +441,19 @@ const serverEnv = (gatewayUrl: string): NodeJS.ProcessEnv => {
       2,
     )}\n`,
   );
+  if (cliStartMs > 0) {
+    // A `claude` ahead of the real one on PATH that waits before a session starts. Probes such as
+    // --version run at once.
+    const bin = NodePath.join(out, "slow-claude");
+    const real = NodeChildProcess.execFileSync("which", ["claude"], { encoding: "utf8" }).trim();
+    NodeFS.mkdirSync(bin, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "claude"),
+      `#!/bin/sh\ncase "$*" in *stream-json*) sleep ${cliStartMs / 1000} ;; esac\nexec "${real}" "$@"\n`,
+      { mode: 0o755 },
+    );
+    env.PATH = `${bin}${NodePath.delimiter}${env.PATH ?? ""}`;
+  }
   return { ...env, ANTHROPIC_AUTH_TOKEN: "motion-fixture" };
 };
 
@@ -398,13 +475,8 @@ const SAMPLER = String.raw`
     }
     return Math.round(opacity * 100) / 100;
   };
-  const scrollerOf = (row) => {
-    for (let node = row.parentElement; node; node = node.parentElement) {
-      const style = getComputedStyle(node);
-      if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight) return node;
-    }
-    return null;
-  };
+  // The timeline's scroller, even when a short chat does not overflow it.
+  const scrollerOf = (row) => row.closest(".chat-timeline-scroller");
   const action = (root) => {
     const button = Array.from(root.querySelectorAll("button")).find((candidate) =>
       ACTIONS.includes(candidate.getAttribute("aria-label") ?? ""),
@@ -976,6 +1048,78 @@ await runE2e(out, async (run) => {
     );
     await popup("settings", '[role="dialog"][aria-label="Settings"]', (page) =>
       page.getByRole("button", { name: "Settings", exact: true }).first().click(),
+    );
+  }
+
+  // Last: the fixture names every new chat THREAD_TITLE, so the scenarios that open the seeded
+  // chat by its title must run first.
+  if (wants("new-thread")) {
+    let frames: Frame[] = [];
+    await step("new-thread", async (page) => {
+      await page.getByTestId("new-thread-button").first().click({ force: true });
+      await page.waitForURL(/\/draft\//, { timeout: 30_000 });
+      await composer.waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(800);
+      await typePrompt("a question in a new chat");
+      const send = page.getByRole("button", { name: "Send message" });
+      await waitFor("the send button to enable", async () =>
+        (await send.isEnabled()) ? true : undefined,
+      );
+      await start();
+      await send.click();
+      await gateway.turnOpen();
+      // The model thinks before it writes, long enough for the Thinking row to settle in.
+      await page.waitForTimeout(2_000);
+      await gateway.think(THINKING, 15);
+      await gateway.stream(NEW_THREAD_REPLY, 15);
+      await page.waitForTimeout(300);
+      gateway.finish();
+      await stop.waitFor({ state: "detached", timeout: 120_000 });
+      await page.waitForTimeout(1_200);
+      frames = await record("new-thread");
+    });
+    // From the first frame the sent message shows to the first frame of the reply. The draft
+    // view hands the chat over to the thread's own view in this stretch.
+    const sentAt = frames.findIndex((frame) => frame.rows.some((row) => row.role === "user"));
+    const replyAt = frames.findIndex((frame) => frame.rows.some((row) => row.role === "assistant"));
+    const thinking = frames.slice(Math.max(0, sentAt), replyAt < 0 ? undefined : replyAt);
+    const handedOver = thinking.some((frame) => frame.path !== thinking[0]?.path);
+    const workingRow = (frame: Frame) => frame.rows.find((row) => row.kind === "working");
+    const withoutWorking = thinking.filter((frame) => workingRow(frame) === undefined).length;
+    const workingHeights = [
+      ...new Set(
+        thinking.map((frame) => (workingRow(frame)?.bottom ?? 0) - (workingRow(frame)?.top ?? 0)),
+      ),
+    ];
+    // Once Sending shows, the button turns into Stop with nothing in between.
+    const actionRuns = runsOf(
+      thinking.slice(thinking.findIndex((frame) => frame.action?.startsWith("Sending"))),
+      (frame) => frame.action?.split("|")[0] ?? null,
+    );
+    const sentTravel = travelOf(
+      frames.slice(Math.max(0, sentAt)).map((frame) => rowTop(frame, (row) => row.role === "user")),
+    );
+    const firstReply = frames[replyAt]?.rows.find((row) => row.role === "assistant");
+    run.check("the new chat hands over to its own page before the reply", handedOver, {
+      paths: [...new Set(thinking.map((frame) => frame.path))],
+    });
+    run.check(
+      "the Working row stays on screen, at one height, until the reply",
+      thinking.length > 0 && withoutWorking === 0 && workingHeights.length === 1,
+      { frames: thinking.length, withoutWorking, workingHeights },
+    );
+    run.check(
+      "the send button turns into Stop without showing Send again",
+      actionRuns.map((run) => run.value).join(">") === "Sending>Stop generation",
+      { actionRuns },
+    );
+    run.check("the first message stays where it first showed", sentTravel.steps === 0, {
+      sentTravel,
+    });
+    run.check(
+      "the first reply shows in the Thinking line's place without a blank frame",
+      firstReply !== undefined && firstReply.opacity >= 0.5,
+      { firstReply, cadence: cadenceOf(frames) },
     );
   }
 
