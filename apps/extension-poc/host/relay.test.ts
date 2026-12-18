@@ -27,6 +27,13 @@
  * 11. A call the browser had no tab for comes back as a bare 502, which the server reads as a
  *     network failure and tells the user to check their connection.
  * 12. A tab that failed to make the call, which also answers status 0, is reported as no tab.
+ *
+ * A host that started again, and two browsers:
+ *
+ * 13. A host numbers its calls from 1, so a host that starts again gives its first call the id
+ *     of the old host's first call. A tab still busy with the old call answers late, and the new
+ *     host takes that for the answer to its own call: one request gets another's answer.
+ * 14. Two browsers' hosts give two calls the same id, and anything that sees both mixes them up.
  */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -202,6 +209,39 @@ describe("calls the server gave up on", () => {
     expect(logged.filter((line) => line.endsWith("dropped: the server stopped waiting"))).toEqual([
       `onshape call ${id} dropped: the server stopped waiting`,
     ]);
+  });
+});
+
+describe("a host that started again", () => {
+  it("gives its calls ids the old host never used, and drops the old call's late answer (13, 14)", async () => {
+    const headers = { "x-cadsense-relay-secret": SECRET };
+    // The old host's first call goes to a tab, and the host goes away before the tab answers.
+    const old = await startRelay();
+    const abandoned = call(old.socketPath, headers);
+    abandoned.answer.catch(() => {});
+    await waitFor(() => old.sent.length === 1);
+    const oldId = old.sent[0]!.id;
+    old.relay.close();
+
+    // The host the browser starts in its place, and that host's first call.
+    const fresh = await startRelay();
+    const asked = call(fresh.socketPath, headers);
+    await waitFor(() => fresh.sent.length === 1);
+    const freshId = fresh.sent[0]!.id;
+    expect(freshId).not.toBe(oldId);
+
+    // The tab answers the old call now. The new host must not take it for its own call's answer.
+    const answered = {
+      type: "onshape_response",
+      status: 200,
+      contentType: "text/plain",
+      retryAfter: null,
+    } as const;
+    fresh.relay.answer({ ...answered, id: oldId });
+    fresh.relay.answer({ type: "onshape_chunk", id: oldId, data: btoa("the old"), last: true });
+    fresh.relay.answer({ ...answered, id: freshId });
+    fresh.relay.answer({ type: "onshape_chunk", id: freshId, data: btoa("its own"), last: true });
+    expect(await asked.answer).toMatchObject({ status: 200, body: "its own" });
   });
 });
 

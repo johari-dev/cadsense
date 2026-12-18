@@ -736,7 +736,7 @@ try {
     unauthorized.every((answer) => answer.status === 502 && answer.verdict === "unauthorized") &&
     (logged.match(/refused relay request without the right secret/g) ?? []).length ===
       withoutSecret.length &&
-    !/onshape call \d+: /.test(logged);
+    !/onshape call \S+: /.test(logged);
 
   logBefore = NodeFS.readFileSync(hostLog, "utf8");
   const answers: RelayAnswer[] = [];
@@ -760,7 +760,7 @@ try {
     (logged.match(/refused onshape call/g) ?? []).length === mustRefuse.length;
   checks["the host's relay passes on a read and an export, and says when no tab can take them"] =
     passed.every((answer) => answer.status === 503 && answer.verdict === "no-tab") &&
-    (logged.match(/onshape call \d+: /g) ?? []).length === mayPass.length;
+    (logged.match(/onshape call \S+: /g) ?? []).length === mayPass.length;
 
   // Add the CAD file as a model through the setup screen, as a person would.
   await frame.getByText("File on this computer").click();
@@ -1585,7 +1585,7 @@ try {
     // The host logs each Onshape call it relays to the tab, and the tab's answer. The server's
     // calls carry the secret it got in its bootstrap envelope, so the host refused none.
     const relayed = NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
-    onshapeCalls = (relayed.match(/onshape call \d+ answered \d+/g) ?? []).length;
+    onshapeCalls = (relayed.match(/onshape call \S+ answered \d+/g) ?? []).length;
     checks["the server's Onshape calls went through the tab"] =
       onshapeCalls > 0 && !relayed.includes("refused relay request");
     await tab

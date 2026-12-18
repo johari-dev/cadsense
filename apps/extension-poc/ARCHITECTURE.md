@@ -183,6 +183,10 @@ looks for the desktop.
   `allowedOnshapeCall`. A refused call gets 502 with `x-cadsense-relay: refused`. An allowed call
   goes to the background as `onshape_request`, and the tab's answer goes back. When the browser
   has no Onshape tab for it, the answer is 503 with `x-cadsense-relay: no-tab`.
+- Each relay has a random id, made when its host process starts. A call's id is
+  `<relay id>:<count>`, and it names the call on every hop to the tab and back. A host that
+  starts again has another relay id, and so does another browser's host, so a tab's late answer
+  to an old call never has the id of a new one.
 - A call the server stops waiting for (its 60 second deadline, or the server went away) is
   forgotten when its request closes. A tab's late answer to it is dropped.
 - stdout is the native messaging channel, so nothing else may write there.

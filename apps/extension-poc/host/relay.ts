@@ -22,6 +22,11 @@
  *
  * A call the server stops waiting for, at its deadline or because it went away, is forgotten. A
  * tab's late answer to it is dropped.
+ *
+ * Each call's id is `<this relay's random id>:<count>`. It is the call's name on the whole way to
+ * the tab and back, and no other host process ever makes the same one: not the host a browser
+ * starts after this one went away, and not another browser's. An answer that names a call this
+ * relay does not hold is dropped.
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
@@ -45,9 +50,14 @@ export function makeRelay(options: {
 }) {
   const { send, log } = options;
   let secret: Buffer | null = null;
+  /**
+   * Names this relay, and so this host process, apart from every other: one a browser started
+   * before or starts later, and another browser's. Random, so no two are alike.
+   */
+  const id = NodeCrypto.randomBytes(12).toString("base64url");
   /** Calls no tab has fully answered yet, with the body bytes received so far, for the log. */
-  const calls = new Map<number, { readonly response: NodeHttp.ServerResponse; bytes: number }>();
-  let nextId = 1;
+  const calls = new Map<string, { readonly response: NodeHttp.ServerResponse; bytes: number }>();
+  let callCount = 0;
 
   const holdsSecret = (header: string | string[] | undefined) =>
     secret !== null &&
@@ -70,17 +80,19 @@ export function makeRelay(options: {
         log(`refused onshape call: ${request.method} ${JSON.stringify(url.slice(0, 300))}`);
         return response.writeHead(502, { [VERDICT_HEADER]: "refused" }).end();
       }
-      const id = nextId++;
-      calls.set(id, { response, bytes: 0 });
+      // The relay's id and a count: no other host's call has this id, also not a call of the host
+      // this one replaced. So an answer meant for another host's call matches none here.
+      const callId = `${id}:${++callCount}`;
+      calls.set(callId, { response, bytes: 0 });
       // A call that ends normally is forgotten before its response ends, so this finds it only
       // when the server stopped waiting first.
       response.once("close", () => {
-        if (calls.delete(id)) log(`onshape call ${id} dropped: the server stopped waiting`);
+        if (calls.delete(callId)) log(`onshape call ${callId} dropped: the server stopped waiting`);
       });
-      log(`onshape call ${id}: ${call.method} ${new URL(call.url).pathname}`);
+      log(`onshape call ${callId}: ${call.method} ${new URL(call.url).pathname}`);
       send({
         type: "onshape_request",
-        id,
+        id: callId,
         ...call,
         accept: request.headers.accept ?? "application/json",
       });

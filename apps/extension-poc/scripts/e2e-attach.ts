@@ -286,7 +286,7 @@ async function readThroughTab(sidebarApp: FrameLocator, documentId: string, logS
   const again = sidebarApp
     .locator('[data-embed-import] [data-embed-failure="sign-in"]')
     .getByRole("button", { name: "Try again" });
-  const read = new RegExp(`onshape call (\\d+): GET \\S*/d/${documentId}/`);
+  const read = new RegExp(`onshape call (\\S+): GET \\S*/d/${documentId}/`);
   // The sign-in step is in the Chat tab.
   await sidebarApp.locator('[data-embed-tab="chat"]').click({ timeout: 60_000 });
   let asked: RegExpExecArray | null = null;
@@ -515,8 +515,8 @@ try {
     .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
     .catch(() => undefined);
   const relayed = NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
-  const relayedCalls = relayed.match(/onshape call \d+: \S+ \S+/g) ?? [];
-  const answers = relayed.match(/onshape call \d+ answered \d+/g) ?? [];
+  const relayedCalls = relayed.match(/onshape call \S+: \S+ \S+/g) ?? [];
+  const answers = relayed.match(/onshape call \S+ answered \d+/g) ?? [];
   seen.relayed = { calls: relayedCalls, answers, signedOut: await signIn.isVisible() };
   checks["the attached server's Onshape read of the document went through the tab"] =
     relayedCalls.some((call) => call.includes(`/d/${documentId}/`)) &&

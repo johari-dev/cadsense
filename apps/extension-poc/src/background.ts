@@ -42,7 +42,7 @@ import {
  */
 const tabs = new Map<
   number,
-  { readonly port: chrome.runtime.Port; info: TabInfo; readonly calls: Set<number> }
+  { readonly port: chrome.runtime.Port; info: TabInfo; readonly calls: Set<string> }
 >();
 let host: chrome.runtime.Port | null = null;
 
@@ -110,7 +110,7 @@ function onTabConnected(port: chrome.runtime.Port) {
   const tabId = port.sender?.tab?.id;
   if (tabId === undefined) return;
   const info: TabInfo = { url: null, title: "", signedIn: null };
-  const entry = { port, info, calls: new Set<number>() };
+  const entry = { port, info, calls: new Set<string>() };
   tabs.set(tabId, entry);
   port.onDisconnect.addListener(() => {
     if (tabs.get(tabId) === entry) tabs.delete(tabId);

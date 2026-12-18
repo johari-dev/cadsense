@@ -6,6 +6,10 @@
  * in standalone mode one the host starts (`host/host.ts`). The server reads Onshape through the
  * browser: the host sends each call as `onshape_request`, and a tab signed in to Onshape answers
  * it.
+ *
+ * A call's `id` is its name on every hop: host, background, content script, and back. The host
+ * makes it from its own random id and a count (`host/relay.ts`), so no two host processes ever
+ * make the same one, and an answer can only match the call it was made for.
  */
 import * as Schema from "effect/Schema";
 
@@ -22,7 +26,7 @@ export const ExtensionMessage = Schema.Union([
   /** The answer to an `onshape_request`. Status 0 means the browser could not make the call. */
   Schema.Struct({
     type: Schema.Literal("onshape_response"),
-    id: Schema.Number,
+    id: Schema.String,
     status: Schema.Number,
     contentType: Schema.NullOr(Schema.String),
     retryAfter: Schema.NullOr(Schema.String),
@@ -32,7 +36,7 @@ export const ExtensionMessage = Schema.Union([
   /** One base64 piece of that answer's body. Every answer with a status ends with a `last` piece. */
   Schema.Struct({
     type: Schema.Literal("onshape_chunk"),
-    id: Schema.Number,
+    id: Schema.String,
     data: Schema.String,
     last: Schema.Boolean,
   }),
@@ -56,7 +60,7 @@ export const HostMessage = Schema.Union([
   /** One Onshape API call for a tab to make with the browser's Onshape session. */
   Schema.Struct({
     type: Schema.Literal("onshape_request"),
-    id: Schema.Number,
+    id: Schema.String,
     /** Cadsense only reads: GET, and POST to start an export. See `allowedOnshapeCall`. */
     method: Schema.Literals(["GET", "POST"]),
     url: Schema.String,
@@ -97,13 +101,13 @@ export type TabMessage =
   | { readonly type: "tab"; readonly tab: TabInfo }
   | {
       readonly type: "fetched";
-      readonly id: number;
+      readonly id: string;
       /** 0 when the call was refused or failed before Onshape answered. No chunks follow. */
       readonly status: number;
       readonly contentType: string | null;
       readonly retryAfter: string | null;
     }
-  | { readonly type: "chunk"; readonly id: number; readonly data: string; readonly last: boolean };
+  | { readonly type: "chunk"; readonly id: string; readonly data: string; readonly last: boolean };
 
 /** The background to a content script: one Onshape call to make with the page's session. */
 export interface TabRequest {
