@@ -47,7 +47,16 @@ export default mergeConfig(
       copy: [{ from: "../../packages/featurescript/std", to: "dist", rename: "featurescript-std" }],
       outDir: "dist",
       sourcemap: true,
+      // V8 keeps every loaded module's source in memory, at two bytes per character when one
+      // character is above U+00FF. Minifying halves the source and drops the comments, where most
+      // of those characters were. Upstream T3 Code also sets `charset: "ascii"`, but the rolldown
+      // in vite-plus 0.2.2 ignores it, so string literals still keep a few chunks two-byte.
+      minify: true,
       clean: true,
+      outputOptions: {
+        // Error and service class names show up in logs and stack traces.
+        keepNames: true,
+      },
       deps: {
         // Both halves are required. `alwaysBundle` forces the JS dependencies in
         // (declared deps are external by default, which is what this change is

@@ -16,6 +16,14 @@ import type * as Stream from "effect/Stream";
 
 import type { OrchestrationEventStoreError } from "../Errors.ts";
 
+/** One aggregate's events in the global sequence range (from, to]. */
+export interface OrchestrationAggregateRange {
+  readonly aggregateKind: OrchestrationEvent["aggregateKind"];
+  readonly aggregateId: string;
+  readonly fromSequenceExclusive: number;
+  readonly toSequenceInclusive: number;
+}
+
 /**
  * OrchestrationEventStoreShape - Service API for orchestration event persistence.
  */
@@ -45,6 +53,24 @@ export interface OrchestrationEventStoreShape {
     sequenceExclusive: number,
     limit?: number,
   ) => Stream.Stream<OrchestrationEvent, OrchestrationEventStoreError>;
+
+  /**
+   * Replay one aggregate's events in a sequence range, in order. Reads through
+   * the (aggregate_kind, stream_id, sequence) index, so other aggregates' rows
+   * are never read or decoded. Emits at most `limit` events.
+   */
+  readonly readAggregateRange: (
+    input: OrchestrationAggregateRange & { readonly limit?: number },
+  ) => Stream.Stream<OrchestrationEvent, OrchestrationEventStoreError>;
+
+  /**
+   * Count one aggregate's events in a sequence range, stopping at `limit`.
+   * Reads only the index, so it decodes no payloads. Pass one more than the
+   * largest count you would replay to tell "too many" from "exactly enough".
+   */
+  readonly countAggregateRange: (
+    input: OrchestrationAggregateRange & { readonly limit: number },
+  ) => Effect.Effect<number, OrchestrationEventStoreError>;
 
   /**
    * Read all events from the beginning of the stream.
