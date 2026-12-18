@@ -30,6 +30,16 @@ Fusion has to run on the computer whose browser or desktop app shows Cadsense. T
 Outlines come from the part mesh, so curved edges arrive as short straight segments. Holes are true
 circles.
 
+## Troubleshooting
+
+- **"Fusion did not start the build."** Fusion runs no add-in job while one of its dialogs is open,
+  such as a sign-in, trial, or Recovered Documents prompt. Close it in Fusion and send the plate
+  again.
+- **Fusion fails to start with "Entry Point Not Found" in `third_party_icu_icui18n.dll`.** Fusion was
+  started from a WSL shell. Windows starts programs launched from WSL with "Prefer System32
+  images" on, which loads Windows' own `icuuc.dll` instead of Fusion's. Start Fusion from the Start
+  menu instead.
+
 ## Versions
 
 Cadsense and the add-in agree on a request format (`API` in `CadsenseBridge.py`). When they differ,
