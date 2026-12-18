@@ -371,29 +371,12 @@ const loadImmutableBuildAssets = Effect.gen(function* () {
   );
 });
 
-// Opens a regular file for streaming, or returns null for anything else (missing, directory).
-const openStaticFile = Effect.fn("openStaticFile")(function* (filePath: string) {
+// Stats a regular file, or returns null for anything else (missing, directory).
+const statStaticFile = Effect.fn("statStaticFile")(function* (filePath: string) {
   const fileSystem = yield* FileSystem.FileSystem;
-  // Reject directories and special files before opening. Response metadata comes from the handle.
-  const pathInfo = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
-  if (pathInfo?.type !== "File") return null;
-  const file = yield* fileSystem.open(filePath, { flag: "r" });
-  const info = yield* file.stat;
-  return info.type === "File" ? { file, info } : null;
+  const info = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
+  return info?.type === "File" ? info : null;
 });
-
-// Reads an open file in 64 KiB chunks, so a large asset never sits in memory whole.
-const streamStaticFile = (file: FileSystem.File, size: bigint) =>
-  Stream.unfold(
-    0n,
-    Effect.fnUntraced(function* (offset: bigint) {
-      if (offset >= size) return;
-      const remaining = size - offset;
-      const bytes = yield* file.readAlloc(remaining < 65_536n ? remaining : 65_536n);
-      if (Option.isNone(bytes)) return;
-      return [bytes.value, offset + BigInt(bytes.value.byteLength)] as const;
-    }),
-  );
 
 const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
   function* (immutableBuildAssets: ReadonlySet<string>) {
@@ -456,15 +439,14 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       }
     }
 
-    let opened = yield* openStaticFile(filePath);
-    if (!opened) {
+    let fileInfo = yield* statStaticFile(filePath);
+    if (!fileInfo) {
       filePath = path.resolve(staticRoot, "index.html");
-      opened = yield* openStaticFile(filePath);
-      if (!opened) {
+      fileInfo = yield* statStaticFile(filePath);
+      if (!fileInfo) {
         return HttpServerResponse.text("Not Found", { status: 404 });
       }
     }
-    const fileInfo = opened.info;
 
     // A hash-like name is not enough: custom static files can use the same naming pattern.
     const relativePath = path.relative(staticRoot, filePath).replaceAll("\\", "/");
@@ -509,13 +491,12 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       path.extname(filePath) === ".html"
         ? "text/html; charset=utf-8"
         : (Mime.getType(filePath) ?? "application/octet-stream");
-    // The request scope closes the handle for GET, HEAD, 304, errors, and cancellation.
-    // HEAD still passes through compression, which selects headers without reading the stream.
-    return HttpServerResponse.stream(streamStaticFile(opened.file, fileInfo.size), {
-      headers,
-      contentType,
-      contentLength: Number(fileInfo.size),
-    });
+    // Read by path, never through a file handle. The packaged app serves these files from inside
+    // an asar archive, and Electron copies a file out to the temp folder for every `fs.open` on
+    // one and leaves the copy behind. `readFile` reads straight from the archive.
+    const fileSystem = yield* FileSystem.FileSystem;
+    const data = yield* fileSystem.readFile(filePath);
+    return HttpServerResponse.uint8Array(data, { headers, contentType });
   },
   Effect.catchTags({
     PlatformError: () =>

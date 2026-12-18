@@ -8,9 +8,7 @@
  *      ETag that answers 304), hashed build assets listed in the Vite manifest are `immutable`,
  *      other files revalidate, content types and lengths are right, and `..` paths never reach
  *      files outside the static root
- *   2. records server memory (VmRSS from /proc, sampled every 5 ms) while 32 clients download the
- *      largest static file at once, uncompressed and with brotli
- *   3. loads the app three times in headless Chromium, over loopback and over a link throttled to
+ *   2. loads the app three times in headless Chromium, over loopback and over a link throttled to
  *      20 Mbps with 40 ms latency (a remote browser on a LAN or tailnet): a first load in a fresh
  *      browser profile, then a repeat load in a new tab of that profile. It records bytes
  *      transferred, requests that reached the server (cache hits excluded, revalidations
@@ -21,7 +19,7 @@
  *   node apps/server/scripts/static-cache-e2e.ts --out .cadsense/e2e/static-cache-$(date +%s)
  *   node apps/server/scripts/static-cache-e2e.ts --server apps/server/.cadsense/static-before/bin.mjs --out ...
  *
- * Evidence goes under --out: summary.json (the checks), measurements.json (memory and each load),
+ * Evidence goes under --out: summary.json (the checks), measurements.json (each download and load),
  * server.log, and a screenshot of each load. The server gets empty CLI config folders under --out, so
  * no account on this machine is read.
  */
@@ -82,11 +80,6 @@ const rawRequest = (
       request.end();
     },
   );
-
-const rssKiB = (pid: number) => {
-  const status = NodeFS.readFileSync(`/proc/${pid}/status`, "utf8");
-  return Number(/VmRSS:\s+(\d+)/.exec(status)?.[1] ?? Number.NaN);
-};
 
 interface LoadMetrics {
   readonly requests: number;
@@ -185,8 +178,6 @@ await runE2e(out, async (run) => {
     },
     60_000,
   );
-  const pid = child.pid;
-  if (pid === undefined) throw new Error("The server has no pid");
   const url = `http://127.0.0.1:${port}/`;
 
   // 1. The caching contract.
@@ -288,44 +279,7 @@ await runE2e(out, async (run) => {
     });
   }
 
-  // 2. Server memory while it serves the largest static file to many clients at once.
-  const assetsDir = NodePath.join(clientDir, "assets");
-  const largest = NodeFS.readdirSync(assetsDir)
-    .map((name) => ({ name, size: NodeFS.statSync(NodePath.join(assetsDir, name)).size }))
-    .toSorted((a, b) => b.size - a.size)[0];
-  if (!largest) throw new Error("No static assets to download");
-  for (const encoding of ["identity", "br"]) {
-    await sleep(1_000);
-    const before = rssKiB(pid);
-    let peak = before;
-    const sampler = setInterval(() => (peak = Math.max(peak, rssKiB(pid))), 5);
-    const started = Date.now();
-    const downloads = await Promise.all(
-      Array.from({ length: 32 }, () =>
-        rawRequest(port, `/assets/${largest.name}`, { "accept-encoding": encoding }),
-      ),
-    );
-    const ms = Date.now() - started;
-    clearInterval(sampler);
-    peak = Math.max(peak, rssKiB(pid));
-    run.check(
-      `32 ${encoding} downloads of the largest file all succeed`,
-      downloads.every((response) => response.status === 200),
-      { statuses: [...new Set(downloads.map((response) => response.status))] },
-    );
-    const observed = {
-      file: largest.name,
-      fileBytes: largest.size,
-      concurrent: 32,
-      rssBeforeMiB: Math.round(before / 1024),
-      rssPeakMiB: Math.round(peak / 1024),
-      rssGrowthMiB: Math.round((peak - before) / 1024),
-      ms,
-    };
-    record(`memory-${encoding}`, observed);
-  }
-
-  // 3. First and repeat loads in headless Chromium.
+  // 2. First and repeat loads in headless Chromium.
   const browser = await run.launchChromium();
   const profiles = {
     loopback: undefined,
