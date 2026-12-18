@@ -337,6 +337,95 @@
   }
 }
 
+/* The settings modal eases in when it mounts and out when it is marked `data-closing`, with the
+   scale and timing dialogs use (DIALOG_POPUP_CLASS). It is not a Base UI dialog, so it has no
+   starting and ending styles to transition between. SettingsModal unmounts on the exit's
+   animationend, so reduced motion keeps a 1ms animation instead of none. */
+@keyframes settings-modal-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+
+@keyframes settings-modal-out {
+  to {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+
+@keyframes settings-modal-backdrop-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes settings-modal-backdrop-out {
+  to {
+    opacity: 0;
+  }
+}
+
+.settings-modal {
+  animation: settings-modal-in 200ms ease-out both;
+}
+
+.settings-modal-backdrop {
+  animation: settings-modal-backdrop-in 200ms ease-out both;
+}
+
+.settings-modal[data-closing] {
+  pointer-events: none;
+  animation: settings-modal-out 150ms ease-in both;
+}
+
+.settings-modal-backdrop[data-closing] {
+  pointer-events: none;
+  animation: settings-modal-backdrop-out 150ms ease-in both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-modal,
+  .settings-modal-backdrop {
+    animation-duration: 1ms;
+  }
+}
+
+/* A message the user just sent glides up into view. For that glide the transcript is cut off at
+   the composer's top edge: without the cut, the message shows through the composer's glass and
+   under it first, and reads as rising from the bottom of the window. Nothing sits behind the
+   composer once the glide ends, so adding and removing the cut is not visible. */
+[data-timeline-sent-message-rising] .chat-timeline-scroller {
+  /* Everything above the composer's top edge, plus the scrollbar's lane all the way down: the
+     cut lasts until the reply lands, and the scrollbar thumb sits at the bottom the whole time. */
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% 100%,
+    calc(100% - var(--app-scrollbar-width)) 100%,
+    calc(100% - var(--app-scrollbar-width)) calc(100% - var(--timeline-composer-inset)),
+    0 calc(100% - var(--timeline-composer-inset))
+  );
+}
+
+/* A reply's first appearance while its turn runs: plays once on mount, never loops. It has no
+   fill mode, so the row holds no transform once it is in place. */
+@keyframes timeline-reply-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@utility timeline-reply-enter {
+  animation: timeline-reply-enter 180ms ease-out;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+
 /* A tool call row's entrance into a live card: plays once on mount, never loops. */
 @keyframes tool-call-enter {
   from {

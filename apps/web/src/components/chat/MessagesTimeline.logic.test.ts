@@ -174,6 +174,7 @@ it("keeps the latest stable rows when a text change is followed by a reorder", (
     createdAt: "2026-01-01T00:00:00Z",
     turnId: TurnId.make(id),
     label,
+    expandable: true,
     expanded: false,
   });
   const first = row("a", "one");

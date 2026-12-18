@@ -1984,6 +1984,14 @@ function ChatViewContent(props: ChatViewProps) {
       void legendListRef.current?.scrollToEnd?.({ animated });
     });
   }, []);
+  // Brings a message the user just sent into view. From the end it glides, with the list's own
+  // follow. From further up the chat jumps to the end first: a glide across the whole thread
+  // would be slow.
+  const scrollToEndForSend = useCallback(() => {
+    scrollToEnd(
+      isAtEndRef.current && !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+  }, [scrollToEnd]);
   useLayoutEffect(() => {
     if (timelineScrollModeRef.current !== "anchoring-new-turn") {
       return;
@@ -2963,7 +2971,7 @@ function ChatViewContent(props: ChatViewProps) {
         messageId: messageIdForSend,
       });
     } else {
-      scrollToEnd();
+      scrollToEndForSend();
     }
     setOptimisticUserMessages((existing) => [
       ...existing,
@@ -3448,7 +3456,7 @@ function ChatViewContent(props: ChatViewProps) {
       beginLocalDispatch();
       setThreadError(threadIdForSend, null);
 
-      scrollToEnd();
+      scrollToEndForSend();
 
       setOptimisticUserMessages((existing) => [
         ...existing,
@@ -3537,7 +3545,7 @@ function ChatViewContent(props: ChatViewProps) {
       persistThreadSettingsForNextTurn,
       resetLocalDispatch,
       runtimeMode,
-      scrollToEnd,
+      scrollToEndForSend,
       setComposerDraftInteractionMode,
       setThreadError,
       startThreadTurn,
