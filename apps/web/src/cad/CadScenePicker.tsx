@@ -121,8 +121,12 @@ export function CadScenePicker({
       >
         <SelectTrigger
           aria-label="CAD scene"
+          // Beside the link, a chevron-only button. min-w-0 drops the trigger's default 9rem
+          // minimum width, which would hold it open and squeeze the names before it.
           className={
-            action ? "w-9 shrink-0 justify-center px-2" : "w-full min-w-0 gap-3 px-3 py-2 text-sm"
+            action
+              ? "w-9 min-w-0 shrink-0 justify-center px-2"
+              : "w-full min-w-0 gap-3 px-3 py-2 text-sm"
           }
           icon={<ChevronDown className="size-4 shrink-0 opacity-60" />}
         >
