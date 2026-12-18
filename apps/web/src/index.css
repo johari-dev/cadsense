@@ -87,12 +87,11 @@
 @theme inline {
   --color-zinc-25: oklch(99.2% 0 0);
   --animate-skeleton: skeleton 2s infinite linear;
-  /* The working dot: a smooth opacity fade the compositor draws. */
-  --animate-status-pulse: status-pulse 2s ease-in-out infinite;
-  /* A 0.4s shake, then a 2s hold. Transform only, so it never repaints the dot. */
-  --animate-status-shake: status-shake 2.4s infinite;
   /* Duty-cycled indicator animations: long holds with stepped ramps, so the
      compositor updates discrete frames instead of every vsync. */
+  --animate-status-pulse: status-pulse 2s infinite;
+  /* A 0.4s shake, then a 2s hold. Transform only, so it never repaints the dot. */
+  --animate-status-shake: status-shake 2.4s infinite;
   --animate-ghost-pulse: ghost-pulse 2.4s infinite;
   --animate-status-ping: status-ping 2s infinite;
   --color-warning-foreground: var(--warning-foreground);
@@ -169,7 +168,7 @@
     }
   }
   @keyframes ghost-pulse {
-    /* The loading ghosts' breath. Stepped, so however many bars a
+    /* The loading ghosts' breath. Stepped like the status indicators, so however many bars a
        ghost holds, the compositor draws a handful of discrete frames per cycle rather than one
        per vsync — which on a 120Hz display is the difference between ~14 and ~288 updates. */
     0%,
@@ -211,14 +210,18 @@
     }
   }
   @keyframes status-pulse {
-    /* The working dot's fade. Opacity only, eased at the display rate: the compositor draws it
-       and nothing repaints. */
     0%,
+    40% {
+      opacity: 1;
+      animation-timing-function: steps(6);
+    }
+    50%,
+    90% {
+      opacity: 0.5;
+      animation-timing-function: steps(6);
+    }
     100% {
       opacity: 1;
-    }
-    50% {
-      opacity: 0.5;
     }
   }
   @keyframes status-ping {
