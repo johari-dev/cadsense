@@ -505,6 +505,9 @@ describe("bounded Onshape JSON transport", () => {
  * - A relay that refuses the secret is asked again and again.
  * - A tab's own refusal (401, 403) is treated as the relay's, and the call goes to another
  *   browser, signed in as someone else.
+ * - The count of changes stands still when a browser registers again, leaves, or is dropped, so
+ *   what a caller learned about the old browsers is held against the new ones. Or it moves with
+ *   a plain call, and what was learned is forgotten at once.
  */
 describe("browser session relay transport", () => {
   /** The browser session of a server whose bootstrap envelope named `onshapeSessionRelay`, or none. */
@@ -723,6 +726,32 @@ describe("browser session relay transport", () => {
         yield* alive.close;
         assert.equal((yield* relayed.execute(request).pipe(Effect.flip)).reason, "no-browser-tab");
         assert.isFalse(yield* relayed.available);
+      }).pipe(Effect.provide(browserSessionLayer()));
+    }),
+  );
+
+  it.effect("counts a change for each offer, removal and dropped relay, and none for a call", () =>
+    Effect.gen(function* () {
+      const relay = yield* fakeRelay(200);
+      const gone = yield* fakeRelay(200);
+      yield* Effect.gen(function* () {
+        const relayed = yield* session;
+        const counts = [yield* relayed.changes];
+        yield* relayed.register(registration(relay));
+        counts.push(yield* relayed.changes);
+        yield* relayed.execute(request);
+        counts.push(yield* relayed.changes);
+        // The same host offers its relay again, as it does at each `open_backend`.
+        yield* relayed.register(registration(relay));
+        counts.push(yield* relayed.changes);
+        yield* relayed.register(registration(gone));
+        yield* gone.close;
+        yield* relayed.execute(request);
+        counts.push(yield* relayed.changes);
+        yield* relayed.remove(relay.socketPath);
+        counts.push(yield* relayed.changes);
+
+        assert.deepEqual(counts, [0, 1, 1, 2, 4, 5]);
       }).pipe(Effect.provide(browserSessionLayer()));
     }),
   );

@@ -89,6 +89,40 @@ export const onshapeAccessKind = (connectionId: OnshapeConnectionId): OnshapeRou
   isBrowserSessionConnectionId(connectionId) ? "browser-session" : "api-key";
 /** Onshape's own sign-in check: 200 with the user when signed in, 204 for a visitor. */
 const SESSION_PATH = `${ONSHAPE_API_BASE_PATH}/users/sessioninfo`;
+/**
+ * How long a document stays off the browser route after a tab was refused it part way through an
+ * operation, while a key can read it instead. Twelve hours, about a working day:
+ *
+ * - What refuses a tab part way (the signed-in user may view a shared document and not export
+ *   it, or is another user than the key's owner) does not change by itself in minutes. Each time
+ *   the memory ends, the next sync picks the tab, is refused, and fails once before the one after
+ *   it runs on the key. A short time would make that failure a regular one.
+ * - What a long time costs is metered calls on the key after the user did fix the tab's access:
+ *   1 for a sync that finds nothing changed and 2 to 7 for one that does
+ *   (`OnshapeRequestExperiments.md`, "Changed syncs"). The memory also ends when any browser
+ *   registers its relay, which the extension does each time one of its pages opens, and when the
+ *   server restarts, so a user who goes back to the extension gets the tab back at once.
+ */
+export const BROWSER_REFUSAL_MEMORY_MS = 12 * 60 * 60 * 1_000;
+/**
+ * Whether a read's refusal is remembered for its document (`BROWSER_REFUSAL_MEMORY_MS`). Off
+ * while `begin` tries the tab for an operation's first read: a refusal there sends that one
+ * operation to the key by itself, and the next operation asks the tab again.
+ */
+const RemembersBrowserRefusals = Context.Reference<boolean>(
+  "@cadsense/server/onshape/OnshapeConnections/RemembersBrowserRefusals",
+  { defaultValue: () => true },
+);
+/**
+ * The documents a read is about: the one in its path, and the one a linked part's read names as
+ * the document it is read for (`linkDocumentId`, which the importer sets to the document being
+ * synced). Empty for a read about no document, such as the sign-in check.
+ */
+const documentsOf = (path: string, query: string): ReadonlyArray<string> => {
+  const inPath = /\/d\/([0-9a-f]{24})(?:\/|$)/i.exec(path)?.[1];
+  const linkedFrom = new URLSearchParams(query).get("linkDocumentId");
+  return [inPath, linkedFrom].flatMap((id) => (id ? [id.toLowerCase()] : []));
+};
 /** Reserved for the built-in connection, so a user's connection can never take its row's name. */
 const BROWSER_SESSION_CONNECTION_NAME = "Browser session";
 const isReservedName = (name: string) =>
@@ -185,6 +219,16 @@ export interface OnshapeOperationStart {
  *   operation whose route fails mid-way fails, and the next one decides again.
  * - Calls a tab makes count on the built-in connection, never on a key. `begin` tells the running
  *   operation its route (`CadProgressReporter.route`), and counts for it only calls on that route.
+ * - A tab that passes those checks can still be refused a later read: its user may view a shared
+ *   document and not export it. Such an operation fails, and without more the next one would
+ *   pick the tab and fail again, for good. So a read through the tab that Onshape refuses for
+ *   its document (401 or 403) is remembered for that document, and `begin` leaves the tab out
+ *   for it while a key can be used instead, for `BROWSER_REFUSAL_MEMORY_MS` or until the set of
+ *   relays changes. With no key the tab is still tried: its refusal is what the user must see.
+ *   Nothing else is remembered. A 404, a 5xx, a timeout and a browser with no tab are not
+ *   refusals of the tab's user: the code cannot tell a 404 from a failed network call once it is
+ *   an `OnshapeNetworkError`, callers carry on after one (the BOM read), and a key gets the same
+ *   404 for a part that is gone.
  *
  * The built-in connection exists only while the server holds a browser session relay. Without one
  * it is absent from `list` and every read through it fails with `OnshapeConnectionNotFoundError`.
@@ -318,6 +362,11 @@ export const make = Effect.gen(function* () {
     }
   >();
   let remoteBlockedUntilMs = 0;
+  /**
+   * Documents a tab was refused part way through an operation, by document id: until when that is
+   * remembered, and the browser session's change count it was learned under.
+   */
+  const browserRefusals = new Map<string, { readonly untilMs: number; readonly changes: number }>();
 
   const cleanupRetryKey = (row: CredentialBlobRow) =>
     `${row.connectionId}:${row.credentialRevision}`;
@@ -554,6 +603,36 @@ export const make = Effect.gen(function* () {
     `.pipe(Effect.catch(() => Effect.logWarning("Could not count an Onshape API call.")));
   });
 
+  /** Remembers that a tab was refused the documents of a read. See `BROWSER_REFUSAL_MEMORY_MS`. */
+  const rememberBrowserRefusal = Effect.fn("OnshapeConnections.rememberBrowserRefusal")(function* (
+    path: string,
+    query: string,
+  ) {
+    if (!(yield* RemembersBrowserRefusals)) return;
+    const refusal = {
+      untilMs: DateTime.toEpochMillis(yield* DateTime.now) + BROWSER_REFUSAL_MEMORY_MS,
+      changes: yield* browserSession.changes,
+    };
+    for (const documentId of documentsOf(path, query)) browserRefusals.set(documentId, refusal);
+  });
+
+  /** Whether a tab was refused one of a read's documents, and that still counts. */
+  const refusedThroughBrowser = Effect.fn("OnshapeConnections.refusedThroughBrowser")(function* (
+    path: string,
+    query: string,
+  ) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const changes = yield* browserSession.changes;
+    let refused = false;
+    for (const documentId of documentsOf(path, query)) {
+      const refusal = browserRefusals.get(documentId);
+      if (refusal === undefined) continue;
+      if (refusal.untilMs > nowMs && refusal.changes === changes) refused = true;
+      else browserRefusals.delete(documentId);
+    }
+    return refused;
+  });
+
   const request = Effect.fn("OnshapeConnections.request")(function* <E = never, R = never>(
     connectionId: OnshapeConnectionId | null,
     host: string,
@@ -622,6 +701,9 @@ export const make = Effect.gen(function* () {
               : new OnshapeNetworkError(),
         ),
       );
+    // Onshape refused the tab's user this document. See `BROWSER_REFUSAL_MEMORY_MS`.
+    if (access.kind === "browser-session" && (response.status === 401 || response.status === 403))
+      yield* rememberBrowserRefusal(path, query);
     if (responseType !== "binary" || response.status !== 307) yield* checkResponse(response);
     return response;
   });
@@ -900,8 +982,12 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.as({ connectionId, body }));
 
       let refusal = Option.none<OnshapeConnectionError>();
+      // A tab that was refused this document part way through an earlier operation is left out
+      // while a key can read it: that operation failed, and this one would fail the same way.
+      const leaveTabOut =
+        Result.isSuccess(key) && (yield* refusedThroughBrowser(input.path, input.query));
       // A relay serves the public stack only (`allowedOnshapeCall`).
-      if (host === ONSHAPE_PUBLIC_STACK_ORIGIN && (yield* browserSessionReady)) {
+      if (host === ONSHAPE_PUBLIC_STACK_ORIGIN && !leaveTabOut && (yield* browserSessionReady)) {
         const viaTab = { ...input, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID };
         // What the tab is asked counts for the operation only if it then runs through the tab.
         let asked = 0;
@@ -926,6 +1012,7 @@ export const make = Effect.gen(function* () {
               asked++;
             }),
           }),
+          Effect.provideService(RemembersBrowserRefusals, false),
           Effect.result,
         );
         if (Result.isSuccess(attempt)) {

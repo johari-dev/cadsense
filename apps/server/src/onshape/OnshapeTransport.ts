@@ -218,6 +218,7 @@ export const layer = Layer.effect(
  *   yield* session.register({ socket, secret })   // a host offers its browser, or offers it again
  *   yield* session.remove(socket)                 // that host is closing
  *   yield* session.available                      // whether any relay is held now
+ *   yield* session.changes                        // a count that grows when the relays change
  *   yield* session.execute(request)               // one call, as `OnshapeTransport.execute`
  *
  * Hidden behind that:
@@ -230,6 +231,9 @@ export const layer = Layer.effect(
  * - A tab's own answer is the call's answer, whatever its status. Only a relay that could not hand
  *   the call to a tab passes it to the next relay.
  * - Relays live in this process's memory only: never on disk, in the environment or in a log.
+ * - `changes` grows with every `register`, `remove` and dropped relay, a new offer of a relay
+ *   the session holds included. What a caller learned about the browsers behind one count, such
+ *   as that their tab may not read a document, may not hold for the next.
  *
  * `execute` has the limits and metrics of `OnshapeTransport`, with the longer
  * `RELAYED_READ_DEADLINE`. It fails with reason `no-browser-tab` when no relay handed the call
@@ -240,6 +244,7 @@ export class OnshapeBrowserSession extends Context.Service<
   {
     readonly execute: OnshapeTransport["Service"]["execute"];
     readonly available: Effect.Effect<boolean>;
+    readonly changes: Effect.Effect<number>;
     readonly register: (relay: OnshapeSessionRelayBootstrap) => Effect.Effect<void>;
     readonly remove: (socket: string) => Effect.Effect<void>;
   }
@@ -254,10 +259,15 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
 ) {
   const http = yield* OnshapeTransport;
   let relays: ReadonlyArray<OnshapeSessionRelayBootstrap> = bootstrap ? [bootstrap] : [];
+  let changes = 0;
+  const change = (next: ReadonlyArray<OnshapeSessionRelayBootstrap>) => {
+    relays = next;
+    changes++;
+  };
   const drop = (relay: OnshapeSessionRelayBootstrap, verdict: RelayVerdict) =>
     Effect.suspend(() => {
       // By identity: a host that registered again since this call began keeps its new relay.
-      relays = relays.filter((held) => held !== relay);
+      change(relays.filter((held) => held !== relay));
       // The log names no relay: a socket's path and secret stay in memory.
       return Effect.logInfo("Dropped an Onshape browser session relay.", {
         verdict,
@@ -289,14 +299,10 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
   return OnshapeBrowserSession.of({
     execute,
     available: Effect.sync(() => relays.length > 0),
+    changes: Effect.sync(() => changes),
     register: (relay) =>
-      Effect.sync(() => {
-        relays = [relay, ...relays.filter((held) => held.socket !== relay.socket)];
-      }),
-    remove: (socket) =>
-      Effect.sync(() => {
-        relays = relays.filter((held) => held.socket !== socket);
-      }),
+      Effect.sync(() => change([relay, ...relays.filter((held) => held.socket !== relay.socket)])),
+    remove: (socket) => Effect.sync(() => change(relays.filter((held) => held.socket !== socket))),
   });
 });
 
@@ -309,6 +315,7 @@ export const layerNoBrowserSession = Layer.succeed(
   OnshapeBrowserSession.of({
     execute: () => Effect.fail(new OnshapeTransportFailure({ reason: "no-browser-tab" })),
     available: Effect.succeed(false),
+    changes: Effect.succeed(0),
     register: () => Effect.void,
     remove: () => Effect.void,
   }),

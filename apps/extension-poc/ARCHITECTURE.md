@@ -225,6 +225,13 @@ that read on it.
   to a key: the browser's fetch profile reads every Part Studio, 16 at a time, and would spend
   hundreds of metered calls on a key. An operation whose route fails mid-way fails, and the next
   one decides again.
+- A sync does not get stuck on the tab. A tab can pass both checks and still be refused a later
+  read: its user may view a shared document and not export it. When Onshape answers a read
+  through the tab with 401 or 403, the server remembers that document, in memory, for 12 hours
+  or until a browser registers a relay. `begin` leaves the tab out for it while a key can be
+  used instead, so the next sync runs on the key. With no key the tab is still tried, because
+  its refusal is what the user must see. A 404, a 5xx, a timeout and a missing tab are not
+  remembered.
 - The two routes store geometry under different keys. A project whose route changes reads its
   geometry again under the other profile.
 - The operation's outcome records its route (`CadOperationApiCalls.route`). The sync toast says

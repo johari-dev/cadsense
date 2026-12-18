@@ -33,6 +33,22 @@
  * 15. A relay's secret reaches a log line or an error.
  * 16. A caller picks its own route: catalog discovery reads with the project's saved connection
  *     after the decision said otherwise.
+ *
+ * And a route that keeps failing (a tab that may list a document and not read its geometry):
+ *
+ * 17. Every sync picks the tab, is refused part way, and fails, for good, though a saved key can
+ *     read the document.
+ * 18. A failure that is no refusal sends the document to the key and spends metered calls: the
+ *     tab's browser lost its Onshape tab, Onshape answered 500, or 404 for one part.
+ * 19. With no key to use instead, a refused document is no longer tried through the tab, and the
+ *     user loses the refusal that says what to do.
+ * 20. The memory of a refusal never ends: not with time, and not when a browser registers again,
+ *     perhaps signed in as someone else by then.
+ * 21. A refusal for one document sends another document to the key.
+ * 22. A part of a linked document is refused, and the document being synced is not remembered,
+ *     so its next sync picks the tab again.
+ * 23. A refusal of the first read, where the operation falls back to the key by itself, is
+ *     remembered too. The tab is then left out for hours after the user signs in.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -45,9 +61,11 @@ import {
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient } from "effect/unstable/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -493,6 +511,207 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
       const saved = yield* connections.create(key);
       yield* offer(yield* fakeRelay(tab({ session: 204, document: 200 })));
       assert.equal((yield* connections.begin(builtIn)).connectionId, saved.connectionId);
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("a document the tab is refused part way through", (it) => {
+  /** A read an operation makes after its first: the geometry of a Part Studio. */
+  const geometry = (connectionId: OnshapeConnectionId, documentId = DOCUMENT_ID, query = "") => ({
+    connectionId,
+    host: HOST,
+    path: `/api/v17/partstudios/d/${documentId}/m/${"e".repeat(24)}/e/${"f".repeat(24)}/gltf`,
+    query,
+  });
+  /** A signed-in tab that reads everything but geometry, which it answers `status`. */
+  const noGeometry =
+    (status: () => number) =>
+    (call: FakeRelayCall): number =>
+      call.url.includes("/gltf") ? status() : 200;
+  /** The operation's first read on the route `begin` picks, and where it went. */
+  const route = (connectionId: OnshapeConnectionId) =>
+    Effect.flatMap(OnshapeConnections.OnshapeConnections, (connections) =>
+      Effect.map(connections.begin(firstRead(connectionId)), (started) =>
+        OnshapeConnections.onshapeAccessKind(started.connectionId),
+      ),
+    );
+  /** One operation through the tab that fails at its geometry read. Gives the failure's tag. */
+  const failPartWay = (connectionId: OnshapeConnectionId, read = geometry) =>
+    Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const started = yield* connections.begin(firstRead(connectionId));
+      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      const failure = yield* connections.readBinary(read(started.connectionId)).pipe(Effect.flip);
+      return failure._tag;
+    });
+
+  it.effect("fails once through the tab, then runs on the key, counted (17)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const relay = yield* fakeRelay(noGeometry(() => 403));
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+
+      assert.equal(yield* failPartWay(saved.connectionId), "OnshapeInsufficientPermissionsError");
+      const tabCalls = relay.calls.length;
+      const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+
+      assert.equal(started.connectionId, saved.connectionId);
+      assert.deepEqual(started.body, { via: "api-key" });
+      // The tab is not asked again, and the key's read is signed and counted.
+      assert.lengthOf(relay.calls, tabCalls);
+      assert.match(harness.direct.at(-1)!.authorization ?? "", /^On access:HmacSHA256:/);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+      assert.deepEqual(harness.reported.routes, [
+        { route: "api-key", connectionId: saved.connectionId },
+      ]);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("remembers a 401 as it does a 403 (17)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay(noGeometry(() => 401)));
+
+      assert.equal(yield* failPartWay(saved.connectionId), "OnshapeInvalidCredentialsError");
+      assert.equal(yield* route(saved.connectionId), "api-key");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  for (const [name, status, tag] of [
+    ["Onshape answers 500", 500, "OnshapeNetworkError"],
+    ["one part answers 404", 404, "OnshapeNetworkError"],
+  ] as const)
+    it.effect(`stays on the tab when ${name}, which is no refusal (18)`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        const saved = yield* connections.create(key);
+        yield* offer(yield* fakeRelay(noGeometry(() => status)));
+
+        assert.equal(yield* failPartWay(saved.connectionId), tag);
+        assert.equal(yield* route(saved.connectionId), "browser-session");
+        assert.lengthOf(harness.direct, 1);
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+  it.effect("stays on the tab when the browser lost its Onshape tab part way (18)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      let noTab = false;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay(signedIn, { noTab: () => noTab }));
+      const started = yield* connections.begin(firstRead(saved.connectionId));
+      noTab = true;
+      const failure = yield* connections
+        .readBinary(geometry(started.connectionId))
+        .pipe(Effect.flip);
+      assert.equal(failure._tag, "OnshapeResponseError");
+
+      // The user opens the document again.
+      noTab = false;
+      assert.equal(yield* route(saved.connectionId), "browser-session");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("is still tried through the tab when there is no key to use instead (19)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const relay = yield* fakeRelay(noGeometry(() => 403));
+      yield* offer(relay);
+
+      const failure = yield* failPartWay(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      const tabCalls = relay.calls.length;
+
+      assert.equal(failure, "OnshapeInsufficientPermissionsError");
+      assert.equal(yield* route(BROWSER_SESSION_ONSHAPE_CONNECTION_ID), "browser-session");
+      assert.isAbove(relay.calls.length, tabCalls);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("is tried through the tab again once the time has passed (20)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay(noGeometry(() => 403)));
+      yield* failPartWay(saved.connectionId);
+
+      yield* TestClock.adjust(
+        Duration.millis(OnshapeConnections.BROWSER_REFUSAL_MEMORY_MS - 1_000),
+      );
+      assert.equal(yield* route(saved.connectionId), "api-key");
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* route(saved.connectionId), "browser-session");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("is tried through the tab again once a browser registers (20)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const relay = yield* fakeRelay(noGeometry(() => 403));
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+      yield* failPartWay(saved.connectionId);
+      assert.equal(yield* route(saved.connectionId), "api-key");
+
+      // The host registers at each `open_backend`: the user opened the extension again.
+      yield* offer(relay);
+      assert.equal(yield* route(saved.connectionId), "browser-session");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("leaves another document on the tab (21)", () => {
+    const harness = makeHarness();
+    const other = "9".repeat(24);
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay(noGeometry(() => 403)));
+      yield* failPartWay(saved.connectionId);
+
+      const started = yield* connections.begin({
+        ...firstRead(saved.connectionId),
+        path: ELEMENTS_PATH.replace(DOCUMENT_ID, other),
+      });
+      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("is remembered when the part that was refused is a linked document's (22)", () => {
+    const harness = makeHarness();
+    const linked = "8".repeat(24);
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay(noGeometry(() => 403)));
+
+      // The importer reads a linked part at its own document, and names the one being synced.
+      yield* failPartWay(saved.connectionId, (connectionId) =>
+        geometry(connectionId, linked, `linkDocumentId=${DOCUMENT_ID}`),
+      );
+      assert.equal(yield* route(saved.connectionId), "api-key");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("is not remembered for a refusal of its first read (23)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      let document = 403;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay((call) => (call.url === SESSIONINFO_URL ? 200 : document)));
+
+      // Another Onshape user's tab: the operation runs on the key by itself.
+      assert.equal(yield* route(saved.connectionId), "api-key");
+      // The user signs in as someone who may read it.
+      document = 200;
+      assert.equal(yield* route(saved.connectionId), "browser-session");
     }).pipe(Effect.provide(harness.layer));
   });
 });

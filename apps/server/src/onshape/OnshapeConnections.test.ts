@@ -191,6 +191,7 @@ const makeHarness = <E, R>(
     OnshapeTransport.OnshapeBrowserSession,
     OnshapeTransport.OnshapeBrowserSession.of({
       available: Effect.succeed(relay),
+      changes: Effect.succeed(0),
       register: () => Effect.void,
       remove: () => Effect.void,
       execute: (request) =>
