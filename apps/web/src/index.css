@@ -394,7 +394,16 @@
    under it first, and reads as rising from the bottom of the window. Nothing sits behind the
    composer once the glide ends, so adding and removing the cut is not visible. */
 [data-timeline-sent-message-rising] .chat-timeline-scroller {
-  clip-path: inset(0 0 var(--timeline-composer-inset) 0);
+  /* Everything above the composer's top edge, plus the scrollbar's lane all the way down: the
+     cut lasts until the reply lands, and the scrollbar thumb sits at the bottom the whole time. */
+  clip-path: polygon(
+    0 0,
+    100% 0,
+    100% 100%,
+    calc(100% - var(--app-scrollbar-width)) 100%,
+    calc(100% - var(--app-scrollbar-width)) calc(100% - var(--timeline-composer-inset)),
+    0 calc(100% - var(--timeline-composer-inset))
+  );
 }
 
 /* A reply's first appearance while its turn runs: plays once on mount, never loops. It has no

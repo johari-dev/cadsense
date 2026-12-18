@@ -1409,7 +1409,10 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
  * holds an empty box of the same size, so its text stays where it is when the turn settles.
  */
 const ASSISTANT_META_ROW_BOX_CLASS_NAME = "mt-1.5 h-6";
-/** How new a running turn's reply must be when its row mounts to rise in. */
+/**
+ * How new a running turn's reply must be when its row mounts to rise in. Measured both ways, so
+ * a server whose clock runs ahead does not make every mount look new.
+ */
 const REPLY_ENTER_WINDOW_MS = 3_000;
 
 function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
@@ -1425,7 +1428,7 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   const [entersOnMount] = useState(
     () =>
       row.assistantCopyStreaming &&
-      Date.now() - Date.parse(row.message.createdAt) < REPLY_ENTER_WINDOW_MS,
+      Math.abs(Date.now() - Date.parse(row.message.createdAt)) < REPLY_ENTER_WINDOW_MS,
   );
 
   return (
