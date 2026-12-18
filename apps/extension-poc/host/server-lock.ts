@@ -1,5 +1,6 @@
 /**
- * PROTOTYPE. One Cadsense server per data directory. A lock file in the directory names the host
+ * PROTOTYPE. For the host's standalone mode (`host.ts`), and `provesToken` for both modes. One
+ * Cadsense server per data directory. A lock file in the directory names the host
  * that owns the server, and the server once it is ready, so a second host on the same directory
  * uses the first one's server and never starts a second on the same database.
  *
@@ -94,7 +95,7 @@ const errorCode = (cause: unknown) =>
  * Whether a process of this user has that id. A process the signal may not reach (EPERM) is
  * another user's, so it is not a host of this user's directory: its id was reused.
  */
-const processRuns = (pid: number) => {
+export const processRuns = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;

@@ -7,7 +7,9 @@
  *                                         +-- here -- native messaging -- host/host.ts
  *   content.ts in an Onshape tab -- port -+
  *
- * - `desktop.html` asks where the real Cadsense server is. The host starts it and answers.
+ * - `desktop.html` asks where the real Cadsense server is. The host finds the desktop app's (or,
+ *   in its standalone mode, starts one) and answers. Each ask goes to the host again, because
+ *   the desktop may have closed or restarted its server since the last one.
  * - Each Onshape call the host asks for goes to the content script of an Onshape tab, which makes
  *   it with that page's signed-in session. `relayTab` picks the tab.
  *
@@ -72,7 +74,7 @@ function onHostMessage(message: HostMessage) {
       const answer: BackendAnswer =
         message.type === "backend"
           ? { ok: true, httpUrl: message.httpUrl, token: message.token }
-          : { ok: false, reason: "server_failed", message: message.message };
+          : { ok: false, reason: message.reason ?? "server_failed", message: message.message };
       for (const respond of backendWaiters.splice(0)) respond(answer);
       return;
     }

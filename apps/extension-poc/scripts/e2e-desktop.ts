@@ -71,10 +71,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
-import { chromium, type Frame, type FrameLocator, type Locator, type Page } from "playwright-core";
+import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 
-import { findChromium } from "./chromium.ts";
-import { extensionId, installForUserDataDir } from "./install-host.ts";
+import { launchWithExtension } from "./chromium.ts";
+import { extensionId } from "./install-host.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
 const { values } = NodeUtil.parseArgs({
@@ -113,27 +113,19 @@ const modelDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-des
 const modelFile = NodePath.join(modelDir, NodePath.basename(values.file));
 NodeFS.copyFileSync(NodePath.resolve(packageDir, values.file), modelFile);
 
-const dist = NodePath.join(packageDir, "dist");
 /**
  * A headless Chromium with the built extension, on a new profile. With `home`, the native host is
- * registered for that profile and keeps its data there. Without, no host is registered. With
- * `relaySecret`, the host's relay takes that secret (see `host/host.ts`), so this run can call it
- * as the server does.
+ * registered for that profile in its standalone mode and keeps its data there: this run is of a
+ * host that starts its own server. (`e2e-attach.ts` is the run of a host that attaches to the
+ * desktop's.) Without, no host is registered. With `relaySecret`, the host's relay takes that
+ * secret (see `host/host.ts`), so this run can call it as the server does.
  */
-const launch = (home: string | null, relaySecret?: string) => {
-  const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-profile-"));
-  if (home !== null) installForUserDataDir(profile, home, relaySecret);
-  return chromium.launchPersistentContext(profile, {
-    executablePath: findChromium(),
-    headless: true,
-    viewport: { width: 1280, height: 800 },
-    args: [
-      `--disable-extensions-except=${dist}`,
-      `--load-extension=${dist}`,
-      "--enable-unsafe-swiftshader",
-    ],
-  });
-};
+const launch = (home: string | null, relaySecret?: string) =>
+  launchWithExtension(
+    home === null
+      ? null
+      : { home, ...(relaySecret === undefined ? {} : { e2eRelaySecret: relaySecret }) },
+  );
 
 /**
  * What `desktop.html` shows in a browser that gets no server: one with no host registered

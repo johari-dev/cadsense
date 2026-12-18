@@ -1,9 +1,14 @@
 /**
  * PROTOTYPE. The desktop app in a browser tab: the desktop's own web app, served by the real
- * Cadsense server that the extension's native host starts. This page asks the background for the
- * server, then frames the app with the server's token in the URL fragment, where the app's
- * `desktopAuth.ts` takes it. Until the server answers it shows the desktop's loading mark. With
- * no server it shows a card that says why: Cadsense desktop is not installed, or it did not start.
+ * Cadsense server the desktop app runs, which the extension's native host finds. This page asks
+ * the background for the server, then frames the app with the server's token in the URL fragment,
+ * where the app's `desktopAuth.ts` takes it. Until the server answers it shows the desktop's
+ * loading mark. With no server it shows a card that says why: Cadsense desktop is not installed,
+ * or it is not running.
+ *
+ * A framed app whose server goes away, because the desktop closed or started its server again,
+ * would be a dead frame. So this page keeps asking the server it framed whether it is there
+ * (`watchServer`), and when it is not, starts over: it ends on the new server, or on the card.
  *
  * It is also the Onshape sidebar's page (`?embed=sidebar`), framed by `content.ts`. The app runs
  * in the server's origin and has no extension APIs, so this page carries its messages:
@@ -123,6 +128,11 @@ function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
       "This extension shows the Cadsense desktop app. Install it, then reload this page.",
       { text: "Get Cadsense desktop", href: DESKTOP_DOWNLOAD_URL },
     );
+  if (failure.reason === "desktop_not_running")
+    return card(
+      "Cadsense desktop isn't running",
+      "Open Cadsense on this computer, then try again.",
+    );
   if (failure.reason === "server_failed")
     return card(
       "Cadsense desktop is installed, but its server did not start",
@@ -139,8 +149,53 @@ const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }
   if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_PUBLIC_STACK_ORIGIN);
 };
 
+/** Asks the background, and through it the host, where the server is now. */
+const openBackend = (): Promise<BackendAnswer> =>
+  chrome.runtime.sendMessage({ type: "open_backend" });
+
+/** How often a page that shows the app asks its server whether it is still there. */
+const SERVER_CHECK_MS = 5_000;
+
+/**
+ * Starts this page over once the server `framed` is gone: it then asks for the server again, and
+ * shows the new one or the card that says why there is none.
+ *
+ * - A check is one request to the server with nothing in it. This page may not read the answer
+ *   (the server allows no cross-origin reads), and only needs to know that one came.
+ * - Two checks in a row must fail, and then the host must no longer name the same server. The
+ *   host proves a server before it names it, so a server that is only slow is left alone.
+ * - Only a page the user can see checks, and it checks at once when they come back to it.
+ */
+function watchServer(framed: Extract<BackendAnswer, { ok: true }>) {
+  let missed = 0;
+  let checking = false;
+  const check = async () => {
+    if (checking || document.visibilityState !== "visible") return;
+    checking = true;
+    try {
+      const answered = await fetch(new URL("api/auth/session", framed.httpUrl), {
+        mode: "no-cors",
+        cache: "no-store",
+        signal: AbortSignal.timeout(SERVER_CHECK_MS),
+      }).then(
+        () => true,
+        () => false,
+      );
+      missed = answered ? 0 : missed + 1;
+      if (missed < 2) return;
+      const now = await openBackend();
+      if (now.ok && now.httpUrl === framed.httpUrl && now.token === framed.token) missed = 0;
+      else location.reload();
+    } finally {
+      checking = false;
+    }
+  };
+  setInterval(() => void check(), SERVER_CHECK_MS);
+  document.addEventListener("visibilitychange", () => void check());
+}
+
 status.replaceChildren(loadingMark());
-const answer = (await chrome.runtime.sendMessage({ type: "open_backend" })) as BackendAnswer;
+const answer = await openBackend();
 if (answer.ok) {
   const server = new URL(answer.httpUrl);
   // This page's own query goes on to the app: `?embed=sidebar` asks for its one-column sidebar
@@ -157,6 +212,7 @@ if (answer.ok) {
     // reports. This is for an app that never does: the frame shows anyway, with what it has.
     setTimeout(() => toPage({ cadsensePanel: "ready" }), 10_000);
   });
+  watchServer(answer);
 
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     const message = decodeSidebarEmbedMessage(event.data);
