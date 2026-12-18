@@ -66,15 +66,12 @@ const StoredCredentials = Schema.Struct({
 type StoredCredentials = typeof StoredCredentials.Type;
 /**
  * How one connection's calls reach Onshape. An API-key connection signs each call and sends it
- * straight to Onshape. The built-in browser session connection sends it unsigned through the
+ * straight to Onshape. The built-in browser session connection sends it unsigned through a
  * relay, where the tab's cookies authenticate it.
  */
 type OnshapeAccess =
   | { readonly kind: "api-key"; readonly credentials: StoredCredentials }
-  | {
-      readonly kind: "browser-session";
-      readonly transport: OnshapeTransport.OnshapeTransport["Service"];
-    };
+  | { readonly kind: "browser-session" };
 
 /**
  * The kind of access a connection's calls use, from its id alone: the built-in connection reads
@@ -147,10 +144,10 @@ export interface OnshapeBinaryReadResult {
 /**
  * Saved Onshape connections and every read through them. A caller names a connection by id and
  * never chooses how its calls travel: this module signs and sends an API-key connection's calls
- * straight to Onshape, and relays the built-in browser session connection's calls to the signed-in
+ * straight to Onshape, and relays the built-in browser session connection's calls to a signed-in
  * tab (`BROWSER_SESSION_ONSHAPE_CONNECTION_ID`).
  *
- * The built-in connection exists only while the server has a browser session relay. Without one
+ * The built-in connection exists only while the server holds a browser session relay. Without one
  * it is absent from `list` and every read through it fails with `OnshapeConnectionNotFoundError`.
  * It is never a saved connection, so `rename`, `setApiLimit`, `replaceCredentials` and `remove`
  * fail for it with `OnshapeBuiltInConnectionError`. Its name is reserved: `create` and `rename`
@@ -266,7 +263,7 @@ export const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore;
   const signer = yield* OnshapeRequestSigner.OnshapeRequestSigner;
   const transport = yield* OnshapeTransport.OnshapeTransport;
-  const browserSessionTransport = yield* OnshapeTransport.OnshapeBrowserSessionTransport;
+  const browserSession = yield* OnshapeTransport.OnshapeBrowserSession;
   const crypto = yield* Crypto.Crypto;
   const mutationLock = yield* Semaphore.make(1);
   const verificationAttempts: Array<number> = [];
@@ -543,7 +540,7 @@ export const make = Effect.gen(function* () {
             path,
             query,
           });
-    const response = yield* (access.kind === "browser-session" ? access.transport : transport)
+    const response = yield* (access.kind === "browser-session" ? browserSession : transport)
       .execute({
         method: body === undefined ? "GET" : "POST",
         ...(body === undefined ? {} : { body }),
@@ -634,13 +631,12 @@ export const make = Effect.gen(function* () {
     });
     if (!validTarget) return yield* new OnshapeNetworkError();
     const host = yield* normalizeHost(input.host);
+    const kind = onshapeAccessKind(input.connectionId);
+    // Outside the lock below, which making the built-in connection's row takes itself.
+    if (kind === "browser-session" && !(yield* browserSessionReady))
+      return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
     const access = yield* mutationLock.withPermits(1)(
       Effect.gen(function* (): Effect.fn.Return<OnshapeAccess, OnshapeConnectionError> {
-        if (
-          onshapeAccessKind(input.connectionId) === "browser-session" &&
-          Option.isNone(browserSessionTransport)
-        )
-          return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
         const existing = yield* getRow(input.connectionId, "list").pipe(
           Effect.mapError(() => new OnshapeNetworkError()),
         );
@@ -648,11 +644,7 @@ export const make = Effect.gen(function* () {
           return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
         }
         if (existing.value.host !== host) return yield* new OnshapeInvalidHostError();
-        if (
-          onshapeAccessKind(input.connectionId) === "browser-session" &&
-          Option.isSome(browserSessionTransport)
-        )
-          return { kind: "browser-session", transport: browserSessionTransport.value };
+        if (kind === "browser-session") return { kind };
         const stored = yield* secretStore
           .get(secretName(input.connectionId, existing.value.credentialRevision))
           .pipe(Effect.mapError(() => new OnshapeInvalidCredentialsError()));
@@ -805,15 +797,42 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(() => persistenceError("create")));
   });
+
+  /**
+   * Whether the built-in connection can be used now: the server holds a relay, and the
+   * connection has its row. The row is made here, the first time a relay is seen, because relays
+   * register while the server runs. It is never removed, so it is looked for once.
+   */
+  let browserSessionRowExists = false;
+  const browserSessionReady = Effect.gen(function* () {
+    if (!(yield* browserSession.available)) return false;
+    if (browserSessionRowExists) return true;
+    return yield* mutationLock
+      .withPermits(1)(ensureBrowserSessionConnection())
+      .pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            browserSessionRowExists = true;
+          }),
+        ),
+        Effect.as(true),
+        Effect.catch(() =>
+          Effect.logWarning("Failed to create the browser session connection.").pipe(
+            Effect.as(false),
+          ),
+        ),
+      );
+  });
+
   const list: OnshapeConnectionsShape["list"] = Effect.fn("OnshapeConnections.list")(function* () {
+    // The browser session row outlives the relays it needs: hide it without one.
+    const browserSessionListed = yield* browserSessionReady;
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          // The browser session row outlives the relay it needs: hide it without one.
           const rows = (yield* queryRows("list")).filter(
             (row) =>
-              row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID ||
-              Option.isSome(browserSessionTransport),
+              row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID || browserSessionListed,
           );
           const connections = yield* Effect.forEach(rows, (row) => decodeSummary(row, "list"));
           const catalogUpdatedAt = yield* getCatalogUpdatedAt("list");
@@ -1137,13 +1156,10 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  // After every helper above exists: this runs while the service is being built.
-  if (Option.isSome(browserSessionTransport))
-    yield* mutationLock
-      .withPermits(1)(ensureBrowserSessionConnection())
-      .pipe(
-        Effect.catch(() => Effect.logWarning("Failed to create the browser session connection.")),
-      );
+  // After every helper above exists: this runs while the service is being built. A server its
+  // host started holds a relay from the first moment, so its built-in connection is there for the
+  // first client.
+  yield* browserSessionReady;
 
   return OnshapeConnections.of({
     list,
@@ -1159,14 +1175,18 @@ export const make = Effect.gen(function* () {
 });
 
 /**
- * Test seam: callers may provide deterministic signer and transport services, and a browser
- * session transport through `OnshapeTransport.OnshapeBrowserSessionTransport`.
+ * Test seam: callers may provide deterministic signer and transport services, and the browser
+ * session through `OnshapeTransport.OnshapeBrowserSession`.
  */
 export const layer = Layer.effect(OnshapeConnections, make);
 
+/**
+ * With the process's transports. `OnshapeBrowserSession` is passed on, because the route that
+ * registers relays (`sessionRelayHttp.ts`) needs the same one this module reads through.
+ */
 export const layerLive = layer.pipe(
   Layer.provide(OnshapeRequestSigner.layer),
-  Layer.provide(
-    OnshapeTransport.layerBrowserSessionFromConfig.pipe(Layer.provideMerge(OnshapeTransport.layer)),
-  ),
+  Layer.provideMerge(OnshapeTransport.layerBrowserSession),
+  // Last, so the browser session relays through the same direct transport.
+  Layer.provide(OnshapeTransport.layer),
 );

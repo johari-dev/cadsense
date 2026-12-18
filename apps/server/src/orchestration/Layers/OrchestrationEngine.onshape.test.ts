@@ -68,6 +68,7 @@ function makeOrchestrationLayer(
   const connectionDependencies = Layer.mergeAll(
     persistence,
     OnshapeRequestSigner.layer,
+    OnshapeTransport.layerNoBrowserSession,
     Layer.succeed(
       OnshapeTransport.OnshapeTransport,
       OnshapeTransport.OnshapeTransport.of({

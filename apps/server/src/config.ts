@@ -75,7 +75,11 @@ export class ServerConfig extends Context.Service<
     readonly desktopTelemetryFd?: number | undefined;
     readonly desktopTelemetryControlFd?: number | undefined;
     readonly resourceMonitorPath?: string | undefined;
-    /** The browser extension host's relay, from the bootstrap envelope. See `OnshapeTransport`. */
+    /**
+     * The relay of the browser extension host that started this server, from the bootstrap
+     * envelope. It is the server's first relay: a host that attaches later registers its own
+     * while the server runs. See `OnshapeBrowserSession` in `OnshapeTransport`.
+     */
     readonly onshapeSessionRelay?: OnshapeSessionRelayBootstrap | undefined;
     readonly autoBootstrapProjectFromCwd: boolean;
     readonly logWebSocketEvents: boolean;

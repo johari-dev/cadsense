@@ -1,14 +1,16 @@
 /**
- * What the desktop app and the browser extension's native messaging host agree on.
+ * What the desktop app, its server and the browser extension's native messaging host agree on.
  *
  * The desktop app can register the native messaging host with the installed browsers (opt-in for
  * now), and while its server is ready it publishes where that server is in
- * `<baseDir>/runtime/server.json`. Nothing reads that file yet: the host starts its own server.
- * The plan is for the host to attach to the desktop's server through it.
+ * `<baseDir>/runtime/server.json`. The host reads that file to attach to the desktop's server, so
+ * the extension and the desktop app show one database. The host then gives that server its
+ * browser session relay through the routes at `ONSHAPE_SESSION_RELAY_PATH`.
  */
 import * as Schema from "effect/Schema";
 
 import { PositiveInt } from "./baseSchemas.ts";
+import { OnshapeSessionRelayBootstrap } from "./desktopBootstrap.ts";
 import { isAppPath, isSidebarTabUrl } from "./sidebarEmbed.ts";
 
 /**
@@ -39,6 +41,30 @@ export const DesktopServerRuntimeFile = Schema.Struct({
   pid: PositiveInt,
 });
 export type DesktopServerRuntimeFile = typeof DesktopServerRuntimeFile.Type;
+
+/**
+ * Where a host registers its browser session relay with a running server, and takes it back:
+ *
+ *   PUT    <path>  { socketPath, secret }   204. Replaces a relay already on that socket.
+ *   DELETE <path>  { socketPath }           204, also when no relay was on that socket.
+ *
+ * Both need the server's bearer token, with the scope that operating the server needs. A body that
+ * is not this shape gets 400. The server keeps relays in memory only.
+ */
+export const ONSHAPE_SESSION_RELAY_PATH = "/api/onshape/session-relay";
+
+/** The body of the PUT: the relay `OnshapeSessionRelayBootstrap` describes, named for the wire. */
+export const OnshapeSessionRelayRegistration = Schema.Struct({
+  socketPath: OnshapeSessionRelayBootstrap.fields.socket,
+  secret: OnshapeSessionRelayBootstrap.fields.secret,
+});
+export type OnshapeSessionRelayRegistration = typeof OnshapeSessionRelayRegistration.Type;
+
+/** The body of the DELETE. */
+export const OnshapeSessionRelayRemoval = Schema.Struct({
+  socketPath: OnshapeSessionRelayBootstrap.fields.socket,
+});
+export type OnshapeSessionRelayRemoval = typeof OnshapeSessionRelayRemoval.Type;
 
 /** What the desktop app tells its settings page about the browser extension. */
 export const DesktopBrowserExtensionStateSchema = Schema.Struct({
