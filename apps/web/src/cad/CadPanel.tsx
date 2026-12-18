@@ -66,6 +66,13 @@ import {
   type CadCommentsCardProps,
 } from "./CadCommentsCard";
 import { holdInspection } from "../components/sidebarInspection";
+import {
+  CadPartInspector,
+  CadPartReadout,
+  cadPartCatalog,
+  cadPartDetails,
+  type CadPartDetails,
+} from "./CadPartInspector";
 
 const decodeManifest = Schema.decodeUnknownSync(CadSnapshotManifest);
 // Threads with click-to-draw mode on, so the mode outlives the scene remounting.
@@ -73,8 +80,8 @@ const clickModeThreads = new Set<string>();
 const EMPTY_CAPTURE_VIEWS: CadCommentsCardProps["captureViews"] = {};
 /**
  * Overlay chrome fits and comment focus keep the model clear of: the parts chip along the top,
- * the camera toolbar along the bottom, and a floating comments card (12px from the right edge)
- * plus 32px of clearance. A docked card sits beside the canvas, so it needs no inset. The
+ * the camera toolbar along the bottom, and a floating comments or part card (12px from the right
+ * edge) plus 32px of clearance. A docked card sits beside the canvas, so it needs no inset. The
  * compact preview shows no chip or toolbar.
  */
 const frameInsets = (compact: boolean, cardFloating: boolean) => ({
@@ -153,6 +160,9 @@ export function CadScene({
   framing,
   lockStatus = null,
   localView = false,
+  inspector,
+  onInspect,
+  onCloseInspector,
 }: {
   threadRef: ScopedThreadRef;
   projectId: ProjectId;
@@ -165,11 +175,16 @@ export function CadScene({
   fullscreen: boolean;
   compact: boolean;
   framing: { x: number; y: number } | null;
-  commentsCard: Omit<CadCommentsCardProps, "manifest" | "displayedSnapshotId">;
+  commentsCard: Omit<CadCommentsCardProps, "manifest" | "displayedSnapshotId" | "onInspectPart">;
   /** The lock status bar, shown in the camera toolbar's place while the viewer is locked. */
   lockStatus?: ReactNode;
   /** The viewer moves locally while the saved view is locked; see CadCameraToolbar. */
   localView?: boolean;
+  /** The part inspector's state (see CadPanelReviewSession). */
+  inspector: CadPanelReviewSession["inspector"];
+  /** Selects a part in the inspector, opening it, or with null leaves it open with nothing selected. */
+  onInspect: (partId: string | null) => void;
+  onCloseInspector: () => void;
 }) {
   const sceneAtom = cadPanelEnvironment.scene({
     environmentId: threadRef.environmentId,
@@ -184,12 +199,16 @@ export function CadScene({
   // Where the primary pointer went down on the viewer, to tell a click from an orbit drag.
   const press = useRef<{ id: number; x: number; y: number } | null>(null);
   const attachmentRef = useRef<ReturnType<typeof cadVisibleViewer.acquire> | null>(null);
-  // The docked comments column, mounted while the scene is wide enough to dock (hidden while the
-  // card is closed), so the card can portal into it from the moment it opens.
+  // The docked side column, mounted while the scene is wide enough to dock (hidden while it is
+  // closed), so the comments card or the part inspector can portal into it from the moment it
+  // opens. The two take turns in it, so swapping one for the other never moves the model.
   const [dock, setDock] = useState<HTMLElement | null>(null);
   const [dockable, setDockable] = useState(false);
   const sceneRow = useRef<HTMLDivElement>(null);
-  const cardFloating = commentsCard.open && !dock;
+  // The compact preview has no inspector; it keeps the hover readout.
+  const inspected = compact ? null : inspector;
+  const columnOpen = commentsCard.open || inspected !== null;
+  const cardFloating = columnOpen && !dock;
   const latest = useRef({ view, disabled, onChange, compact, cardFloating });
   const [manifest, setManifest] = useState<CadSnapshotManifest | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -218,6 +237,56 @@ export function CadScene({
   const nodeById = useMemo(
     () => new Map(manifest?.nodes.map((node) => [node.id, node]) ?? []),
     [manifest],
+  );
+  const catalog = useMemo(() => (manifest ? cadPartCatalog(manifest) : null), [manifest]);
+  // The part under the pointer while browsing (not in click-to-draw mode), for the readout.
+  const [hovered, setHovered] = useState<CadPartDetails | null>(null);
+  const hoverFrame = useRef(0);
+  const browseHoverId = useRef<string | null>(null);
+  const forgetHover = () => {
+    cancelAnimationFrame(hoverFrame.current);
+    browseHoverId.current = null;
+    setHovered(null);
+  };
+  const describe = (id: string) =>
+    catalog && cadPartDetails(catalog, id, renderer.current?.partExtents(id) ?? null);
+  const partId = inspected?.partId ?? null;
+  // Sizes come from the loaded geometry. The manifest is set only once that geometry has loaded.
+  const inspectedDetails = useMemo(() => (partId ? describe(partId) : null), [catalog, partId]);
+  useLayoutEffect(() => {
+    try {
+      renderer.current?.setSelection(partId && manifest ? [partId] : []);
+    } catch {
+      setError("The CAD viewer is unavailable. Close and reopen the CAD panel to retry locally.");
+    }
+  }, [manifest, partId]);
+  useEffect(() => {
+    if (!inspected || picking) return;
+    // Esc clears the selection first, then closes the inspector. Esc inside a menu, a dialog, or
+    // a text field belongs to that.
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        (event.target instanceof Element &&
+          event.target.closest(
+            '[role="dialog"],[role="menu"],input,textarea,[contenteditable="true"]',
+          ))
+      )
+        return;
+      if (inspected.partId) onInspect(null);
+      else onCloseInspector();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [inspected, picking, onInspect, onCloseInspector]);
+  // Open findings on the shown revision, for the inspector's comments on the selected part.
+  const descriptor = useMemo(
+    () => (manifest ? cadCommentModelDescriptor(manifest) : null),
+    [manifest],
+  );
+  const openComments = commentsCard.comments.filter(
+    (comment) => comment.state === "open" && comment.modelDescriptor === descriptor,
   );
   const openDrawing = useCallback(
     (occurrenceIds: string[], title: string) =>
@@ -260,11 +329,11 @@ export function CadScene({
     measure();
     return () => observer.disconnect();
   }, [compact]);
-  const docked = commentsCard.open && dock !== null;
-  // Docked comments are an inspection: the app sidebar hides. The hold re-renders the app
-  // layout synchronously, so the slide (and the width this panel takes back from it) starts
-  // animating in the same frame as the dock column. The canvas follows every
-  // frame of that animation through its ResizeObserver below.
+  const docked = columnOpen && dock !== null;
+  // A docked column (comments or the part inspector) is an inspection: the app sidebar hides.
+  // The hold re-renders the app layout synchronously, so the slide (and the width this panel
+  // takes back from it) starts animating in the same frame as the dock column. The canvas
+  // follows every frame of that animation through its ResizeObserver below.
   useLayoutEffect(() => (docked ? holdInspection("cad-comments-docked") : undefined), [docked]);
   // A layout effect, so the card's focus (a passive effect) already frames clear of the card it
   // just opened. Closing the card ends its review afterwards, which recenters the model.
@@ -420,6 +489,12 @@ export function CadScene({
       stopAppearance();
       stopLoad();
       observer.disconnect();
+      // The viewer outlives this scene and moves to other chats; it keeps no part selected.
+      try {
+        current.setSelection([]);
+      } catch {
+        // A lost graphics context has nothing left to clear.
+      }
       renderer.current = null;
       attachmentRef.current = null;
       attachment.release();
@@ -496,13 +571,28 @@ export function CadScene({
               className={`h-full w-full ${fadeModel ? "opacity-70" : ""} ${picking ? "cursor-crosshair" : ""}`}
               style={{ pointerEvents: disabled ? "none" : "auto" }}
               onPointerMove={(event) => {
-                if (!picking) return;
-                // Highlight the part under the cursor, at most once a frame.
                 const target = {
                   clientX: event.clientX,
                   clientY: event.clientY,
                   currentTarget: event.currentTarget,
                 };
+                if (!picking) {
+                  // A drag orbits the camera; the readout waits until the buttons are up.
+                  if (event.buttons !== 0) {
+                    if (browseHoverId.current !== null) forgetHover();
+                    return;
+                  }
+                  // Name the part under the cursor, at most once a frame.
+                  cancelAnimationFrame(hoverFrame.current);
+                  hoverFrame.current = requestAnimationFrame(() => {
+                    const node = partAt(target);
+                    if ((node?.id ?? null) === browseHoverId.current) return;
+                    browseHoverId.current = node?.id ?? null;
+                    setHovered(node ? describe(node.id) : null);
+                  });
+                  return;
+                }
+                // Highlight the part under the cursor, at most once a frame.
                 cancelAnimationFrame(pickFrame.current);
                 pickFrame.current = requestAnimationFrame(() => {
                   const node = partAt(target);
@@ -514,6 +604,7 @@ export function CadScene({
                 });
               }}
               onPointerLeave={() => {
+                forgetHover();
                 if (!picking) return;
                 cancelAnimationFrame(pickFrame.current);
                 hoveredId.current = null;
@@ -527,7 +618,7 @@ export function CadScene({
                     : null;
               }}
               onPointerUp={(event) => {
-                // A click (not a drag) on empty space leaves the focused comment.
+                // A click is a press that moved at most 4px; anything more was an orbit drag.
                 const start = press.current;
                 press.current = null;
                 if (
@@ -553,8 +644,24 @@ export function CadScene({
                   }, 450);
                   return;
                 }
-                if (!start || start.id !== event.pointerId || !commentsCard.selection) return;
+                if (!start || start.id !== event.pointerId) return;
                 if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+                // A click on a part shows it in the inspector, in place of comments. A click on
+                // empty space clears that selection but keeps the inspector open, so the model
+                // stays put for the next pick.
+                if (!compact) {
+                  const node = partAt(event);
+                  if (node) {
+                    onInspect(node.id);
+                    return;
+                  }
+                  if (inspected) {
+                    onInspect(null);
+                    return;
+                  }
+                }
+                // A click on empty space leaves the focused comment.
+                if (!commentsCard.selection) return;
                 const box = event.currentTarget.getBoundingClientRect();
                 if (renderer.current?.isEmptyAt(event.clientX - box.left, event.clientY - box.top))
                   commentsCard.clearSelection();
@@ -579,7 +686,55 @@ export function CadScene({
               manifest={manifest}
               displayedSnapshotId={view.snapshotId}
               dock={dock}
+              onInspectPart={compact ? undefined : onInspect}
             />
+            {hovered && manifest && !unavailable && !picking && (
+              <CadPartReadout details={hovered} compact={compact} />
+            )}
+            {inspected &&
+              catalog &&
+              !unavailable &&
+              (() => {
+                const inspector = (
+                  <CadPartInspector
+                    catalog={catalog}
+                    details={inspectedDetails}
+                    view={view}
+                    disabled={disabled}
+                    comments={openComments.filter((comment) =>
+                      comment.targets.some((target) => target.occurrenceId === partId),
+                    )}
+                    openCommentCount={openComments.length}
+                    onChange={onChange}
+                    onSelect={onInspect}
+                    onClose={onCloseInspector}
+                    onShowComments={() => commentsCard.setOpen(true)}
+                    onChooseComment={(comment) =>
+                      commentsCard.choose(
+                        comment,
+                        Math.max(
+                          0,
+                          comment.targets.findIndex((target) => target.occurrenceId === partId),
+                        ),
+                      )
+                    }
+                    onOpenDrawing={openDrawing}
+                  />
+                );
+                // Docked, it covers the column, including a comments card still closing under it.
+                return dock ? (
+                  createPortal(
+                    <div className="absolute inset-0 z-10 flex flex-col bg-popover">
+                      {inspector}
+                    </div>,
+                    dock,
+                  )
+                ) : (
+                  <div className="pointer-events-auto absolute top-3 right-3 z-30 flex max-h-[calc(100%-24px)] w-[min(328px,calc(100%-24px))] flex-col overflow-hidden rounded-[8px] border bg-popover shadow-lg">
+                    {inspector}
+                  </div>
+                );
+              })()}
             {manifest && !unavailable && !compact && (
               <CadCameraToolbar
                 renderer={renderer}
@@ -603,6 +758,7 @@ export function CadScene({
                 onChange={onChange}
                 belowRevisionNotice={commentsCard.historical}
                 onOpenDrawing={openDrawing}
+                onInspectPart={onInspect}
               />
             )}
             {picking && (
@@ -631,17 +787,18 @@ export function CadScene({
             !compact && (
               // The column animates its width (CadPanel.css); its content keeps the full width
               // from the first frame, rides the column's moving left edge, and is clipped, so it
-              // slides in without reflowing. The card portals into the inner surface.
+              // slides in without reflowing. The comments card or the inspector portals into the
+              // inner surface.
               <aside
-                aria-label="Comments panel"
-                data-open={commentsCard.open}
-                style={{ width: commentsCard.open ? DOCK_WIDTH : 0 }}
+                aria-label={inspected ? "Part panel" : "Comments panel"}
+                data-open={columnOpen}
+                style={{ width: columnOpen ? DOCK_WIDTH : 0 }}
                 className="cad-comments-dock-column shrink-0 overflow-hidden"
               >
                 <div
                   ref={setDock}
                   style={{ width: DOCK_WIDTH }}
-                  className="flex h-full flex-col border-l bg-popover text-popover-foreground"
+                  className="relative flex h-full flex-col border-l bg-popover text-popover-foreground"
                 />
               </aside>
             )}
@@ -698,8 +855,15 @@ export function CadPanel({
   const renderer = useRef<CadSceneRenderer | null>(null);
   const openPath = useOpenInFileManager();
   const reviewKey = scopedThreadKey(threadRef);
-  const { commentsOpen, selection, historicalView, savedCurrent, localFraming, localView } =
-    useCadCommentReviewStore((state) => state.sessions[reviewKey] ?? EMPTY_CAD_PANEL_REVIEW);
+  const {
+    commentsOpen,
+    selection,
+    inspector,
+    historicalView,
+    savedCurrent,
+    localFraming,
+    localView,
+  } = useCadCommentReviewStore((state) => state.sessions[reviewKey] ?? EMPTY_CAD_PANEL_REVIEW);
   const updateReview = useCallback(
     (update: (current: CadPanelReviewSession) => CadPanelReviewSession) =>
       useCadCommentReviewStore.getState().updateSession(threadRef, update),
@@ -724,9 +888,27 @@ export function CadPanel({
         ...current,
         commentsOpen: open,
         selection: open ? current.selection : null,
+        inspector: open ? null : current.inspector,
       }));
     },
     [onOpenComments, updateReview],
+  );
+  // The inspector and comments take turns in the side column, and only one thing is selected:
+  // selecting a part closes comments and leaves the focused comment, and opening comments (above,
+  // in `choose`, and for a pending review) closes the inspector.
+  const inspect = useCallback(
+    (partId: string | null) =>
+      updateReview((current) => ({
+        ...current,
+        commentsOpen: false,
+        selection: null,
+        inspector: { partId },
+      })),
+    [updateReview],
+  );
+  const closeInspector = useCallback(
+    () => updateReview((current) => ({ ...current, inspector: null })),
+    [updateReview],
   );
   const pendingReview = useCadCommentReviewStore((s) => s.pending[scopedThreadKey(threadRef)]);
   useLayoutEffect(() => {
@@ -735,6 +917,7 @@ export function CadPanel({
       ...current,
       commentsOpen: true,
       selection: pendingReview ? { ...pendingReview, request: 1 } : null,
+      inspector: null,
     }));
     useCadCommentReviewStore.getState().consume(threadRef);
   }, [compact, pendingReview, threadRef, updateReview]);
@@ -812,6 +995,7 @@ export function CadPanel({
       ...current,
       commentsOpen: true,
       selection: { id: comment.id, target, request: (current.selection?.request ?? 0) + 1 },
+      inspector: null,
     }));
     const manifest = view ? cadVisibleViewer.peek(threadRef.environmentId, view.snapshotId) : null;
     if (
@@ -1005,6 +1189,9 @@ export function CadPanel({
             fullscreen={fullscreen}
             compact={compact}
             onChange={(next) => void change(next)}
+            inspector={inspector}
+            onInspect={inspect}
+            onCloseInspector={closeInspector}
           />
         </>
       ) : !data &&

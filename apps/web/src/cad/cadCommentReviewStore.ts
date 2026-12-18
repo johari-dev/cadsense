@@ -11,6 +11,12 @@ export type CadCommentLocation = number | "all";
 export interface CadPanelReviewSession {
   readonly commentsOpen: boolean;
   readonly selection: { id: string; target: CadCommentLocation; request: number } | null;
+  /**
+   * The part inspector, which takes turns with comments in the viewer's side column: null when
+   * closed, else the selected part's occurrence id, or null while nothing is selected. It is
+   * never open together with `commentsOpen`, so only one thing is ever selected.
+   */
+  readonly inspector: { readonly partId: string | null } | null;
   readonly historicalView: CadViewState | null;
   readonly savedCurrent: {
     view: CadViewState;
@@ -23,6 +29,7 @@ export interface CadPanelReviewSession {
 export const EMPTY_CAD_PANEL_REVIEW: CadPanelReviewSession = {
   commentsOpen: false,
   selection: null,
+  inspector: null,
   historicalView: null,
   savedCurrent: null,
   localFraming: null,
