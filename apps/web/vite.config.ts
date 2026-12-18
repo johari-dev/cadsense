@@ -106,6 +106,8 @@ export default defineConfig(({ command }) => ({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // .vite/manifest.json tells the server which files are content-hashed and safe to cache forever.
+    manifest: true,
     sourcemap: buildSourcemap,
     // render-host.html is the headless renderer page for `cadsense mcp`.
     rollupOptions: {
