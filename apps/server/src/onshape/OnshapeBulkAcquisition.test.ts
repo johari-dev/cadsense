@@ -2141,4 +2141,112 @@ describe("a sync after parts came back into the assembly", () => {
       mixedStudios,
     ),
   );
+
+  it.effect(
+    "reuses a returning part's stored geometry, for the definition and elements (26, 30)",
+    () =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            authorMixed(h);
+            h.metadata[0]!.appearance.opacity = 127;
+            h.options.grayMaterial = true;
+            const first = yield* h.sync(viaBrowser);
+            // Parts 0 (studio 0) and 4 (linked at a version) leave, and come back.
+            suppress(h, 0, "dddddddddddddddddddddddd");
+            h.definition.rootAssembly.instances[4]!.suppressed = true;
+            const suppressed = yield* h.sync(viaBrowser);
+            assert.lengthOf(suppressed.assets, 4);
+            unsuppress(h, 0, "eeeeeeeeeeeeeeeeeeeeeeee");
+            h.definition.rootAssembly.instances[4]!.suppressed = false;
+            const mark = h.requests.length;
+            const returned = yield* h.sync(viaBrowser);
+            assert.deepEqual(callKinds(h, mark), { assemblies: 1, elements: 1 });
+            assert.lengthOf(returned.assets, 6);
+            // The same bytes and look as before the parts left, under this revision's keys.
+            for (const part of [0, 4]) {
+              const was = partOf(first, part);
+              const is = partOf(returned, part);
+              assert.deepEqual(is.metadata, was.metadata);
+              assert.equal(
+                returned.assets.find((a) => a.geometryKey === is.geometryKey)?.sha256,
+                first.assets.find((a) => a.geometryKey === was.geometryKey)?.sha256,
+              );
+            }
+            assert.closeTo(yield* assetAlpha(h, returned, 0), 127 / 255, 1e-6);
+            // Nothing changed since the import, so the diff and the comments say so.
+            assert.deepEqual(changedOccurrences(first, returned), []);
+            const outdated = cadCommentOutdatedCheck(first, returned);
+            for (const { node } of partOccurrences(first)) assert.isNull(outdated(commentOn(node)));
+            // Against the snapshot without them, the two came back, and only they.
+            assert.sameMembers(
+              changedOccurrences(suppressed, returned).map((entry) => entry.occurrenceId),
+              [0, 4].map(
+                (part) =>
+                  partOccurrences(returned).find(
+                    ({ node }) => node.sourcePartKey === partOf(returned, part).geometryKey,
+                  )!.node.id,
+              ),
+            );
+          }),
+        6,
+        mixedStudios,
+      ),
+  );
+
+  it.effect("syncs a returning part in full once no stored snapshot holds it (31)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          yield* h.sync(viaBrowser);
+          suppress(h, 0, "dddddddddddddddddddddddd");
+          yield* h.sync(viaBrowser);
+          // A second edit while part 0 is out: retention keeps the root's current and rollback
+          // snapshots and the route's last one, and none of them holds part 0.
+          advanceRevision(h, "eeeeeeeeeeeeeeeeeeeeeeee");
+          h.elements[0]!.microversionId = "7".repeat(24);
+          yield* h.sync(viaBrowser);
+          unsuppress(h, 0, "a1a1a1a1a1a1a1a1a1a1a1a1");
+          const mark = h.requests.length;
+          const returned = yield* h.sync(viaBrowser);
+          assert.deepEqual(callKinds(h, mark), {
+            assemblies: 1,
+            elements: 1,
+            bom: 1,
+            geometry: 1,
+          });
+          assert.deepEqual(geometryCalls(h, mark), [
+            { studio: studioId(0), configuration: "default", parts: ["part-0"] },
+          ]);
+          assert.lengthOf(returned.assets, 6);
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
+  it.effect("makes the key's calls of before when a part comes back on its route (33)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          yield* h.sync();
+          suppress(h, 0, "dddddddddddddddddddddddd");
+          yield* h.sync();
+          unsuppress(h, 0, "eeeeeeeeeeeeeeeeeeeeeeee");
+          const mark = h.requests.length;
+          const returned = yield* h.sync();
+          // At most what it made before: the definition, the elements list, the BOM, and the
+          // part's studio. Its own snapshot from before the suppression holds the part.
+          const calls = callKinds(h, mark);
+          assert.deepEqual(calls, { assemblies: 1, elements: 1 });
+          assert.isTrue(h.requests.slice(mark).every((request) => request.onKey));
+          assert.lengthOf(returned.assets, 6);
+          assert.equal(returned.root.tessellationProfile, KEY_PROFILE);
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
 });

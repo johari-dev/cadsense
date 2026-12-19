@@ -549,18 +549,28 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             // stored snapshot has it keeps that snapshot's look: the last one's, or for a part
             // that was not in it, such as one unsuppressed again, any snapshot's that has its
             // shape key (`findShapes`, which reads the store's manifests, only for such parts).
+            // Its geometry comes too when that snapshot is in this tessellation. A shape key
+            // names the studio at its revision, so a studio that moved finds nothing.
             // Read the BOM only when some part's source is in no stored snapshot.
-            const looks = new Map(
-              [...carried].map(([key, { metadata }]) => [key, metadata] as const),
-            );
+            const looks = new Map<string, PartMetadata>();
             const absent = required.filter((part) => !carried.has(part.geometryKey));
             if (absent.length > 0) {
-              const stored = yield* store.findShapes(absent.flatMap(shapeKeysOf));
+              const stored = yield* store.findShapes(
+                absent.flatMap(shapeKeysOf),
+                root.tessellationProfile,
+              );
               for (const part of absent) {
-                const [found] = shapeKeysOf(part).flatMap((key) => stored.get(key) ?? []);
-                if (found) looks.set(part.geometryKey, found.metadata);
+                const shapes = shapeKeysOf(part).flatMap((key) => stored.get(key) ?? []);
+                const found = shapes.find((shape) => shape.asset) ?? shapes[0];
+                if (found?.asset)
+                  carried.set(part.geometryKey, {
+                    asset: { ...found.asset, geometryKey: part.geometryKey },
+                    metadata: found.metadata,
+                  });
+                else if (found) looks.set(part.geometryKey, found.metadata);
               }
             }
+            for (const [key, { metadata }] of carried) looks.set(key, metadata);
             if (required.length > 0 && required.every((part) => looks.has(part.geometryKey)))
               draft = {
                 ...draft,

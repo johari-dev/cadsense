@@ -80,9 +80,14 @@ export type CadSnapshotSummary = Pick<
   CadSnapshotManifest,
   "snapshotId" | "projectId" | "rootId" | "createdAt"
 > & { readonly byteLength: number };
-/** A part a stored snapshot has (`CadSnapshotStoreShape.findShapes`): the look it was stored with. */
+/**
+ * A part a stored snapshot has (`CadSnapshotStoreShape.findShapes`): the look it was stored with,
+ * and its verified geometry when it was stored in the tessellation asked for. The geometry has
+ * that look's opacity baked in, under the geometry key it was stored with.
+ */
 export interface CadStoredShape {
   readonly metadata: CadPartMetadata;
+  readonly asset: CadGeometryAsset | null;
 }
 export interface CadSnapshotStoreShape {
   readonly findGeometry: (
@@ -90,14 +95,17 @@ export interface CadSnapshotStoreShape {
   ) => Effect.Effect<readonly CadGeometryAsset[], CadSnapshotStoreError>;
   /**
    * What stored snapshots know of a part by its `shapeKeys`: for each key that a part with
-   * geometry has in some stored snapshot, of any root and tessellation, that part. A shape key
-   * names one source in one state, so the part found is the same source unchanged, whenever it
-   * was stored.
+   * geometry has in some stored snapshot, of any root, that part. A shape key names one source
+   * in one state, so the part found is the same source unchanged, whenever it was stored. A part
+   * stored in `tessellationProfile` whose geometry verifies is preferred, and comes with it.
    *
-   * Like `findGeometry`, it reads every manifest until each key is found, under the store's lock.
+   * Like `findGeometry`, it reads every manifest until each key has geometry, under the store's
+   * lock, and hashes only the geometry it returns. Snapshots made before `shapeKeys` have none,
+   * and are never found.
    */
   readonly findShapes: (
     shapeKeys: readonly string[],
+    tessellationProfile: string,
   ) => Effect.Effect<ReadonlyMap<string, CadStoredShape>, CadSnapshotStoreError>;
   readonly checkReserve: (additionalBytes?: number) => Effect.Effect<void, CadSnapshotStoreError>;
   readonly putAsset: (bytes: Uint8Array) => Effect.Effect<CadStoredAsset, CadSnapshotStoreError>;
@@ -394,7 +402,7 @@ export const make = Effect.gen(function* () {
         return [...found.values()];
       }),
     );
-  const findShapes = (shapeKeys: readonly string[]) =>
+  const findShapes = (shapeKeys: readonly string[], tessellationProfile: string) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
         yield* io(assertDirectories);
@@ -403,19 +411,35 @@ export const make = Effect.gen(function* () {
           catch: () => failure("corrupt"),
         });
         const found = new Map<string, CadStoredShape>();
+        const withGeometry = () => [...found.values()].filter((shape) => shape.asset).length;
         for (const name of yield* io(() => NodeFSP.readdir(manifests))) {
-          if (found.size === requested.size) break;
+          if (withGeometry() === requested.size) break;
           if (!name.endsWith(".json")) continue;
           const manifest = yield* io(() => readManifest(name.slice(0, -5)), "corrupt").pipe(
             Effect.flatMap(validateManifest),
             Effect.option,
           );
           if (manifest._tag === "None") continue;
+          const assetsByKey = new Map(
+            manifest.value.assets.map((asset) => [asset.geometryKey, asset]),
+          );
           for (const part of manifest.value.parts) {
-            if (!part.geometryRequired || !part.metadata) continue;
-            for (const key of part.shapeKeys ?? [])
-              if (requested.has(key) && !found.has(key))
-                found.set(key, { metadata: part.metadata });
+            const keys = (part.shapeKeys ?? []).filter(
+              (key) => requested.has(key) && !found.get(key)?.asset,
+            );
+            if (!part.geometryRequired || !part.metadata || keys.length === 0) continue;
+            const stored = assetsByKey.get(part.geometryKey);
+            let asset: CadGeometryAsset | null = null;
+            if (stored && part.source.tessellationProfile === tessellationProfile) {
+              const verified = yield* io(() => verifyAsset(stored), "corrupt").pipe(Effect.option);
+              const complexity =
+                verified._tag === "Some"
+                  ? yield* Effect.try(() => measureCadGeometry(verified.value)).pipe(Effect.option)
+                  : undefined;
+              if (complexity?._tag === "Some") asset = { ...stored, complexity: complexity.value };
+            }
+            for (const key of keys)
+              if (asset || !found.has(key)) found.set(key, { metadata: part.metadata, asset });
           }
         }
         return found;
