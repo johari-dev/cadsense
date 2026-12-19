@@ -79,7 +79,8 @@
  *     the check issues a credential the page never uses: it starts over and asks again.
  * 32. The host exits and leaves the credentials it issued alive.
  * 33. A server that issues none (an older one) makes the host fall back to the desktop's token.
- *
+ * 38. A server that answers nothing holds the host's exit for one wait per step, one after the
+ *     other: revoking, then taking the relay back. *
  * And the handshake, from the host's side:
  *
  * 34. The host does not say what it is, or says it after something else, or without the desktop
@@ -574,6 +575,23 @@ describe("the extension pages' credential", () => {
     expect(await host.end()).toBe(0);
     expect(server.revoked.toSorted()).toEqual(["session-1", "session-2"]);
   });
+
+  it("38: lets go of a server that answers nothing in one wait, not one per step", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token", { hangDeletes: true });
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+    await host.ask();
+
+    const leaving = Date.now();
+    expect(await host.end()).toBe(0);
+    const took = Date.now() - leaving;
+    // It tried both, each with its 2 second limit, at the same time.
+    expect(server.revocations).toEqual(["session-1"]);
+    expect(server.relayCalls.at(-1)?.method).toBe("DELETE");
+    expect(took).toBeLessThan(3_500);
+  }, 20_000);
 
   it("33: never hands out the desktop's token when the server issues no credential", async () => {
     const home = makeHome();

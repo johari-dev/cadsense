@@ -258,8 +258,10 @@ That token never goes to the browser.
   starts over and asks for a new one.
 - A server that issues none makes the host answer `backend_failed`. It never falls back to its
   own token.
-- When the browser closes the port, the host revokes every credential it issued (`DELETE` on the
-  same route, 2 seconds each), and then takes its relay back. A host that is killed revokes
+- When the browser closes the port, the host closes its relay, then at the same time revokes
+  every credential it issued (`DELETE` on the same route) and takes its relay back. Each request
+  has 2 seconds, so a server that answers nothing holds the exit for 2 seconds. A host that is
+  killed revokes
   nothing: those credentials end when they go unused, or with the server. What a credential may
   do and how long it lives is the server's (see "Extension credentials" under "Server").
 

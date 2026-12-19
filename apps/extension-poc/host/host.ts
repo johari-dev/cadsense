@@ -361,13 +361,16 @@ const shutdown = () => {
   // listening first: a call the server sends while the host lets go below then fails to
   // connect, which the server reads as "never ran" and may try on another browser.
   relay.close();
-  // The pages' credentials are revoked next, while the server is there. Then, in attach mode,
-  // the relay is taken back from the desktop's server. Both are requests on this machine with a
-  // short deadline. In standalone mode closing stops the server.
-  void pages
-    .revokeAll()
-    .then(() => servers.close())
-    .catch((cause: unknown) => report("The host could not let go of its server", cause))
+  // Then, at the same time: the pages' credentials are revoked, and in attach mode the relay is
+  // taken back from the desktop's server. Each is a request on this machine with a 2 second
+  // limit, so a server that answers nothing holds the exit for one limit, not two. In standalone
+  // mode closing stops the server, whose credentials end with it anyway.
+  void Promise.allSettled([pages.revokeAll(), servers.close()])
+    .then((results) => {
+      for (const result of results)
+        if (result.status === "rejected")
+          report("The host could not let go of its server", result.reason);
+    })
     .finally(() => {
       NodeFS.rmSync(workDir, { recursive: true, force: true });
       process.exit(0);

@@ -93,15 +93,21 @@ export function useHostTestKit() {
       readonly port?: number;
       /** Each relay call is answered only once this resolves, to hold a registration on its way. */
       readonly holdRelayCalls?: Promise<void>;
+      /** Each issue of a page credential is answered only once this resolves. */
+      readonly holdIssues?: Promise<void>;
+      /** Never answer a DELETE (a revocation or a relay's removal): it is recorded, and hangs. */
+      readonly hangDeletes?: boolean;
     } = {},
   ) {
     /**
      * Every token a request carried, and each relay registration and removal that arrived with
      * the right token. `listening` says, for each registration, whether something listened on
      * the socket it named when it arrived. `issued` and `revoked` are the page credentials'
-     * session ids, and `pageTokens` their tokens, by session id.
+     * session ids, and `pageTokens` their tokens, by session id. `revocations` is each session id
+     * a revocation named as it arrived, answered or not.
      */
     const tokens: string[] = [];
+    const revocations: string[] = [];
     const relayCalls: Array<{ readonly method: string; readonly body: Record<string, unknown> }> =
       [];
     const listening: boolean[] = [];
@@ -142,10 +148,13 @@ export function useHostTestKit() {
           if (!authenticated) return response.writeHead(isPage ? 403 : 401).end();
           if (request.method === "DELETE") {
             const { sessionId } = body();
+            if (typeof sessionId === "string") revocations.push(sessionId);
+            if (options.hangDeletes) return;
             if (typeof sessionId === "string" && pageTokens.delete(sessionId))
               revoked.push(sessionId);
             return response.writeHead(204).end();
           }
+          await options.holdIssues;
           const sessionId = `session-${issued.length + 1}`;
           pageTokens.set(sessionId, `page-${issued.length + 1}`);
           issued.push(sessionId);
@@ -163,6 +172,7 @@ export function useHostTestKit() {
         const relay = body();
         if (request.method === "PUT") listening.push(await listens(relay.socketPath));
         relayCalls.push({ method: request.method ?? "", body: relay });
+        if (options.hangDeletes && request.method === "DELETE") return;
         await options.holdRelayCalls;
         response.writeHead(204).end();
       });
@@ -185,6 +195,7 @@ export function useHostTestKit() {
       listening,
       issued,
       revoked,
+      revocations,
       stop,
     };
   }
