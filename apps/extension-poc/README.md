@@ -159,10 +159,3 @@ WSL host, or `CADSENSE_POC_HOME` if the launcher sets it.
   broke the allowed-call rule. Otherwise no Onshape tab was open to make it, or the tab could not.
 - **A page answers 421 "only answers requests addressed to this computer".** Open the server by
   `127.0.0.1`, `localhost` or an IP address, not a DNS name.
-
-## Other scripts
-
-- `scripts/demo-video.ts` records the toolbar flow in headless Chromium with a drawn cursor, to
-  `.cadsense/demos/<label>/`.
-- `scripts/capture-window.ps1` saves pictures of one browser window on Windows, to make a
-  time-lapse of a hand run.
