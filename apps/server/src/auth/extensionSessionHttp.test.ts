@@ -17,15 +17,23 @@
  * 5. A server started again on the same port with the same token, as the desktop restarts a
  *    server process that crashed, still accepts a credential from before.
  * 6. The server writes the credential or the desktop's token to its log.
+ * 7. A page's Onshape work runs in the browser that registered last, not the one whose host
+ *    asked for the page's credential. Or a credential is bound to a relay id the server does not
+ *    hold, or a host that names no relay (an older one) gets no credential.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeStream from "node:stream";
 
-import { BROWSER_EXTENSION_SESSION_PATH, ONSHAPE_SESSION_RELAY_PATH } from "@cadsense/contracts";
+import {
+  BROWSER_EXTENSION_SESSION_PATH,
+  ONSHAPE_RELAY_STATUS_PATH,
+  ONSHAPE_SESSION_RELAY_PATH,
+} from "@cadsense/contracts";
 import { afterAll, assert, beforeAll, it } from "@effect/vitest";
 
 const serverBin = NodePath.resolve(import.meta.dirname, "../bin.ts");
@@ -102,8 +110,8 @@ const session = async (token: string) => {
     : null;
 };
 
-const issue = async (token: string | null) => {
-  const response = await call("POST", BROWSER_EXTENSION_SESSION_PATH, token);
+const issue = async (token: string | null, body?: unknown) => {
+  const response = await call("POST", BROWSER_EXTENSION_SESSION_PATH, token, body);
   if (response.status !== 200) return response.status;
   const grant: unknown = await response.json();
   if (
@@ -115,7 +123,43 @@ const issue = async (token: string | null) => {
     typeof grant.sessionId !== "string"
   )
     throw new Error("Not a grant.");
-  return { token: grant.token, sessionId: grant.sessionId };
+  return {
+    token: grant.token,
+    sessionId: grant.sessionId,
+    relayId: "relayId" in grant && typeof grant.relayId === "string" ? grant.relayId : null,
+  };
+};
+
+/**
+ * A browser's relay on a local socket, as the extension's host runs one: it says its id to a
+ * caller with its secret, and records the Onshape URL of every call, which it answers as a
+ * signed-in tab would.
+ */
+const relayAt = async (name: string) => {
+  const id = `relay-${name}`;
+  const secret = `secret-of-${name}`.padEnd(32, "s");
+  const socketPath = NodePath.join(baseDir, `${name}.sock`);
+  const calls: string[] = [];
+  const server = NodeHttp.createServer((request, response) => {
+    if (request.headers["x-cadsense-relay-secret"] !== secret)
+      return response.writeHead(502, { "x-cadsense-relay": "unauthorized" }).end();
+    const url = new URL(request.url ?? "", "http://relay");
+    if (url.pathname === ONSHAPE_RELAY_STATUS_PATH)
+      return response
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ id, userId: "tab-user" }));
+    calls.push(url.searchParams.get("url") ?? "");
+    response
+      .writeHead(200, { "content-type": "application/json" })
+      .end(JSON.stringify({ id: "tab-user", name: "Tab User" }));
+  });
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  return {
+    id,
+    calls,
+    registration: { socketPath, secret },
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
 };
 
 /** Opens the app's websocket with `token`, as the web app does: a ticket, then the socket. */
@@ -131,19 +175,20 @@ const openSocket = async (token: string) => {
     socket.addEventListener("open", () => resolve());
     socket.addEventListener("error", () => reject(new Error("The websocket did not open.")));
   });
-  /** One RPC the web app makes, and whether it answered with success. */
-  const probe = async (id: string) => {
-    socket.send(
-      JSON.stringify({ _tag: "Request", id, tag: "server.probe", payload: {}, headers: [] }),
-    );
+  /** One RPC, and its answer as the server sent it, or null when none came. */
+  const request = async (id: string, tag: string, payload: unknown) => {
+    socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
     for (let waited = 0; waited < 10_000; waited += 50) {
       const answer = messages.find((message) => message.includes(`"requestId":"${id}"`));
-      if (answer) return answer.includes('"Success"');
+      if (answer) return answer;
       await sleep(50);
     }
-    return false;
+    return null;
   };
-  return { socket, closed, probe };
+  /** One RPC the web app makes, and whether it answered with success. */
+  const probe = async (id: string) =>
+    (await request(id, "server.probe", {}))?.includes('"Success"') ?? false;
+  return { socket, closed, probe, request };
 };
 
 beforeAll(async () => {
@@ -258,3 +303,51 @@ it("5, 6: a server started again knows no credential from before, and logged non
   assert.notInclude(written, grant.token);
   assert.notInclude(written, DESKTOP_TOKEN);
 }, 120_000);
+
+it("7: binds a page's credential to its host's relay, and runs the page's Onshape work there", async () => {
+  const started = await relayAt("started");
+  const latest = await relayAt("latest");
+  // The other browser registers last: work that picks a browser by itself goes there.
+  for (const relay of [started, latest])
+    assert.equal(
+      (await call("PUT", ONSHAPE_SESSION_RELAY_PATH, DESKTOP_TOKEN, relay.registration)).status,
+      204,
+    );
+  try {
+    const grant = await issue(DESKTOP_TOKEN, { relayId: started.id });
+    if (typeof grant === "number") throw new Error(`Issue answered ${grant}.`);
+    assert.equal(grant.relayId, started.id);
+    // A relay the server does not hold binds nothing, and an older host names none.
+    for (const body of [{ relayId: "a-relay-not-held-here" }, undefined]) {
+      const unbound = await issue(DESKTOP_TOKEN, body);
+      assert.equal(typeof unbound === "number" ? unbound : unbound.relayId, null);
+    }
+
+    const socket = await openSocket(grant.token);
+    const id = "f".repeat(24);
+    const opened = await socket.request("1", "onshape.projects.openForTab", {
+      url: `https://cad.onshape.com/documents/${id}/w/${id}/e/${id}`,
+      title: "Bound",
+    });
+    const projectId = /"projectId":"([^"]+)"/.exec(opened ?? "")?.[1];
+    if (projectId === undefined) throw new Error(`openForTab answered ${opened}.`);
+    assert.include(
+      await socket.request("2", "cad.user.start", { projectId, kind: "discover" }),
+      '"Success"',
+    );
+    for (let waited = 0; started.calls.length === 0 && waited < 10_000; waited += 50)
+      await sleep(50);
+    socket.socket.close();
+
+    // The catalog refresh, which runs after its request answered, asked the page's browser.
+    assert.include(started.calls, "https://cad.onshape.com/api/v17/users/sessioninfo");
+    assert.deepEqual(latest.calls, []);
+  } finally {
+    for (const relay of [started, latest]) {
+      await call("DELETE", ONSHAPE_SESSION_RELAY_PATH, DESKTOP_TOKEN, {
+        socketPath: relay.registration.socketPath,
+      });
+      await relay.close();
+    }
+  }
+}, 30_000);

@@ -99,6 +99,7 @@ import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import { RATING_REASON_COUNTER } from "./telemetry/AnalyticsEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import { OnshapeInitiatingBrowser } from "./onshape/OnshapeBrowserAccess.ts";
 import * as OnshapeConnections from "./onshape/OnshapeConnections.ts";
 import * as OnshapeProjects from "./onshape/OnshapeProjects.ts";
 import { LocalCadProjects } from "./localCad/LocalCadProjects.ts";
@@ -1943,8 +1944,11 @@ export const websocketRpcRouteLayer = Layer.unwrap(
           ),
         );
         // The socket runs as long as this does. An extension credential stays alive while its
-        // socket is open, and revoking it closes the socket.
-        return yield* serverAuth.holdOpen(session)(rpcWebSocketHttpEffect);
+        // socket is open, and revoking it closes the socket. Its requests, and the jobs they
+        // start, run their Onshape work in the browser of the credential's relay, if any.
+        return yield* serverAuth
+          .holdOpen(session)(rpcWebSocketHttpEffect)
+          .pipe(Effect.provideService(OnshapeInitiatingBrowser, session.relayId ?? null));
       }).pipe(
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
