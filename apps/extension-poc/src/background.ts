@@ -32,16 +32,38 @@ import * as Schema from "effect/Schema";
 
 import { makeBroker } from "./broker.ts";
 import { PAGE_PORT_NAME, TAB_PORT_NAME } from "./ports.ts";
-import { HOST_NAME, HostMessage, type TabMessage } from "./protocol.ts";
+import {
+  HOST_NAME,
+  HostMessage,
+  MIN_DESKTOP_VERSION,
+  OWN_PROTOCOL,
+  readHello,
+  type TabMessage,
+} from "./protocol.ts";
 
 const decodeHostMessage = Schema.decodeUnknownSync(HostMessage);
 
+/** This extension's release, as the package wrote it (`version_name`), else Chrome's version. */
+const manifest = chrome.runtime.getManifest();
+const extensionVersion = manifest.version_name ?? manifest.version;
+
 const broker = makeBroker({
+  // What this extension says it is in its `hello`. See "The handshake" in `protocol.ts`.
+  extension: {
+    ...OWN_PROTOCOL,
+    version: extensionVersion,
+    minPeerVersion: MIN_DESKTOP_VERSION ?? extensionVersion,
+  },
   // Chrome starts the host when the port opens. When the browser finds no host, or the host goes
   // away, the port disconnects.
   connectHost: (on) => {
     const port = chrome.runtime.connectNative(HOST_NAME);
-    port.onMessage.addListener((raw: unknown) => on.message(decodeHostMessage(raw)));
+    port.onMessage.addListener((raw: unknown) => {
+      // A `hello` is read leniently first, so a newer host that changed a field of it is judged
+      // by its protocol number, not taken for a host from before the handshake.
+      const hello = readHello(raw);
+      on.message(hello === null ? decodeHostMessage(raw) : { type: "hello", ...hello });
+    });
     port.onDisconnect.addListener(() =>
       // Chrome's own text, such as "Specified native messaging host not found."
       on.disconnected(chrome.runtime.lastError?.message ?? "The native host disconnected."),
@@ -79,7 +101,7 @@ export interface OpenTabRequest {
 // for the app it frames as a sidebar: open the app in a tab of its own, at the same route.
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   // Only the extension's own pages may ask, not a content script in a web page: the answer to
-  // `open_backend` holds the server's token.
+  // `open_backend` holds the pages' credential for the server.
   if (sender.origin !== location.origin) return false;
   if (typeof message !== "object" || message === null || !("type" in message)) return false;
   if (message.type === "open_desktop_tab") {
@@ -91,7 +113,12 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
     return false;
   }
   if (message.type !== "open_backend") return false;
-  broker.openBackend(respond);
+  broker.openBackend(
+    respond,
+    "credential" in message && typeof message.credential === "string"
+      ? message.credential
+      : undefined,
+  );
   // The answer comes later, from the host.
   return true;
 });

@@ -19,6 +19,10 @@
       "types": "./src/sidebarEmbed.ts",
       "import": "./src/sidebarEmbed.ts"
     },
+    "./desktopUpdate": {
+      "types": "./src/desktopUpdate.ts",
+      "import": "./src/desktopUpdate.ts"
+    },
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"

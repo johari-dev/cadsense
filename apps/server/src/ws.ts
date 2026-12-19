@@ -1928,7 +1928,9 @@ export const websocketRpcRouteLayer = Layer.unwrap(
             ),
           ),
         );
-        return yield* rpcWebSocketHttpEffect;
+        // The socket runs as long as this does. An extension credential stays alive while its
+        // socket is open, and revoking it closes the socket.
+        return yield* serverAuth.holdOpen(session)(rpcWebSocketHttpEffect);
       }).pipe(
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
