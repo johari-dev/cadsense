@@ -1843,6 +1843,24 @@ describe("a browser sync after the first import", () => {
     ),
   );
 
+  it.effect("reads studio revisions on a first sync that found every part stored (17)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          yield* h.sync({ ...viaBrowser, projectId: otherProject });
+          yield* h.sync(viaBrowser);
+          advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+          editRootAssembly(h);
+          const mark = h.requests.length;
+          yield* h.sync(viaBrowser);
+          assert.deepEqual(callKinds(h, mark), { assemblies: 1, elements: 1 });
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
   it.effect("fetches only an edited studio, and only its parts read changed (19, 20)", () =>
     harness(
       (h) =>

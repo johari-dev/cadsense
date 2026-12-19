@@ -504,10 +504,13 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             // Workspace keys change with every edit, so unchanged studios are found by their
             // revisions instead. Read them when a workspace part needs geometry, or to keep this
             // root's baseline when another root already stored every part at this revision.
+            // Without them, the next sync of an edit fetches every studio again. A metered sync
+            // reads them for that only when its last snapshot had them, which keeps a key's first
+            // sync at the calls it made before; an unmetered one always does, for one quick read.
             const workspace = required.filter((part) => isWorkspacePart(part, root.documentId));
             if (
               workspace.some((part) => !reusable.has(part.geometryKey)) ||
-              (workspace.length > 0 && last?.studios !== undefined)
+              (workspace.length > 0 && (last?.studios !== undefined || profile === "unmetered"))
             )
               studios = Option.getOrUndefined(
                 studioRevisions(
