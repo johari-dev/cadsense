@@ -78,12 +78,42 @@ export function parseOnshapeTabUrl(url: string): OnshapeTabIds | null {
 
 /**
  * Names one tab of a document: `<document>/<workspace>/<tab>`, the same for every address of it
- * whatever its case, query or fragment. Null when `url` is not a tab's address. The web app's
- * sidebar shows it as `data-embed-onshape-tab`, and the extension's end-to-end run compares it.
+ * whatever its case, query or fragment. Null when `url` is not a tab's address. A tab has one
+ * name and one title, whatever configuration it shows: `onshapeSourceKey` tells those apart.
  */
 export function onshapeTabKey(url: string): string | null {
   const ids = parseOnshapeTabUrl(url);
   return ids?.elementId ? `${ids.documentId}/${ids.workspaceId}/${ids.elementId}` : null;
+}
+
+/**
+ * The configuration an Onshape address names: the value of its one `configuration` query
+ * parameter, decoded and otherwise as written, because Onshape reads a configuration exactly.
+ * Empty when the address names none, which is the tab's default configuration. Null when it has
+ * several `configuration` parameters, which the server refuses.
+ */
+export function onshapeUrlConfiguration(url: URL): string | null {
+  const [first, ...more] = url.searchParams.getAll("configuration");
+  return more.length > 0 ? null : (first ?? "");
+}
+
+/**
+ * Names the CAD source a tab's address shows: the tab (`onshapeTabKey`), then
+ * `?configuration=<value>` when the address names a configuration. The server keeps one project
+ * for each source, so two configurations of one tab are two sources. Null when `url` is not a
+ * tab's address, or names several configurations.
+ *
+ * It decides only whether the page moved to another source. Which project a source belongs to
+ * is the server's answer (`onshape.projects.findForTab`), never read from this key. The web
+ * app's sidebar shows it as `data-embed-onshape-tab`, and the extension's end-to-end runs
+ * compare it.
+ */
+export function onshapeSourceKey(url: string): string | null {
+  const tab = onshapeTabKey(url);
+  if (tab === null) return null;
+  const configuration = onshapeUrlConfiguration(new URL(url));
+  if (configuration === null) return null;
+  return configuration === "" ? tab : `${tab}?configuration=${encodeURIComponent(configuration)}`;
 }
 
 /** The version of Onshape's REST API that Cadsense calls. Every call's path starts with it. */

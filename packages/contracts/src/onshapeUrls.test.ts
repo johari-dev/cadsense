@@ -12,6 +12,22 @@
  *     with no tab gets a key.
  *  8. It throws on text that is not an address.
  *
+ * Ways `onshapeUrlConfiguration` and `onshapeSourceKey` could fail. The server keeps two
+ * configurations of one tab as two projects, so the key must tell apart exactly what it does:
+ *
+ *  9. Two configurations of one tab get one key, so the sidebar stays on the first one's project
+ *     while the page shows the second.
+ * 10. An address that names no configuration gets a key other than its tab's key, or another key
+ *     than the same tab with an empty `configuration`.
+ * 11. The key changes with what the server ignores: the case of the ids, another query parameter,
+ *     the order of the query, or the fragment. The sidebar would then start over for nothing.
+ * 12. A configuration is trimmed or put in lower case. The server keeps it as written.
+ * 13. A configuration that holds `&`, `=`, `;`, `+`, `?` or a space is written into the key as
+ *     it is, so two configurations can share a key.
+ * 14. Several `configuration` parameters are read as the first, though the server refuses such an
+ *     address.
+ * 15. A link with no tab, or text that is no address, gets a key, or throws.
+ *
  * `allowedOnshapeCall` runs a call with the user's Onshape session, so a wrong yes is the failure
  * that counts. It must allow exactly what the server sends through a tab:
  *
@@ -39,7 +55,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   allowedOnshapeCall,
   allowedOnshapeExport,
+  onshapeSourceKey,
   onshapeTabKey,
+  onshapeUrlConfiguration,
   parseOnshapeTabUrl,
 } from "./onshapeUrls.ts";
 
@@ -135,6 +153,81 @@ describe("onshapeTabKey", () => {
   it("7: has no key for a link with no tab, or another address", () => {
     expect(onshapeTabKey(`https://cad.onshape.com/documents/${D}/w/${W}`)).toBeNull();
     expect(onshapeTabKey("https://cad.onshape.com/documents")).toBeNull();
+  });
+});
+
+describe("onshapeUrlConfiguration", () => {
+  const configuration = (url: string) => onshapeUrlConfiguration(new URL(url));
+
+  it("10: reads no configuration as empty", () => {
+    expect(configuration(tab)).toBe("");
+    expect(configuration(`${tab}?configuration=`)).toBe("");
+    expect(configuration(`${tab}?renderMode=0`)).toBe("");
+  });
+
+  it("12: keeps a configuration as written", () => {
+    expect(configuration(`${tab}?configuration=Size%3DLarge`)).toBe("Size=Large");
+    expect(configuration(`${tab}?configuration=%20size%3Dlarge%20`)).toBe(" size=large ");
+    expect(configuration(`${tab}?configuration=Length%3D0.762%2Bmeter%3BHex%3DList_a`)).toBe(
+      "Length=0.762+meter;Hex=List_a",
+    );
+  });
+
+  it("14: has no answer for several", () => {
+    expect(configuration(`${tab}?configuration=a&configuration=b`)).toBeNull();
+    expect(configuration(`${tab}?configuration=a&configuration=a`)).toBeNull();
+  });
+});
+
+describe("onshapeSourceKey", () => {
+  const short = `${tab}?configuration=Length%3DShort`;
+  const long = `${tab}?configuration=Length%3DLong`;
+
+  it("9: tells two configurations of one tab apart", () => {
+    expect(onshapeSourceKey(short)).not.toBe(onshapeSourceKey(long));
+    expect(onshapeSourceKey(short)).not.toBe(onshapeSourceKey(tab));
+  });
+
+  it("10: is the tab's key for an address that names no configuration", () => {
+    expect(onshapeSourceKey(tab)).toBe(onshapeTabKey(tab));
+    expect(onshapeSourceKey(`${tab}?configuration=`)).toBe(onshapeTabKey(tab));
+  });
+
+  it("11: is the same for every spelling of one source's address", () => {
+    const key = onshapeSourceKey(long);
+    expect(key).toBe(`${D}/${W}/${E}?configuration=Length%3DLong`);
+    expect(onshapeSourceKey(long.replace(D, D.toUpperCase()))).toBe(key);
+    expect(onshapeSourceKey(`${tab}?renderMode=0&configuration=Length%3DLong&uiState=1#x`)).toBe(
+      key,
+    );
+    expect(onshapeSourceKey(`${tab}?renderMode=0#x`)).toBe(onshapeTabKey(tab));
+  });
+
+  it("12: keeps a configuration's case and spaces", () => {
+    expect(onshapeSourceKey(`${tab}?configuration=length%3Dlong`)).not.toBe(onshapeSourceKey(long));
+    expect(onshapeSourceKey(`${tab}?configuration=Length%3DLong%20`)).not.toBe(
+      onshapeSourceKey(long),
+    );
+  });
+
+  it("13: encodes a configuration, so no two share a key", () => {
+    const keys = ["a=1&b", "a=1", "a=1;b=2", "a=1 b", "a=1+b", "a=1?configuration=b"].map((value) =>
+      onshapeSourceKey(`${tab}?configuration=${encodeURIComponent(value)}`),
+    );
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const key of keys) expect(key).toMatch(/^[0-9a-f/]+\?configuration=[\w%.~!*'()-]+$/);
+  });
+
+  it("14: has no key for an address with several configurations", () => {
+    expect(onshapeSourceKey(`${tab}?configuration=a&configuration=b`)).toBeNull();
+  });
+
+  it("15: has no key for a link with no tab, or text that is no address", () => {
+    expect(
+      onshapeSourceKey(`https://cad.onshape.com/documents/${D}/w/${W}?configuration=a`),
+    ).toBeNull();
+    expect(onshapeSourceKey("not an address")).toBeNull();
+    expect(onshapeSourceKey("")).toBeNull();
   });
 });
 
