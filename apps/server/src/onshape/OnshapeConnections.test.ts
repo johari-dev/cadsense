@@ -196,7 +196,14 @@ const makeHarness = <E, R>(
       Effect.as({
         status: state.relayStatus,
         retryAfter: null,
-        ...(request.responseType === "json" ? { body: { via: "relay" } } : {}),
+        // A signed-in tab's `sessioninfo` names its user, as Onshape's does.
+        ...(request.responseType === "json"
+          ? {
+              body: request.url.endsWith("/users/sessioninfo")
+                ? { id: "tab-user-id" }
+                : { via: "relay" },
+            }
+          : {}),
         ...(request.responseType === "binary"
           ? { bytes: new Uint8Array([9]), contentType: "model/gltf-binary" }
           : {}),

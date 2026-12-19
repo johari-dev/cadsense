@@ -72,6 +72,10 @@
  * 31. That browser signs in to Onshape as someone else, and the operation goes on as that user.
  * 32. The operation's outcome does not say which Onshape account it ran as.
  * 33. A browser that is signed out is chosen though another is signed in.
+ * 46. The most recent browser does not answer, or answers with an error, and the operation stops
+ *     there though an older browser is signed in.
+ * 47. A tab that says it is signed in and not as whom is bound to no account, so a sign-in as
+ *     someone else part way is never noticed.
  *
  * And the project's choice (`OnshapeProjectSource.accessMode`):
  *
@@ -137,7 +141,11 @@ import * as OnshapeCadRoots from "./OnshapeCadRoots.ts";
 import * as OnshapeConnections from "./OnshapeConnections.ts";
 import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
 import * as OnshapeTransport from "./OnshapeTransport.ts";
-import { FAKE_RELAY_SECRET, fakeRelay, type FakeRelayCall } from "./testFixtures/fakeRelay.ts";
+import {
+  FAKE_RELAY_SECRET,
+  fakeRelay as relayAt,
+  type FakeRelayCall,
+} from "./testFixtures/fakeRelay.ts";
 
 const HOST = "https://cad.onshape.com";
 const DOCUMENT_ID = "aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -163,6 +171,20 @@ const tab =
   (answers: { readonly session: number; readonly document: number }) => (call: FakeRelayCall) =>
     call.url === SESSIONINFO_URL ? answers.session : answers.document;
 const signedIn = tab({ session: 200, document: 200 });
+/** Who a tab below is signed in as, as Onshape's `sessioninfo` names it, unless a test says. */
+const TAB_USER = { id: "tab-user-id", name: "Tab User" };
+/**
+ * A browser (`fakeRelay` in `testFixtures`) whose tab, when `sessioninfo` answers 200, is signed
+ * in as `TAB_USER`, as Onshape answers: with the user's id.
+ */
+const fakeRelay: typeof relayAt = (status, options) =>
+  relayAt(status, {
+    user: () => TAB_USER.id,
+    ...options,
+    body:
+      options?.body ??
+      ((call) => (call.url === SESSIONINFO_URL ? TAB_USER : { via: options?.name ?? "relay" })),
+  });
 
 const makeHarness = () => {
   /** Calls that went straight to Onshape, which answers `directStatus`. */
@@ -272,6 +294,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
           chosen: true,
           route: "browser-session",
           connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+          account: TAB_USER,
         },
       ]);
     }).pipe(Effect.provide(harness.layer));
@@ -378,7 +401,12 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
           route: "api-key",
           connectionId: saved.connectionId,
           connectionName: key.name,
-          fallback: { from: "browser-session", reason },
+          // Onshape refused the tab's account, which the outcome names.
+          fallback: {
+            from: "browser-session",
+            reason,
+            ...(reason === "refused" ? { account: TAB_USER } : {}),
+          },
         });
       }).pipe(Effect.provide(harness.layer));
     });
@@ -465,9 +493,11 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
       // to read the document's revision.
       const relay = yield* fakeRelay(signedIn, {
         body: (call) =>
-          call.url.includes("/elements")
-            ? [{ id: "c".repeat(24), name: "Arm", elementType: "ASSEMBLY" }]
-            : { microversion: "d".repeat(24) },
+          call.url === SESSIONINFO_URL
+            ? TAB_USER
+            : call.url.includes("/elements")
+              ? [{ id: "c".repeat(24), name: "Arm", elementType: "ASSEMBLY" }]
+              : { microversion: "d".repeat(24) },
       });
       const saved = yield* connections.create(key);
       yield* offer(relay);
@@ -656,6 +686,7 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
           assert.deepEqual(harness.reported.routes.at(-1)?.fallback, {
             from: "browser-session",
             reason: thenKey.reason,
+            ...(thenKey.reason === "refused" ? { account: TAB_USER } : {}),
           });
         } else {
           assert.equal(Result.isFailure(result) && result.failure._tag, thenKey.fails);
@@ -1069,7 +1100,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
           route: "api-key",
           connectionId: saved.connectionId,
           connectionName: key.name,
-          fallback: { from: "browser-session", reason: "refused-before" },
+          fallback: { from: "browser-session", reason: "refused-before", account: TAB_USER },
         },
       ]);
     }).pipe(Effect.provide(harness.layer));
@@ -1469,6 +1500,86 @@ it.layer(NodeServices.layer)("an operation through the browser", (it) => {
       assert.deepEqual(relay.wrongUser, [ADA.id]);
       assert.lengthOf(relay.calls, calls);
       assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("asks an older browser when the newest does not answer in time (46)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      const older = yield* browser(() => ADA, { name: "older" });
+      const slow = yield* browser(() => ADA, {
+        name: "slow",
+        slow: { asked, answer: answer.promise },
+      });
+      yield* offer(older);
+      yield* offer(slow);
+
+      const pending = yield* harness
+        .tracked(connections.begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)))
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(asked);
+      yield* TestClock.adjust("5 seconds");
+      const operation = yield* Fiber.join(pending);
+
+      assert.deepEqual(operation.body, { via: "older" });
+      assert.deepEqual(harness.reported.routes.at(-1)?.account, ADA);
+      answer.resolve();
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("asks an older browser when the newest answers with an error (46)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const older = yield* browser(() => ADA, { name: "older" });
+      const failing = yield* fakeRelay(500, { name: "failing" });
+      yield* offer(older);
+      yield* offer(failing);
+
+      const operation = yield* connections.begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID));
+
+      assert.deepEqual(operation.body, { via: "older" });
+      assert.lengthOf(failing.calls, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("fails with the first browser's doubt when no browser is signed in (46)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      yield* offer(yield* fakeRelay(200, { name: "no-tab", noTab: () => true }));
+      yield* offer(yield* fakeRelay(500, { name: "failing" }));
+
+      const failure = yield* connections
+        .begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
+        .pipe(Effect.flip);
+
+      // The newest browser's error, not the older one's missing tab.
+      assert.equal(failure._tag, "OnshapeNetworkError");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("does not take a sign-in that names no account for one (47)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      // Onshape answers 200, signed in, with a body that has no user id.
+      const nameless = yield* relayAt(signedIn, { name: "nameless" });
+      yield* offer(nameless);
+
+      const failure = yield* connections
+        .begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
+        .pipe(Effect.flip);
+
+      assert.equal(failure._tag, "OnshapeNetworkError");
+      // Only the sign-in check reached the tab.
+      assert.deepEqual(
+        nameless.calls.map((call) => call.url),
+        [SESSIONINFO_URL],
+      );
     }).pipe(Effect.provide(harness.layer));
   });
 

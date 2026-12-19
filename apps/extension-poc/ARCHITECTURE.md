@@ -306,7 +306,10 @@ not use `execute`, which lets each call find a browser.
 - This is independent of routes and connections. The browser access uses it for every call of an
   operation (`OnshapeBrowserAccess.ts`): `begin` asks each browser in turn, most recent first,
   Onshape's `sessioninfo` through that browser alone, and binds the operation to the first one
-  signed in, and to its user. `OnshapeRelayGone` and `OnshapeRelayWrongUser` end the operation
+  signed in as a user Onshape names by id, and to that user. A browser that does not answer in
+  time, answers with an error, or says it is signed in without an id is passed over for the next.
+  Only when none is signed in does the operation use a signed-out one, or else fail with the
+  first browser's reason. `OnshapeRelayGone` and `OnshapeRelayWrongUser` end the operation
   as `OnshapeBrowserUnavailableError` "gone" and "wrong-user". The operation's outcome records
   the account (`CadOperationApiCalls.account`: id, and name and email when Onshape gave them).
   Only `relays` and the bound sign-in check go to a browser the operation did not choose.
