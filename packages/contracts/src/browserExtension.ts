@@ -9,7 +9,7 @@
  */
 import * as Schema from "effect/Schema";
 
-import { PositiveInt } from "./baseSchemas.ts";
+import { PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { OnshapeSessionRelayBootstrap } from "./desktopBootstrap.ts";
 import { isAppPath, isSidebarTabUrl } from "./sidebarEmbed.ts";
 
@@ -65,6 +65,39 @@ export const OnshapeSessionRelayRemoval = Schema.Struct({
   socketPath: OnshapeSessionRelayBootstrap.fields.socket,
 });
 export type OnshapeSessionRelayRemoval = typeof OnshapeSessionRelayRemoval.Type;
+
+/**
+ * What a server may ask of a relay on the relay's own socket, to tie an operation to one browser
+ * and one Onshape account. Each needs the relay's secret, as every request there does. The
+ * host's side is `apps/extension-poc/host/relay.ts`, the server's is `OnshapeSessionRelay.ts`.
+ *
+ *   GET <ONSHAPE_RELAY_STATUS_PATH>   200 with `OnshapeSessionRelayStatus`: who the relay is.
+ *
+ * And on a call:
+ *
+ * - `ONSHAPE_RELAY_ID_HEADER`: the call is for the relay with this id only. A relay with
+ *   another id refuses it and passes it to no tab.
+ * - `ONSHAPE_RELAY_USER_HEADER`: the call must run as this Onshape user. A tab signed in as
+ *   another user, as none, or whose user is not known, refuses it.
+ */
+export const ONSHAPE_RELAY_STATUS_PATH = "/relay";
+export const ONSHAPE_RELAY_ID_HEADER = "x-cadsense-relay-id";
+export const ONSHAPE_RELAY_USER_HEADER = "x-cadsense-onshape-user";
+
+/** A relay's answer to `GET <ONSHAPE_RELAY_STATUS_PATH>`. */
+export const OnshapeSessionRelayStatus = Schema.Struct({
+  /**
+   * Random, made when the host process starts, and the same for its life. A host that starts
+   * again has another, and so has another browser's host.
+   */
+  id: TrimmedNonEmptyString,
+  /**
+   * The Onshape user (the `id` of Onshape's `sessioninfo`) that the browser's tabs last
+   * reported, or null: signed out, not asked yet, or no Onshape tab is open.
+   */
+  userId: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type OnshapeSessionRelayStatus = typeof OnshapeSessionRelayStatus.Type;
 
 /** What the desktop app tells its settings page about the browser extension. */
 export const DesktopBrowserExtensionStateSchema = Schema.Struct({

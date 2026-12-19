@@ -1,6 +1,8 @@
 /**
  * PROTOTYPE. The native messaging host. Chrome starts it when the extension's background calls
- * `chrome.runtime.connectNative`, and it lives as long as that port.
+ * `chrome.runtime.connectNative`, and it lives as long as that port. The background opens the
+ * port for the first Onshape document tab or the first page that asks for the server, and closes
+ * it when the last tab and the last extension page have gone (`src/broker.ts`).
  *
  *   background  <- native messaging (stdin/stdout) ->  this host  -- finds -->  Cadsense server
  *                                                          ^                         |
@@ -19,8 +21,10 @@
  * - Attach, the default. The server is the Cadsense desktop app's, so the extension and the
  *   desktop app show one database. The host starts nothing: it reads the desktop's runtime file,
  *   proves the server, and gives it the relay through the server's relay route (`attach.ts`).
- *   It does that for each `open_backend`, and by itself each time the desktop writes the file,
- *   so a server the desktop starts again has the relay with no page asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
+ *   It does that when it starts, for each `open_backend`, and by itself each time the desktop
+ *   writes the file. So a desktop that runs has the relay as soon as an Onshape tab made the
+ *   browser start this host, and a server the desktop starts again has it too, with no page
+ *   asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
  *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
  *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
  * - Standalone, exactly when `CADSENSE_POC_HOME` is set. The host starts its own server on that
@@ -152,8 +156,12 @@ const newRelaySecret = () => e2eRelaySecret || NodeCrypto.randomBytes(32).toStri
 
 // --- The Cadsense server ------------------------------------------------------------------------
 
-/** Where the extension's pages find the server: `open` for each `open_backend`, `close` at exit. */
+/**
+ * Where the extension's pages find the server: `open` for each `open_backend`, `close` at exit.
+ * `start` runs once the relay listens, before any page has asked.
+ */
 interface Servers {
+  readonly start: () => void;
   readonly open: () => Promise<Server>;
   readonly close: () => Promise<void>;
 }
@@ -197,6 +205,8 @@ const standalone = (home: string): Servers => {
     });
   };
   return {
+    // A server starts only for a page that asks.
+    start: () => {},
     open: () => (backend = openBackend(backend)),
     // Not waited for: a server still starting is stopped when this process exits (`backend.ts`).
     close: async () => {
@@ -219,6 +229,8 @@ const report = (what: string, cause: unknown) =>
   log(`${what}: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
 
 const onExtensionMessage = (message: ExtensionMessage) => {
+  // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
+  if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
   servers.open().then(
     ({ httpUrl, token }) => {
@@ -241,13 +253,16 @@ let stopping = false;
 const shutdown = () => {
   if (stopping) return;
   stopping = true;
+  // Every way here means the background is gone, so no tab can take a call. The relay stops
+  // listening first: a call the server sends while the host lets go below then fails to
+  // connect, which the server reads as "never ran" and may try on another browser.
+  relay.close();
   // In attach mode this takes the relay back from the desktop's server, which is a request on
   // this machine with a short deadline. In standalone mode it stops the server.
   void servers
     .close()
     .catch((cause: unknown) => report("The host could not let go of its server", cause))
     .finally(() => {
-      relay.close();
       NodeFS.rmSync(workDir, { recursive: true, force: true });
       process.exit(0);
     });
@@ -280,6 +295,7 @@ process.stdin.on("end", shutdown);
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
 
-relay.server.listen(sessionSocketPath, () =>
-  log(`host started in ${mode.kind} mode, relay at ${sessionSocketPath}`),
-);
+relay.server.listen(sessionSocketPath, () => {
+  log(`host started in ${mode.kind} mode, relay at ${sessionSocketPath}`);
+  servers.start();
+});

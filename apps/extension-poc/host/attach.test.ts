@@ -42,6 +42,21 @@
  * 19. The host sends the browser an answer nobody asked for when the file changes.
  * 20. The watch keeps the host from exiting when the browser goes (covered by 11).
  *
+ * And a server that ties an operation to one browser and one Onshape account:
+ *
+ * 29. The host drops what the browser reports about its Onshape user, or its relay answers
+ *     under an id its calls do not carry. A server that asks who the relay is cannot use it.
+ *
+ * And a host the browser starts for an Onshape tab, with no page that asks:
+ *
+ * 25. The desktop already runs, and its server gets no relay until a page asks. A sync started
+ *     in the desktop app then runs on the API key, though the document is open in the browser.
+ * 26. The host offers its relay before the relay listens, so the server's first call finds no
+ *     socket and drops the relay for good.
+ * 27. The host is let go while its first offer is still on the way (a tab that opened and closed
+ *     at once). It exits without taking the relay back, and the server keeps a relay to nobody.
+ * 28. The host tells the browser something at its start that nobody asked for.
+ *
  * And a launcher that was written wrong:
  *
  * 21. `--runtime-file` has no path after it. The host takes the desktop's default folder instead,
@@ -63,6 +78,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -97,18 +113,36 @@ async function startDesktopServer(
     readonly withoutRelayRoutes?: boolean;
     /** The port to listen on. Any free one without it. */
     readonly port?: number;
+    /** Each relay call is answered only once this resolves, to hold a registration on its way. */
+    readonly holdRelayCalls?: Promise<void>;
   } = {},
 ) {
-  /** Every token a request carried, and each relay registration and removal that was accepted. */
+  /**
+   * Every token a request carried, and each relay registration and removal that arrived with the
+   * right token. `listening` says, for each registration, whether something listened on the
+   * socket it named when it arrived.
+   */
   const tokens: string[] = [];
   const relayCalls: Array<{ readonly method: string; readonly body: Record<string, unknown> }> = [];
+  const listening: boolean[] = [];
+  /** Whether a connection to the local socket `path` can be made now. */
+  const listens = (path: unknown) =>
+    new Promise<boolean>((resolve) => {
+      if (typeof path !== "string") return resolve(false);
+      const probe = NodeNet.connect(path);
+      probe.once("connect", () => {
+        probe.destroy();
+        resolve(true);
+      });
+      probe.once("error", () => resolve(false));
+    });
   const server = NodeHttp.createServer((request, response) => {
     const bearer = request.headers.authorization?.replace(/^Bearer /, "") ?? "";
     tokens.push(bearer);
     const authenticated = options.anyToken === true || bearer === token;
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
+    request.on("end", async () => {
       if (request.url === "/api/auth/session")
         return response
           .writeHead(200, { "content-type": "application/json" })
@@ -116,10 +150,10 @@ async function startDesktopServer(
       if (request.url !== RELAY_PATH || options.withoutRelayRoutes)
         return response.writeHead(404).end();
       if (!authenticated) return response.writeHead(401).end();
-      relayCalls.push({
-        method: request.method ?? "",
-        body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>,
-      });
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+      if (request.method === "PUT") listening.push(await listens(body.socketPath));
+      relayCalls.push({ method: request.method ?? "", body });
+      await options.holdRelayCalls;
       response.writeHead(204).end();
     });
   });
@@ -138,6 +172,7 @@ async function startDesktopServer(
     token,
     tokens,
     relayCalls,
+    listening,
     stop,
   };
 }
@@ -402,7 +437,7 @@ describe("the host in attach mode", () => {
     expect(await host.ask()).toMatchObject(notRunning);
   });
 
-  it("6, 7: answers with the file's server, and gives it a relay that takes its calls", async () => {
+  it("6, 7, 29: answers with the file's server, and gives it a relay that takes its calls", async () => {
     const home = makeHome();
     const server = await startDesktopServer("desktop-token");
     const runtimeFile = NodePath.join(home, "base dir & %x%", "runtime", "server.json");
@@ -415,8 +450,10 @@ describe("the host in attach mode", () => {
       token: "desktop-token",
     });
 
-    // The relay was registered before the answer, so the app's first Onshape read finds it.
-    expect(server.relayCalls).toHaveLength(1);
+    // The relay was registered before the answer, so the app's first Onshape read finds it. The
+    // host gave it for the ask, and maybe first when it started: the same relay each time.
+    expect(server.relayCalls.length).toBeGreaterThan(0);
+    for (const call of server.relayCalls) expect(call).toEqual(server.relayCalls[0]);
     const { method, body } = server.relayCalls[0]!;
     expect(method).toBe("PUT");
     expect(Object.keys(body).sort()).toEqual(["secret", "socketPath"]);
@@ -457,9 +494,34 @@ describe("the host in attach mode", () => {
       status: 0,
       contentType: null,
       retryAfter: null,
-      noTab: true,
+      refused: "no-tab",
     });
     expect(await relayed).toEqual({ status: 503, verdict: "no-tab" });
+
+    // 29: the server asks who the relay is. The call above carried the relay's id, and the
+    // relay names the Onshape user the browser reported, once the host has read that message.
+    const whoIs = () =>
+      new Promise<unknown>((resolve, reject) => {
+        NodeHttp.request(
+          { socketPath, path: "/relay", headers: { "x-cadsense-relay-secret": secret } },
+          (response) => {
+            const chunks: Buffer[] = [];
+            response.on("data", (chunk: Buffer) => chunks.push(chunk));
+            response.on("end", () => resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))));
+          },
+        )
+          .on("error", reject)
+          .end();
+      });
+    const relayId = request.id.split(":")[0];
+    expect(await whoIs()).toEqual({ id: relayId, userId: null });
+    host.send({ type: "onshape_user", userId: "onshape-user-a" });
+    let said = await whoIs();
+    for (let tries = 0; tries < 200 && JSON.stringify(said).includes("null"); tries++) {
+      await sleep(25);
+      said = await whoIs();
+    }
+    expect(said).toEqual({ id: relayId, userId: "onshape-user-a" });
 
     // 13: the log beside the runtime file names the server, and neither of its secrets.
     const log = NodeFS.readFileSync(
@@ -541,6 +603,48 @@ describe("the host in attach mode", () => {
     expect(host.unread()).toBe(0);
   }, 20_000);
 
+  it("25, 26, 28: gives its relay to a running desktop when it starts, with no page asking", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    // The browser starts the host for an Onshape tab. Nothing is sent to it.
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    await until(() => server.relayCalls.length > 0);
+    expect(server.relayCalls.map((call) => call.method)).toEqual(["PUT"]);
+    // 26: the relay listened when the server heard of it.
+    expect(server.listening).toEqual([true]);
+    // 28: and the browser was told nothing.
+    expect(host.unread()).toBe(0);
+    // A page that asks later gets the same relay again.
+    expect(await host.ask()).toMatchObject({ type: "backend", httpUrl: server.httpUrl });
+    expect(server.relayCalls[1]).toEqual(server.relayCalls[0]);
+    expect(await host.end()).toBe(0);
+    expect(server.relayCalls.map((call) => call.method)).toEqual(["PUT", "PUT", "DELETE"]);
+  }, 20_000);
+
+  it("27: takes its relay back when it is let go while its first offer is on the way", async () => {
+    const home = makeHome();
+    const hold = Promise.withResolvers<void>();
+    const server = await startDesktopServer("desktop-token", { holdRelayCalls: hold.promise });
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    // The offer has reached the server, which has not answered it yet.
+    await until(() => server.relayCalls.length > 0);
+    // The last tab closes: the browser closes the port.
+    const exited = host.end();
+    // Now the server takes the relay. The host, on its way out, must take it back.
+    hold.resolve();
+    expect(await exited).toBe(0);
+    expect(server.relayCalls.map((call) => call.method)).toEqual(["PUT", "DELETE"]);
+    expect(server.relayCalls[1]!.body).toEqual({
+      socketPath: server.relayCalls[0]!.body.socketPath,
+    });
+  }, 20_000);
+
   it("18: gives nothing to a file it cannot prove when one appears", async () => {
     const home = makeHome();
     const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
@@ -577,8 +681,11 @@ describe("the host in attach mode", () => {
     await leaving.ask();
 
     expect(await leaving.end()).toBe(0);
-    expect(server.relayCalls.map((call) => call.method)).toEqual(["PUT", "DELETE"]);
-    expect(server.relayCalls[1]!.body).toEqual({
+    // Given for the ask, and maybe first when the host started. Taken back once, at the end.
+    const methods = server.relayCalls.map((call) => call.method);
+    expect(methods.at(-1)).toBe("DELETE");
+    expect(methods.slice(0, -1).every((method) => method === "PUT")).toBe(true);
+    expect(server.relayCalls.at(-1)!.body).toEqual({
       socketPath: server.relayCalls[0]!.body.socketPath,
     });
 

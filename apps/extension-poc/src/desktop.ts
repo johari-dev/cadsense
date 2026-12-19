@@ -32,6 +32,7 @@ import { decodeSidebarEmbedMessage, embeddedAppUrl } from "@cadsense/contracts/s
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import type { OpenTabRequest } from "./background.ts";
+import { PAGE_PORT_NAME } from "./ports.ts";
 import type { BackendAnswer } from "./protocol.ts";
 
 /** The desktop app's color tokens, from `packages/ui/src/theme.css` (see `vite.config.ts`). */
@@ -153,6 +154,20 @@ function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
 const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }>) => {
   if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_PUBLIC_STACK_ORIGIN);
 };
+
+/**
+ * Held for as long as this page is open, and opened before the first ask. It tells the
+ * background that an extension page is open, so the host stays: in standalone mode the server
+ * this page frames stops with the host. It carries no messages. If the background's worker
+ * starts again the port is gone, and the next ask starts the host if it must.
+ */
+const pagePort = chrome.runtime.connect({ name: PAGE_PORT_NAME });
+// A page the browser keeps for the back button is not open. After the extension is reloaded or
+// removed this page goes too, and then every `chrome` call throws: the port went with the
+// extension, and there is nothing to close.
+window.addEventListener("pagehide", () => {
+  if (chrome.runtime?.id) pagePort.disconnect();
+});
 
 /** Asks the background, and through it the host, where the server is now. */
 const openBackend = (): Promise<BackendAnswer> =>
