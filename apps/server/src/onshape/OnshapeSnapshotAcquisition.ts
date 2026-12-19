@@ -90,6 +90,12 @@ export class OnshapeSnapshotAcquisition extends Context.Service<
     readonly acquire: (
       input: OnshapeSnapshotAcquisitionInput,
     ) => Effect.Effect<CadSnapshotManifest, AcquisitionError>;
+    /**
+     * Snapshots retention keeps beside a root's current and rollback ones (`pruneCadSnapshots`):
+     * the last each route made of a root. A route's sync of an edit reuses every unchanged part
+     * of its own last snapshot, and only that route's, as the routes tessellate differently.
+     */
+    readonly baselines: () => Effect.Effect<readonly CadSnapshotId[], CadSnapshotStoreError>;
   }
 >()("@cadsense/server/onshape/OnshapeSnapshotAcquisition") {}
 
@@ -127,6 +133,7 @@ export const make = Effect.gen(function* () {
   const config = yield* Effect.serviceOption(ServerConfig);
   const crypto = yield* Crypto.Crypto;
   const acquireBulk = yield* makeBulkAcquisition;
+  const syncState = yield* OnshapeSyncState.OnshapeSyncState;
   const run = Effect.fn("OnshapeSnapshotAcquisition.acquire")(function* (
     input: OnshapeSnapshotAcquisitionInput,
   ) {
@@ -271,6 +278,7 @@ export const make = Effect.gen(function* () {
     return manifest;
   });
   return OnshapeSnapshotAcquisition.of({
+    baselines: syncState.baselines,
     acquire: (input) =>
       Effect.gen(function* () {
         const metrics: OnshapeApiMetrics = { requests: 0 };

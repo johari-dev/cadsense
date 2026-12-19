@@ -505,6 +505,14 @@ that read on it.
   the browser's fetch profile reads every Part Studio, 16 at a time, and would spend hundreds of
   metered calls on a key. An operation whose route fails mid-way fails, and the next one decides
   again.
+- After the first import, a browser sync reads what changed (`OnshapeBulkAcquisition`). The
+  definition and the document's elements list come first. A Part Studio of the root's own
+  workspace whose element microversion did not move keeps its parts, and a part linked at a
+  version always keeps its own. So an edit of the assembly alone costs those two calls. Only
+  when some studio moved does the sync read the BOM and fetch that studio's parts, one call per
+  studio and configuration (a call says one configuration), and it starts that geometry while
+  the BOM loads. A configured part's geometry key names its configuration, so a part shown in a
+  new configuration is fetched again.
 - The access is recorded as chosen (`CadProgressReporter.route`) before its first request, so a
   failure is told by the access that made it: a key's refusal says to check the key, and the
   browser's, `OnshapeBrowserRefusedError`, says to sign in, with the account Onshape refused. An
@@ -536,10 +544,10 @@ that read on it.
     (`syncedAt` on the root, which the settings show).
   - Each route keeps its own sync checkpoint for a root. A key sync after a browser sync of an
     edit carries the unchanged parts forward from the key's last snapshot, and an export the key
-    had not finished is not submitted again. This holds while the store still has that
-    snapshot, which is while it is the root's current or rollback snapshot: after one sync on
-    the other route, and not after two that both changed the root. Then the route syncs in
-    full.
+    had not finished is not submitted again. Retention keeps each route's last snapshot of a
+    root beside the root's current and rollback ones (`OnshapeSnapshotAcquisition.baselines`,
+    read by `pruneCadSnapshots`), so this holds after any number of syncs on the other route,
+    while the project is not removed. A route whose snapshot is gone anyway syncs in full.
   - A snapshot's parts carry `shapeKeys`, names for the shape that do not depend on the
     tessellation: the source at its document microversion, and for a part of the root's own
     workspace its Part Studio at the studio's revision. The diff (`diffCadManifests`) uses them
@@ -966,12 +974,11 @@ brings back the Cadsense button.
 - The end-to-end runs use a fresh, signed-out profile. Signed-in Onshape import and review, and
   private documents, are not covered. Nor is a sync that falls back from the browser to an API
   key against Onshape itself: tests cover that decision with a stand-in for Onshape.
-- A change of route costs a full import in one case only (see "The route of an operation"). A
-  model that did not change keeps the snapshot the other route made, for one call. A model that
-  changed carries its unchanged parts forward from this route's own last snapshot. That snapshot
-  is gone once two syncs on the other route have both changed the root, because the store keeps
-  a root's current and rollback snapshots. Then the route reads all its geometry again, under
-  its own fetch profile.
+- A change of route costs a full import in one case only (see "The route of an operation"): the
+  first sync on a route that has never synced the root. A model that did not change keeps the
+  snapshot the other route made, for one call. A model that changed carries its unchanged parts
+  forward from this route's own last snapshot, which retention keeps for that. Each root keeps
+  up to two more snapshots on disk for it, one for each route.
 - The sidebar knows the configuration a tab was opened in, and not one the user picks later.
   Onshape keeps a tab's configuration out of its address, and a change in its Configurations
   panel reaches a Part Studio only over Onshape's own websocket, which a content script cannot
