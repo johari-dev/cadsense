@@ -80,7 +80,7 @@ import {
   ONSHAPE_RELAY_USER_HEADER,
   OnshapeSessionRelayStatus,
 } from "@cadsense/contracts/browserExtension";
-import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
+import { onshapeSourceKey } from "@cadsense/contracts/onshapeUrls";
 import * as Schema from "effect/Schema";
 import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 
@@ -1575,8 +1575,8 @@ try {
     await inTab.locator("[data-embed-shell][data-embed-project]").waitFor({ timeout: 120_000 });
     onshapeProjects.first = (await shell.getAttribute("data-embed-project")) ?? "";
     checks["the Onshape sidebar opens on the tab's document, with no API key"] =
-      (await shell.getAttribute("data-embed-onshape-tab")) === (onshapeTabKey(tab.url()) ?? "") &&
-      onshapeProjects.first.length > 0;
+      (await shell.getAttribute("data-embed-onshape-tab")) ===
+        (onshapeSourceKey(tab.url()) ?? "") && onshapeProjects.first.length > 0;
     // The document imports first. A signed-in tab ends at the composer. A signed-out one, such
     // as this script's fresh profile, ends at the import step asking the user to sign in.
     const tabComposer = inTab.locator(
@@ -1912,7 +1912,7 @@ try {
     });
     await other.click();
     await tab.waitForURL((url) => url.pathname.endsWith(`/e/${otherId}`), { timeout: 60_000 });
-    const otherKey = onshapeTabKey(tab.url()) ?? "";
+    const otherKey = onshapeSourceKey(tab.url()) ?? "";
     await inTab
       .locator(`[data-embed-shell][data-embed-onshape-tab="${otherKey}"]`)
       .waitFor({ timeout: 30_000 });
