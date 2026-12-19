@@ -595,54 +595,56 @@ describe("NativeHostRegistration", () => {
     ),
   );
 
-  it.effect("on Windows, points the four registry values at one manifest", () =>
-    withMachine(
-      { platform: "win32" },
-      ({ hostDir, runtimeFile, nodePath, hostPath, registry, registryWrites, registration }) =>
-        Effect.gen(function* () {
-          const fileSystem = yield* FileSystem.FileSystem;
+  it.effect(
+    "on Windows, points the three registry values at one manifest, Helium's shared with Chromium",
+    () =>
+      withMachine(
+        { platform: "win32" },
+        ({ hostDir, runtimeFile, nodePath, hostPath, registry, registryWrites, registration }) =>
+          Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
 
-          const result = yield* registration.register;
+            const result = yield* registration.register;
 
-          assert.deepEqual(result, {
-            _tag: "Completed",
-            browsers: {
-              chrome: "written",
-              edge: "written",
-              chromium: "written",
-              helium: "written",
-            },
-          });
-          const manifest = `${hostDir}/${MANIFEST_FILE}`;
-          assert.deepEqual(
-            Object.fromEntries(registry),
-            Object.fromEntries(
-              ["Google\\Chrome", "Microsoft\\Edge", "Chromium", "imput\\Helium"].map((browser) => [
-                registryKey(browser),
-                manifest,
-              ]),
-            ),
-          );
-          assert.propertyVal(yield* readJson(manifest), "path", `${hostDir}/host.bat`);
-          assert.equal(
-            (yield* fileSystem.readFileString(`${hostDir}/host.bat`)).split("\r\n").at(-2),
-            `"${nodePath}" "${hostPath}" "--runtime-file" "${runtimeFile}" "--desktop-version" "1.2.3"`,
-          );
+            assert.deepEqual(result, {
+              _tag: "Completed",
+              browsers: {
+                chrome: "written",
+                edge: "written",
+                chromium: "written",
+                helium: "written",
+              },
+            });
+            const manifest = `${hostDir}/${MANIFEST_FILE}`;
+            assert.deepEqual(
+              Object.fromEntries(registry),
+              Object.fromEntries(
+                ["Google\\Chrome", "Microsoft\\Edge", "Chromium"].map((browser) => [
+                  registryKey(browser),
+                  manifest,
+                ]),
+              ),
+            );
+            assert.propertyVal(yield* readJson(manifest), "path", `${hostDir}/host.bat`);
+            assert.equal(
+              (yield* fileSystem.readFileString(`${hostDir}/host.bat`)).split("\r\n").at(-2),
+              `"${nodePath}" "${hostPath}" "--runtime-file" "${runtimeFile}" "--desktop-version" "1.2.3"`,
+            );
 
-          // A second launch reads the registry and writes nothing.
-          registryWrites.length = 0;
-          assert.deepEqual(yield* registration.register, {
-            _tag: "Completed",
-            browsers: {
-              chrome: "unchanged",
-              edge: "unchanged",
-              chromium: "unchanged",
-              helium: "unchanged",
-            },
-          });
-          assert.deepEqual(registryWrites, []);
-        }),
-    ),
+            // A second launch reads the registry and writes nothing.
+            registryWrites.length = 0;
+            assert.deepEqual(yield* registration.register, {
+              _tag: "Completed",
+              browsers: {
+                chrome: "unchanged",
+                edge: "unchanged",
+                chromium: "unchanged",
+                helium: "unchanged",
+              },
+            });
+            assert.deepEqual(registryWrites, []);
+          }),
+      ),
   );
 
   it.effect("on Windows, quotes a runtime file path with cmd.exe characters for host.bat", () =>
@@ -706,7 +708,7 @@ describe("NativeHostRegistration", () => {
                   chrome: "foreign",
                   edge: "written",
                   chromium: "failed",
-                  helium: "written",
+                  helium: "failed",
                 },
               });
               assert.equal(registry.get(registryKey("Google\\Chrome")), `${home}/other.json`);
