@@ -10,6 +10,7 @@ import {
   CadSnapshotId,
   CadSnapshotManifest,
   type CadGeometryAsset,
+  type CadPartMetadata,
 } from "@cadsense/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -79,10 +80,25 @@ export type CadSnapshotSummary = Pick<
   CadSnapshotManifest,
   "snapshotId" | "projectId" | "rootId" | "createdAt"
 > & { readonly byteLength: number };
+/** A part a stored snapshot has (`CadSnapshotStoreShape.findShapes`): the look it was stored with. */
+export interface CadStoredShape {
+  readonly metadata: CadPartMetadata;
+}
 export interface CadSnapshotStoreShape {
   readonly findGeometry: (
     keys: readonly string[],
   ) => Effect.Effect<readonly CadGeometryAsset[], CadSnapshotStoreError>;
+  /**
+   * What stored snapshots know of a part by its `shapeKeys`: for each key that a part with
+   * geometry has in some stored snapshot, of any root and tessellation, that part. A shape key
+   * names one source in one state, so the part found is the same source unchanged, whenever it
+   * was stored.
+   *
+   * Like `findGeometry`, it reads every manifest until each key is found, under the store's lock.
+   */
+  readonly findShapes: (
+    shapeKeys: readonly string[],
+  ) => Effect.Effect<ReadonlyMap<string, CadStoredShape>, CadSnapshotStoreError>;
   readonly checkReserve: (additionalBytes?: number) => Effect.Effect<void, CadSnapshotStoreError>;
   readonly putAsset: (bytes: Uint8Array) => Effect.Effect<CadStoredAsset, CadSnapshotStoreError>;
   readonly publish: (manifest: CadSnapshotManifest) => Effect.Effect<void, CadSnapshotStoreError>;
@@ -378,6 +394,33 @@ export const make = Effect.gen(function* () {
         return [...found.values()];
       }),
     );
+  const findShapes = (shapeKeys: readonly string[]) =>
+    lock.withPermits(1)(
+      Effect.gen(function* () {
+        yield* io(assertDirectories);
+        const requested = yield* Effect.try({
+          try: () => new Set(shapeKeys.map((key) => decodeHash(key))),
+          catch: () => failure("corrupt"),
+        });
+        const found = new Map<string, CadStoredShape>();
+        for (const name of yield* io(() => NodeFSP.readdir(manifests))) {
+          if (found.size === requested.size) break;
+          if (!name.endsWith(".json")) continue;
+          const manifest = yield* io(() => readManifest(name.slice(0, -5)), "corrupt").pipe(
+            Effect.flatMap(validateManifest),
+            Effect.option,
+          );
+          if (manifest._tag === "None") continue;
+          for (const part of manifest.value.parts) {
+            if (!part.geometryRequired || !part.metadata) continue;
+            for (const key of part.shapeKeys ?? [])
+              if (requested.has(key) && !found.has(key))
+                found.set(key, { metadata: part.metadata });
+          }
+        }
+        return found;
+      }),
+    );
   /**
    * `"reuse-verified"` is for pins only. Sync and import decide repair and reuse from `load`, so
    * `load` must pass `"hash"`.
@@ -667,6 +710,7 @@ export const make = Effect.gen(function* () {
   return CadSnapshotStore.of({
     checkReserve,
     findGeometry,
+    findShapes,
     putAsset,
     publish,
     load,

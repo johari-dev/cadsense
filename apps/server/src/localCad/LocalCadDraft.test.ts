@@ -272,6 +272,7 @@ describe("SolidWorks import profile", () => {
         const store = {
           checkReserve: () => Effect.void,
           findGeometry: () => Effect.succeed([]),
+          findShapes: () => Effect.succeed(new Map()),
           putAsset: (asset: Uint8Array) =>
             Effect.sync(() => {
               const sha256 = NodeCrypto.createHash("sha256").update(asset).digest("hex");

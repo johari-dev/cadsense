@@ -178,6 +178,7 @@ const harness = Effect.fn(function* (options?: {
     Layer.succeed(CadSnapshotStore, {
       checkReserve: reserve,
       findGeometry: unused,
+      findShapes: unused,
       putAsset: unused,
       putThumbnail: unused,
       publish: unused,

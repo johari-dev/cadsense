@@ -388,11 +388,15 @@ that read on it.
 - After the first import, a browser sync reads what changed (`OnshapeBulkAcquisition`). The
   definition and the document's elements list come first. A Part Studio of the root's own
   workspace whose element microversion did not move keeps its parts, and a part linked at a
-  version always keeps its own. So an edit of the assembly alone costs those two calls. Only
-  when some studio moved does the sync read the BOM and fetch that studio's parts, one call per
-  studio and configuration (a call says one configuration), and it starts that geometry while
-  the BOM loads. A configured part's geometry key names its configuration, so a part shown in a
-  new configuration is fetched again.
+  version always keeps its own. So an edit of the assembly alone costs those two calls. A part
+  that comes back into the assembly, such as an instance unsuppressed again, was not in the last
+  snapshot: it takes its look (appearance, name, material, mass) from any stored snapshot that
+  has its source unchanged, by its shape key (`CadSnapshotStore.findShapes`). The sync reads the
+  BOM only when some part's source is in no stored snapshot: its studio moved, it is new, or the
+  snapshots that held it are pruned. Then it fetches that studio's parts, one call per studio
+  and configuration (a call says one configuration), and it starts that geometry while the BOM
+  loads. A configured part's geometry key names its configuration, so a part shown in a new
+  configuration is fetched again.
 - The access is recorded as chosen (`CadProgressReporter.route`) before its first request, so a
   failure is told by the access that made it: a key's refusal says to check the key, and the
   browser's, `OnshapeBrowserRefusedError`, says to sign in, with the account Onshape refused. An

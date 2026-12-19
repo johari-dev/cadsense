@@ -461,24 +461,21 @@ export const makeBulkAcquisition = Effect.gen(function* () {
         }
         // A failed export keeps the last published snapshot as this root's reuse baseline.
         const abandonExport = () => (last === null ? entry.clear() : entry.write(last));
+        // What says a part is the same shape in another snapshot, of either route. A part of the
+        // root's own workspace is also known by its studio's revision, when that was read.
+        const shapeKeysOf = (part: DraftPart) =>
+          snapshotShapeKeys(
+            part.source,
+            isWorkspacePart(part, root.documentId) ? studios?.[part.source.elementId] : undefined,
+          );
         const complete = Effect.fn(function* (draft: CadSnapshotDraft, assets: CadGeometryAsset[]) {
           yield* progress.step("saving");
           const partOrder = new Map(draft.parts.map((part, index) => [part.geometryKey, index]));
           assets.sort((a, b) => partOrder.get(a.geometryKey)! - partOrder.get(b.geometryKey)!);
-          // What says a part is the same shape in a snapshot of the other route. A part of the
-          // root's own workspace is also known by its studio's revision, when that was read.
           const manifest: CadSnapshotManifest = yield* completeSnapshotManifest(
             {
               ...draft,
-              parts: draft.parts.map((part) => ({
-                ...part,
-                shapeKeys: snapshotShapeKeys(
-                  part.source,
-                  isWorkspacePart(part, root.documentId)
-                    ? studios?.[part.source.elementId]
-                    : undefined,
-                ),
-              })),
+              parts: draft.parts.map((part) => ({ ...part, shapeKeys: shapeKeysOf(part) })),
             },
             assets,
           );
@@ -548,13 +545,27 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             )
               carried = carryForward(previous.value, draft, studios ?? {}, last?.studios ?? {});
             // Metadata lives with each part's source: a studio revision changes with part
-            // properties too, and linked versions never change. Read the BOM only when some
-            // part's source changed.
-            if (required.length > 0 && required.every((part) => carried.has(part.geometryKey)))
+            // properties too, and linked versions never change. So a part whose source is as a
+            // stored snapshot has it keeps that snapshot's look: the last one's, or for a part
+            // that was not in it, such as one unsuppressed again, any snapshot's that has its
+            // shape key (`findShapes`, which reads the store's manifests, only for such parts).
+            // Read the BOM only when some part's source is in no stored snapshot.
+            const looks = new Map(
+              [...carried].map(([key, { metadata }]) => [key, metadata] as const),
+            );
+            const absent = required.filter((part) => !carried.has(part.geometryKey));
+            if (absent.length > 0) {
+              const stored = yield* store.findShapes(absent.flatMap(shapeKeysOf));
+              for (const part of absent) {
+                const [found] = shapeKeysOf(part).flatMap((key) => stored.get(key) ?? []);
+                if (found) looks.set(part.geometryKey, found.metadata);
+              }
+            }
+            if (required.length > 0 && required.every((part) => looks.has(part.geometryKey)))
               draft = {
                 ...draft,
                 parts: draft.parts.map((part) => {
-                  const metadata = carried.get(part.geometryKey)?.metadata;
+                  const metadata = looks.get(part.geometryKey);
                   return metadata ? { ...part, metadata } : part;
                 }),
               };
