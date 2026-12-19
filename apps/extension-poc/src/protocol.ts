@@ -189,7 +189,8 @@ export const ExtensionMessage = Schema.Union([
   HelloMessage,
   /**
    * Asks where the real Cadsense server is. The host answers each one with `backend` or
-   * `backend_failed`, and looks again each time: the server may have gone or moved.
+   * `backend_failed`, and looks again each time: the server may have gone or moved. The answers
+   * name no ask and may finish out of order, so the background sends one at a time.
    * `credential` is the one a page already has, which it sends to check its server. The host
    * answers with it again, marked `stale` when the server no longer accepts it, and issues
    * nothing for a check: a page with a stale one starts over and asks without one.

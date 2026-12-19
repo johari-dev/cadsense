@@ -69,6 +69,13 @@
  * 29. A page that works with a desktop older than the extension is not told what is off, and
  *     cannot say "Update Cadsense desktop for every feature".
  * 30. A page's credential, sent to check its server, does not reach the host.
+ *
+ * Later additions:
+ *
+ * - `open_backend` answers name no ask. With a recheck and a fresh ask in flight, the first
+ *   answer goes to both pages. An error or a dropped host fails pages it never answered.
+ * - A host the handshake did not find compatible, or one with no `hello`, still gets its Onshape
+ *   calls made. It is kept, so after a desktop update the card stays until the browser restarts.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -91,12 +98,21 @@ const READ = `https://cad.onshape.com/api/v17/assemblies/d/${"a".repeat(24)}/w/$
 
 /**
  * A broker, the host connections it opened, and the calls it asked the background to make.
- * Each host answers the broker's `hello` with `hostHello` as soon as it gets it, as a current
- * host does. With null it says nothing back, as a host from before the handshake.
+ * Each host answers the broker's `hello` with `desktop.hello` as soon as it gets it, as a current
+ * host does. With null it says nothing back, as a host from before the handshake. A test that
+ * changes `desktop.hello` updates the desktop: hosts started after that say the new one.
  */
 function start(hostHello: Hello | null = HOST) {
-  /** The hosts the broker started. It has no way to close one: a host runs until it exits. */
-  const hosts: Array<{ readonly sent: ExtensionMessage[]; readonly on: HostEvents }> = [];
+  const desktop = { hello: hostHello };
+  /**
+   * The hosts the broker started. `closed` says the broker let one go. Like Chrome's port, one
+   * that was let go throws when it is sent anything.
+   */
+  const hosts: Array<{
+    readonly sent: ExtensionMessage[];
+    readonly on: HostEvents;
+    closed: boolean;
+  }> = [];
   /** Each call the broker had made: the request, how to answer it, and how to end it. */
   const made: Array<{
     readonly request: OnshapeRequest;
@@ -119,13 +135,17 @@ function start(hostHello: Hello | null = HOST) {
     },
     now: () => clock.now,
     connectHost: (on) => {
-      const started = { sent: new Array<ExtensionMessage>(), on };
+      const started = { sent: new Array<ExtensionMessage>(), on, closed: false };
+      const said = desktop.hello;
       hosts.push(started);
       return {
         postMessage: (message) => {
+          if (started.closed) throw new Error("Attempting to use a disconnected port object");
           started.sent.push(message);
-          if (message.type === "hello" && hostHello !== null)
-            on.message({ type: "hello", ...hostHello });
+          if (message.type === "hello" && said !== null) on.message({ type: "hello", ...said });
+        },
+        disconnect: () => {
+          started.closed = true;
         },
       };
     },
@@ -156,7 +176,7 @@ function start(hostHello: Hello | null = HOST) {
     if (!last) throw new Error("No wait was started.");
     if (!last.cancelled) last.run();
   };
-  return { broker, hosts, host, ask, made, cancelled, timers, fire, clock };
+  return { broker, hosts, host, ask, made, cancelled, timers, fire, clock, desktop };
 }
 
 /** A host's request for one Onshape read. */
@@ -229,30 +249,64 @@ describe("whose call an answer is", () => {
 });
 
 describe("pages that ask for the server", () => {
-  it("answers every waiting page with the host's answer, and asks the host each time", () => {
-    const { hosts, host, ask } = start();
-    const first = ask();
-    const second = ask();
-    expect(hosts).toHaveLength(1);
-    expect(host().sent).toEqual([
-      { type: "hello", ...EXTENSION },
-      { type: "open_backend" },
-      { type: "open_backend" },
-    ]);
-    host().on.message({ type: "backend", httpUrl: "http://127.0.0.1:1/", token: "t" });
-    const answer = ready("http://127.0.0.1:1/", "t");
-    expect([first, second]).toEqual([[answer], [answer]]);
+  const fresh = { type: "backend", httpUrl: "http://127.0.0.1:1/", token: "fresh" } as const;
+  const stale = { ...fresh, token: "expired", stale: true } as const;
 
-    const third = ask();
+  it("asks the host one page at a time, and gives each page its own answer, in either order", () => {
+    // A recheck of an expired credential and a fresh open, in flight together, asked either way
+    // round. The host's answers name no ask: each is for the one on its way.
+    for (const recheckFirst of [true, false]) {
+      const { host, ask } = start();
+      const opens = () => host().sent.filter((message) => message.type === "open_backend");
+      const first = ask(recheckFirst ? "expired" : undefined);
+      const second = ask(recheckFirst ? undefined : "expired");
+      const [recheck, opening] = recheckFirst ? [first, second] : [second, first];
+      expect(opens()).toHaveLength(1);
+      host().on.message(recheckFirst ? stale : fresh);
+      expect(opens()).toHaveLength(2);
+      host().on.message(recheckFirst ? fresh : stale);
+      expect(recheck).toEqual([{ ...ready("http://127.0.0.1:1/", "expired"), stale: true }]);
+      expect(opening).toEqual([ready("http://127.0.0.1:1/", "fresh")]);
+      // An answer with no ask on its way is for nobody, not for the next page that asks.
+      host().on.message({ ...fresh, token: "unasked" });
+      const later = ask();
+      host().on.message(fresh);
+      expect(later).toEqual([ready("http://127.0.0.1:1/", "fresh")]);
+    }
+  });
+
+  it("fails only the ask the host failed, and asks for the next", () => {
+    const { host, ask } = start();
+    const notRunning = ask();
+    const crashed = ask();
+    const after = ask();
     host().on.message({
       type: "backend_failed",
       message: "no file",
       reason: "desktop_not_running",
     });
-    expect(third).toEqual([{ ok: false, reason: "desktop_not_running", message: "no file" }]);
-    const fourth = ask();
+    expect(notRunning).toEqual([{ ok: false, reason: "desktop_not_running", message: "no file" }]);
     host().on.message({ type: "backend_failed", message: "it crashed" });
-    expect(fourth).toEqual([{ ok: false, reason: "server_failed", message: "it crashed" }]);
+    expect(crashed).toEqual([{ ok: false, reason: "server_failed", message: "it crashed" }]);
+    expect(after).toEqual([]);
+    host().on.message(fresh);
+    expect(after).toEqual([ready("http://127.0.0.1:1/", "fresh")]);
+  });
+
+  it("fails only the ask on its way when the host goes mid-open, and asks a new host for the next", () => {
+    const { hosts, host, ask } = start();
+    const dropped = ask();
+    const queued = ask();
+    host().on.disconnected("Native host has exited.");
+    expect(dropped).toEqual([
+      { ok: false, reason: "host_stopped", message: "Native host has exited." },
+    ]);
+    expect(queued).toEqual([]);
+    // The ask that waited its turn starts a host now, as a page that asks does.
+    expect(hosts).toHaveLength(2);
+    expect(host().sent).toEqual([{ type: "hello", ...EXTENSION }, { type: "open_backend" }]);
+    host().on.message(fresh);
+    expect(queued).toEqual([ready("http://127.0.0.1:1/", "fresh")]);
   });
 
   it("says why when no host starts, or it goes before it answered (6, 7)", () => {
@@ -592,6 +646,61 @@ describe("the handshake", () => {
         desktop: { version: "1.0.0", serverVersion: "1.0.0", lacks: ["onshape-call-binding"] },
       },
     ]);
+  });
+
+  it("makes no Onshape call for a host the handshake did not find compatible, and lets it go", () => {
+    // Too old, needing a newer extension, and from before the handshake (no hello: its first
+    // call tells what it is).
+    for (const said of [
+      { ...HOST, protocol: 0 },
+      { ...HOST, protocol: 3, oldestPeerProtocol: 2 },
+      null,
+    ]) {
+      const { broker, host, made } = start(said);
+      broker.start();
+      host().on.message(request("call-1"));
+      expect(made).toEqual([]);
+      expect(host().closed).toBe(true);
+    }
+  });
+
+  it("reaches the updated desktop's host on Try again, with the browser still open", () => {
+    const { host, hosts, ask, made, desktop } = start({ ...HOST, protocol: 0, version: "0.9.0" });
+    const before = ask();
+    expect(before).toEqual([expect.objectContaining({ reason: "desktop_too_old" })]);
+    expect(hosts.every((started) => started.closed)).toBe(true);
+
+    // The desktop is updated. Its launcher now starts a host that works with this extension.
+    desktop.hello = HOST;
+    const after = ask();
+    expect(host().closed).toBe(false);
+    host().on.message({ type: "backend", httpUrl: "http://127.0.0.1:1/", token: "t" });
+    expect(after).toEqual([ready("http://127.0.0.1:1/", "t")]);
+    host().on.message(request("new:1"));
+    expect(made.map(({ request }) => request.id)).toEqual(["new:1"]);
+  });
+
+  it("starts a host again after a host too old was let go, with the backoff, and no page", () => {
+    const { broker, hosts, host, made, timers, fire, clock, desktop } = start({
+      ...HOST,
+      protocol: 0,
+    });
+    broker.start();
+    expect(host().closed).toBe(true);
+    // Again after the backoff, not at once, and longer each time while it is too old.
+    expect(timers.map(({ ms }) => ms)).toEqual([1_000]);
+    clock.now += 100;
+    fire();
+    expect(hosts).toHaveLength(2);
+    expect(timers.map(({ ms }) => ms)).toEqual([1_000, 2_000]);
+
+    // The desktop is updated. The next start after the wait reaches its host, with no page.
+    desktop.hello = HOST;
+    fire();
+    expect(hosts).toHaveLength(3);
+    expect(host().closed).toBe(false);
+    host().on.message(request("new:1"));
+    expect(made.map(({ request }) => request.id)).toEqual(["new:1"]);
   });
 
   it("passes a page's credential to the host when the page checks its server (30)", () => {
