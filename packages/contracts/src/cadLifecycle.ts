@@ -58,6 +58,16 @@ export const CadSnapshotMetadata = Schema.Struct({
 });
 export type CadSnapshotMetadata = typeof CadSnapshotMetadata.Type;
 /**
+ * An access the project prefers was passed over, for `reason`. `account` is the one Onshape
+ * refused, when that is the reason and it is known.
+ */
+export const CadOperationFallback = Schema.Struct({
+  from: OnshapeRoute,
+  reason: OnshapeFallbackReason,
+  account: Schema.optionalKey(OnshapeAccount),
+});
+export type CadOperationFallback = typeof CadOperationFallback.Type;
+/**
  * The Onshape calls one CAD operation made on its route, and the yearly usage after it of the
  * connection it ran on. Through a browser tab (`route` "browser-session") Onshape meters none of
  * them, and `usage` is the built-in connection's own count, which has no real limit. With a key,
@@ -74,15 +84,8 @@ export const CadOperationApiCalls = Schema.Struct({
   // The saved connection the route's calls count on, by name, when it is one the user saved.
   connectionName: Schema.optionalKey(OnshapeConnectionName),
   // The route the project prefers could not serve the operation, for `reason`, so it ran on the
-  // next one the project allows. `account` is the one Onshape refused, when that is the reason
-  // and it is known. Absent when the operation ran on the project's first choice.
-  fallback: Schema.optionalKey(
-    Schema.Struct({
-      from: OnshapeRoute,
-      reason: OnshapeFallbackReason,
-      account: Schema.optionalKey(OnshapeAccount),
-    }),
-  ),
+  // next one the project allows. Absent when the operation ran on the project's first choice.
+  fallback: Schema.optionalKey(CadOperationFallback),
 });
 /**
  * Why an Onshape operation failed, for a client to word it: the project's access mode when it
@@ -91,6 +94,9 @@ export const CadOperationApiCalls = Schema.Struct({
 export const CadOperationOnshapeFailure = Schema.Struct({
   mode: OnshapeAccessMode,
   error: OnshapeConnectionError,
+  // The accesses passed over before the one that failed, as on a success (`apiCalls.fallback`).
+  // Here too, because a failure may have no `apiCalls`: a key that was removed has no usage.
+  fallback: Schema.optionalKey(CadOperationFallback),
 });
 export type CadOperationOnshapeFailure = typeof CadOperationOnshapeFailure.Type;
 export type CadOperationApiCalls = typeof CadOperationApiCalls.Type;

@@ -389,14 +389,11 @@ export const make = Effect.gen(function* () {
               : yield* connections.apiUsage(counted).pipe(Effect.option);
           if (Option.isNone(usage)) return {};
           if (Option.isNone(route)) return { apiCalls: { calls, usage: usage.value } };
-          const { connectionId: _counted, ...recorded } = route.value;
+          const { connectionId: _counted, chosen: _chosen, ...recorded } = route.value;
           return { apiCalls: { calls, usage: usage.value, ...recorded } };
         });
-        // Whether the operation chose an access before it failed.
-        const chose =
-          tracking === null
-            ? Effect.succeed(false)
-            : tracking.route.pipe(Effect.map(Option.isSome));
+        // The last access reported: whether the operation chose it, and why it passed others.
+        const lastRoute = tracking === null ? Effect.succeed(Option.none()) : tracking.route;
         const work = Effect.gen(function* () {
           yield* Deferred.await(ready);
           yield* store.checkReserve();
@@ -505,8 +502,11 @@ export const make = Effect.gen(function* () {
               // The time the project can be tried again, for its settings to show. Only when no
               // access could be chosen for a wait Onshape asked: an operation that chose one and
               // was limited part way may run on another next time, which `begin` decides.
+              const reported = yield* lastRoute;
               const retryAfter =
-                !(yield* chose) && isOnshapeConnectionError(error) && "retryAfterSeconds" in error
+                !Option.exists(reported, (route) => route.chosen) &&
+                isOnshapeConnectionError(error) &&
+                "retryAfterSeconds" in error
                   ? error.retryAfterSeconds
                   : undefined;
               const retryAt =
@@ -545,6 +545,10 @@ export const make = Effect.gen(function* () {
                         onshapeFailure: {
                           mode: onshapeProjectAccess(source.source).mode,
                           error,
+                          ...Option.match(reported, {
+                            onNone: () => ({}),
+                            onSome: ({ fallback }) => (fallback === undefined ? {} : { fallback }),
+                          }),
                         },
                       }
                     : {}),

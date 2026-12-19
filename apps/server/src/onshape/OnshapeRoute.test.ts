@@ -97,6 +97,12 @@
  * 43. A spent key stops the browser route of a "browser then key" project, or fails it without
  *     naming the connection, the numbers and what to do.
  * 44. Across a fallback, the tab's calls count on the key, or the key's go uncounted.
+ *
+ * And a key that fails before it is chosen, after the browser was passed over:
+ *
+ * 45. The outcome keeps the browser as the route the operation ran on, with the browser's account
+ *     and the built-in row's usage, beside the key's error; and loses why the browser was passed
+ *     over. The key's budget is spent, it waits out Onshape's limit, or it was removed.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -262,7 +268,11 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
         assert.isUndefined(call.headers["on-nonce"]);
       }
       assert.deepEqual(harness.reported.routes, [
-        { route: "browser-session", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+        {
+          chosen: true,
+          route: "browser-session",
+          connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+        },
       ]);
     }).pipe(Effect.provide(harness.layer));
   });
@@ -364,6 +374,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
         assert.equal(harness.reported.apiCalls, 1);
         // The access it ran on, and why it passed over the browser: never silent.
         assert.deepEqual(harness.reported.routes.at(-1), {
+          chosen: true,
           route: "api-key",
           connectionId: saved.connectionId,
           connectionName: key.name,
@@ -713,6 +724,7 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
       // The key's refusal, recorded on the key: chosen before its first request.
       assert.equal(failure._tag, "OnshapeInvalidCredentialsError");
       assert.deepEqual(harness.reported.routes.at(-1), {
+        chosen: true,
         route: "api-key",
         connectionId: saved.connectionId,
         connectionName: key.name,
@@ -754,10 +766,13 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
         failure.message,
         `Team CAD has used 1 of its 1 Onshape API calls for ${year}. Raise its limit in Settings, or sync through your browser.`,
       );
-      // Nothing was sent, and the count stays at the limit.
+      // Nothing was sent, and the count stays at the limit. The outcome names the key, not
+      // chosen: nothing ran on it.
       assert.lengthOf(harness.direct, 1);
       assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
-      assert.deepEqual(harness.reported.routes, []);
+      assert.deepEqual(harness.reported.routes, [
+        { chosen: false, connectionId: saved.connectionId, connectionName: key.name },
+      ]);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -837,10 +852,19 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
       assert.equal(throughTab.fetchProfile, THROUGH_TAB);
 
       yield* session.remove(relay.socketPath);
-      const failure = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+      const failure = yield* harness
+        .tracked(connections.begin(firstRead(saved.connectionId)))
+        .pipe(Effect.flip);
       assert.equal(failure._tag, "OnshapeApiBudgetError");
       assert.match(failure.message, /Raise its limit in Settings, or sync through your browser\./);
       assert.lengthOf(harness.direct, 1);
+      // Why the browser was passed over, and the key named, not chosen (45).
+      assert.deepEqual(harness.reported.routes.at(-1), {
+        chosen: false,
+        connectionId: saved.connectionId,
+        connectionName: key.name,
+        fallback: { from: "browser-session", reason: "no-browser" },
+      });
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -868,6 +892,89 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
       }).pipe(Effect.provide(harness.layer));
     },
   );
+});
+
+it.layer(NodeServices.layer)("a key that fails before it is chosen", (it) => {
+  const ADA = { id: "ada-onshape-id", name: "Ada Lovelace" };
+  /** A tab signed in as Ada, which Onshape refuses this document. */
+  const refusing = () =>
+    fakeRelay((call) => (call.url === SESSIONINFO_URL ? 200 : 403), {
+      user: () => ADA.id,
+      body: (call) => (call.url === SESSIONINFO_URL ? ADA : { via: "relay" }),
+    });
+
+  it.effect(
+    "its budget spent: the outcome names the key, and why the browser was passed (45)",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        const saved = yield* connections.create(key);
+        yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 1 });
+        yield* offer(yield* refusing());
+
+        const failure = yield* harness
+          .tracked(connections.begin(firstRead(saved.connectionId)))
+          .pipe(Effect.flip);
+
+        assert.equal(failure._tag, "OnshapeApiBudgetError");
+        // Not the browser: the key, not chosen, and the browser passed over with its account.
+        assert.deepEqual(harness.reported.routes.at(-1), {
+          chosen: false,
+          connectionId: saved.connectionId,
+          connectionName: key.name,
+          fallback: { from: "browser-session", reason: "refused", account: ADA },
+        });
+        assert.lengthOf(harness.direct, 1);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect("in its wait, with no browser: the outcome names the key, not chosen (45)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      harness.state.directStatus = 429;
+      harness.state.directRetryAfter = "30";
+      yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+      const calls = harness.direct.length;
+
+      const failure = yield* harness
+        .tracked(connections.begin(firstRead(saved.connectionId)))
+        .pipe(Effect.flip);
+
+      assert.equal(failure._tag, "OnshapeRateLimitError");
+      assert.lengthOf(harness.direct, calls);
+      assert.deepEqual(harness.reported.routes.at(-1), {
+        chosen: false,
+        connectionId: saved.connectionId,
+        connectionName: key.name,
+        fallback: { from: "browser-session", reason: "no-browser" },
+      });
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("removed: the outcome still says why the browser was passed over (45)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* connections.remove({ connectionId: saved.connectionId });
+      yield* offer(yield* refusing());
+
+      const failure = yield* harness
+        .tracked(connections.begin(firstRead(saved.connectionId)))
+        .pipe(Effect.flip);
+
+      assert.equal(failure._tag, "OnshapeConnectionNotFoundError");
+      assert.deepEqual(harness.reported.routes.at(-1), {
+        chosen: false,
+        connectionId: saved.connectionId,
+        fallback: { from: "browser-session", reason: "refused", account: ADA },
+      });
+    }).pipe(Effect.provide(harness.layer));
+  });
 });
 
 it.layer(NodeServices.layer)("the project's choice of access", (it) => {
@@ -958,6 +1065,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       // The fallback is recorded, never silent.
       assert.deepEqual(harness.reported.routes, [
         {
+          chosen: true,
           route: "api-key",
           connectionId: saved.connectionId,
           connectionName: key.name,
@@ -1303,6 +1411,7 @@ it.layer(NodeServices.layer)("an operation through the browser", (it) => {
       }
       assert.deepEqual(harness.reported.routes, [
         {
+          chosen: true,
           route: "browser-session",
           connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
           account: ADA,

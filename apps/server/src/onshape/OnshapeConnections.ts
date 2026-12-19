@@ -1187,19 +1187,26 @@ export const make = Effect.gen(function* () {
               readonly step: "fail";
               readonly error: OnshapeConnectionError;
               readonly chosen: boolean;
+              /** Where the access's calls would have counted, when it got that far. */
+              readonly meter: OnshapeAccess["meter"];
             },
-          OnshapeConnectionError
+          never
         > {
-          const offer = yield* kind.open(choice, { host, ask });
+          const opened = yield* kind.open(choice, { host, ask }).pipe(Effect.result);
+          // A connection that is gone, or for another host, fails before anything is chosen.
+          if (Result.isFailure(opened))
+            return { step: "fail", error: opened.failure, chosen: false, meter: null };
+          const offer = opened.success;
+          const meter = offer.access?.meter ?? null;
           if (offer.doubt !== null) {
             const step = decideAccess(offer.doubt.reason, hasNext);
             if (step === "next")
               return { step, doubt: offer.doubt, account: offer.access?.account ?? null };
             if (step === "fail" || offer.access === null)
-              return { step: "fail", error: offer.doubt.error, chosen: false };
+              return { step: "fail", error: offer.doubt.error, chosen: false, meter };
           }
           if (offer.access === null)
-            return { step: "fail", error: offer.doubt.error, chosen: false };
+            return { step: "fail", error: offer.doubt.error, chosen: false, meter };
           const access = offer.access;
           // A wait Onshape asked of this kind, or a spent budget, fails the operation before the
           // access is chosen: the next operation may choose it, or another, once that changes.
@@ -1208,10 +1215,11 @@ export const make = Effect.gen(function* () {
             Effect.result,
           );
           if (Result.isFailure(waiting))
-            return { step: "fail", error: waiting.failure, chosen: false };
+            return { step: "fail", error: waiting.failure, chosen: false, meter };
           // Chosen: what fails from here on is this access's, and the outcome says so.
           const route = isRoute(access.kind) ? access.kind : undefined;
           yield* reporter.route({
+            chosen: true,
             ...(route === undefined ? {} : { route }),
             connectionId: access.meter?.connectionId ?? null,
             ...(access.meter?.name === undefined ? {} : { connectionName: access.meter.name }),
@@ -1226,7 +1234,7 @@ export const make = Effect.gen(function* () {
           const doubt = { reason: doubtOf(answer.failure), error: answer.failure };
           return decideAccess(doubt.reason, hasNext) === "next"
             ? { step: "next", doubt, account: access.account }
-            : { step: "fail", error: answer.failure, chosen: true };
+            : { step: "fail", error: answer.failure, chosen: true, meter };
         }).pipe(
           Effect.provideService(CadProgressReporter, {
             ...reporter,
@@ -1243,7 +1251,20 @@ export const make = Effect.gen(function* () {
         // The calls of the access the operation ran on, or failed on, are the operation's.
         if (attempt.step === "served" || attempt.chosen)
           for (let counted = 0; counted < asked; counted++) yield* reporter.apiCall;
-        if (attempt.step === "fail") return yield* attempt.error;
+        if (attempt.step === "fail") {
+          // Failed before it was chosen: the outcome still names its connection and why the
+          // accesses before it were passed over, and says nothing ran (`chosen` false). An
+          // operation that chose an access before reports it again, so it is not blamed.
+          const connectionId = attempt.meter?.connectionId ?? choice.connectionId ?? null;
+          if (!attempt.chosen && (fallback !== undefined || connectionId !== null))
+            yield* reporter.route({
+              chosen: false,
+              connectionId,
+              ...(attempt.meter?.name === undefined ? {} : { connectionName: attempt.meter.name }),
+              ...(fallback === undefined ? {} : { fallback }),
+            });
+          return yield* attempt.error;
+        }
         return operationOn(attempt.access, host, attempt.body);
       }
       // The last access is never passed over (`decideAccess` "use" or "fail" with nothing

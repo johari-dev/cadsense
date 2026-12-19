@@ -397,7 +397,11 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       // so the usage shown is not the key's.
       assert.deepEqual(
         yield* outcomeOf({
-          route: { route: "browser-session", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+          route: {
+            chosen: true,
+            route: "browser-session",
+            connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+          },
         }),
         { calls: 0, usage: { year: 2026, used: 40, limit: 2_500 }, route: "browser-session" },
       );
@@ -405,7 +409,7 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       assert.deepEqual(
         yield* outcomeOf({
           browserSession: true,
-          route: { route: "api-key", connectionId: source.connectionId },
+          route: { chosen: true, route: "api-key", connectionId: source.connectionId },
         }),
         { calls: 0, usage: { year: 2026, used: 3, limit: 2_500 }, route: "api-key" },
       );
@@ -427,13 +431,49 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       assert.equal((yield* Ref.get(h.calls)).filter((call) => call === "remote").length, 1);
     }),
   );
+  it.effect("records a key not chosen as no route, with its fallback and the time to retry", () =>
+    Effect.gen(function* () {
+      // The browser was passed over, and the key waits out Onshape's limit: nothing ran.
+      const fallback = { from: "browser-session", reason: "no-browser" } as const;
+      const h = yield* harness({
+        rateLimit: true,
+        route: {
+          chosen: false,
+          connectionId: source.connectionId,
+          connectionName: "Team CAD",
+          fallback,
+        },
+      });
+      const expected = DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: 60 }));
+      yield* h.service.start({ projectId, kind: "discover" });
+      const outcome = yield* Deferred.await(h.settled);
+      assert.equal(outcome.type, "project.cad.operation.end");
+      if (outcome.type !== "project.cad.operation.end") return;
+      assert.equal(outcome.retryAt, expected);
+      assert.deepEqual(outcome.apiCalls, {
+        calls: 0,
+        usage: { year: 2026, used: 3, limit: 2_500 },
+        connectionName: "Team CAD",
+        fallback,
+      });
+      assert.deepEqual(outcome.onshapeFailure, {
+        mode: "browser-then-key",
+        error: new OnshapeRateLimitError({ retryAfterSeconds: 60 }),
+        fallback,
+      });
+    }),
+  );
   // A wait is an access's, not the project's: the next operation may run on another access.
   // `OnshapeConnections.begin` keeps each access's wait, where it chooses one.
   it.effect("records no retry deadline for a limit on an access the operation chose", () =>
     Effect.gen(function* () {
       for (const route of [
-        { route: "browser-session", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
-        { route: "api-key", connectionId: source.connectionId },
+        {
+          chosen: true,
+          route: "browser-session",
+          connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+        },
+        { chosen: true, route: "api-key", connectionId: source.connectionId },
       ] as const) {
         const h = yield* harness({ rateLimit: true, route });
         yield* h.service.start({ projectId, kind: "discover" });

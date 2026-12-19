@@ -378,7 +378,12 @@ that read on it.
   again.
 - The access is recorded as chosen (`CadProgressReporter.route`) before its first request, so a
   failure is told by the access that made it: a key's refusal says to check the key, and the
-  browser's, `OnshapeBrowserRefusedError`, says to sign in, with the account Onshape refused.
+  browser's, `OnshapeBrowserRefusedError`, says to sign in, with the account Onshape refused. An
+  access that fails before it is chosen (its budget spent, a wait not over, its connection gone)
+  is reported as not chosen (`chosen: false`): the outcome then names its connection and why the
+  accesses before it were passed over, and no route, so the browser an operation passed over is
+  never blamed for the key's failure. The failure record (`onshapeFailure.fallback`) keeps that
+  fallback too, for a key whose usage can no longer be read.
 - Onshape limits each kind of access by itself. After a 429 with Retry-After the server makes no
   call on that kind until the time has passed, and other kinds go on. The wait is checked where
   an access is chosen: an operation that would use a waiting access fails at once, with the time

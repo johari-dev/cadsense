@@ -210,7 +210,7 @@ it.layer(NodeServices.layer)("a third kind of access, registered only here", (it
       assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
       // The record has no word for this kind, so it names no route, and counts on no connection.
       assert.deepEqual(harness.reported, [
-        { connectionId: null, account: { id: "app-user", name: "App User" } },
+        { chosen: true, connectionId: null, account: { id: "app-user", name: "App User" } },
       ]);
     }).pipe(Effect.provide(harness.layer));
   });

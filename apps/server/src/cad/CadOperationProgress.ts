@@ -21,8 +21,13 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
  * any. `begin` reports it before the access's first request, so a failure is told by the access
  * that made it. An operation that passed an access over and then chose another reports twice; the
  * last report is the access it ran on.
+ *
+ * `chosen` is false for an access that failed before it was chosen (its budget spent, Onshape's
+ * wait not over, its connection gone): the report then names its connection and the fallback,
+ * and no route, because nothing ran on it.
  */
 export interface OnshapeOperationRoute extends Omit<CadOperationApiCalls, "calls" | "usage"> {
+  readonly chosen: boolean;
   readonly connectionId: OnshapeConnectionId | null;
 }
 
