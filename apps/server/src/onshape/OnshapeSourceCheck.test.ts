@@ -140,48 +140,45 @@ it.layer(NodeServices.layer)("the sidebar's check before a message", (it) => {
     { name: "a sidebar project (built-in connection)", mode: undefined },
   ] as const;
   for (const { name, mode } of modes)
-    it.effect(
-      `${name}: reads the revision through the tab, and never with the key (1, 4, 5)`,
-      () => {
-        const harness = makeHarness();
-        return Effect.gen(function* () {
-          const connections = yield* OnshapeConnections.OnshapeConnections;
-          const saved = yield* connections.create(key);
-          const relay = yield* tabAnswering(200, 200);
-          yield* offer(relay);
-          const source = sourceFor(
-            mode === undefined ? BROWSER_SESSION_ONSHAPE_CONNECTION_ID : saved.connectionId,
-            mode,
-          );
+    it.effect(`${name}: reads the revision through the tab, and never with the key`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const connections = yield* OnshapeConnections.OnshapeConnections;
+        const saved = yield* connections.create(key);
+        const relay = yield* tabAnswering(200, 200);
+        yield* offer(relay);
+        const source = sourceFor(
+          mode === undefined ? BROWSER_SESSION_ONSHAPE_CONNECTION_ID : saved.connectionId,
+          mode,
+        );
 
-          const changed = yield* checkOnshapeSource({ source, root, current: SNAPSHOT_REVISION });
-          const same = yield* checkOnshapeSource({ source, root, current: NEWER_REVISION });
+        const changed = yield* checkOnshapeSource({ source, root, current: SNAPSHOT_REVISION });
+        const same = yield* checkOnshapeSource({ source, root, current: NEWER_REVISION });
 
-          assert.deepEqual(changed, { status: "changed", revision: NEWER_REVISION });
-          assert.deepEqual(same, { status: "unchanged", revision: NEWER_REVISION });
-          // Only the key's own verification, when it was saved.
-          assert.lengthOf(harness.direct, 1);
-          assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
-          // The sync's first reads: Onshape's sign-in check, then the revision read, once each.
-          assert.deepEqual(paths(relay.calls), [
-            SESSIONINFO_PATH,
-            REVISION_PATH,
-            SESSIONINFO_PATH,
-            REVISION_PATH,
-          ]);
-          for (const call of relay.calls) assert.isUndefined(call.headers.authorization);
-        }).pipe(Effect.provide(harness.layer));
-      },
-    );
+        assert.deepEqual(changed, { status: "changed", revision: NEWER_REVISION });
+        assert.deepEqual(same, { status: "unchanged", revision: NEWER_REVISION });
+        // Only the key's own verification, when it was saved.
+        assert.lengthOf(harness.direct, 1);
+        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+        // The sync's first reads: Onshape's sign-in check, then the revision read, once each.
+        assert.deepEqual(paths(relay.calls), [
+          SESSIONINFO_PATH,
+          REVISION_PATH,
+          SESSIONINFO_PATH,
+          REVISION_PATH,
+        ]);
+        for (const call of relay.calls) assert.isUndefined(call.headers.authorization);
+      }).pipe(Effect.provide(harness.layer));
+    });
 
-  it.effect("reads the same revision the sync's first read pins (5)", () =>
+  it.effect("reads the same revision the sync's first read pins", () =>
     Effect.sync(() => {
       const source = sourceFor(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
       assert.deepEqual(onshapeRevisionRead(source), { path: REVISION_PATH, query: "" });
     }),
   );
 
-  it.effect("key only, or another Onshape host: unknown, with no call at all (1, 2)", () => {
+  it.effect("key only, or another Onshape host: unknown, with no call at all", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
@@ -203,7 +200,7 @@ it.layer(NodeServices.layer)("the sidebar's check before a message", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("no browser, or a browser with no Onshape tab: unknown, and no key call (1, 3)", () => {
+  it.effect("no browser, or a browser with no Onshape tab: unknown, and no key call", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
@@ -222,7 +219,7 @@ it.layer(NodeServices.layer)("the sidebar's check before a message", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("reads through a signed-out tab, as a public document allows (6)", () => {
+  it.effect("reads through a signed-out tab, as a public document allows", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const relay = yield* tabAnswering(204, 200);
@@ -236,7 +233,7 @@ it.layer(NodeServices.layer)("the sidebar's check before a message", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("no snapshot, or a pinned microversion: no call (7)", () => {
+  it.effect("no snapshot, or a pinned microversion: no call", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const relay = yield* tabAnswering(200, 200);
@@ -261,7 +258,7 @@ it.layer(NodeServices.layer)("the sidebar's check before a message", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("a refused or failed read is unknown, never an error (8)", () => {
+  it.effect("a refused or failed read is unknown, never an error", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const source = sourceFor(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
@@ -278,7 +275,7 @@ it.layer(NodeServices.layer)("the sidebar's check before a message", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("a tab too slow to answer is unknown after a few seconds (8)", () => {
+  it.effect("a tab too slow to answer is unknown after a few seconds", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const asked = yield* Deferred.make<void>();
