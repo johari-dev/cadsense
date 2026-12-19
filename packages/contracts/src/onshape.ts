@@ -67,12 +67,13 @@ export type OnshapeRoute = typeof OnshapeRoute.Type;
 
 /**
  * An Onshape account an operation acted as: through a browser, the user its tab is signed in as.
- * `id` is Onshape's user id (the `id` of its `sessioninfo` answer). `name` is absent when Onshape
- * did not say.
+ * `id` is Onshape's user id, and `name` and `email` the user's, from Onshape's `sessioninfo`
+ * answer. Either is absent when Onshape did not say.
  */
 export const OnshapeAccount = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
   name: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  email: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(320))),
 });
 export type OnshapeAccount = typeof OnshapeAccount.Type;
 

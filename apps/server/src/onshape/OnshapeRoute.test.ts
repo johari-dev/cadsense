@@ -62,6 +62,16 @@
  *
  * 27. Every operation waits the relay's full minute on the sign-in check before it uses the key.
  * 28. A tab that answers the check slowly, but does answer, is given up on.
+ *
+ * And one browser, one account (`relays`, `executeOn`):
+ *
+ * 29. A second browser the server holds receives a call of an operation that started in the
+ *     first, by itself or when the first has no tab any more.
+ * 30. The browser an operation started in goes away, and the operation goes on in another browser
+ *     or on the key.
+ * 31. That browser signs in to Onshape as someone else, and the operation goes on as that user.
+ * 32. The operation's outcome does not say which Onshape account it ran as.
+ * 33. A browser that is signed out is chosen though another is signed in.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -348,11 +358,12 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
         const json = yield* started.readJson(documentRead).pipe(Effect.asVoid, Effect.flip);
         const binary = yield* started.readBinary(documentRead).pipe(Effect.flip);
 
-        // The failure says to open the browser again. Nothing went to Onshape with the key.
-        assert.deepEqual(
-          [json._tag, binary._tag],
-          ["OnshapeResponseError", "OnshapeResponseError"],
-        );
+        // The failure says the browser went away. Nothing went to Onshape with the key.
+        for (const failure of [json, binary])
+          assert.deepEqual(
+            failure._tag === "OnshapeBrowserUnavailableError" && failure.reason,
+            "gone",
+          );
         assert.lengthOf(harness.direct, 1);
         assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
 
@@ -873,6 +884,133 @@ it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
       }).pipe(Effect.provide(harness.layer));
     },
   );
+});
+
+it.layer(NodeServices.layer)("an operation through the browser", (it) => {
+  const ADA = { id: "ada-onshape-id", name: "Ada Lovelace", email: "ada@example.com" };
+  /** A browser's tab signed in as `user()`, which answers `sessioninfo` as Onshape does. */
+  const browser = (user: () => typeof ADA | null, options?: Parameters<typeof fakeRelay>[1]) =>
+    fakeRelay((call) => (call.url === SESSIONINFO_URL && user() === null ? 204 : 200), {
+      ...options,
+      user: () => user()?.id ?? null,
+      body: (call) =>
+        call.url === SESSIONINFO_URL ? (user() ?? {}) : { via: options?.name ?? "relay" },
+    });
+  const geometryRead = {
+    path: `/api/v17/partstudios/d/${DOCUMENT_ID}/m/${"e".repeat(24)}/e/${"f".repeat(24)}/gltf`,
+    query: "",
+  };
+
+  it.effect("runs in one browser only, and records the account it ran as (29, 32)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      let tabOpen = true;
+      const first = yield* browser(() => ADA, { name: "first", noTab: () => !tabOpen });
+      const second = yield* browser(() => ADA, { name: "second" });
+      const saved = yield* connections.create(key);
+      // The most recent browser is asked first.
+      yield* offer(second);
+      yield* offer(first);
+
+      const operation = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+      yield* operation.readBinary(geometryRead);
+      // The first browser loses its tab. The call fails there, and the second is not asked.
+      tabOpen = false;
+      const failure = yield* operation.readBinary(geometryRead).pipe(Effect.flip);
+
+      assert.deepEqual(operation.body, { via: "first" });
+      assert.lengthOf(second.calls, 0);
+      assert.equal(failure._tag, "OnshapeResponseError");
+      // Every call of the operation named the browser and the user.
+      for (const call of first.calls.slice(1)) {
+        assert.equal(call.headers["x-cadsense-relay-id"], first.id);
+        assert.equal(call.headers["x-cadsense-onshape-user"], ADA.id);
+      }
+      assert.deepEqual(harness.reported.routes, [
+        {
+          route: "browser-session",
+          connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+          account: ADA,
+        },
+      ]);
+      // Nothing went to Onshape with the key but its verification.
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("fails when its browser goes, and never goes on in another or on the key (30)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const first = yield* browser(() => ADA, { name: "first" });
+      const saved = yield* connections.create(key);
+      yield* offer(first);
+      const operation = yield* connections.begin(firstRead(saved.connectionId));
+
+      // Another browser arrives, and the first goes away.
+      const second = yield* browser(() => ADA, { name: "second" });
+      yield* offer(second);
+      yield* first.close;
+      const failure = yield* operation.readBinary(geometryRead).pipe(Effect.flip);
+
+      assert.equal(failure._tag, "OnshapeBrowserUnavailableError");
+      assert.match(failure.message, /no longer connected/);
+      assert.lengthOf(second.calls, 0);
+      assert.lengthOf(harness.direct, 1);
+      // The next operation chooses again.
+      assert.deepEqual((yield* connections.begin(firstRead(saved.connectionId))).body, {
+        via: "second",
+      });
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("fails when its browser signs in as someone else, and makes no call (31)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      let user: typeof ADA | null = ADA;
+      const relay = yield* browser(() => user);
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+      const operation = yield* connections.begin(firstRead(saved.connectionId));
+      const calls = relay.calls.length;
+
+      user = { id: "grace-onshape-id", name: "Grace Hopper", email: "grace@example.com" };
+      const failure = yield* operation.readBinary(geometryRead).pipe(Effect.flip);
+
+      assert.equal(
+        failure._tag === "OnshapeBrowserUnavailableError" && failure.reason,
+        "wrong-user",
+      );
+      assert.deepEqual(relay.wrongUser, [ADA.id]);
+      assert.lengthOf(relay.calls, calls);
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("chooses a signed-in browser over a signed-out one (33)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const signedIn = yield* browser(() => ADA, { name: "signed-in" });
+      const signedOut = yield* browser(() => null, { name: "signed-out" });
+      yield* offer(signedIn);
+      yield* offer(signedOut);
+
+      const operation = yield* harness.tracked(
+        connections.begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)),
+      );
+
+      assert.deepEqual(operation.body, { via: "signed-in" });
+      // The signed-out browser was asked who it is, and nothing else.
+      assert.deepEqual(
+        signedOut.calls.map((call) => call.url),
+        [SESSIONINFO_URL],
+      );
+      assert.deepEqual(harness.reported.routes.at(-1)?.account, ADA);
+    }).pipe(Effect.provide(harness.layer));
+  });
 });
 
 it.layer(NodeServices.layer)("the built-in connection, as relays come and go", (it) => {

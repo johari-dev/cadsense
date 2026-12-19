@@ -303,8 +303,13 @@ not use `execute`, which lets each call find a browser.
     for the call. No other browser is asked.
   - Any other `OnshapeTransportFailure`: the call may have run, and is not sent again.
 - A tab's own answer, an Onshape 401 or 403 included, comes back as a response with its status.
-- This is independent of routes and connections. Nothing calls it yet:
-  `OnshapeConnections.begin` still sends each call with `execute`.
+- This is independent of routes and connections. The browser access uses it for every call of an
+  operation (`OnshapeBrowserAccess.ts`): `begin` asks each browser in turn, most recent first,
+  Onshape's `sessioninfo` through that browser alone, and binds the operation to the first one
+  signed in, and to its user. `OnshapeRelayGone` and `OnshapeRelayWrongUser` end the operation
+  as `OnshapeBrowserUnavailableError` "gone" and "wrong-user". The operation's outcome records
+  the account (`CadOperationApiCalls.account`: id, and name and email when Onshape gave them).
+  Only `relays` and the bound sign-in check go to a browser the operation did not choose.
 
 **Connections and accesses.** An access is one way to reach Onshape for one account
 (`OnshapeAccess.ts`). The browser session goes through a relay, unsigned
@@ -667,12 +672,12 @@ brings back the Cadsense button.
   panel reaches a Part Studio only over Onshape's own websocket, which a content script cannot
   read. After such a change the sidebar stays on the project of the configuration the tab was
   opened in. The sidebar's header names the tab, and not its configuration.
-- With several browsers, a call goes to the one whose host registered last. Only a browser with
-  no Onshape tab for the call passes it on. When a tab takes the call and Onshape refuses it,
-  such as a signed-out tab, that is the answer, and no other browser is asked.
-- No operation is tied to one browser and one account yet. The server can do it (`relays`,
-  `executeOn`), and `OnshapeConnections.begin` does not use it: each call of a sync still finds
-  a browser by itself. Until it does, a sync that starts in one browser can go on in another.
+- With several browsers, an operation runs in the first, by host registration, most recent
+  first, that is signed in to Onshape. It does not compare which of them can read the document:
+  when Onshape refuses that browser's account, the operation does not try the next browser.
+- An operation that starts in a signed-out browser (a public document, and nothing after the
+  browser in the project's order) is bound to that browser and no user. A sign-in part way
+  through is not noticed, and the rest of the operation runs as the user who signed in.
 - The signed-in user's id has only been seen in Onshape's API description (the `id` of
   `BTUserOAuth2SummaryInfo`), not in a live answer: the end-to-end runs are signed out. They
   show that a signed-out tab refuses a call that names a user, not that a signed-in tab makes

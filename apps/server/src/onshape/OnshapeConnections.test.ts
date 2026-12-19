@@ -185,8 +185,23 @@ const makeHarness = <E, R>(
         ),
     }),
   );
-  // A browser session that holds one relay for the whole test, or none. Relays that come and go
-  // are in `OnshapeRoute.test.ts`, on real sockets.
+  // A browser session that holds one relay for the whole test, or none. Relays that come and go,
+  // and calls bound to one of several, are in `OnshapeRoute.test.ts`, on real sockets.
+  const relayed = <E, R>(request: OnshapeTransport.OnshapeTransportRequest<E, R>) =>
+    Effect.sync(() => {
+      const { beforeChunk: _guard, ...recorded } = request;
+      state.relayRequests.push(recorded);
+    }).pipe(
+      Effect.andThen(request.onResponse?.(state.relayStatus) ?? Effect.void),
+      Effect.as({
+        status: state.relayStatus,
+        retryAfter: null,
+        ...(request.responseType === "json" ? { body: { via: "relay" } } : {}),
+        ...(request.responseType === "binary"
+          ? { bytes: new Uint8Array([9]), contentType: "model/gltf-binary" }
+          : {}),
+      }),
+    );
   const relayLayer = Layer.succeed(
     OnshapeTransport.OnshapeBrowserSession,
     OnshapeTransport.OnshapeBrowserSession.of({
@@ -194,24 +209,10 @@ const makeHarness = <E, R>(
       changes: Effect.succeed(0),
       register: () => Effect.void,
       remove: () => Effect.void,
-      // `OnshapeConnections` binds no operation to a browser yet, so these two are never run.
-      relays: Effect.succeed([]),
-      executeOn: ({ relayId }) => Effect.fail(new OnshapeTransport.OnshapeRelayGone({ relayId })),
-      execute: (request) =>
-        Effect.sync(() => {
-          const { beforeChunk: _guard, ...recorded } = request;
-          state.relayRequests.push(recorded);
-        }).pipe(
-          Effect.andThen(request.onResponse?.(state.relayStatus) ?? Effect.void),
-          Effect.as({
-            status: state.relayStatus,
-            retryAfter: null,
-            ...(request.responseType === "json" ? { body: { via: "relay" } } : {}),
-            ...(request.responseType === "binary"
-              ? { bytes: new Uint8Array([9]), contentType: "model/gltf-binary" }
-              : {}),
-          }),
-        ),
+      relays: Effect.succeed(relay ? [{ id: "the-relay", userId: null }] : []),
+      executeOn: ({ relayId }, request) =>
+        relay ? relayed(request) : Effect.fail(new OnshapeTransport.OnshapeRelayGone({ relayId })),
+      execute: relayed,
     }),
   );
   const dependencies = Layer.mergeAll(

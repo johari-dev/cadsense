@@ -2,12 +2,21 @@ import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   ONSHAPE_API_BASE_PATH,
   ONSHAPE_PUBLIC_STACK_ORIGIN,
+  OnshapeAccount,
   OnshapeBrowserUnavailableError,
+  type OnshapeConnectionError,
+  OnshapeResponseError,
 } from "@cadsense/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
-import type { OnshapeAccess, OnshapeAccessKind } from "./OnshapeAccess.ts";
-import type { OnshapeBrowserSession } from "./OnshapeTransport.ts";
+import type { OnshapeAccess, OnshapeAccessDoubt, OnshapeAccessKind } from "./OnshapeAccess.ts";
+import {
+  OnshapeRelayGone,
+  OnshapeRelayWrongUser,
+  type OnshapeBrowserSession,
+} from "./OnshapeTransport.ts";
 
 export const BROWSER_SESSION_ACCESS_KIND = "browser-session";
 
@@ -26,6 +35,16 @@ const SESSION_PATH = `${ONSHAPE_API_BASE_PATH}/users/sessioninfo`;
  *   next operation asks the tab again.
  */
 const SESSION_CHECK_DEADLINE = "5 seconds";
+/** Who a signed-in tab is, from its `sessioninfo` answer, as far as Onshape said. */
+const decodeAccount = Schema.decodeUnknownOption(OnshapeAccount);
+const decodeAccountId = Schema.decodeUnknownOption(Schema.Struct({ id: OnshapeAccount.fields.id }));
+const isRelayGone = Schema.is(OnshapeRelayGone);
+const isRelayWrongUser = Schema.is(OnshapeRelayWrongUser);
+
+const doubt = (
+  reason: OnshapeAccessDoubt["reason"],
+  error: OnshapeConnectionError,
+): OnshapeAccessDoubt => ({ reason, error });
 
 /**
  * The browser session: Onshape through a browser tab's signed-in session, by way of the relays
@@ -33,73 +52,116 @@ const SESSION_CHECK_DEADLINE = "5 seconds";
  * reads every studio through it (`fetchProfile` "unmetered"), and its calls count on the built-in
  * connection's row, never on a key.
  *
- * `open` offers it for documents on `https://cad.onshape.com` only, which is all a relay serves
- * (`allowedOnshapeCall`), and asks the tab Onshape's `sessioninfo`: a signed-out tab can list a
- * public document and is then refused its geometry, so it is offered with the doubt
- * "signed-out". `ready` is whether the server holds a relay, and makes the built-in connection's
- * row the first time it does.
+ * One browser, one account. `open` lists the browsers there now (`relays`, most recent first) and
+ * asks each in turn Onshape's `sessioninfo`, through that browser only. The access it offers is
+ * bound to the first browser signed in to Onshape, and to the user it is signed in as: every call
+ * of the operation goes to that browser (`executeOn`), and runs only while it is signed in as
+ * that user. When that browser goes away, or signs in as someone else, the call fails
+ * (`OnshapeBrowserUnavailableError` "gone" or "wrong-user") and the operation with it: it never
+ * goes on in another browser or on a key.
+ *
+ * What `open` offers, by what it finds:
+ *
+ * - Not `https://cad.onshape.com`, which is all a relay serves (`allowedOnshapeCall`), or no
+ *   relay: no access, "no-browser".
+ * - A browser signed in: the access, bound to it and its user.
+ * - None signed in, one signed out: the access, bound to that browser and no user, with the doubt
+ *   "signed-out". A signed-out tab can list a public document and is then refused its geometry.
+ * - Browsers with no Onshape tab, or gone: no access, "no-tab" or "no-browser".
+ * - A browser that does not answer in `SESSION_CHECK_DEADLINE`: no access, "not-answering".
+ * - Onshape limiting the browser (429): no access, "rate-limited".
+ *
+ * `ready` is whether the server holds a relay, and makes the built-in connection's row the first
+ * time it does.
  */
 export const makeBrowserAccessKind = (deps: {
   readonly session: OnshapeBrowserSession["Service"];
   readonly ready: Effect.Effect<boolean>;
 }): OnshapeAccessKind => {
-  const access: OnshapeAccess = {
+  /** The access bound to the browser of `relayId`, acting as `account` when it is known. */
+  const boundTo = (relayId: string, account: OnshapeAccount | null): OnshapeAccess => ({
     kind: BROWSER_SESSION_ACCESS_KIND,
-    account: null,
+    account,
     meter: { connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID, budget: false },
     fetchProfile: "unmetered",
-    send: (request) => deps.session.execute(request),
-  };
+    send: (request) =>
+      deps.session
+        .executeOn({ relayId, ...(account === null ? {} : { userId: account.id }) }, request)
+        .pipe(
+          Effect.mapError((error) =>
+            isRelayGone(error)
+              ? new OnshapeBrowserUnavailableError({ reason: "gone" })
+              : isRelayWrongUser(error)
+                ? new OnshapeBrowserUnavailableError({ reason: "wrong-user" })
+                : error,
+          ),
+        ),
+  });
   const noBrowser = {
     access: null,
-    doubt: {
-      reason: "no-browser",
-      error: new OnshapeBrowserUnavailableError({ reason: "no-browser" }),
-    },
+    doubt: doubt("no-browser", new OnshapeBrowserUnavailableError({ reason: "no-browser" })),
   } as const;
   return {
     kind: BROWSER_SESSION_ACCESS_KIND,
     open: Effect.fn("OnshapeBrowserAccess.open")(function* (_choice, { host, ask }) {
       if (host !== ONSHAPE_PUBLIC_STACK_ORIGIN || !(yield* deps.ready)) return noBrowser;
-      return yield* ask(access, { path: SESSION_PATH, query: "" }).pipe(
-        // A tab that does not answer in time cannot, for this operation.
-        Effect.timeoutOrElse({
-          duration: SESSION_CHECK_DEADLINE,
-          orElse: () =>
-            Effect.fail(new OnshapeBrowserUnavailableError({ reason: "not-answering" })),
-        }),
-        Effect.map((session) =>
-          session.status === 200
-            ? { access, doubt: null }
-            : {
-                access,
-                doubt: {
-                  reason: "signed-out" as const,
-                  error: new OnshapeBrowserUnavailableError({ reason: "no-browser" }),
-                },
-              },
-        ),
-        Effect.catch((error) =>
-          Effect.succeed({
-            access: null,
-            doubt: {
-              reason:
-                error._tag === "OnshapeRateLimitError"
-                  ? ("rate-limited" as const)
-                  : error._tag === "OnshapeResponseError" && error.reason === "no-browser-tab"
-                    ? ("no-tab" as const)
-                    : error._tag === "OnshapeBrowserUnavailableError" &&
-                        error.reason === "not-answering"
-                      ? ("not-answering" as const)
-                      : error._tag === "OnshapeInvalidCredentialsError" ||
-                          error._tag === "OnshapeInsufficientPermissionsError"
-                        ? ("signed-out" as const)
-                        : ("failed" as const),
-              error,
-            },
+      let signedOut: OnshapeAccess | null = null;
+      let noTab = false;
+      for (const relay of yield* deps.session.relays) {
+        const unbound = boundTo(relay.id, null);
+        const session = yield* ask(unbound, { path: SESSION_PATH, query: "" }).pipe(
+          // A tab that does not answer in time cannot, for this operation.
+          Effect.timeoutOrElse({
+            duration: SESSION_CHECK_DEADLINE,
+            orElse: () =>
+              Effect.fail(new OnshapeBrowserUnavailableError({ reason: "not-answering" })),
           }),
-        ),
-      );
+          Effect.result,
+        );
+        if (session._tag === "Success") {
+          if (session.success.status !== 200) {
+            signedOut ??= unbound;
+            continue;
+          }
+          const body = session.success.body;
+          const account = Option.getOrNull(
+            Option.orElse(decodeAccount(body), () => decodeAccountId(body)),
+          );
+          return { access: boundTo(relay.id, account), doubt: null };
+        }
+        const error = session.failure;
+        switch (error._tag) {
+          case "OnshapeResponseError":
+            if (error.reason !== "no-browser-tab")
+              return { access: null, doubt: doubt("failed", error) };
+            noTab = true;
+            continue;
+          case "OnshapeBrowserUnavailableError":
+            // This browser went away while it was asked. Another may be there.
+            if (error.reason === "gone") continue;
+            return { access: null, doubt: doubt("not-answering", error) };
+          case "OnshapeRateLimitError":
+            return { access: null, doubt: doubt("rate-limited", error) };
+          // Onshape refused the tab's session itself: it is signed out.
+          case "OnshapeInvalidCredentialsError":
+          case "OnshapeInsufficientPermissionsError":
+            signedOut ??= unbound;
+            continue;
+          default:
+            return { access: null, doubt: doubt("failed", error) };
+        }
+      }
+      if (signedOut !== null)
+        return {
+          access: signedOut,
+          doubt: doubt("signed-out", new OnshapeBrowserUnavailableError({ reason: "no-browser" })),
+        };
+      return noTab
+        ? {
+            access: null,
+            doubt: doubt("no-tab", new OnshapeResponseError({ reason: "no-browser-tab" })),
+          }
+        : noBrowser;
     }),
   };
 };
