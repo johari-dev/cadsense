@@ -122,6 +122,10 @@ function makeServerLayer(baseDir: string, options: ServerOptions) {
             changes: Effect.succeed(0),
             register: () => Effect.void,
             remove: () => Effect.void,
+            // These tests bind no operation to a browser, so the two are never run.
+            relays: Effect.succeed([]),
+            executeOn: ({ relayId }) =>
+              Effect.fail(new OnshapeTransport.OnshapeRelayGone({ relayId })),
           }),
         ),
         Layer.succeed(
