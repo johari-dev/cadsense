@@ -7,10 +7,10 @@ import {
   ScanIcon,
   StackIcon,
   PencilSimpleIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { useCallback, useMemo } from "react";
 
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import { DesignBriefCard } from "../designBrief/DesignBriefEntry";
 import { singleCadModelName } from "~/cad/cadModelName";
 import { useModelThumbnail } from "~/cad/modelThumbnails";
@@ -26,8 +26,8 @@ import {
   MenuRadioItem,
   MenuSeparator,
   MenuTrigger,
-} from "../ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+} from "@cadsense/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 /** Prompts the hero offers as one-click starts. The first is the suggested one. */
 const STARTING_TASKS = [

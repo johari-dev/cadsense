@@ -1,7 +1,7 @@
 "use client";
 
 import type { DesktopPreviewPointerEvent } from "@cadsense/contracts";
-import { CursorIcon as MousePointer2 } from "~/lib/icons";
+import { CursorIcon as MousePointer2 } from "@cadsense/ui/icons";
 import { useEffect, useState } from "react";
 
 import { useBrowserPointerStore } from "~/browser/browserPointerStore";

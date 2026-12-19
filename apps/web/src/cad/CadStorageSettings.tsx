@@ -9,7 +9,7 @@ import { useState } from "react";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { cadStorageEnvironment } from "../state/cadStorage";
 import { useAtomCommand } from "../state/use-atom-command";
-import { Button } from "../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import { SettingsSection } from "../components/settings/settingsLayout";
 import { searchableSetting } from "../components/settings/settingsSearch";
 import { requestCadRemoval } from "./CadRemovalDialog";

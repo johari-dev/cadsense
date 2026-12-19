@@ -2,12 +2,12 @@ import {
   CaretDownIcon as ChevronDownIcon,
   ListChecksIcon as ListTodoIcon,
   XIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { memo } from "react";
 
 import { formatDuration } from "../../session-logic";
-import { cn } from "~/lib/utils";
-import { Button } from "../ui/button";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
 
 export interface ComposerTasksProgress {
   readonly step: string;

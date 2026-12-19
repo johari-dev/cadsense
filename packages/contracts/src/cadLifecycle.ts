@@ -9,7 +9,18 @@ import {
 } from "./baseSchemas.ts";
 import type { OrchestrationProjectShell, OrchestrationThread } from "./orchestration.ts";
 import { CadCaptureId, CadHash, CadRootKind, CadSnapshotId, CadUuid } from "./cad.ts";
-import { OnshapeApiUsage, OnshapeElementId, OnshapeWorkspaceId } from "./onshape.ts";
+import {
+  OnshapeAccessKindName,
+  OnshapeAccessMode,
+  OnshapeAccount,
+  OnshapeApiUsage,
+  OnshapeConnectionError,
+  OnshapeConnectionName,
+  OnshapeElementId,
+  OnshapeFallbackReason,
+  OnshapeRoute,
+  OnshapeWorkspaceId,
+} from "./onshape.ts";
 
 export const CadOperationId = CadUuid.pipe(Schema.brand("CadOperationId"));
 export type CadOperationId = typeof CadOperationId.Type;
@@ -47,11 +58,49 @@ export const CadSnapshotMetadata = Schema.Struct({
   assetBytes: NonNegativeInt,
 });
 export type CadSnapshotMetadata = typeof CadSnapshotMetadata.Type;
-/** The Onshape API calls one CAD operation made, and its connection's yearly usage after it. */
+/**
+ * An access the project prefers was passed over, for `reason`. `from` is its kind: one of
+ * `OnshapeRoute` for the kinds the product has. `account` is the one Onshape refused, when that
+ * is the reason and it is known.
+ */
+export const CadOperationFallback = Schema.Struct({
+  from: OnshapeAccessKindName,
+  reason: OnshapeFallbackReason,
+  account: Schema.optionalKey(OnshapeAccount),
+});
+export type CadOperationFallback = typeof CadOperationFallback.Type;
+/**
+ * The Onshape calls one CAD operation made on its route, and the yearly usage after it of the
+ * connection it ran on. Through a browser tab (`route` "browser-session") Onshape meters none of
+ * them, and `usage` is the built-in connection's own count, which has no real limit. With a key,
+ * `connectionName` names it, and its calls left this year are `usage.limit - usage.used`.
+ */
 export const CadOperationApiCalls = Schema.Struct({
   calls: NonNegativeInt,
   usage: OnshapeApiUsage,
+  // Absent on an operation that failed before it had a route, and on outcomes recorded before
+  // operations chose one.
+  route: Schema.optionalKey(OnshapeRoute),
+  // The Onshape account the route acted as, when known: through a browser, its signed-in user.
+  account: Schema.optionalKey(OnshapeAccount),
+  // The saved connection the route's calls count on, by name, when it is one the user saved.
+  connectionName: Schema.optionalKey(OnshapeConnectionName),
+  // The route the project prefers could not serve the operation, for `reason`, so it ran on the
+  // next one the project allows. Absent when the operation ran on the project's first choice.
+  fallback: Schema.optionalKey(CadOperationFallback),
 });
+/**
+ * Why an Onshape operation failed, for a client to word it: the project's access mode when it
+ * ran, and the error, with its data (a retry time, a spent budget's connection and numbers).
+ */
+export const CadOperationOnshapeFailure = Schema.Struct({
+  mode: OnshapeAccessMode,
+  error: OnshapeConnectionError,
+  // The accesses passed over before the one that failed, as on a success (`apiCalls.fallback`).
+  // Here too, because a failure may have no `apiCalls`: a key that was removed has no usage.
+  fallback: Schema.optionalKey(CadOperationFallback),
+});
+export type CadOperationOnshapeFailure = typeof CadOperationOnshapeFailure.Type;
 export type CadOperationApiCalls = typeof CadOperationApiCalls.Type;
 export const CadOperationOutcome = Schema.Struct({
   operationId: CadOperationId,
@@ -62,12 +111,22 @@ export const CadOperationOutcome = Schema.Struct({
   retryAt: Schema.optionalKey(IsoDateTime),
   // Onshape operations only. Absent on local CAD and on outcomes recorded before it existed.
   apiCalls: Schema.optionalKey(CadOperationApiCalls),
+  // A failed Onshape operation whose failure was Onshape's or its access's.
+  onshapeFailure: Schema.optionalKey(CadOperationOnshapeFailure),
 });
 export const CadRootLineage = Schema.Struct({
   ...CadRootIdentity.fields,
   current: Schema.NullOr(CadSnapshotMetadata),
   rollback: Schema.NullOr(CadSnapshotMetadata),
   lastOutcome: Schema.NullOr(CadOperationOutcome),
+  /**
+   * When the last sync of this root succeeded: the time to show a user as "synced". It is not
+   * `current.createdAt`, which is when the snapshot was made. A sync that finds the model
+   * unchanged keeps the snapshot it has, and still moves this.
+   *
+   * Absent on a root last synced before the field. Then `current.createdAt` is the best known.
+   */
+  syncedAt: Schema.optionalKey(IsoDateTime),
 });
 /**
  * The steps of an Onshape sync, in order. A sync of a microversion skips `checking` and
@@ -95,7 +154,11 @@ export const CadOperationProgress = Schema.Struct({
   // Units the step has finished, and how many it has when known: parts, or bytes downloaded.
   done: Schema.optionalKey(NonNegativeInt),
   total: Schema.optionalKey(NonNegativeInt),
+  // Every Onshape call the operation made so far, on whichever route. Only a key's are metered.
   apiCalls: NonNegativeInt,
+  // The route the operation chose, once it chose one. A browser's calls are not metered, so the
+  // sync toast shows a count, and its "API" badge, for "api-key" only.
+  route: Schema.optionalKey(OnshapeRoute),
 });
 export type CadOperationProgress = typeof CadOperationProgress.Type;
 export const CadOperation = Schema.Struct({

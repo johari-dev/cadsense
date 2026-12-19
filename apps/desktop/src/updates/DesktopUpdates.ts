@@ -227,6 +227,8 @@ function getAutoUpdateDisabledReason(args: {
   disabledByEnv: boolean;
   hasUpdateFeedConfig: boolean;
 }): string | null {
+  // EXPERIMENTAL BUILD ONLY: an update would replace this build with a release without it.
+  if (args.isPackaged) return "Automatic updates are off in this experimental build.";
   if (!args.hasUpdateFeedConfig) {
     return "Automatic updates are not available because no update feed is configured.";
   }

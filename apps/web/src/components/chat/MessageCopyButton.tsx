@@ -1,10 +1,10 @@
 import { memo, useRef } from "react";
-import { CopyIcon, CheckIcon } from "~/lib/icons";
-import { Button } from "../ui/button";
+import { CopyIcon, CheckIcon } from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { anchoredToastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 const ANCHORED_TOAST_TIMEOUT_MS = 1000;
 const onCopy = (ref: React.RefObject<HTMLButtonElement | null>) => {
@@ -61,7 +61,7 @@ export const MessageCopyButton = memo(function MessageCopyButton({
       <TooltipTrigger
         render={
           <Button
-            aria-label="Copy link"
+            aria-label="Copy message"
             disabled={isCopied}
             onClick={() => copyToClipboard(text)}
             ref={ref}

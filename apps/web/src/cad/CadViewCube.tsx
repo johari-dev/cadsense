@@ -4,10 +4,10 @@
 // context nor the browser's 3D compositing (which sorted shared-edge planes unreliably).
 import type { CadViewState } from "@cadsense/contracts";
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { HouseIcon } from "~/lib/icons";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
-import { CAD_VIEW_DIRECTIONS, cadPresetUp } from "./CadSceneModel";
+import { HouseIcon } from "@cadsense/ui/icons";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
+import { CAD_VIEW_DIRECTIONS, cadPresetUp } from "@cadsense/cad-viewer/CadSceneModel";
 
 type Vec = readonly [number, number, number];
 type Preset = Extract<CadViewState["camera"], { kind: "preset" }>["preset"];
@@ -314,7 +314,8 @@ export function CadViewCube({
     <div
       role="group"
       aria-label="View cube"
-      className="pointer-events-auto flex items-center gap-2"
+      // In a narrow viewport the home button stacks above the cube (see CadCameraToolbar).
+      className="pointer-events-auto flex items-center gap-2 @max-[480px]/cad-overlay:flex-col @max-[480px]/cad-overlay:items-end"
     >
       <Tooltip>
         <TooltipTrigger

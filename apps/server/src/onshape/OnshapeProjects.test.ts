@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   OnshapeConnectionId,
   OnshapeConnectionSummary,
   OnshapeDocumentId,
@@ -78,14 +79,13 @@ const makeHarness = Effect.fn(function* (options?: {
             connections: options?.connections ?? [connection],
             catalogUpdatedAt: connection.updatedAt,
           }),
+        begin: unsupported,
         create: unsupported,
         rename: unsupported,
         setApiLimit: unsupported,
         apiUsage: unsupported,
         replaceCredentials: unsupported,
         remove: unsupported,
-        readJson: unsupported,
-        readBinary: unsupported,
       }),
     ),
     Layer.succeed(
@@ -149,6 +149,7 @@ const makeHarness = Effect.fn(function* (options?: {
         getCounts: () => unsupported(),
         getActiveProjectByWorkspaceRoot: () => unsupported(),
         getProjectShellById: () => Effect.succeed(Option.fromNullishOr(options?.project)),
+        getActiveProjectIdByOnshapeSource: () => unsupported(),
         getFirstActiveThreadIdByProjectId: () => unsupported(),
         getThreadShellById: () => unsupported(),
         getThreadMessage: () => unsupported(),
@@ -274,6 +275,89 @@ it.layer(NodeServices.layer)("OnshapeProjects", (it) => {
         mismatch.projects.setConnection({ projectId, connectionId: otherConnectionId }),
       );
       assert.strictEqual(error._tag, "OnshapeProjectHostMismatchError");
+    }),
+  );
+
+  /**
+   * Setting how a project reaches Onshape. Ways it can fail: a key mode names a connection that
+   * is gone, is the built-in browser one, or is for another Onshape host; "browser only" is set
+   * on a host no browser can read; a refused choice is still dispatched.
+   */
+  it.effect("sets a mode, and refuses a key it cannot use", () =>
+    Effect.gen(function* () {
+      const otherHost = OnshapeConnectionSummary.make({
+        ...connection,
+        connectionId: otherConnectionId,
+        host: "https://team.onshape.com",
+      });
+      const harness = yield* makeHarness({ connections: [connection, otherHost], project });
+
+      yield* harness.projects.setAccess({
+        projectId,
+        access: { mode: "key-only", connectionId },
+      });
+      yield* harness.projects.setAccess({ projectId, access: { mode: "browser-only" } });
+      const refused = [
+        yield* Effect.flip(
+          harness.projects.setAccess({
+            projectId,
+            access: { mode: "browser-then-key", connectionId: otherConnectionId },
+          }),
+        ),
+        yield* Effect.flip(
+          harness.projects.setAccess({
+            projectId,
+            access: { mode: "key-only", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+          }),
+        ),
+        yield* Effect.flip(
+          harness.projects.setAccess({
+            projectId,
+            access: {
+              mode: "key-only",
+              connectionId: OnshapeConnectionId.make("00000000-0000-4000-8000-000000000009"),
+            },
+          }),
+        ),
+      ];
+
+      assert.deepStrictEqual(
+        refused.map((error) => error._tag),
+        [
+          "OnshapeProjectHostMismatchError",
+          "OnshapeConnectionNotFoundError",
+          "OnshapeConnectionNotFoundError",
+        ],
+      );
+      assert.deepStrictEqual(
+        (yield* Ref.get(harness.commands)).map((command) =>
+          command.type === "project.onshape.access.set" ? command.access : command.type,
+        ),
+        [{ mode: "key-only", connectionId }, { mode: "browser-only" }],
+      );
+
+      // No browser reads an enterprise host.
+      const enterprise = yield* makeHarness({
+        connections: [otherHost],
+        project: { ...project, onshapeSource: { ...source, host: otherHost.host } },
+      });
+      const browserOnly = yield* Effect.flip(
+        enterprise.projects.setAccess({ projectId, access: { mode: "browser-only" } }),
+      );
+      assert.strictEqual(browserOnly._tag, "OnshapeProjectHostMismatchError");
+      // Nor tries one first: every operation would pass over a browser that cannot serve it.
+      const browserFirst = yield* Effect.flip(
+        enterprise.projects.setAccess({
+          projectId,
+          access: { mode: "browser-then-key", connectionId: otherConnectionId },
+        }),
+      );
+      assert.strictEqual(browserFirst._tag, "OnshapeProjectHostMismatchError");
+      yield* enterprise.projects.setAccess({
+        projectId,
+        access: { mode: "key-only", connectionId: otherConnectionId },
+      });
+      assert.lengthOf(yield* Ref.get(enterprise.commands), 1);
     }),
   );
 });

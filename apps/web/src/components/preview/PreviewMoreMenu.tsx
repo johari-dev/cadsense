@@ -6,9 +6,9 @@ import {
   DotsThreeVerticalIcon as MoreVertical,
   PlusIcon,
   ArrowCounterClockwiseIcon as RotateCcw,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 
-import { Button } from "~/components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import {
   Menu,
   MenuItem,
@@ -20,8 +20,8 @@ import {
   MenuSubPopup,
   MenuSubTrigger,
   MenuTrigger,
-} from "~/components/ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+} from "@cadsense/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 import { previewBridge } from "./previewBridge";
 

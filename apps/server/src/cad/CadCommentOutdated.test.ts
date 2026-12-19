@@ -3,8 +3,9 @@ import { assert, describe, it } from "@effect/vitest";
 import { cadCommentOutdatedCheck } from "./CadCommentOutdated.ts";
 
 type Snapshot = { nodes: readonly CadSnapshotNode[]; assets: readonly CadGeometryAsset[] };
+// These snapshots are of one tessellation, where bytes decide and no part is looked at.
 const outdated = (targets: readonly CadCommentTarget[], from: Snapshot, to: Snapshot) =>
-  cadCommentOutdatedCheck(from, to)({ targets });
+  cadCommentOutdatedCheck({ ...from, parts: [] }, { ...to, parts: [] })({ targets });
 
 const translate = (x: number) => [1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const node = (

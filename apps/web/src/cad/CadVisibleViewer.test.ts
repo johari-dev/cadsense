@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { createCadVisibleViewer } from "./CadVisibleViewer";
 
 const graphics = vi.hoisted(() => ({ created: 0, disposed: 0, cancelled: 0 }));
-vi.mock("./CadSceneRenderer", () => ({
+vi.mock("@cadsense/cad-viewer/CadSceneRenderer", () => ({
   createCadSceneRenderer: () => {
     graphics.created++;
     return {

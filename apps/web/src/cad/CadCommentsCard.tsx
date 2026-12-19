@@ -4,8 +4,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type Dispatch,
   type ReactNode,
+  type Ref,
   type RefObject,
+  type SetStateAction,
 } from "react";
 import {
   type CadComment,
@@ -35,26 +38,26 @@ import {
   WarningIcon,
   WarningOctagonIcon,
   type Icon,
-} from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+} from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   COMMENT_FOCUS_AGENT_VIEW,
   COMMENT_FOCUS_FAILURES,
   COMMENT_FOCUS_UNAVAILABLE,
-} from "./cadCommentFocus";
+} from "@cadsense/cad-viewer/cadCommentFocus";
 import { cadPanelEnvironment } from "../state/cadPanel";
 import { useAtomCommand } from "../state/use-atom-command";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
 import type { CadCommentLocation } from "./cadCommentReviewStore";
 import {
   CAD_COMMENT_CLUSTER_SIZE,
   CAD_COMMENT_PIN_SIZE,
   groupOverlappingCommentPins,
   type CadCommentScreenPin,
-} from "./CadCommentGeometry";
+} from "@cadsense/cad-viewer/CadCommentGeometry";
 import { CommentBadge, SEVERITY_FILL } from "./CadCommentBadge";
 import { useDiscussCadComment } from "./useDiscussCadComment";
 
@@ -147,6 +150,10 @@ export interface CadCommentsCardProps {
    * docked panel instead of floating over the model; the collapsed toggle stays in the corner.
    */
   dock?: HTMLElement | null;
+  /** False when the list always shows, docked below the model: it then has no close button. */
+  closable?: boolean;
+  /** Runs after Discuss has put a finding in the composer. A floating card closes instead. */
+  onDiscussed?: (() => void) | undefined;
 }
 export function CadCommentsCard({
   threadRef,
@@ -164,27 +171,19 @@ export function CadCommentsCard({
   back,
   floating = false,
   dock = null,
+  closable = true,
+  onDiscussed,
 }: CadCommentsCardProps) {
-  const [filter, setFilter] = useState<"open" | "reviewed" | "history">(
-    historical ? "history" : "open",
-  );
+  const [filter, setFilter] = useState<CadCommentFilter>(historical ? "history" : "open");
   // Entering a historical view jumps to the history tab.
   const [wasHistorical, setWasHistorical] = useState(historical);
   if (historical !== wasHistorical) {
     setWasHistorical(historical);
     if (historical) setFilter("history");
   }
-  // How the selected location was framed (shown as an icon on its chip), and the outcome of
-  // the last resolve/dismiss/reopen. Successes clear themselves; failures stay until closed.
+  // How the selected location was framed (shown as an icon on its chip).
   const [focusNotice, setFocusNotice] = useState("");
-  const [reviewNotice, setReviewNotice] = useState<{ text: string; failed: boolean } | null>(null);
-  const [pendingReviews, setPendingReviews] = useState<ReadonlySet<string>>(new Set());
-  // The comment whose Dismiss control is showing its reason input, and the draft reason.
-  const [dismissing, setDismissing] = useState<{ id: string; reason: string } | null>(null);
-  const inFlightReviews = useRef(new Set<string>());
   const [layoutVersion, setLayoutVersion] = useState(0);
-  // Whether the pointer has moved over the list since the card opened (see the list's hover).
-  const [hoverReady, setHoverReady] = useState(false);
   // Severities the legend has turned off; their open findings leave the list and the scene.
   const [hiddenSeverities, setHiddenSeverities] = useState<ReadonlySet<CadCommentSeverity>>(
     () => new Set(),
@@ -248,8 +247,6 @@ export function CadCommentsCard({
       centerY: Math.round((below ? belowTop : 0) + height / 2),
     };
   };
-  const review = useAtomCommand(cadPanelEnvironment.review, { reportFailure: false });
-  const discussComment = useDiscussCadComment(threadRef);
   const descriptor = useMemo(
     () => (manifest ? cadCommentModelDescriptor(manifest) : null),
     [manifest],
@@ -270,14 +267,6 @@ export function CadCommentsCard({
     reviewed: displayed.filter((c) => c.state !== "open"),
     history: comments.filter((c) => c.modelDescriptor !== descriptor || historical),
   };
-  /** Whether the legend filter shows `comment`: only open findings of a hidden severity drop. */
-  const severityShown = (comment: CadComment) =>
-    comment.state !== "open" || !comment.severity || !hiddenSeverities.has(comment.severity);
-  const visible = lists[filter].filter(severityShown);
-  const legend = SEVERITY_LEGEND.map((entry) => ({
-    ...entry,
-    count: lists.open.filter((c) => c.severity === entry.severity).length,
-  })).filter((entry) => entry.count > 0);
   /**
    * Collapsed, the toggle is a chip like the view changes chip across the viewport: the icon
    * and "11 comments". The surface needs an explicit width to morph from, so it follows the
@@ -304,10 +293,8 @@ export function CadCommentsCard({
   useEffect(() => {
     if (!open) {
       renderer.current?.endCommentReview();
-      setHoverReady(false);
       lastFocus.current = "";
       setFocusNotice("");
-      setReviewNotice(null);
       return;
     }
     const key = (e: KeyboardEvent) => {
@@ -520,6 +507,235 @@ export function CadCommentsCard({
     clearTimeout(collapseTimer.current);
     collapseTimer.current = setTimeout(() => setExpandedGroup(null), 300);
   };
+  // The open card's tabs and list, floating in the viewport's corner or docked beside it.
+  const panel = (
+    <CadCommentsList
+      contentRef={content}
+      inert={!open}
+      docked={docked}
+      threadRef={threadRef}
+      comments={comments}
+      lists={lists}
+      previousRevision={(c) => c.modelDescriptor !== descriptor}
+      filter={filter}
+      setFilter={setFilter}
+      hiddenSeverities={hiddenSeverities}
+      setHiddenSeverities={setHiddenSeverities}
+      selection={selection}
+      choose={choose}
+      clearSelection={clearSelection}
+      focusNotice={focusNotice}
+      onClose={closable ? () => setOpen(false) : undefined}
+      onDiscussed={floating ? () => setOpen(false) : onDiscussed}
+    />
+  );
+  return (
+    <div
+      ref={host}
+      className="pointer-events-none absolute inset-0 z-20"
+      style={{ containerType: "inline-size" }}
+    >
+      <div ref={markers} className="absolute inset-0 overflow-hidden">
+        {displayed
+          .filter(
+            (c) =>
+              manifest &&
+              (c.state === "open" || (open && filter === "reviewed" && c.id === selection?.id)) &&
+              severityShown(c, hiddenSeverities),
+          )
+          // By number, so a group's count marker belongs to its lowest-numbered pin.
+          .sort((a, b) => a.number - b.number)
+          .flatMap((c) =>
+            c.targets.map((t, i) => {
+              const key = `${c.id}:${i}`;
+              const focused = open && c.id === selection?.id;
+              // While a comment is focused, the others step back but return on hover.
+              const dimmed = open && selection !== null && !focused;
+              return (
+                <Fragment key={key}>
+                  <button
+                    type="button"
+                    data-comment={c.id}
+                    data-target={i}
+                    data-pin-key={key}
+                    style={{ visibility: "hidden" }}
+                    aria-label={`Comment ${c.number}: ${t.label}`}
+                    onClick={() => {
+                      setExpandedGroup(null);
+                      choose(c, i);
+                    }}
+                    onPointerEnter={() => holdGroup()}
+                    onPointerLeave={releaseGroup}
+                    className={cn(
+                      PIN_CLASS,
+                      SEVERITY_FILL[c.severity ?? "none"],
+                      "transition-[opacity,scale] duration-150",
+                      // A white ring, then a dark one that separates it from light geometry.
+                      focused &&
+                        "z-10 scale-[1.18] shadow-[0_0_0_2px_var(--color-white),0_0_0_3.5px_rgb(10_10_10/0.85)]",
+                      dimmed && "opacity-70 hover:opacity-100",
+                    )}
+                  >
+                    {pinLabel(c, i)}
+                  </button>
+                  <button
+                    type="button"
+                    data-pin-group={key}
+                    style={{ visibility: "hidden" }}
+                    onClick={() => setExpandedGroup((g) => (g === key ? null : key))}
+                    onPointerEnter={() => holdGroup(key)}
+                    onPointerLeave={releaseGroup}
+                    className={cn(PIN_GROUP_CLASS, dimmed && "opacity-70 hover:opacity-100")}
+                  >
+                    <StackIcon
+                      aria-hidden
+                      className="hidden size-3 text-muted-foreground group-aria-expanded:block"
+                    />
+                  </button>
+                </Fragment>
+              );
+            }),
+          )}
+      </div>
+      {historical && (
+        <div className="pointer-events-auto absolute left-3 top-3 flex max-w-[calc(100%-72px)] items-center gap-2 rounded-md border bg-popover px-2 py-1 text-xs">
+          <span className="min-w-0 truncate">Previous CAD revision</span>
+          <Button size="compact" variant="outline" className="shrink-0" onClick={back}>
+            Back to current
+          </Button>
+        </div>
+      )}
+      {/* Docked, the card stays in its column while the column closes, then unmounts. */}
+      {docked && (open || settling) && createPortal(panel, dock)}
+      {/* Docked, the surface is only ever the chip; it fades out while the column is open. */}
+      <div
+        ref={card}
+        data-comments-surface
+        data-open={open && !docked}
+        data-closing={!open && settling && !docked}
+        data-historical={historical}
+        inert={docked && open}
+        // Collapsed, the surface is as wide as the toggle chip; open, CadPanel.css sizes it.
+        style={open && !docked ? undefined : { width: toggleWidth }}
+        // 13px, so the collapsed chip's `ch`/`em` width matches its label (the card's own text
+        // sets its sizes explicitly).
+        className={cn(
+          "cad-comments-surface pointer-events-auto absolute right-3 top-3 rounded-[8px] border bg-popover text-[13px] text-popover-foreground shadow-lg",
+          docked && open && "opacity-0",
+        )}
+      >
+        {(!open || docked) && (
+          // Collapsed, the surface itself is the toggle: this button fills its inside edge to
+          // edge with the same rounding, so hover lights up the one shape that then grows into
+          // the card. It stays pinned to the corner while the card shrinks back into it.
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  // The accessible name is the visible label ("11 comments").
+                  aria-label={openCount ? toggleText : "Comments"}
+                  aria-expanded={false}
+                  onClick={() => setOpen(true)}
+                  style={{ width: `calc(${toggleWidth} - 2px)` }}
+                  className="absolute inset-y-0 right-0 flex cursor-pointer items-center justify-center gap-1.5 rounded-[7px] font-medium outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              }
+            >
+              <MessageSquare aria-hidden className="size-[16px] shrink-0" />
+              {openCount > 0 && <span className="tabular-nums">{toggleText}</span>}
+            </TooltipTrigger>
+            <TooltipPopup side="left">{toggleLabel}</TooltipPopup>
+          </Tooltip>
+        )}
+        {!docked && (open || settling) && panel}
+      </div>
+    </div>
+  );
+}
+
+/** The list's tabs: open findings on this revision, reviewed ones, and earlier revisions'. */
+export type CadCommentFilter = (typeof COMMENT_FILTERS)[number]["id"];
+/** Whether the legend filter shows `comment`: only open findings of a hidden severity drop. */
+const severityShown = (comment: CadComment, hidden: ReadonlySet<CadCommentSeverity>) =>
+  comment.state !== "open" || !comment.severity || !hidden.has(comment.severity);
+
+export interface CadCommentsListProps {
+  threadRef: ScopedThreadRef;
+  /** Every finding of the thread, for the links between them. */
+  comments: readonly CadComment[];
+  /** The findings under each tab, in the order they list. */
+  lists: Readonly<Record<CadCommentFilter, readonly CadComment[]>>;
+  /** Whether a finding is on another revision than the one shown, marked with a clock. */
+  previousRevision: (comment: CadComment) => boolean;
+  filter: CadCommentFilter;
+  setFilter: (filter: CadCommentFilter) => void;
+  hiddenSeverities: ReadonlySet<CadCommentSeverity>;
+  setHiddenSeverities: Dispatch<SetStateAction<ReadonlySet<CadCommentSeverity>>>;
+  /** The expanded finding. */
+  selection: CadCommentSelection | null;
+  choose: (comment: CadComment, target: CadCommentLocation) => void;
+  clearSelection: (id?: string) => void;
+  /** How the viewer framed the selected location, shown as an icon on its chip. */
+  focusNotice: string;
+  /** Fills its parent's height, as a column beside or below the model, instead of a card. */
+  docked: boolean;
+  inert?: boolean;
+  contentRef?: Ref<HTMLDivElement>;
+  /** Shows a close button that calls it. */
+  onClose?: (() => void) | undefined;
+  /** Runs after Discuss has put the finding in the composer. */
+  onDiscussed?: (() => void) | undefined;
+  /**
+   * A picture of the finding: at the end of a folded row, and above the explanation of the
+   * expanded one.
+   */
+  renderPicture?: (comment: CadComment, expanded: boolean) => ReactNode;
+}
+
+/**
+ * The comments list: Open, Reviewed and History tabs, the severity legend, and a row per finding
+ * that expands to its explanation, locations and review actions (resolve, reopen, discuss, and
+ * dismiss with a reason). The CAD panel's comments card shows it over, beside or below the model,
+ * and the sidebar's Comments tab on its own. The parent owns the tab and the legend filter, which
+ * the card's pins follow too.
+ */
+export function CadCommentsList({
+  threadRef,
+  comments,
+  lists,
+  previousRevision: isPreviousRevision,
+  filter,
+  setFilter,
+  hiddenSeverities,
+  setHiddenSeverities,
+  selection,
+  choose,
+  clearSelection,
+  focusNotice,
+  docked,
+  inert = false,
+  contentRef,
+  onClose,
+  onDiscussed,
+  renderPicture,
+}: CadCommentsListProps) {
+  // The outcome of the last resolve/dismiss/reopen. Successes clear themselves; failures stay
+  // until closed.
+  const [reviewNotice, setReviewNotice] = useState<{ text: string; failed: boolean } | null>(null);
+  const [pendingReviews, setPendingReviews] = useState<ReadonlySet<string>>(new Set());
+  // The comment whose Dismiss control is showing its reason input, and the draft reason.
+  const [dismissing, setDismissing] = useState<{ id: string; reason: string } | null>(null);
+  const inFlightReviews = useRef(new Set<string>());
+  // Whether the pointer has moved over the list since it opened (see the list's hover).
+  const [hoverReady, setHoverReady] = useState(false);
+  const review = useAtomCommand(cadPanelEnvironment.review, { reportFailure: false });
+  const discussComment = useDiscussCadComment(threadRef);
+  const visible = lists[filter].filter((c) => severityShown(c, hiddenSeverities));
+  const legend = SEVERITY_LEGEND.map((entry) => ({
+    ...entry,
+    count: lists.open.filter((c) => c.severity === entry.severity).length,
+  })).filter((entry) => entry.count > 0);
   const change = async (c: CadComment, state: CadComment["state"], reason = "") => {
     // Guard synchronously as two clicks can arrive before React disables the controls.
     if (inFlightReviews.current.has(c.id)) return;
@@ -561,14 +777,13 @@ export function CadCommentsCard({
   }, [reviewNotice]);
   const discuss = (c: CadComment) => {
     discussComment(c);
-    if (floating) setOpen(false);
+    onDiscussed?.();
   };
-  // The open card's tabs and list, floating in the viewport's corner or docked beside it.
-  const panel = (
+  return (
     <div
-      ref={content}
+      ref={contentRef}
       aria-label="CAD comments"
-      inert={!open}
+      inert={inert}
       className={
         docked
           ? "cad-comments-dock flex min-h-0 flex-1 flex-col"
@@ -609,14 +824,11 @@ export function CadCommentsCard({
           ))}
         </div>
         <span className="flex-1" />
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Close comments"
-          onClick={() => setOpen(false)}
-        >
-          <X className="size-4" />
-        </Button>
+        {onClose && (
+          <Button size="icon-sm" variant="ghost" aria-label="Close comments" onClick={onClose}>
+            <X className="size-4" />
+          </Button>
+        )}
       </div>
       {filter === "open" &&
         legend.length > 0 && (
@@ -689,7 +901,7 @@ export function CadCommentsCard({
           visible.map((c) => {
             const location = selection?.id === c.id ? locationOf(c, selection.target) : null;
             const expanded = location !== null;
-            const previousRevision = c.modelDescriptor !== descriptor;
+            const previousRevision = isPreviousRevision(c);
             const outdated = c.outdated
               ? `Outdated: ${OUTDATED_REASONS[c.outdated.reason]} in a newer revision`
               : null;
@@ -732,7 +944,7 @@ export function CadCommentsCard({
                   <span className="min-w-0 flex-1">
                     <span
                       className={cn(
-                        "block",
+                        "block wrap-anywhere",
                         expanded ? "font-semibold" : "line-clamp-2 font-medium",
                       )}
                     >
@@ -759,12 +971,14 @@ export function CadCommentsCard({
                       className="text-warning"
                     />
                   )}
+                  {!expanded && renderPicture?.(c, false)}
                 </button>
                 {expanded && (
                   // 16px around the expanded finding; the body lines up under the title.
                   // 12px between the explanation, the part chip and the actions.
                   <div className="space-y-[12px] ps-[44px] pe-4 pb-4">
-                    <p className="whitespace-pre-wrap text-[14px] leading-[21px] text-secondary-label">
+                    {renderPicture?.(c, true)}
+                    <p className="whitespace-pre-wrap wrap-anywhere text-[14px] leading-[21px] text-secondary-label">
                       {c.body}
                     </p>
                     {outdated && <p className="text-[12px] text-muted-foreground">{outdated}</p>}
@@ -937,129 +1151,6 @@ export function CadCommentsCard({
           aria-hidden
           className="pointer-events-none sticky bottom-0 h-[24px] bg-linear-to-t from-popover to-transparent"
         />
-      </div>
-    </div>
-  );
-  return (
-    <div
-      ref={host}
-      className="pointer-events-none absolute inset-0 z-20"
-      style={{ containerType: "inline-size" }}
-    >
-      <div ref={markers} className="absolute inset-0 overflow-hidden">
-        {displayed
-          .filter(
-            (c) =>
-              manifest &&
-              (c.state === "open" || (open && filter === "reviewed" && c.id === selection?.id)) &&
-              severityShown(c),
-          )
-          // By number, so a group's count marker belongs to its lowest-numbered pin.
-          .sort((a, b) => a.number - b.number)
-          .flatMap((c) =>
-            c.targets.map((t, i) => {
-              const key = `${c.id}:${i}`;
-              const focused = open && c.id === selection?.id;
-              // While a comment is focused, the others step back but return on hover.
-              const dimmed = open && selection !== null && !focused;
-              return (
-                <Fragment key={key}>
-                  <button
-                    type="button"
-                    data-comment={c.id}
-                    data-target={i}
-                    data-pin-key={key}
-                    style={{ visibility: "hidden" }}
-                    aria-label={`Comment ${c.number}: ${t.label}`}
-                    onClick={() => {
-                      setExpandedGroup(null);
-                      choose(c, i);
-                    }}
-                    onPointerEnter={() => holdGroup()}
-                    onPointerLeave={releaseGroup}
-                    className={cn(
-                      PIN_CLASS,
-                      SEVERITY_FILL[c.severity ?? "none"],
-                      "transition-[opacity,scale] duration-150",
-                      // A white ring, then a dark one that separates it from light geometry.
-                      focused &&
-                        "z-10 scale-[1.18] shadow-[0_0_0_2px_var(--color-white),0_0_0_3.5px_rgb(10_10_10/0.85)]",
-                      dimmed && "opacity-70 hover:opacity-100",
-                    )}
-                  >
-                    {pinLabel(c, i)}
-                  </button>
-                  <button
-                    type="button"
-                    data-pin-group={key}
-                    style={{ visibility: "hidden" }}
-                    onClick={() => setExpandedGroup((g) => (g === key ? null : key))}
-                    onPointerEnter={() => holdGroup(key)}
-                    onPointerLeave={releaseGroup}
-                    className={cn(PIN_GROUP_CLASS, dimmed && "opacity-70 hover:opacity-100")}
-                  >
-                    <StackIcon
-                      aria-hidden
-                      className="hidden size-3 text-muted-foreground group-aria-expanded:block"
-                    />
-                  </button>
-                </Fragment>
-              );
-            }),
-          )}
-      </div>
-      {historical && (
-        <div className="pointer-events-auto absolute left-3 top-3 flex max-w-[calc(100%-72px)] items-center gap-2 rounded-md border bg-popover px-2 py-1 text-xs">
-          <span className="min-w-0 truncate">Previous CAD revision</span>
-          <Button size="compact" variant="outline" className="shrink-0" onClick={back}>
-            Back to current
-          </Button>
-        </div>
-      )}
-      {/* Docked, the card stays in its column while the column closes, then unmounts. */}
-      {docked && (open || settling) && createPortal(panel, dock)}
-      {/* Docked, the surface is only ever the chip; it fades out while the column is open. */}
-      <div
-        ref={card}
-        data-comments-surface
-        data-open={open && !docked}
-        data-closing={!open && settling && !docked}
-        data-historical={historical}
-        inert={docked && open}
-        // Collapsed, the surface is as wide as the toggle chip; open, CadPanel.css sizes it.
-        style={open && !docked ? undefined : { width: toggleWidth }}
-        // 13px, so the collapsed chip's `ch`/`em` width matches its label (the card's own text
-        // sets its sizes explicitly).
-        className={cn(
-          "cad-comments-surface pointer-events-auto absolute right-3 top-3 rounded-[8px] border bg-popover text-[13px] text-popover-foreground shadow-lg",
-          docked && open && "opacity-0",
-        )}
-      >
-        {(!open || docked) && (
-          // Collapsed, the surface itself is the toggle: this button fills its inside edge to
-          // edge with the same rounding, so hover lights up the one shape that then grows into
-          // the card. It stays pinned to the corner while the card shrinks back into it.
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  // The accessible name is the visible label ("11 comments").
-                  aria-label={openCount ? toggleText : "Comments"}
-                  aria-expanded={false}
-                  onClick={() => setOpen(true)}
-                  style={{ width: `calc(${toggleWidth} - 2px)` }}
-                  className="absolute inset-y-0 right-0 flex cursor-pointer items-center justify-center gap-1.5 rounded-[7px] font-medium outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              }
-            >
-              <MessageSquare aria-hidden className="size-[16px] shrink-0" />
-              {openCount > 0 && <span className="tabular-nums">{toggleText}</span>}
-            </TooltipTrigger>
-            <TooltipPopup side="left">{toggleLabel}</TooltipPopup>
-          </Tooltip>
-        )}
-        {!docked && (open || settling) && panel}
       </div>
     </div>
   );

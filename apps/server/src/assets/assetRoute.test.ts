@@ -10,7 +10,7 @@ import { HttpRouter, HttpServerResponse } from "effect/unstable/http";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import { assetRouteLayer, browserApiCorsLayer } from "../http.ts";
+import { assetRouteLayer, browserAccessLayer } from "../http.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { issueAssetUrl } from "./AssetAccess.ts";
@@ -38,7 +38,7 @@ const makeAssetApp = Effect.gen(function* () {
       assetRouteLayer,
       HttpRouter.add("GET", API_PROBE_PATH, HttpServerResponse.text("ok")),
     ).pipe(
-      Layer.provideMerge(browserApiCorsLayer),
+      Layer.provideMerge(browserAccessLayer),
       Layer.provideMerge(Layer.succeedContext(services)),
       Layer.provideMerge(NodeHttpPlatform.layer.pipe(Layer.provide(NodeServices.layer))),
       Layer.provideMerge(servicesLayer),

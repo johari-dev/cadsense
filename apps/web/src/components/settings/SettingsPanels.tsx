@@ -4,7 +4,7 @@ import {
   ArchiveIcon as ArchiveX,
   ArrowUUpLeftIcon as Undo2Icon,
   SpinnerIcon as LoaderIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
@@ -37,7 +37,6 @@ import {
 } from "../../components/desktopUpdate.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
-import { isElectron } from "../../env";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
@@ -51,14 +50,14 @@ import {
   deriveProviderInstanceEntries,
   sortProviderInstanceEntries,
 } from "../../providerInstances";
-import { ensureLocalApi, readLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { isMacPlatform } from "../../lib/utils";
 import { primaryServerObservabilityAtom, primaryServerProvidersAtom } from "../../state/server";
 import { useProjects } from "../../state/entities";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
 import {
   DEFAULT_CODE_FONT_STACK,
   DEFAULT_SANS_FONT_STACK,
@@ -67,10 +66,10 @@ import {
   resolveDefaultFamilyLabel,
 } from "../../appearanceFonts";
 import { discoverInstalledFonts, FontFamilyPicker, useFontEnumeration } from "./FontFamilyPicker";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Switch } from "../ui/switch";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
+import { Switch } from "@cadsense/ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   formatDiagnosticsDescription,
   getChangedTypographySettingLabels,
@@ -114,12 +113,12 @@ function AboutVersionSection() {
   const [isChangingUpdateChannel, setIsChangingUpdateChannel] = useState(false);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
 
-  const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
+  const hasDesktopBridge = platform.desktop !== null;
   const selectedUpdateChannel = updateState?.channel ?? "latest";
 
   const handleUpdateChannelChange = useCallback(
     (channel: DesktopUpdateChannel) => {
-      const bridge = window.desktopBridge;
+      const bridge = platform.desktop?.updates;
       if (
         !bridge ||
         typeof bridge.setUpdateChannel !== "function" ||
@@ -148,7 +147,7 @@ function AboutVersionSection() {
   );
 
   const handleButtonClick = useCallback(async () => {
-    const bridge = window.desktopBridge;
+    const bridge = platform.desktop?.updates;
     if (!bridge) return;
 
     const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
@@ -171,7 +170,7 @@ function AboutVersionSection() {
       setIsUpdateActionPending(true);
       let confirmed = false;
       try {
-        confirmed = await ensureLocalApi().dialogs.confirm(
+        confirmed = await platform.dialogs.confirm(
           getDesktopUpdateInstallConfirmation(
             updateState ?? { availableVersion: null, downloadedVersion: null },
             readRunningDesktopChatCount(),
@@ -353,8 +352,7 @@ function useSettingsRestore() {
 
   const restoreDefaults = useCallback(async () => {
     if (changedSettingLabels.length === 0) return;
-    const api = readLocalApi();
-    const confirmed = await (api ?? ensureLocalApi()).dialogs.confirm({
+    const confirmed = await platform.dialogs.confirm({
       title: "Restore defaults?",
       rows: changedSettingLabels.map((label) => ({
         label,
@@ -870,7 +868,7 @@ export function GeneralSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection title="About">
-        {isElectron ? (
+        {platform.kind === "desktop" ? (
           <AboutVersionSection />
         ) : (
           <SettingsRow
@@ -994,9 +992,7 @@ export function ArchivedThreadsPanel() {
 
   const handleArchivedThreadContextMenu = useCallback(
     async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
-      const clicked = await api.contextMenu.show(
+      const clicked = await platform.contextMenu.show(
         [
           { id: "unarchive", label: "Unarchive" },
           { id: "delete", label: "Delete", destructive: true },

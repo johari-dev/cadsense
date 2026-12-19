@@ -6,8 +6,8 @@ import {
 } from "@cadsense/contracts";
 import { memo, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
-import { Badge } from "../ui/badge";
-import { buttonVariants } from "../ui/button";
+import { Badge } from "@cadsense/ui/badge";
+import { buttonVariants } from "@cadsense/ui/button";
 import {
   Menu,
   MenuTrigger,
@@ -17,10 +17,10 @@ import {
   MenuSubPopup,
   MenuItem,
   MenuSeparator,
-} from "../ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { cn } from "~/lib/utils";
-import { PlusIcon } from "~/lib/icons";
+} from "@cadsense/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
+import { PlusIcon } from "@cadsense/ui/icons";
 import { Link } from "@tanstack/react-router";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { isProviderInstancePickerReady } from "../../providerInstances";

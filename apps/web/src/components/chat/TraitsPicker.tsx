@@ -17,8 +17,8 @@ import {
 } from "@cadsense/shared/model";
 import { memo, useCallback, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
-import { LightningIcon as ZapIcon } from "~/lib/icons";
-import { buttonVariants } from "../ui/button";
+import { LightningIcon as ZapIcon } from "@cadsense/ui/icons";
+import { buttonVariants } from "@cadsense/ui/button";
 import {
   Menu,
   MenuGroup,
@@ -31,11 +31,11 @@ import {
   MenuSubPopup,
   MenuSubTrigger,
   MenuTrigger,
-} from "../ui/menu";
+} from "@cadsense/ui/menu";
 import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { getProviderModelCapabilities, withoutHiddenProviderOptions } from "../../providerModels";
-import { cn } from "~/lib/utils";
-import { Badge } from "../ui/badge";
+import { cn } from "@cadsense/ui/cn";
+import { Badge } from "@cadsense/ui/badge";
 import { ComposerControl, ComposerControlChevron, ComposerControlIcon } from "./ComposerControl";
 
 type ProviderOptions = ReadonlyArray<ProviderOptionSelection>;
@@ -93,7 +93,7 @@ function DefaultBadge() {
   return (
     <Badge
       variant="outline"
-      className="inline-flex h-4 w-fit min-w-0 items-center justify-center gap-0 border-border/70 bg-muted/60 px-1.5 py-0 font-semibold text-[10px] text-muted-foreground leading-none sm:h-4"
+      className="inline-flex h-4 w-fit min-w-0 items-center justify-center gap-0 border-border/70 bg-muted/60 px-1.5 py-0 font-semibold text-[10px] text-muted-foreground leading-none dense:h-4"
     >
       Default
     </Badge>

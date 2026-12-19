@@ -1,8 +1,8 @@
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "~/lib/contextWindow";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Popover, PopoverPopup, PopoverTrigger } from "@cadsense/ui/popover";
 import { formatContextWindowCompactionMessage } from "./ContextWindowMeter.logic";
-import { ArrowsInSimpleIcon as Minimize2Icon } from "~/lib/icons";
+import { ArrowsInSimpleIcon as Minimize2Icon } from "@cadsense/ui/icons";
 
 function formatPercentage(value: number | null): string | null {
   if (value === null || !Number.isFinite(value)) {

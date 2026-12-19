@@ -108,6 +108,28 @@ export const requireEnvironmentScope = Effect.fn("environment.auth.requireScope"
   return session;
 });
 
+/**
+ * Authenticates a route added to the router by hand, outside `EnvironmentHttpApi`, and requires
+ * `scope` of its session. Its failures are the API's own errors: turn them into answers with
+ * `HttpServerRespondable.toResponse`.
+ */
+export const authenticateRawRouteWithScope = (scope: AuthEnvironmentScope) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    const session = yield* serverAuth.authenticateHttpRequest(request).pipe(
+      Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
+        failEnvironmentAuthInvalid(EnvironmentAuth.serverAuthCredentialReason(error)),
+      ),
+      Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+        failEnvironmentInternal("internal_error", error),
+      ),
+    );
+    if (!session.scopes.includes(scope)) {
+      return yield* failEnvironmentScopeRequired(scope);
+    }
+  });
+
 export const environmentAuthenticatedAuthLayer = Layer.effect(
   EnvironmentAuthenticatedAuth,
   Effect.gen(function* () {
@@ -166,7 +188,8 @@ export const authHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.auth.webSocketTicket")(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
-            return yield* serverAuth.issueWebSocketTicket();
+            // The socket opens for the session that asked: the desktop's, or an extension's.
+            return yield* serverAuth.issueWebSocketTicket(yield* EnvironmentAuthenticatedPrincipal);
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("websocket_ticket_issuance_failed", error),

@@ -3,14 +3,14 @@ import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerResponse } from "effect/unstable/http";
 import { describe, expect, it } from "vite-plus/test";
 import { layerTest } from "./config.ts";
-import { browserApiCorsLayer } from "./http.ts";
+import { browserAccessLayer } from "./http.ts";
 
 describe("desktop CAD CORS preflight", () => {
   it("permits panel and background-render capabilities from the desktop origin only", async () => {
     const app = HttpRouter.toWebHandler(
       Layer.mergeAll(
         HttpRouter.add("GET", "/api/cad-panel/test", HttpServerResponse.empty()),
-        browserApiCorsLayer,
+        browserAccessLayer,
       ).pipe(
         Layer.provide(
           layerTest(process.cwd(), { prefix: "cadsense-cad-cors-" }).pipe(

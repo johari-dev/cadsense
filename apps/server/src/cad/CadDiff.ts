@@ -92,26 +92,55 @@ const relativeTransform = (node: CadSnapshotNode, nodes: ReadonlyMap<string, Cad
 };
 const moved = (a: readonly number[], b: readonly number[]) =>
   a.some((value, index) => Math.abs(value - b[index]!) > CAD_DIFF_MOVE_EPSILON);
+/** What a diff compares of a manifest's geometry, by geometry key: the bytes and the part. */
+const geometryByKey = (manifest: CadDiffManifest) => ({
+  sha256: new Map(manifest.assets.map((asset) => [asset.geometryKey, asset.sha256])),
+  parts: new Map(manifest.parts.map((part) => [part.geometryKey, part])),
+});
+type DiffGeometry = ReturnType<typeof geometryByKey>;
 /**
- * A part studio edit changes the geometry key of every part in that studio. Identical exported
- * bytes prove the tessellated shape is unchanged; keys without geometry (suppressed) compare by key.
+ * Whether the shape an occurrence shows changed between two snapshots. Every consumer of a diff
+ * gets its "geometry-changed" from here: `cad_diff`, and the check that marks comments outdated.
+ *
+ * - The same geometry key is the same source in the same tessellation: unchanged. An occurrence
+ *   with no part on one side (suppressed) changed.
+ * - Two snapshots of one tessellation: a part studio edit changes the geometry key of every part
+ *   in that studio, and identical bytes prove the tessellated shape is unchanged. A key with no
+ *   geometry compares by key.
+ * - Two snapshots of different tessellations (`tessellationProfile`), which Onshape syncs make
+ *   when one reads through a browser and the next with an API key: the same shape never gives
+ *   the same bytes, so bytes prove nothing. The parts' `shapeKeys` decide, when both have them:
+ *   sharing one is the same shape. Without them on either side the bytes decide, as they did
+ *   before the keys existed, and such a pair reads changed.
  */
 const geometryChanged = (
   baseKey: string | null,
   targetKey: string | null,
-  baseAssets: ReadonlyMap<string, string>,
-  targetAssets: ReadonlyMap<string, string>,
+  baseGeometry: DiffGeometry,
+  targetGeometry: DiffGeometry,
 ) => {
   if (baseKey === targetKey) return false;
   if (baseKey === null || targetKey === null) return true;
-  const baseSha = baseAssets.get(baseKey);
-  const targetSha = targetAssets.get(targetKey);
+  const baseSha = baseGeometry.sha256.get(baseKey);
+  const targetSha = targetGeometry.sha256.get(targetKey);
+  const basePart = baseGeometry.parts.get(baseKey);
+  const targetPart = targetGeometry.parts.get(targetKey);
+  const baseShapes = basePart?.shapeKeys;
+  const targetShapes = targetPart?.shapeKeys;
+  if (
+    baseShapes &&
+    targetShapes &&
+    basePart.source.tessellationProfile !== targetPart.source.tessellationProfile
+  )
+    return (
+      // One side shows geometry and the other shows none.
+      (baseSha === undefined) !== (targetSha === undefined) ||
+      !baseShapes.some((key) => targetShapes.includes(key))
+    );
   return baseSha === undefined || targetSha === undefined || baseSha !== targetSha;
 };
 /** The parts of a manifest a diff compares. */
-export type CadDiffManifest = Pick<CadSnapshotManifest, "nodes" | "assets">;
-const shaByGeometryKey = (manifest: CadDiffManifest) =>
-  new Map(manifest.assets.map((asset) => [asset.geometryKey, asset.sha256]));
+export type CadDiffManifest = Pick<CadSnapshotManifest, "nodes" | "assets" | "parts">;
 const order = { added: 0, removed: 1, modified: 2 } as const;
 const compareEntries = (a: CadDiffEntry, b: CadDiffEntry) =>
   order[a.status] - order[b.status] ||
@@ -123,8 +152,8 @@ export const diffCadManifests = (base: CadDiffManifest, target: CadDiffManifest)
   const baseNodes = new Map(base.nodes.map((node) => [node.id, node]));
   const targetNodes = new Map(target.nodes.map((node) => [node.id, node]));
   const baseByPath = new Map(base.nodes.map((node) => [pathKey(node), node]));
-  const baseAssets = shaByGeometryKey(base);
-  const targetAssets = shaByGeometryKey(target);
+  const baseGeometry = geometryByKey(base);
+  const targetGeometry = geometryByKey(target);
   const counts = {
     added: 0,
     removed: 0,
@@ -160,7 +189,7 @@ export const diffCadManifests = (base: CadDiffManifest, target: CadDiffManifest)
     const changes: CadDiffChange[] = [];
     if (moved(relativeTransform(previous, baseNodes), relativeTransform(node, targetNodes)))
       changes.push("moved");
-    if (geometryChanged(previous.sourcePartKey, node.sourcePartKey, baseAssets, targetAssets))
+    if (geometryChanged(previous.sourcePartKey, node.sourcePartKey, baseGeometry, targetGeometry))
       changes.push("geometry-changed");
     if (previous.name !== node.name) changes.push("renamed");
     if (previous.suppressed !== node.suppressed) changes.push("suppression-changed");

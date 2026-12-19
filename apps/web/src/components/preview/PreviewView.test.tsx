@@ -91,8 +91,8 @@ vi.mock("~/lib/previewAnnotation", () => ({
   previewAnnotationScreenshotFile: mocks.previewAnnotationScreenshotFile,
 }));
 
-vi.mock("~/localApi", () => ({
-  ensureLocalApi: vi.fn(),
+vi.mock("~/platform", () => ({
+  platform: { shell: { openExternal: vi.fn() } },
 }));
 
 vi.mock("~/previewStateStore", () => ({

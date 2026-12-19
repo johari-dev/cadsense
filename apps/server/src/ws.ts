@@ -969,6 +969,26 @@ const makeWsRpcLayer = (
             onshapeProjects.setConnection(input),
             { "rpc.aggregate": "onshape-projects" },
           ),
+        [WS_METHODS.onshapeProjectsSetAccess]: (input) =>
+          observeRpcEffect(WS_METHODS.onshapeProjectsSetAccess, onshapeProjects.setAccess(input), {
+            "rpc.aggregate": "onshape-projects",
+          }),
+        [WS_METHODS.onshapeProjectsFindForTab]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.onshapeProjectsFindForTab,
+            onshapeProjects.findForTab(input),
+            {
+              "rpc.aggregate": "onshape-projects",
+            },
+          ),
+        [WS_METHODS.onshapeProjectsOpenForTab]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.onshapeProjectsOpenForTab,
+            onshapeProjects.openForTab(input),
+            {
+              "rpc.aggregate": "onshape-projects",
+            },
+          ),
         [WS_METHODS.localCadFilesList]: (input) =>
           observeRpcEffect(WS_METHODS.localCadFilesList, localCadProjects.listFiles(input), {
             "rpc.aggregate": "local-cad",
@@ -1912,7 +1932,9 @@ export const websocketRpcRouteLayer = Layer.unwrap(
             ),
           ),
         );
-        return yield* rpcWebSocketHttpEffect;
+        // The socket runs as long as this does. An extension credential stays alive while its
+        // socket is open, and revoking it closes the socket.
+        return yield* serverAuth.holdOpen(session)(rpcWebSocketHttpEffect);
       }).pipe(
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,

@@ -5,10 +5,10 @@
 import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
 import { indexCadSnapshot, revealCadOccurrences } from "@cadsense/shared/cadScene";
 import { useEffect, useMemo, useState } from "react";
-import { cn } from "~/lib/utils";
-import { ArrowUUpLeftIcon, ListTreeIcon, XIcon } from "~/lib/icons";
-import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
+import { ArrowUUpLeftIcon, ListTreeIcon, XIcon } from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { CadHierarchyTree } from "./CadHierarchyTree";
 
 type CadIndex = ReturnType<typeof indexCadSnapshot>;
@@ -128,7 +128,7 @@ export function CadViewChanges({
   const summary = changes.map((group) => CHANGES[group.kind].summary(group.ids.length));
   const chipLabel = changeCount
     ? summary.slice(0, 2).join(" · ") + (summary.length > 2 ? ` +${summary.length - 2}` : "")
-    : `${partCount} parts`;
+    : `${partCount} ${partCount === 1 ? "part" : "parts"}`;
 
   return (
     <div

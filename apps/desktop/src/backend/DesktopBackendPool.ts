@@ -19,6 +19,8 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import { extensionCompanionEnabled } from "../extension/extensionCompanion.ts";
+import * as DesktopServerRuntimeFile from "../extension/DesktopServerRuntimeFile.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
@@ -135,6 +137,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
     const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    const serverRuntimeFile = yield* DesktopServerRuntimeFile.DesktopServerRuntimeFile;
     const electronDialog = yield* ElectronDialog.ElectronDialog;
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     // Anchor the pool's lifetime to its layer scope so registered
@@ -238,15 +241,25 @@ export const layer = Layer.effect(
       // logs on success, so log the failure here before swallowing it —
       // otherwise a post-readiness window-open failure vanishes silently and
       // is near-impossible to diagnose in production.
-      onReady: (httpBaseUrl) =>
-        desktopWindow.handleBackendReady(httpBaseUrl).pipe(
+      //
+      // The runtime file tells the browser extension's host where this server is. It is
+      // written first, so a slow window does not hold it back, and withdrawn when the server
+      // stops. Only the primary is published: the extension attaches to one server. Opt-in
+      // for now (`extensionCompanionEnabled`): it puts the server's token on disk.
+      onReady: (httpBaseUrl, bearerToken) =>
+        (extensionCompanionEnabled()
+          ? serverRuntimeFile.publish({ httpUrl: httpBaseUrl.href, token: bearerToken })
+          : Effect.void
+        ).pipe(
+          Effect.andThen(desktopWindow.handleBackendReady(httpBaseUrl)),
           Effect.catch((error) =>
             logBackendPoolWarning("failed to open main window after backend readiness", {
               error: error.message,
             }),
           ),
         ),
-      onShutdown: () => desktopWindow.handleBackendNotReady,
+      onShutdown: () =>
+        serverRuntimeFile.remove.pipe(Effect.andThen(desktopWindow.handleBackendNotReady)),
       onPreflightFailed: handlePrimaryPreflightFailure,
       onStoreLocked: handlePrimaryStoreLocked,
     });

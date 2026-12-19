@@ -1,3 +1,4 @@
+import type { DesktopBrowserExtensionState } from "./browserExtension.ts";
 import type { FilesystemBrowseInput, FilesystemBrowseResult } from "./filesystem.ts";
 import type { AssetCreateUrlInput, AssetCreateUrlResult } from "./assets.ts";
 import type {
@@ -893,6 +894,8 @@ export interface DesktopBridge {
   setWslBackendEnabled: (enabled: boolean) => Promise<DesktopWslState>;
   setWslDistro: (distro: string | null) => Promise<DesktopWslState>;
   setWslOnly: (enabled: boolean) => Promise<DesktopWslState>;
+  /** Whether this app's native messaging host is registered. Optional for older desktop shells. */
+  getBrowserExtensionState?: () => Promise<DesktopBrowserExtensionState>;
   pickFolder: (options?: PickFolderOptions) => Promise<string | null>;
   pickFile: (options?: PickFileOptions) => Promise<string | null>;
   showContextMenu: <T extends string>(
@@ -1032,39 +1035,6 @@ export interface ConfirmDialogRequest {
   readonly confirmLabel: string;
   readonly cancelLabel?: string;
   readonly variant?: ConfirmDialogVariant;
-}
-
-/**
- * APIs bound to the local app shell, not to any particular backend environment.
- *
- * These capabilities describe the desktop/browser host that the user is
- * currently running: dialogs, external-link opening, context menus, and
- * app-level settings/config access. They must not be used as a proxy for
- * "whatever environment the user is targeting", because in a multi-environment
- * world the local shell and a selected backend environment are distinct
- * concepts.
- */
-export interface LocalApi {
-  dialogs: {
-    pickFolder: (options?: PickFolderOptions) => Promise<string | null>;
-    /** Resolves null when cancelled, or when this host has no native file picker. */
-    pickFile: (options?: PickFileOptions) => Promise<string | null>;
-    confirm: (request: ConfirmDialogRequest) => Promise<boolean>;
-  };
-  shell: {
-    openExternal: (url: string) => Promise<void>;
-  };
-  contextMenu: {
-    show: <T extends string>(
-      items: readonly ContextMenuItem<T>[],
-      position?: { x: number; y: number },
-    ) => Promise<T | null>;
-    close: () => Promise<void>;
-  };
-  persistence: {
-    getClientSettings: () => Promise<ClientSettings | null>;
-    setClientSettings: (settings: ClientSettings) => Promise<void>;
-  };
 }
 
 /**

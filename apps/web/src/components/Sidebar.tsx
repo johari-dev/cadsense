@@ -10,14 +10,23 @@ import {
   GearSixIcon as SettingsIcon,
   NotePencilIcon as SquarePenIcon,
   WarningIcon as TriangleAlertIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { ThreadStatusDot, ThreadStatusLabel } from "./ThreadStatusIndicators";
 import { ProjectFavicon } from "./ProjectFavicon";
 import { onshapeProjectUrl } from "../lib/onshapeProjects";
 import { projectRemovalConfirmation, threadDeleteConfirmation } from "./confirmations";
 import { useAtomValue } from "@effect/atom-react";
 import { autoAnimate } from "@formkit/auto-animate";
-import React, { useCallback, useEffect, memo, useMemo, useRef, useState } from "react";
+import React, {
+  Fragment,
+  use,
+  useCallback,
+  useEffect,
+  memo,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   DndContext,
@@ -64,7 +73,6 @@ import {
 } from "@cadsense/contracts/settings";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
-import { isElectron } from "../env";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
 import { isMacPlatform } from "../lib/utils";
 import {
@@ -74,11 +82,7 @@ import {
   useThreadShellsForProjectRefs,
 } from "../state/entities";
 import { useAtomCommand } from "../state/use-atom-command";
-import {
-  legacyProjectCwdPreferenceKey,
-  resolveProjectExpanded,
-  useUiStateStore,
-} from "../uiStateStore";
+import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
@@ -87,7 +91,7 @@ import {
   threadTraversalDirectionFromCommand,
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { ensureLocalApi, readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useDesktopUpdateState } from "../state/desktopUpdate";
@@ -114,8 +118,8 @@ import {
   shouldToastDesktopUpdateActionResult,
 } from "./desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "./desktopUpdate.toast";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
-import { Button } from "./ui/button";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@cadsense/ui/alert";
+import { Button } from "@cadsense/ui/button";
 import {
   Dialog,
   DialogDescription,
@@ -124,17 +128,24 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
-} from "./ui/dialog";
-import { Input } from "./ui/input";
-import { Menu, MenuGroup, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "./ui/menu";
+} from "@cadsense/ui/dialog";
+import { Input } from "@cadsense/ui/input";
+import {
+  Menu,
+  MenuGroup,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuTrigger,
+} from "@cadsense/ui/menu";
 import {
   NumberField,
   NumberFieldDecrement,
   NumberFieldGroup,
   NumberFieldIncrement,
   NumberFieldInput,
-} from "./ui/number-field";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+} from "@cadsense/ui/number-field";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   SidebarContent,
   SidebarGroup,
@@ -168,7 +179,13 @@ import {
   ThreadStatusPill,
 } from "./Sidebar.logic";
 import { sortThreads } from "../lib/threadSort";
+import { Badge } from "@cadsense/ui/badge";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import {
+  resolveSidebarProjectExpanded,
+  type ThreadSidebarEmbed,
+  ThreadSidebarEmbedContext,
+} from "./sidebar/threadSidebarEmbed";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useIsMobile } from "~/hooks/useMediaQuery";
 import { useClientSettings, useUpdateClientSettings } from "~/hooks/useSettings";
@@ -941,9 +958,16 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
   sidebarThreadByKeyRef.current = sidebarThreadByKey;
   const projectThreads = sidebarThreads;
   const projectPreferenceKeys = useMemo(() => projectExpansionPreferenceKeys(project), [project]);
+  const embed = use(ThreadSidebarEmbedContext);
   const projectExpanded = useUiStateStore((state) =>
-    resolveProjectExpanded(state.projectExpandedById, projectPreferenceKeys),
+    resolveSidebarProjectExpanded(
+      state.projectExpandedById,
+      projectPreferenceKeys,
+      project.projectKey,
+      embed,
+    ),
   );
+  const embedNote = embed?.projectKey === project.projectKey ? embed.note : null;
   const threadLastVisitedAts = useUiStateStore(
     useShallow((state) =>
       projectThreads.map(
@@ -1223,15 +1247,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
           );
         return;
       }
-      const api = readLocalApi();
-      if (!api) {
-        return;
-      }
 
       const threadCount = Array.from(sidebarThreadByKeyRef.current.values()).filter(
         (thread) => thread.environmentId === member.environmentId && thread.projectId === member.id,
       ).length;
-      const confirmed = await api.dialogs.confirm(
+      const confirmed = await platform.dialogs.confirm(
         projectRemovalConfirmation({
           title: member.title,
           location: member.workspaceRoot,
@@ -1269,9 +1289,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       event.preventDefault();
       suppressProjectClickForContextMenuRef.current = true;
       void (async () => {
-        const api = readLocalApi();
-        if (!api) return;
-
         const actionHandlers = new Map<string, () => Promise<void> | void>();
         const makeLeaf = (
           action: "settings" | "rename" | "copy-path" | "delete",
@@ -1349,7 +1366,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
           };
         };
 
-        const clicked = await api.contextMenu.show(
+        const clicked = await platform.contextMenu.show(
           [
             buildTargetedItem("settings", "Project settings"),
             buildTargetedItem("rename", "Rename"),
@@ -1463,8 +1480,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   const handleMultiSelectContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
       const threadKeys = [...useThreadSelectionStore.getState().selectedThreadKeys];
       if (threadKeys.length === 0) return;
       const count = threadKeys.length;
@@ -1477,7 +1492,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         ({ thread }) => thread.session?.status === "running" && thread.session.activeTurnId != null,
       );
 
-      const clicked = await api.contextMenu.show(
+      const clicked = await platform.contextMenu.show(
         buildMultiSelectThreadContextMenuItems({ count, hasRunningThread }),
         position,
       );
@@ -1533,7 +1548,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       if (clicked !== "delete") return;
 
       if (appSettingsConfirmThreadDelete) {
-        const confirmed = await api.dialogs.confirm(threadDeleteConfirmation({ count }));
+        const confirmed = await platform.dialogs.confirm(threadDeleteConfirmation({ count }));
         if (!confirmed) return;
       }
 
@@ -1604,12 +1619,8 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       }
 
       void (async () => {
-        const api = readLocalApi();
-        if (!api) {
-          return;
-        }
         const clickedResult = await settlePromise(() =>
-          api.contextMenu.show(
+          platform.contextMenu.show(
             project.memberProjects.map((member) => ({
               id: member.physicalProjectKey,
               label: formatProjectMemberActionLabel(member, project.groupedProjectCount),
@@ -1790,8 +1801,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   const handleThreadContextMenu = useCallback(
     async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
       const threadKey = scopedThreadKey(threadRef);
       const thread = sidebarThreadByKeyRef.current.get(threadKey) ?? null;
       if (!thread) return;
@@ -1800,7 +1809,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       );
       const threadWorkspacePath = threadProject?.workspaceRoot ?? project.workspaceRoot ?? null;
       const threadOnshapeSource = threadProject?.onshapeSource ?? project.onshapeSource;
-      const clicked = await api.contextMenu.show(
+      const clicked = await platform.contextMenu.show(
         [
           { id: "rename", label: "Rename thread" },
           { id: "mark-unread", label: "Mark unread" },
@@ -1845,7 +1854,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       }
       if (clicked !== "delete") return;
       if (appSettingsConfirmThreadDelete) {
-        const confirmed = await api.dialogs.confirm(threadDeleteConfirmation(thread));
+        const confirmed = await platform.dialogs.confirm(threadDeleteConfirmation(thread));
 
         if (!confirmed) {
           return;
@@ -1895,7 +1904,11 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
 
   return (
     <>
-      <div className="group/project-header relative">
+      <div
+        className="group/project-header relative"
+        data-sidebar-project={project.projectKey}
+        data-expanded={projectExpanded}
+      >
         <SidebarMenuButton
           ref={isManualProjectSorting ? dragHandleProps?.setActivatorNodeRef : undefined}
           className={`h-auto min-h-12 pr-2 group-hover/project-header:bg-sidebar-row-hover group-hover/project-header:text-sidebar-foreground ${
@@ -1913,9 +1926,25 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
               name gives them room only while they show, so it uses the full row otherwise. */}
           <span className="flex min-w-0 flex-1 items-center gap-2 group-focus-within/project-header:me-12 group-hover/project-header:me-12 max-sm:me-12">
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-sidebar-foreground">
-                {project.displayName}
-              </span>
+              {embedNote ? (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-sm font-semibold text-sidebar-foreground">
+                    {project.displayName}
+                  </span>
+                  <Badge
+                    className="shrink-0 rounded-full px-1.5 text-muted-foreground"
+                    data-sidebar-project-note=""
+                    size="sm"
+                    variant="secondary"
+                  >
+                    {embedNote}
+                  </Badge>
+                </span>
+              ) : (
+                <span className="block truncate text-sm font-semibold text-sidebar-foreground">
+                  {project.displayName}
+                </span>
+              )}
               {modelName ? (
                 <Tooltip>
                   <TooltipTrigger
@@ -2218,7 +2247,7 @@ function ProjectSortMenu({
       </Tooltip>
       <MenuPopup align="end" side="bottom" className="min-w-52">
         <MenuGroup>
-          <div className="px-2 py-1 sm:text-xs font-medium text-muted-foreground">
+          <div className="px-2 py-1 dense:text-xs font-medium text-muted-foreground">
             Sort projects
           </div>
           <MenuRadioGroup
@@ -2229,7 +2258,7 @@ function ProjectSortMenu({
           >
             {(Object.entries(SIDEBAR_SORT_LABELS) as Array<[SidebarProjectSortOrder, string]>).map(
               ([value, label]) => (
-                <MenuRadioItem key={value} value={value} className="min-h-7 py-1 sm:text-xs">
+                <MenuRadioItem key={value} value={value} className="min-h-7 py-1 dense:text-xs">
                   {label}
                 </MenuRadioItem>
               ),
@@ -2237,7 +2266,7 @@ function ProjectSortMenu({
           </MenuRadioGroup>
         </MenuGroup>
         <MenuGroup>
-          <div className="px-2 pt-2 pb-1 sm:text-xs font-medium text-muted-foreground">
+          <div className="px-2 pt-2 pb-1 dense:text-xs font-medium text-muted-foreground">
             Sort threads
           </div>
           <MenuRadioGroup
@@ -2249,14 +2278,14 @@ function ProjectSortMenu({
             {(
               Object.entries(SIDEBAR_THREAD_SORT_LABELS) as Array<[SidebarThreadSortOrder, string]>
             ).map(([value, label]) => (
-              <MenuRadioItem key={value} value={value} className="min-h-7 py-1 sm:text-xs">
+              <MenuRadioItem key={value} value={value} className="min-h-7 py-1 dense:text-xs">
                 {label}
               </MenuRadioItem>
             ))}
           </MenuRadioGroup>
         </MenuGroup>
         <MenuGroup>
-          <div className="px-2 pt-2 pb-1 text-muted-foreground sm:text-xs font-medium">
+          <div className="px-2 pt-2 pb-1 text-muted-foreground dense:text-xs font-medium">
             Visible threads
           </div>
           <div className="px-2 py-1">
@@ -2270,14 +2299,14 @@ function ProjectSortMenu({
               step={1}
               value={threadPreviewCount}
             >
-              <NumberFieldGroup className="h-7 rounded-md sm:h-6.5">
+              <NumberFieldGroup className="h-7 rounded-md dense:h-6.5">
                 <NumberFieldDecrement
                   aria-label="Decrease visible thread count"
                   className="px-2 sm:px-2 [&_svg]:size-3.5"
                 />
                 <NumberFieldInput
                   aria-label="Visible thread count"
-                  className="h-7 w-9 grow-0 px-0 text-xs leading-7 sm:h-6.5 sm:leading-6.5"
+                  className="h-7 w-9 grow-0 px-0 text-xs leading-7 dense:h-6.5 dense:leading-6.5"
                   inputMode="numeric"
                   onKeyDownCapture={(event) => {
                     event.stopPropagation();
@@ -2373,6 +2402,18 @@ interface SidebarProjectsContentProps {
   projectsLength: number;
 }
 
+/** Heads the projects after the embed's own in its Threads tab, in the "Models" label's style. */
+function OtherProjectsLabel() {
+  return (
+    <li
+      data-embed-other-projects=""
+      className="px-2 pt-1 text-xs font-medium text-sidebar-muted-foreground/80"
+    >
+      Other models
+    </li>
+  );
+}
+
 const SidebarProjectsContent = memo(function SidebarProjectsContent(
   props: SidebarProjectsContentProps,
 ) {
@@ -2433,6 +2474,15 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
     },
     [updateSettings],
   );
+  const embed = use(ThreadSidebarEmbedContext);
+  const embedded = embed !== null;
+  // The embed lists its own project first and the rest under a label, when it has both.
+  const otherProjectsLabelIndex =
+    embed?.projectKey != null &&
+    sortedProjects[0]?.projectKey === embed.projectKey &&
+    sortedProjects.length > 1
+      ? 1
+      : null;
 
   return (
     <SidebarContent className="gap-0">
@@ -2462,11 +2512,17 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
       <LocalSecondaryStatus />
       <SidebarGroup className="px-2 py-2">
         {/* Full width from the first frame of the open animation, so the new-thread button
-            slides to its final spot instead of the half-open sidebar's. */}
-        <div className="mb-1 flex items-center justify-between pl-2 pr-1.5 md:w-[calc(var(--sidebar-width)-1rem-1px)]">
+            slides to its final spot instead of the half-open sidebar's. The embed's sidebar
+            does not animate, and is as wide as its frame. */}
+        <div
+          className={`mb-1 flex items-center justify-between pl-2 pr-1.5 ${
+            embedded ? "" : "md:w-[calc(var(--sidebar-width)-1rem-1px)]"
+          }`}
+        >
           <span className="text-xs font-medium text-sidebar-muted-foreground/80">Models</span>
           <div className="flex items-center gap-0.5">
-            {newThreadTarget ? (
+            {/* The embed's shell header has its own new-thread button. */}
+            {newThreadTarget && !embedded ? (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -2474,7 +2530,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                       size="icon-xs"
                       variant="ghost-muted"
                       aria-label={newThreadTarget.label}
-                      className="size-7 [--control-icon-color:currentColor] text-icon-muted sm:size-7"
+                      className="size-7 [--control-icon-color:currentColor] text-icon-muted dense:size-7"
                       onClick={newThreadTarget.start}
                     />
                   }
@@ -2504,7 +2560,7 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                     variant="ghost-muted"
                     aria-label="Add project"
                     data-testid="sidebar-add-project-trigger"
-                    className="size-7 [--control-icon-color:currentColor] text-icon-muted sm:size-7"
+                    className="size-7 [--control-icon-color:currentColor] text-icon-muted dense:size-7"
                     onClick={openAddProject}
                   />
                 }
@@ -2530,63 +2586,70 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
                 items={sortedProjects.map((project) => project.projectKey)}
                 strategy={verticalListSortingStrategy}
               >
-                {sortedProjects.map((project) => (
-                  <SortableProjectItem key={project.projectKey} projectId={project.projectKey}>
-                    {(dragHandleProps) => (
-                      <SidebarProjectItem
-                        project={project}
-                        isThreadListExpanded={expandedThreadListsByProject.has(project.projectKey)}
-                        activeRouteThreadKey={
-                          activeRouteProjectKey === project.projectKey ? routeThreadKey : null
-                        }
-                        newThreadShortcutLabel={newThreadShortcutLabel}
-                        handleNewThread={handleNewThread}
-                        archiveThread={archiveThread}
-                        offerArchiveUndo={offerArchiveUndo}
-                        deleteThread={deleteThread}
-                        threadJumpLabelByKey={threadJumpLabelByKey}
-                        attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
-                        expandThreadListForProject={expandThreadListForProject}
-                        collapseThreadListForProject={collapseThreadListForProject}
-                        dragInProgressRef={dragInProgressRef}
-                        suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
-                        suppressProjectClickForContextMenuRef={
-                          suppressProjectClickForContextMenuRef
-                        }
-                        isManualProjectSorting={isManualProjectSorting}
-                        dragHandleProps={dragHandleProps}
-                      />
-                    )}
-                  </SortableProjectItem>
+                {sortedProjects.map((project, index) => (
+                  <Fragment key={project.projectKey}>
+                    {index === otherProjectsLabelIndex && <OtherProjectsLabel />}
+                    <SortableProjectItem projectId={project.projectKey}>
+                      {(dragHandleProps) => (
+                        <SidebarProjectItem
+                          project={project}
+                          isThreadListExpanded={expandedThreadListsByProject.has(
+                            project.projectKey,
+                          )}
+                          activeRouteThreadKey={
+                            activeRouteProjectKey === project.projectKey ? routeThreadKey : null
+                          }
+                          newThreadShortcutLabel={newThreadShortcutLabel}
+                          handleNewThread={handleNewThread}
+                          archiveThread={archiveThread}
+                          offerArchiveUndo={offerArchiveUndo}
+                          deleteThread={deleteThread}
+                          threadJumpLabelByKey={threadJumpLabelByKey}
+                          attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
+                          expandThreadListForProject={expandThreadListForProject}
+                          collapseThreadListForProject={collapseThreadListForProject}
+                          dragInProgressRef={dragInProgressRef}
+                          suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
+                          suppressProjectClickForContextMenuRef={
+                            suppressProjectClickForContextMenuRef
+                          }
+                          isManualProjectSorting={isManualProjectSorting}
+                          dragHandleProps={dragHandleProps}
+                        />
+                      )}
+                    </SortableProjectItem>
+                  </Fragment>
                 ))}
               </SortableContext>
             </SidebarMenu>
           </DndContext>
         ) : (
           <SidebarMenu ref={attachProjectListAutoAnimateRef} className="gap-2">
-            {sortedProjects.map((project) => (
-              <SidebarProjectListRow
-                key={project.projectKey}
-                project={project}
-                isThreadListExpanded={expandedThreadListsByProject.has(project.projectKey)}
-                activeRouteThreadKey={
-                  activeRouteProjectKey === project.projectKey ? routeThreadKey : null
-                }
-                newThreadShortcutLabel={newThreadShortcutLabel}
-                handleNewThread={handleNewThread}
-                archiveThread={archiveThread}
-                offerArchiveUndo={offerArchiveUndo}
-                deleteThread={deleteThread}
-                threadJumpLabelByKey={threadJumpLabelByKey}
-                attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
-                expandThreadListForProject={expandThreadListForProject}
-                collapseThreadListForProject={collapseThreadListForProject}
-                dragInProgressRef={dragInProgressRef}
-                suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
-                suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
-                isManualProjectSorting={isManualProjectSorting}
-                dragHandleProps={null}
-              />
+            {sortedProjects.map((project, index) => (
+              <Fragment key={project.projectKey}>
+                {index === otherProjectsLabelIndex && <OtherProjectsLabel />}
+                <SidebarProjectListRow
+                  project={project}
+                  isThreadListExpanded={expandedThreadListsByProject.has(project.projectKey)}
+                  activeRouteThreadKey={
+                    activeRouteProjectKey === project.projectKey ? routeThreadKey : null
+                  }
+                  newThreadShortcutLabel={newThreadShortcutLabel}
+                  handleNewThread={handleNewThread}
+                  archiveThread={archiveThread}
+                  offerArchiveUndo={offerArchiveUndo}
+                  deleteThread={deleteThread}
+                  threadJumpLabelByKey={threadJumpLabelByKey}
+                  attachThreadListAutoAnimateRef={attachThreadListAutoAnimateRef}
+                  expandThreadListForProject={expandThreadListForProject}
+                  collapseThreadListForProject={collapseThreadListForProject}
+                  dragInProgressRef={dragInProgressRef}
+                  suppressProjectClickAfterDragRef={suppressProjectClickAfterDragRef}
+                  suppressProjectClickForContextMenuRef={suppressProjectClickForContextMenuRef}
+                  isManualProjectSorting={isManualProjectSorting}
+                  dragHandleProps={null}
+                />
+              </Fragment>
             ))}
           </SidebarMenu>
         )}
@@ -2599,7 +2662,14 @@ const SidebarProjectsContent = memo(function SidebarProjectsContent(
   );
 });
 
-export default function ThreadSidebar() {
+/**
+ * The models column: each project with its threads. `AppSidebarLayout` mounts it on the desktop.
+ * With `embed` it fills the sidebar embed's Threads tab instead (see `ThreadSidebarEmbed`), under
+ * the shell's own header.
+ */
+export default function ThreadSidebar({
+  embed = null,
+}: { readonly embed?: ThreadSidebarEmbed | null } = {}) {
   const projects = useProjects();
   const sidebarThreads = useThreadShells();
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
@@ -2640,7 +2710,7 @@ export default function ThreadSidebar() {
   const [desktopUpdateActionPending, setDesktopUpdateActionPending] = useState(false);
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
-  const platform = navigator.platform;
+  const navigatorPlatform = navigator.platform;
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentLabelById = useMemo(
@@ -2669,6 +2739,14 @@ export default function ThreadSidebar() {
       primaryEnvironmentId,
     });
   }, [orderedProjects, primaryEnvironmentId]);
+  const embedContext = useMemo(() => {
+    if (!embed) return null;
+    const physicalKey = embed.projectRef ? scopedProjectKey(embed.projectRef) : null;
+    return {
+      projectKey: physicalKey ? (physicalToLogicalKey.get(physicalKey) ?? physicalKey) : null,
+      note: embed.note,
+    };
+  }, [embed, physicalToLogicalKey]);
   const projectPhysicalKeyByScopedRef = useMemo(
     () =>
       new Map(
@@ -2740,10 +2818,10 @@ export default function ThreadSidebar() {
   );
   const newThreadShortcutLabelOptions = useMemo(
     () => ({
-      platform,
+      platform: navigatorPlatform,
       context: {},
     }),
-    [platform],
+    [navigatorPlatform],
   );
   const newThreadShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -2855,7 +2933,7 @@ export default function ThreadSidebar() {
         projectId: (physicalToLogicalKey.get(physicalKey) ?? physicalKey) as ProjectId,
       };
     });
-    return sortProjectsForSidebar(
+    const sorted = sortProjectsForSidebar(
       sortableProjects,
       sortableThreads,
       sidebarProjectSortOrder,
@@ -2863,7 +2941,16 @@ export default function ThreadSidebar() {
       const resolvedProject = sidebarProjectByKey.get(project.id);
       return resolvedProject ? [resolvedProject] : [];
     });
+    // The embed's own project leads, whatever the sort order.
+    const embedProjectKey = embedContext?.projectKey ?? null;
+    return embedProjectKey === null
+      ? sorted
+      : sorted.toSorted(
+          (a, b) =>
+            Number(b.projectKey === embedProjectKey) - Number(a.projectKey === embedProjectKey),
+        );
   }, [
+    embedContext,
     sidebarProjectSortOrder,
     physicalToLogicalKey,
     projectPhysicalKeyByScopedRef,
@@ -2882,9 +2969,11 @@ export default function ThreadSidebar() {
           ),
           sidebarThreadSortOrder,
         );
-        const projectExpanded = resolveProjectExpanded(
+        const projectExpanded = resolveSidebarProjectExpanded(
           projectExpandedById,
           projectExpansionPreferenceKeys(project),
+          project.projectKey,
+          embedContext,
         );
         const activeThreadKey = routeThreadKey ?? undefined;
         const pinnedCollapsedThread =
@@ -2911,6 +3000,7 @@ export default function ThreadSidebar() {
         );
       }),
     [
+      embedContext,
       sidebarThreadSortOrder,
       sidebarThreadPreviewCount,
       expandedThreadListsByProject,
@@ -2959,7 +3049,7 @@ export default function ThreadSidebar() {
       }
 
       const command = resolveShortcutCommand(event, keybindings, {
-        platform,
+        platform: navigatorPlatform,
         context: shortcutContext,
       });
       const traversalDirection = threadTraversalDirectionFromCommand(command);
@@ -3012,7 +3102,7 @@ export default function ThreadSidebar() {
     keybindings,
     navigateToThread,
     orderedSidebarThreadKeys,
-    platform,
+    navigatorPlatform,
     routeThreadKey,
     sidebarThreadByKey,
     threadJumpThreadKeys,
@@ -3037,13 +3127,13 @@ export default function ThreadSidebar() {
     ? resolveDesktopUpdateButtonAction(desktopUpdateState)
     : "none";
   const showArm64IntelBuildWarning =
-    isElectron && shouldShowArm64IntelBuildWarning(desktopUpdateState);
+    platform.kind === "desktop" && shouldShowArm64IntelBuildWarning(desktopUpdateState);
   const arm64IntelBuildWarningDescription =
     desktopUpdateState && showArm64IntelBuildWarning
       ? getArm64IntelBuildWarningDescription(desktopUpdateState)
       : null;
   const handleDesktopUpdateButtonClick = useCallback(async () => {
-    const bridge = window.desktopBridge;
+    const bridge = platform.desktop?.updates;
     if (!bridge || !desktopUpdateState) return;
     if (
       desktopUpdateButtonDisabled ||
@@ -3060,7 +3150,7 @@ export default function ThreadSidebar() {
         .downloadUpdate()
         .then((result) => {
           if (result.completed) {
-            showDesktopUpdateDownloadedToast(bridge, result.state);
+            showDesktopUpdateDownloadedToast(platform.shell, result.state);
           }
           if (!shouldToastDesktopUpdateActionResult(result)) return;
           const actionError = getDesktopUpdateActionError(result);
@@ -3089,7 +3179,7 @@ export default function ThreadSidebar() {
     if (desktopUpdateButtonAction === "install") {
       let confirmed = false;
       try {
-        confirmed = await ensureLocalApi().dialogs.confirm(
+        confirmed = await platform.dialogs.confirm(
           getDesktopUpdateInstallConfirmation(desktopUpdateState, readRunningDesktopChatCount()),
         );
       } catch (error) {
@@ -3161,6 +3251,8 @@ export default function ThreadSidebar() {
     (project: SidebarProjectSnapshot) => {
       const member = project.memberProjects[0];
       if (!member) return;
+      // Like the project row's own new-thread button: the new thread shows in the sheet's place.
+      if (isMobile) setOpenMobile(false);
       void (async () => {
         const result = await settlePromise(() =>
           handleNewThread(scopeProjectRef(member.environmentId, member.id)),
@@ -3177,7 +3269,7 @@ export default function ThreadSidebar() {
         }
       })();
     },
-    [handleNewThread],
+    [handleNewThread, isMobile, setOpenMobile],
   );
   const newThreadProject =
     sortedProjects.find((project) => project.projectKey === activeRouteProjectKey) ??
@@ -3194,11 +3286,12 @@ export default function ThreadSidebar() {
   );
 
   return (
-    <>
+    <ThreadSidebarEmbedContext value={embedContext}>
       {prewarmedSidebarThreadRefs.map((threadRef) => (
         <SidebarThreadDetailPrewarmer key={scopedThreadKey(threadRef)} threadRef={threadRef} />
       ))}
-      <SidebarChromeHeader isElectron={isElectron} />
+      {/* The embed's shell has the header. This one's toggle has no sheet to open there. */}
+      {embed ? null : <SidebarChromeHeader isElectron={platform.kind === "desktop"} />}
 
       <SidebarProjectsContent
         showArm64IntelBuildWarning={showArm64IntelBuildWarning}
@@ -3240,7 +3333,8 @@ export default function ThreadSidebar() {
         attachProjectListAutoAnimateRef={attachProjectListAutoAnimateRef}
         projectsLength={projects.length}
       />
-      <SidebarChromeFooter />
-    </>
+      {/* Its mark opens settings, which the embed's shell header already offers. */}
+      {embed ? null : <SidebarChromeFooter />}
+    </ThreadSidebarEmbedContext>
   );
 }

@@ -4,14 +4,14 @@ import {
   type OnshapeConnectionError,
   type OnshapeProjectSource,
   OnshapeWorkspaceId,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { OnshapeConnections } from "./OnshapeConnections.ts";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
+import { OnshapeConnections, onshapeAccessOrder } from "./OnshapeConnections.ts";
 
 const MicroversionResponse = Schema.Struct({ microversion: OnshapeWorkspaceId });
 const ElementsResponse = Schema.Array(
@@ -59,6 +59,10 @@ export class OnshapeCadRoots extends Context.Service<
 /**
  * Internal building block for an admitted, user-initiated CAD operation. Constructing
  * this layer does not contact Onshape; it is not exposed as a client or agent RPC.
+ *
+ * A discovery is one operation: its first read goes through `OnshapeConnections.begin`, which
+ * chooses the access it runs on among those the project allows, and any later read goes through
+ * the handle `begin` gave it.
  */
 export const make = Effect.gen(function* () {
   const connections = yield* OnshapeConnections;
@@ -67,25 +71,21 @@ export const make = Effect.gen(function* () {
       source: OnshapeProjectSource,
       beforeRequest?: Effect.Effect<void, E, R>,
     ) {
-      const read = (path: string, query = "") =>
-        (beforeRequest ?? Effect.void).pipe(
-          Effect.andThen(
-            connections.readJson({
-              connectionId: source.connectionId,
-              host: source.host,
-              path,
-              query,
-            }),
-          ),
-        );
-
       const invalidResponse = () =>
         Effect.fail(new OnshapeCadRootsError({ reason: "invalid-response" }));
       // One read of the source revision lists every element with its own revision.
-      const elements = yield* read(
-        `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/elements`,
-        "withThumbnails=false",
-      ).pipe(Effect.flatMap(decodeElements), Effect.catchTag("SchemaError", invalidResponse));
+      yield* beforeRequest ?? Effect.void;
+      const operation = yield* connections.begin({
+        host: source.host,
+        order: onshapeAccessOrder(source),
+        path: `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/elements`,
+        query: "withThumbnails=false",
+      });
+      const read = (path: string, query = "") =>
+        (beforeRequest ?? Effect.void).pipe(Effect.andThen(operation.readJson({ path, query })));
+      const elements = yield* decodeElements(operation.body).pipe(
+        Effect.catchTag("SchemaError", invalidResponse),
+      );
       const ids = new Set<OnshapeElementId>();
       for (const element of elements) {
         if (ids.has(element.id)) {

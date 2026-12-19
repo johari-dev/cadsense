@@ -11,10 +11,10 @@ import {
   WarningCircleIcon as CircleAlertIcon,
   ChatIcon as MessageSquareIcon,
   PartDrawingIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { useAssetUrls } from "../assets/assetUrls";
-import { Button } from "../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePreview";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useCadCommentReviewStore } from "./cadCommentReviewStore";
@@ -212,7 +212,7 @@ export function CadPublishedComments({
       {count > 0 || card.proposed.length > 0 ? (
         <Button
           variant="outline"
-          className="mt-3 h-8.5 w-full bg-transparent text-[0.8667rem] dark:bg-transparent sm:h-8.5 sm:text-[0.8667rem]"
+          className="mt-3 h-8.5 w-full bg-transparent text-[0.8667rem] dark:bg-transparent dense:h-8.5 dense:text-[0.8667rem]"
           onClick={() => openCadComments(threadRef)}
         >
           {unlisted > 0 ? `Show all ${count} in CAD` : "Open comments in CAD"}

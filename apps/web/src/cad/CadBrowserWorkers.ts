@@ -1,6 +1,6 @@
 /* eslint-disable unicorn/require-post-message-target-origin -- Dedicated Worker messages accept transfer lists, not window target origins. */
 import * as Schema from "effect/Schema";
-import { CadRendererError } from "./CadRendererError";
+import { CadRendererError } from "@cadsense/cad-viewer/CadRendererError";
 import { CadWorkerOutput } from "./CadWorkerProtocol";
 import type { CadDiagnosticEvent } from "./CadDiagnostics";
 import {
@@ -148,7 +148,7 @@ const createMainThreadWorker = async (
   readAsset: CadBrowserPoolOptions["readAsset"],
   onDiagnostic?: CadBrowserPoolOptions["onRendererDiagnostic"],
 ): Promise<CadRenderWorker> => {
-  const { createCadSceneRenderer } = await import("./CadSceneRenderer");
+  const { createCadSceneRenderer } = await import("@cadsense/cad-viewer/CadSceneRenderer");
   const canvas = document.createElement("canvas");
   const renderer = createCadSceneRenderer({
     canvas,

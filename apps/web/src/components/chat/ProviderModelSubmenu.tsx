@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { CheckIcon, MagnifyingGlassIcon, StarIcon } from "~/lib/icons";
+import { CheckIcon, MagnifyingGlassIcon, StarIcon } from "@cadsense/ui/icons";
 import { resolveSelectableModel } from "@cadsense/shared/model";
 import type { ProviderInstanceId, ResolvedKeybindingsConfig } from "@cadsense/contracts";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { useClientSettings, useUpdateClientSettings } from "~/hooks/useSettings";
 import { modelPickerJumpIndexFromCommand, resolveShortcutCommand } from "../../keybindings";
-import { MenuRadioGroup, MenuRadioItem } from "../ui/menu";
+import { MenuRadioGroup, MenuRadioItem } from "@cadsense/ui/menu";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { getDisplayModelName, type ModelEsque } from "./providerIconUtils";
 
@@ -105,7 +105,7 @@ export function ProviderModelSubmenu(props: {
                 value={model.slug}
                 disabled={Boolean(reason)}
                 title={reason ?? undefined}
-                className="group rounded-[10px] px-2 py-1.5 text-xs font-normal sm:text-xs"
+                className="group rounded-[10px] px-2 py-1.5 text-xs font-normal dense:text-xs"
               >
                 <span className="flex items-center gap-2">
                   <ProviderInstanceIcon

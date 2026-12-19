@@ -1,3 +1,4 @@
+import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { ProjectId } from "@cadsense/contracts";
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -81,7 +82,9 @@ describe("onshapeUrlProblem", () => {
 //   import, fails as busy, or loses the first import's failure.
 // - A failed import hangs, retries by itself, or returns without its reason.
 // - Any of it needs an Onshape key. Every Onshape service below dies when called.
-const FIXTURE = new URL("../localCad/testFixtures/dm1-id-214.stp", import.meta.url).pathname;
+const FIXTURE = NodeURL.fileURLToPath(
+  new URL("../localCad/testFixtures/dm1-id-214.stp", import.meta.url),
+);
 const onshapeUnused = () => Effect.die("A local CAD file needs no Onshape");
 
 const engine = Layer.mergeAll(
@@ -105,8 +108,7 @@ const store = Layer.effect(CadSnapshotStore, makeStore).pipe(
 );
 const onshape = Layer.mergeAll(
   Layer.succeed(OnshapeConnections, {
-    readBinary: onshapeUnused,
-    readJson: onshapeUnused,
+    begin: onshapeUnused,
     list: onshapeUnused,
     create: onshapeUnused,
     rename: onshapeUnused,
@@ -115,7 +117,13 @@ const onshape = Layer.mergeAll(
     replaceCredentials: onshapeUnused,
     remove: onshapeUnused,
   }),
-  Layer.succeed(OnshapeProjects, { create: onshapeUnused, setConnection: onshapeUnused }),
+  Layer.succeed(OnshapeProjects, {
+    create: onshapeUnused,
+    setConnection: onshapeUnused,
+    setAccess: onshapeUnused,
+    findForTab: onshapeUnused,
+    openForTab: onshapeUnused,
+  }),
   Layer.succeed(OnshapeCadRoots, { discover: onshapeUnused }),
   Layer.succeed(OnshapeSnapshotAcquisition, { acquire: onshapeUnused }),
   CadOperationProgress.layer,

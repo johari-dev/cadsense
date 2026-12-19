@@ -1,5 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
+import { isSidebarEmbed } from "../embed/embedMode";
+
 const BREAKPOINTS = {
   "2xl": 1536,
   "3xl": 1600,
@@ -82,6 +84,12 @@ export function useMediaQuery(query: BreakpointQuery | MediaQueryInput | (string
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
+/**
+ * Whether the app lays out in one column, with the models sidebar as a sheet instead of a column
+ * beside the chat. True on a narrow window, and at any width in the sidebar embed: its frame can
+ * be dragged wider than a phone, and stays one column with the shell's own tabs.
+ */
 export function useIsMobile(): boolean {
-  return useMediaQuery("max-md");
+  const narrow = useMediaQuery("max-md");
+  return isSidebarEmbed || narrow;
 }

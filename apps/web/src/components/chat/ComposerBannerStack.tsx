@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { XIcon } from "~/lib/icons";
+import { XIcon } from "@cadsense/ui/icons";
 
-import { cn } from "~/lib/utils";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
-import { Button } from "../ui/button";
+import { cn } from "@cadsense/ui/cn";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@cadsense/ui/alert";
+import { Button } from "@cadsense/ui/button";
 
 const DISMISS_TRANSITION_MS = 220;
 const frontExitStyle = {

@@ -4,7 +4,6 @@ import {
   type EnvironmentPresentation as BaseEnvironmentPresentation,
 } from "@cadsense/client-runtime/connection";
 import {
-  MAX_ONSHAPE_YEARLY_API_LIMIT,
   MAX_ONSHAPE_ACCESS_KEY_ID_LENGTH,
   MAX_ONSHAPE_CONNECTION_HOST_LENGTH,
   MAX_ONSHAPE_CONNECTION_NAME_LENGTH,
@@ -24,7 +23,7 @@ import {
   ArrowsClockwiseIcon as RefreshCwIcon,
   TrashIcon as Trash2Icon,
   WarningIcon as TriangleAlertIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import {
   type FormEvent,
   type ReactNode,
@@ -36,7 +35,7 @@ import {
   useState,
 } from "react";
 
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import {
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -47,8 +46,8 @@ import {
   connectionPhaseDotClassName,
   connectionPhasePingClassName,
 } from "../ConnectionStatusDot";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
-import { Button } from "../ui/button";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@cadsense/ui/alert";
+import { Button } from "@cadsense/ui/button";
 import {
   Empty,
   EmptyContent,
@@ -56,19 +55,22 @@ import {
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-} from "../ui/empty";
-import { Field, FieldDescription, FieldLabel } from "../ui/field";
-import { Input } from "../ui/input";
-import { ScrollArea } from "../ui/scroll-area";
-import { Spinner } from "../ui/spinner";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+} from "@cadsense/ui/empty";
+import { Field, FieldDescription, FieldLabel } from "@cadsense/ui/field";
+import { Input } from "@cadsense/ui/input";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Spinner } from "@cadsense/ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   DEFAULT_ONSHAPE_HOST,
   onshapeHostsDiffer,
+  onshapeKeyBudget,
+  parseOnshapeApiLimit,
   type OnshapeConnectionDraft,
   type OnshapeConnectionDraftErrors,
   type OnshapeConnectionDraftField,
   type OnshapeCredentialDraft,
+  onshapeConnectionRow,
   resolveOnshapeEnvironmentSelection,
   validateOnshapeConnectionDraft,
   validateOnshapeConnectionName,
@@ -135,19 +137,91 @@ function VerifiedAt({ value }: { readonly value: string }) {
   );
 }
 
-const usageFormatter = new Intl.NumberFormat();
-
 /**
- * The connection's Onshape API calls this year against its plan's limit. The count is cadsense's
- * own: Onshape reports usage nowhere in its API, so other apps on the account are not in it.
+ * A key's yearly budget (`onshapeKeyBudget`): a meter with its own label, so it does not read as
+ * Onshape's count, and the action that edits the limit in the meter's place ("Change limit", or
+ * "Raise limit" once key syncs are stopped). The warning color shows only at the limit.
  */
-function ApiUsage({ usage }: { readonly usage: OnshapeConnectionSummary["apiUsage"] }) {
-  const nearLimit = usage.used >= usage.limit * 0.8;
+function KeyBudget({
+  connection,
+  formId,
+  editing,
+  pending,
+  interactionsDisabled,
+  onEdit,
+  onCancel,
+  onSave,
+}: {
+  readonly connection: OnshapeConnectionSummary;
+  readonly formId: string;
+  readonly editing: boolean;
+  readonly pending: boolean;
+  readonly interactionsDisabled: boolean;
+  readonly onEdit: () => void;
+  readonly onCancel: () => void;
+  readonly onSave: (limit: number) => Promise<string | null>;
+}) {
+  if (editing)
+    return (
+      <ApiLimitForm
+        formId={formId}
+        connection={connection}
+        pending={pending}
+        onCancel={onCancel}
+        onSave={onSave}
+      />
+    );
+  const budget = onshapeKeyBudget(connection.apiUsage);
+  const edit = {
+    "data-onshape-focus-key": `limit:${connection.connectionId}`,
+    disabled: interactionsDisabled,
+    "aria-expanded": false,
+    "aria-controls": formId,
+    onClick: onEdit,
+  };
   return (
-    <p className={cn("text-xs tabular-nums", nearLimit ? "text-warning" : "text-muted-foreground")}>
-      {usageFormatter.format(usage.used)} of {usageFormatter.format(usage.limit)} API calls used by
-      cadsense in {usage.year}
-    </p>
+    <div className="mt-1.5 max-w-[340px]">
+      <div className="flex justify-between gap-3 text-xs">
+        <span className="text-muted-foreground">{budget.label}</span>
+        <span className={cn("tabular-nums", budget.atLimit ? "text-warning" : "text-foreground")}>
+          {budget.count}
+        </span>
+      </div>
+      <div
+        role="meter"
+        aria-label={budget.label}
+        aria-valuemin={0}
+        aria-valuemax={connection.apiUsage.limit}
+        aria-valuenow={Math.min(connection.apiUsage.used, connection.apiUsage.limit)}
+        aria-valuetext={budget.count}
+        className="my-1.5 h-[3px] overflow-hidden rounded-full bg-input/72"
+      >
+        <div
+          className={cn("h-full rounded-full", budget.atLimit ? "bg-warning" : "bg-foreground")}
+          style={{ width: `${budget.fill * 100}%` }}
+        />
+      </div>
+      {budget.atLimit ? (
+        <>
+          <p className="mb-2 text-xs text-warning">{budget.note}</p>
+          <Button size="xs" variant="outline" {...edit}>
+            <GaugeIcon aria-hidden />
+            Raise limit
+          </Button>
+        </>
+      ) : (
+        <p className="text-xs text-tertiary-foreground">
+          {budget.note}{" "}
+          <Button
+            variant="link"
+            className="h-auto p-0 align-baseline text-xs font-normal text-muted-foreground underline dense:h-auto dense:text-xs"
+            {...edit}
+          >
+            Change limit
+          </Button>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -466,58 +540,68 @@ function ApiLimitForm({
   readonly onSave: (limit: number) => Promise<string | null>;
 }) {
   const id = useId();
-  const [value, setValue] = useState(String(connection.apiUsage.limit));
+  const inputId = `${id}-limit`;
+  const [value, setValue] = useState(connection.apiUsage.limit.toLocaleString("en-US"));
   const [error, setError] = useState<string | undefined>();
   const [errorFocusRequest, setErrorFocusRequest] = useState(0);
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (pending) return;
-    const limit = Number(value.replaceAll(",", "").trim());
-    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_ONSHAPE_YEARLY_API_LIMIT) {
-      setError(
-        `Enter a whole number from 1 to ${usageFormatter.format(MAX_ONSHAPE_YEARLY_API_LIMIT)}.`,
-      );
+    const limit = parseOnshapeApiLimit(value);
+    if (!limit.ok) {
+      setError(limit.error);
       setErrorFocusRequest((current) => current + 1);
       return;
     }
-    void onSave(limit);
+    void onSave(limit.value);
   };
 
+  // In the meter's place, inside the card's text column.
   return (
-    <form
-      id={formId}
-      className="space-y-4 border-t border-border/60 px-4 py-4 sm:px-5"
-      onSubmit={submit}
-    >
-      <div className="space-y-1">
-        <h4 className="text-sm font-medium text-foreground">Yearly API call limit</h4>
-        <p className="text-xs text-muted-foreground">
-          Onshape limits API calls per user each year by plan: 2,500 for Free, Standard, and EDU
-          Student, 5,000 for Professional, 10,000 for Enterprise. Sync toasts show what remains.
-        </p>
+    <form id={formId} className="mt-1.5 flex max-w-[340px] flex-col gap-2" onSubmit={submit}>
+      <label htmlFor={inputId} className="text-xs text-muted-foreground">
+        Stop key syncs after this many calls a year
+      </label>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Input
+          id={inputId}
+          nativeInput
+          className="w-[110px] tabular-nums"
+          value={value}
+          disabled={pending}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${inputId}-error` : undefined}
+          autoComplete="off"
+          inputMode="numeric"
+          maxLength={12}
+          autoFocus
+          spellCheck={false}
+          onChange={(event) => {
+            setValue(event.currentTarget.value);
+            setError(undefined);
+          }}
+        />
+        <Button type="button" size="sm" variant="ghost-muted" disabled={pending} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button type="submit" size="sm" disabled={pending} aria-disabled={pending}>
+          {pending ? <Spinner className="size-3.5" aria-hidden /> : null}
+          Save
+        </Button>
       </div>
-      <TextField
-        id={`${id}-limit`}
-        label="Calls per year"
-        value={value}
-        error={error}
-        errorFocusRequest={error === undefined ? null : errorFocusRequest}
-        disabled={pending}
-        autoFocus
-        autoComplete="off"
-        maxLength={12}
-        onChange={(next) => {
-          setValue(next);
-          setError(undefined);
-        }}
-      />
-      <FormActions
-        pending={pending}
-        pendingLabel="Saving..."
-        submitLabel="Save limit"
-        onCancel={onCancel}
-      />
+      {error ? (
+        <OnshapeFieldError
+          id={`${inputId}-error`}
+          inputId={inputId}
+          focusRequest={errorFocusRequest}
+        >
+          {error}
+        </OnshapeFieldError>
+      ) : null}
+      <p className="text-xs text-tertiary-foreground">
+        Free, Standard and EDU Student plans allow 2,500. Professional 5,000. Enterprise 10,000.
+      </p>
     </form>
   );
 }
@@ -643,68 +727,82 @@ function ConnectionCard({
   const isRemoving = pendingKey === `remove:${connection.connectionId}`;
   const renameFormId = useId();
   const replaceFormId = useId();
+  const { actions, note } = onshapeConnectionRow(connection.connectionId);
 
   return (
     <article className="overflow-hidden rounded-2xl border border-border/70 bg-card shadow-xs/5">
-      <div className="flex flex-col gap-4 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-        <div className="flex min-w-0 items-start gap-3">
+      <div className="flex flex-col gap-4 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-muted/35 text-muted-foreground">
             <LinkIcon className="size-4" aria-hidden />
           </div>
-          <div className="min-w-0 space-y-1">
+          <div className="min-w-0 flex-1 space-y-1">
             <h3 className="truncate text-sm font-semibold text-foreground">{connection.name}</h3>
             <p className="truncate font-mono text-xs text-muted-foreground">{connection.host}</p>
-            <VerifiedAt value={connection.verifiedAt} />
-            <ApiUsage usage={connection.apiUsage} />
+            {note ? (
+              <p className="text-xs text-muted-foreground">{note}</p>
+            ) : (
+              <VerifiedAt value={connection.verifiedAt} />
+            )}
+            {actions.includes("limit") ? (
+              <KeyBudget
+                connection={connection}
+                formId={limitFormId}
+                editing={isLimiting}
+                pending={pendingKey === `limit:${connection.connectionId}`}
+                interactionsDisabled={interactionsDisabled}
+                onEdit={() => onEdit({ kind: "limit", connectionId: connection.connectionId })}
+                onCancel={onCancelEdit}
+                onSave={(limit) => onApiLimit(connection, limit)}
+              />
+            ) : null}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1 sm:justify-end">
-          <Button
-            data-onshape-focus-key={`rename:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            aria-expanded={isRenaming}
-            aria-controls={renameFormId}
-            onClick={() => onEdit({ kind: "rename", connectionId: connection.connectionId })}
-          >
-            <PencilIcon aria-hidden />
-            Rename
-          </Button>
-          <Button
-            data-onshape-focus-key={`limit:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            aria-expanded={isLimiting}
-            aria-controls={limitFormId}
-            onClick={() => onEdit({ kind: "limit", connectionId: connection.connectionId })}
-          >
-            <GaugeIcon aria-hidden />
-            API limit
-          </Button>
-          <Button
-            data-onshape-focus-key={`replace:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            aria-expanded={isReplacing}
-            aria-controls={replaceFormId}
-            onClick={() => onEdit({ kind: "replace", connectionId: connection.connectionId })}
-          >
-            <KeyRoundIcon aria-hidden />
-            Replace credentials
-          </Button>
-          <Button
-            data-onshape-focus-key={`remove:${connection.connectionId}`}
-            size="sm"
-            variant="ghost-muted"
-            disabled={interactionsDisabled}
-            onClick={() => onRemove(connection)}
-          >
-            {isRemoving ? <Spinner className="size-3.5" aria-hidden /> : <Trash2Icon aria-hidden />}
-            Remove
-          </Button>
+          {actions.includes("rename") ? (
+            <Button
+              data-onshape-focus-key={`rename:${connection.connectionId}`}
+              size="sm"
+              variant="ghost-muted"
+              disabled={interactionsDisabled}
+              aria-expanded={isRenaming}
+              aria-controls={renameFormId}
+              onClick={() => onEdit({ kind: "rename", connectionId: connection.connectionId })}
+            >
+              <PencilIcon aria-hidden />
+              Rename
+            </Button>
+          ) : null}
+          {actions.includes("replace") ? (
+            <Button
+              data-onshape-focus-key={`replace:${connection.connectionId}`}
+              size="sm"
+              variant="ghost-muted"
+              disabled={interactionsDisabled}
+              aria-expanded={isReplacing}
+              aria-controls={replaceFormId}
+              onClick={() => onEdit({ kind: "replace", connectionId: connection.connectionId })}
+            >
+              <KeyRoundIcon aria-hidden />
+              Replace credentials
+            </Button>
+          ) : null}
+          {actions.includes("remove") ? (
+            <Button
+              data-onshape-focus-key={`remove:${connection.connectionId}`}
+              size="sm"
+              variant="ghost-muted"
+              disabled={interactionsDisabled}
+              onClick={() => onRemove(connection)}
+            >
+              {isRemoving ? (
+                <Spinner className="size-3.5" aria-hidden />
+              ) : (
+                <Trash2Icon aria-hidden />
+              )}
+              Remove
+            </Button>
+          ) : null}
         </div>
       </div>
       {isRenaming ? (
@@ -714,15 +812,6 @@ function ConnectionCard({
           pending={pendingKey === `rename:${connection.connectionId}`}
           onCancel={onCancelEdit}
           onSave={(name) => onRename(connection, name)}
-        />
-      ) : null}
-      {isLimiting ? (
-        <ApiLimitForm
-          formId={limitFormId}
-          connection={connection}
-          pending={pendingKey === `limit:${connection.connectionId}`}
-          onCancel={onCancelEdit}
-          onSave={(limit) => onApiLimit(connection, limit)}
         />
       ) : null}
       {isReplacing ? (

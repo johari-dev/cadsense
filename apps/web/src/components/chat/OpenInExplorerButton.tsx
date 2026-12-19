@@ -1,40 +1,16 @@
-import { PRIMARY_LOCAL_ENVIRONMENT_ID, type EnvironmentId } from "@cadsense/contracts";
-import { FolderOpenIcon } from "~/lib/icons";
+import type { EnvironmentId } from "@cadsense/contracts";
+import { FolderOpenIcon } from "@cadsense/ui/icons";
 import { memo, useCallback } from "react";
 
-import { shellEnvironment } from "../../state/shell";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { Button } from "../ui/button";
+import { platform } from "../../platform";
+import { Button } from "@cadsense/ui/button";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 /**
- * Opens a path from an environment, or reveals it with `reveal`. A folder opens in the file manager
- * and a file opens in its default app. The desktop app's own shell goes first, and the environment's
- * server is the fallback for paths only it can reach, such as a WSL backend's. Resolves false when
- * neither could open it.
+ * Opens a path from an environment in the file manager, or reveals it with `reveal`. Renders
+ * nothing on a host that cannot open paths, such as a browser tab.
  */
-export function useOpenInFileManager() {
-  const openInExplorer = useAtomCommand(shellEnvironment.openInFileManager, {
-    reportFailure: false,
-  });
-  return useCallback(
-    async (environmentId: EnvironmentId, path: string, reveal: boolean) => {
-      const nativeOpen = window.desktopBridge?.openInFileManager;
-      if (environmentId === PRIMARY_LOCAL_ENVIRONMENT_ID && nativeOpen) {
-        const opened = await nativeOpen({ cwd: path, reveal });
-        if (opened) return true;
-      }
-      const result = await openInExplorer({
-        environmentId,
-        input: { cwd: path, reveal },
-      });
-      return result._tag !== "Failure";
-    },
-    [openInExplorer],
-  );
-}
-
 export const OpenInExplorerButton = memo(function OpenInExplorerButton({
   environmentId,
   path,
@@ -44,19 +20,18 @@ export const OpenInExplorerButton = memo(function OpenInExplorerButton({
   path: string | null;
   reveal?: boolean;
 }) {
-  const open = useOpenInFileManager();
-
   const onOpen = useCallback(async () => {
     if (!path) return;
-    if (!(await open(environmentId, path, reveal))) {
+    if (!(await platform.shell.openPath({ environmentId, path, reveal }))) {
       toastManager.add({
         type: "error",
         title: "Unable to open Explorer",
         description: "Check that this workspace is available on this computer.",
       });
     }
-  }, [environmentId, open, path, reveal]);
+  }, [environmentId, path, reveal]);
 
+  if (!platform.shell.canOpenPaths) return null;
   return (
     <Tooltip>
       <TooltipTrigger

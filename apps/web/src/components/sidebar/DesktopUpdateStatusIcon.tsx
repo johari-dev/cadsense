@@ -1,4 +1,4 @@
-import { CheckIcon, DownloadIcon, ArrowClockwiseIcon as RotateCwIcon } from "~/lib/icons";
+import { CheckIcon, DownloadIcon, ArrowClockwiseIcon as RotateCwIcon } from "@cadsense/ui/icons";
 
 const DOWNLOAD_PROGRESS_RADIUS = 14;
 const DOWNLOAD_PROGRESS_CIRCUMFERENCE = 2 * Math.PI * DOWNLOAD_PROGRESS_RADIUS;

@@ -28,6 +28,8 @@ describe("desktop primary auth", () => {
   });
 
   it("does not require desktop auth in a browser", async () => {
+    // A browser window always has a location. Here its address carries no token.
+    Object.assign(window, { location: { hash: "", pathname: "/", search: "" } });
     await expect(readDesktopPrimaryBearerToken()).resolves.toBeNull();
   });
 });

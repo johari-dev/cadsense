@@ -7,14 +7,14 @@ import type {
 import { useEffect, useState } from "react";
 import { isLoopbackHostname } from "../environments/primary";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
-import { ArrowSquareOutIcon, CheckIcon, CopyIcon } from "../lib/icons";
+import { ArrowSquareOutIcon, CheckIcon, CopyIcon } from "@cadsense/ui/icons";
 import { randomUUID } from "../lib/utils";
-import { ensureLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
 
 // Keep only an opaque attempt key across reloads. Neither a link nor a code goes into storage.
 const pending = new Map<string, NonNullable<ServerProviderSetupInput["signIn"]>>();
@@ -39,7 +39,7 @@ export function useProviderSetup(environmentId: EnvironmentId) {
     // on the browser reaching a callback on the server's loopback interface.
     const local =
       environmentId === primary &&
-      (Boolean(window.desktopBridge) || isLoopbackHostname(window.location.hostname));
+      (platform.kind === "desktop" || isLoopbackHostname(window.location.hostname));
     const name = storageKey(environmentId, input.instanceId);
     const key = randomUUID();
     const signIn = { local, key };
@@ -73,16 +73,21 @@ export function ProviderSignIn({
   account,
   ready,
   onRestart,
+  onCancelled,
 }: {
   environmentId: EnvironmentId;
   instanceId: ProviderInstanceId;
   account: "Claude" | "ChatGPT";
   ready: boolean;
   onRestart: () => void;
+  /** Runs once the server has stopped the sign-in the user cancelled. */
+  onCancelled?: () => void;
 }) {
   const interact = useAtomCommand(serverEnvironment.providerSignIn, { reportFailure: false });
   const [prompt, setPrompt] = useState<ProviderSignInPrompt | null>();
   const [error, setError] = useState<string>();
+  // The browser refused to open the sign-in page on its own (a popup blocker).
+  const [autoOpenBlocked, setAutoOpenBlocked] = useState(false);
   const [code, setCode] = useState("");
   const [sending, setSending] = useState(false);
   const name = storageKey(environmentId, instanceId);
@@ -95,7 +100,9 @@ export function ProviderSignIn({
       if (!current) return;
       const next = result._tag === "Success" ? result.value : null;
       setPrompt(next);
-      // Claude's helper captured the browser launch. Codex already opened its own.
+      // Claude's helper captured the browser launch. Codex already opened its own. A browser tab
+      // may block this open, as it was not a click: then the button and the link below are the
+      // way in.
       const attempt = pending.get(name);
       if (
         attempt?.local &&
@@ -104,9 +111,7 @@ export function ProviderSignIn({
         account === "Claude"
       ) {
         pending.delete(name);
-        void ensureLocalApi()
-          .shell.openExternal(next.url)
-          .catch(() => undefined);
+        void platform.shell.openExternal(next.url).catch(() => setAutoOpenBlocked(true));
       }
     });
     return () => {
@@ -140,6 +145,8 @@ export function ProviderSignIn({
     } else if (action !== "cancel") {
       setCode("");
       setPrompt(result.value);
+    } else {
+      onCancelled?.();
     }
   };
   const cancel = (
@@ -160,6 +167,11 @@ export function ProviderSignIn({
       </div>
     );
   const browser = prompt.kind === "browser";
+  // Where the page already opened itself, the button is a retry. A browser tab always offers the
+  // link too: it can't tell whether its own open reached the user.
+  const openedAutomatically = browser && !autoOpenBlocked;
+  const showLink =
+    !openedAutomatically || error !== undefined || platform.shell.openExternalNeedsUserGesture;
   return (
     <div className="max-w-sm text-sm">
       <p>
@@ -182,17 +194,17 @@ export function ProviderSignIn({
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button
           size="sm"
-          variant={browser ? "outline" : "default"}
+          variant={openedAutomatically ? "outline" : "default"}
           onClick={() => {
-            void ensureLocalApi()
-              .shell.openExternal(prompt.url)
+            void platform.shell
+              .openExternal(prompt.url)
               .catch(() => setError("Could not open the page. Copy the link into your browser."));
           }}
         >
           <ArrowSquareOutIcon className="size-3.5" aria-hidden />
           {browser ? "Open sign-in page" : `Open ${account}`}
         </Button>
-        {!browser || error ? <CopyButton value={prompt.url} label="Copy link" /> : null}
+        {showLink ? <CopyButton value={prompt.url} label="Copy link" /> : null}
         {cancel}
       </div>
       {prompt.kind === "pasteCode" ? (

@@ -74,6 +74,9 @@ export const decideCadState = Effect.fn("decideCadState")(function* (
       ? { retryAt: command.retryAt }
       : {}),
     ...(command.apiCalls ? { apiCalls: command.apiCalls } : {}),
+    ...(command.type === "project.cad.operation.end" && command.onshapeFailure
+      ? { onshapeFailure: command.onshapeFailure }
+      : {}),
   };
   let roots = cad.roots;
   let catalog = cad.catalog;
@@ -93,7 +96,14 @@ export const decideCadState = Effect.fn("decideCadState")(function* (
             ? (existing?.rollback ?? null)
             : (existing?.current ?? null)
           : null;
-      const nextRoot = { ...target, current, rollback, lastOutcome: outcome };
+      const nextRoot = {
+        ...target,
+        current,
+        rollback,
+        lastOutcome: outcome,
+        // Every sync that succeeds, the one that kept its snapshot included.
+        ...(command.result.kind === "sync" ? { syncedAt: now } : {}),
+      };
       roots = existing
         ? roots.map((root) => (root.rootId === target.rootId ? nextRoot : root))
         : [...roots, nextRoot];
