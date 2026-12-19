@@ -8,12 +8,13 @@
  *
  *   node scripts/e2e-attach.ts --onshape-url <public Onshape tab url>
  *                              [--onshape-configuration <a configuration of that tab>]
- *                              [--out <dir>] [--file <cad file>]
+ *                              [--out <dir>] [--file <cad file>] [--only turn-sync]
  *
  * `pnpm e2e:attach` passes a public document. Without `--onshape-url` the run stops at once: the
  * relay is half of what attach mode is for, and a run that skipped it would pass without it.
  * `--onshape-configuration` is a second configuration of that tab, as Onshape writes one in a
  * link's `configuration` parameter. Its default is one of `pnpm e2e:attach`'s document.
+ * `--only turn-sync` runs step 8 alone, which has a browser and a base dir of its own.
  *
  * The real desktop app is Electron and needs a display, so the stand-in does what the desktop
  * does for its server and nothing else: it starts `apps/server/src/bin.ts` with the desktop's
@@ -61,6 +62,18 @@
  *    out of the address. The sidebar shows a model of its own for each, the server holds one for
  *    each, and each is the same model again after the page is loaded again and after the sidebar
  *    is closed and opened.
+ * 8. The sidebar's check before a message (`TurnSyncGate` in apps/web), with a desktop, browser
+ *    and base dir of its own. The signed-out tab cannot download the model, so this step gives
+ *    the sidebar's model a snapshot record: with the server stopped, it writes a root into that
+ *    model's row of its own database (`projection_projects.cad_json` under `--out`), with
+ *    Onshape's current revision of the document, as the tab reads it. A message sent then shows
+ *    no question. Then it writes another revision there, as if Onshape had changed since: a
+ *    message asks "Do you want to sync the CAD?", Yes starts a sync through the tab (refused,
+ *    signed out), and the message sends after it, with the drawer saying the sync failed. The
+ *    same message from the desktop layout, a plain tab on the server, is never held and asks
+ *    nothing. The browser holds back each turn it sends, so no agent runs: this script rewrites
+ *    the turn's command, on its way to the server, to name a thread that does not exist, and the
+ *    server refuses it.
  *
  * The profile is signed out of Onshape, and the run never signs in. No agent runs, so it spends
  * nothing of a Claude or Codex plan.
@@ -83,6 +96,12 @@
  *   restarted-toolbar.png     the toolbar page on the restarted server
  *   configuration-default.png the Onshape tab in its default configuration, with its model
  *   configuration-other.png   the same tab in the other configuration, with that one's model
+ *   turn-sync-up-to-date.png  step 8: the sidebar after a message sent with the model up to date
+ *   turn-sync-asking.png      the sidebar asking "Do you want to sync the CAD?", the message held
+ *   turn-sync-syncing.png     the drawer while the sync runs, when the run catches it
+ *   turn-sync-failed.png      the drawer after the sync failed and the message went out
+ *   turn-sync-desktop.png     the desktop layout after the same kind of message, with no question
+ *   turn-sync-base/           step 8's base dir, with its server log, host log and database
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
  *   base/                     the stand-in desktop's base dir: the server's data, its log
@@ -113,6 +132,8 @@ const packageDir = NodePath.resolve(import.meta.dirname, "..");
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
+    /** "turn-sync" runs step 8 alone. */
+    only: { type: "string" },
     file: { type: "string", default: "../server/src/localCad/testFixtures/dm1-id-214.stp" },
     /** A public Onshape tab to open the sidebar on, and to read through. Required. */
     "onshape-url": { type: "string" },
@@ -283,11 +304,18 @@ const shell = async (desktop: Desktop) =>
       readonly title: string;
       readonly onshapeSource?: Parameters<typeof onshapeProjectAccess>[0] & {
         readonly documentId: string;
+        readonly workspaceType: string;
+        readonly workspaceId: string;
         readonly elementId?: string;
         readonly configuration: string;
       };
       readonly cad?: {
-        readonly lastOutcome?: { readonly apiCalls?: { readonly route?: string } } | null;
+        readonly lastOutcome?: {
+          readonly apiCalls?: { readonly route?: string };
+          readonly kind?: string;
+          readonly status?: string;
+          readonly completedAt?: string;
+        } | null;
       };
     }>;
     readonly threads: ReadonlyArray<{ readonly id: string; readonly projectId: string }>;
@@ -522,6 +550,352 @@ async function desktopFirst(onshapeUrl: string) {
     await coldDesktop?.close().catch(() => undefined);
   }
 }
+/**
+ * 8. The sidebar's check before a message, with a desktop, browser and base dir of its own (see
+ * the list at the top). Returns nothing: it records its checks in `checks`.
+ */
+async function turnSyncInSidebar(onshapeUrl: string) {
+  const base = baseAt(NodePath.join(out, "turn-sync-base"));
+  const dbPath = NodePath.join(base.dir, "userdata", "state.sqlite");
+  let turnBrowser: BrowserContext | null = null;
+  let turnDesktop: Desktop | null = null;
+  const shot = (page: Page, name: string) =>
+    page.screenshot({ path: NodePath.join(out, name), timeout: 60_000 }).catch(() => undefined);
+  try {
+    turnDesktop = await startDesktop(base);
+    const { port, token } = turnDesktop;
+    turnBrowser = await launchWithExtension({ runtimeFile: base.runtimeFile });
+    /**
+     * Each turn a page sent, with its text and when. The command goes on with a thread id no
+     * thread has, and no bootstrap, so the server refuses it and no agent runs.
+     */
+    const turns: Array<{ readonly at: number; readonly text: string }> = [];
+    seen.turnSyncTurns = turns;
+    const holdTurn = (frame: string) => {
+      const message: unknown = JSON.parse(frame);
+      const visit = (node: unknown): void => {
+        if (typeof node !== "object" || node === null) return;
+        if ("type" in node && node.type === "thread.turn.start" && "message" in node) {
+          const sent = node.message;
+          const text =
+            typeof sent === "object" && sent !== null && "text" in sent ? String(sent.text) : "";
+          turns.push({ at: Date.now(), text });
+          Object.assign(node, { threadId: `e2e-held-turn-${turns.length}` });
+          if ("bootstrap" in node) delete node.bootstrap;
+          return;
+        }
+        for (const value of Object.values(node)) visit(value);
+      };
+      visit(message);
+      return JSON.stringify(message);
+    };
+    /** The sidebar's checks before a message, as the app asked them and the server answered. */
+    const sourceChecks: Array<{ readonly at: number; readonly frame: string }> = [];
+    seen.turnSyncChecks = sourceChecks;
+    const checkIds = new Set<string>();
+    await turnBrowser.routeWebSocket(
+      (url) => url.hostname === "127.0.0.1",
+      (socket) => {
+        const server = socket.connectToServer();
+        socket.onMessage((frame) => {
+          if (typeof frame === "string" && frame.includes('"onshape.source.check"')) {
+            const id = /"id"\s*:\s*"?([^",}]+)"?/.exec(frame)?.[1];
+            if (id) checkIds.add(id);
+            sourceChecks.push({ at: Date.now(), frame: frame.slice(0, 400) });
+          }
+          server.send(
+            typeof frame === "string" && frame.includes('"thread.turn.start"')
+              ? holdTurn(frame)
+              : frame,
+          );
+        });
+        server.onMessage((frame) => {
+          if (
+            typeof frame === "string" &&
+            [...checkIds].some((id) => new RegExp(`"requestId"\\s*:\\s*"?${id}"?[,}]`).test(frame))
+          )
+            sourceChecks.push({ at: Date.now(), frame: frame.slice(0, 400) });
+          socket.send(frame);
+        });
+      },
+    );
+    const logged = () =>
+      NodeFS.existsSync(base.hostLog) ? NodeFS.readFileSync(base.hostLog, "utf8") : "";
+
+    const tab = turnBrowser.pages()[0] ?? (await turnBrowser.newPage());
+    await tab.setViewportSize({ width: 1440, height: 900 });
+    await tab.goto(onshapeUrl, { waitUntil: "domcontentloaded" });
+    await tab.waitForFunction(() => document.title.includes(" | "), null, { timeout: 120_000 });
+    await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
+    await tab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
+    const sidebar = tab.frameLocator("#cadsense-poc-panel iframe").frameLocator("#app");
+    // Signed out, the first download ends asking to sign in. The model and its catalog exist.
+    await sidebar
+      .locator('[data-embed-import] [data-embed-failure="sign-in"]')
+      .waitFor({ timeout: 600_000 });
+    const documentId = parseOnshapeTabUrl(tab.url())?.documentId ?? "";
+    const model = (await shell(turnDesktop)).projects.find(
+      (project) => project.onshapeSource?.documentId === documentId,
+    );
+    const source = model?.onshapeSource;
+    if (!model || !source) throw new Error("The sidebar made no model for the document.");
+    // Onshape's current revision of the workspace. Signed out, the tab is refused the read the
+    // check makes (`currentmicroversion`, 401), and may read the document's summary, which
+    // names its default workspace's revision. This tab's workspace is that one.
+    const summary = await tab.evaluate(async (path) => {
+      const response = await fetch(path, { credentials: "include" });
+      return { status: response.status, body: response.ok ? await response.text() : "" };
+    }, `/api/v17/documents/${source.documentId}`);
+    const workspace: { readonly id?: string; readonly microversion?: string } | undefined =
+      summary.body ? JSON.parse(summary.body).defaultWorkspace : undefined;
+    const current =
+      workspace?.id === source.workspaceId && workspace.microversion
+        ? workspace.microversion
+        : null;
+    seen.turnSync = { model: model.id, summaryRead: summary.status, current };
+    if (current === null)
+      throw new Error(`The tab could not read the workspace's revision (${summary.status}).`);
+    // The tab then answers the check's read with that revision, as a signed-in tab is answered.
+    // Only this run's browser sees the answer; the read still goes server, host, tab.
+    const revisionReads: string[] = [];
+    await tab.route(
+      (url) => url.pathname.endsWith("/currentmicroversion"),
+      (route) => {
+        revisionReads.push(new URL(route.request().url()).pathname);
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ microversion: current }),
+        });
+      },
+    );
+
+    /**
+     * Stops the server, writes the model's root with a current snapshot at `revision` into its
+     * row, and starts it again in the same place, so the open sidebar reconnects by itself.
+     */
+    const withSnapshotAt = async (revision: string) => {
+      await turnDesktop?.close();
+      turnDesktop = null;
+      const { DatabaseSync } = await import("node:sqlite");
+      const db = new DatabaseSync(dbPath);
+      try {
+        const row = db
+          .prepare("SELECT cad_json FROM projection_projects WHERE project_id = ?")
+          .get(model.id);
+        const stored = row && typeof row.cad_json === "string" ? row.cad_json : null;
+        if (stored === null) throw new Error("The model's row holds no CAD state.");
+        const cad: {
+          catalog?: { roots?: ReadonlyArray<{ elementId: string; kind: string }> } | null;
+          [key: string]: unknown;
+        } = JSON.parse(stored);
+        const kind =
+          cad.catalog?.roots?.find((entry) => entry.elementId === source.elementId)?.kind ??
+          "assembly";
+        const root = {
+          rootId: NodeCrypto.randomBytes(32).toString("hex"),
+          elementId: source.elementId,
+          kind,
+          configuration: source.configuration || "default",
+          current: {
+            snapshotId: NodeCrypto.randomUUID(),
+            microversionId: revision,
+            createdAt: new Date().toISOString(),
+            manifestBytes: 1,
+            assetBytes: 1,
+          },
+          rollback: null,
+          lastOutcome: null,
+        };
+        db.prepare("UPDATE projection_projects SET cad_json = ? WHERE project_id = ?").run(
+          JSON.stringify({ ...cad, roots: [root], operation: null, lastOutcome: null }),
+          model.id,
+        );
+      } finally {
+        db.close();
+      }
+      const restartFrom = logged().length;
+      turnDesktop = await startDesktop(base, { port, token });
+      // The check reads through the tab, so the new server needs this browser's relay first.
+      await waitForText(
+        () => logged().slice(restartFrom),
+        new RegExp(`${turnDesktop.httpUrl} started, and took this browser's relay`),
+        60_000,
+      );
+      return turnDesktop;
+    };
+    const composer = sidebar.locator(
+      '[data-embed-shell]:not(:has([data-embed-import])) [data-chat-composer-surface="true"]',
+    );
+    const drawer = (state: string) => sidebar.locator(`[data-turn-sync="${state}"]`);
+    /**
+     * Types `text` into the sidebar's emptied composer and presses Enter. A turn the server
+     * refused puts its text back in the composer, so it is emptied first. Just after a restart
+     * the app may not take a send yet (it is still asking the server which AI is ready), so
+     * Enter is pressed again until the gate or a turn shows that it was taken.
+     */
+    const sendIn = async (
+      app: Page | FrameLocator,
+      at: ReturnType<FrameLocator["locator"]>,
+      text: string,
+    ) => {
+      await at.waitFor({ timeout: 180_000 });
+      const editor = at.locator('[contenteditable="true"]');
+      await editor.click({ timeout: 60_000 });
+      await editor.press("ControlOrMeta+a");
+      await editor.press("Backspace");
+      await editor.pressSequentially(text);
+      for (let tries = 0; tries < 12; tries++) {
+        await editor.press("Enter");
+        for (let waited = 0; waited < 5_000; waited += 100) {
+          if (
+            (await app.locator("[data-turn-sync]").count()) > 0 ||
+            turns.some((turn) => turn.text.includes(text))
+          )
+            return;
+          await sleep(100);
+        }
+      }
+    };
+    const send = (text: string) => sendIn(sidebar, composer, text);
+    const turnWith = async (text: string, limitMs: number) => {
+      for (let waited = 0; waited < limitMs; waited += 100) {
+        const found = turns.find((turn) => turn.text.includes(text));
+        if (found) return found;
+        await sleep(100);
+      }
+      return turns.find((turn) => turn.text.includes(text)) ?? null;
+    };
+    const checksSince = (from: number) =>
+      (
+        logged()
+          .slice(from)
+          .match(/onshape call \S+: GET \S*\/currentmicroversion/g) ?? []
+      ).length;
+
+    // Up to date: the message goes out with no question.
+    await withSnapshotAt(current);
+    let logFrom = logged().length;
+    let asked = false;
+    await send("Up to date: is the wall thick enough?");
+    const sentCurrent = await (async () => {
+      for (let waited = 0; waited < 15_000; waited += 100) {
+        if (await drawer("asking").isVisible()) asked = true;
+        const found = turns.find((turn) => turn.text.includes("Up to date"));
+        if (found) return found;
+        await sleep(100);
+      }
+      return null;
+    })();
+    await sleep(500);
+    await shot(tab, "turn-sync-up-to-date.png");
+    checks["step 8: up to date, a message in the sidebar sends with no question"] =
+      sentCurrent !== null && !asked;
+    checks["step 8: the sidebar checked Onshape through the tab before it sent"] =
+      checksSince(logFrom) >= 1;
+
+    // Stale: Onshape has a revision the model was not synced at.
+    const stale = "0".repeat(24);
+    const restarted = await withSnapshotAt(stale);
+    logFrom = logged().length;
+    await send("Stale: check the wall again.");
+    await drawer("asking").waitFor({ timeout: 60_000 });
+    await sleep(300);
+    await shot(tab, "turn-sync-asking.png");
+    const heldWhileAsking = turns.every((turn) => !turn.text.includes("Stale"));
+    const askingText = await drawer("asking").innerText();
+    checks['step 8: with the model out of date, the sidebar asks "Do you want to sync the CAD?"'] =
+      askingText.includes("Do you want to sync the CAD?") &&
+      askingText.includes("Onshape has changes since the last sync.");
+    checks["step 8: the message waits while the question is open"] = heldWhileAsking;
+    const yesAt = Date.now();
+    await drawer("asking").getByRole("button", { name: "Yes" }).click();
+    const syncing = await drawer("syncing")
+      .waitFor({ timeout: 5_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    if (syncing) await shot(tab, "turn-sync-syncing.png");
+    const sentStale = await turnWith("Stale", 120_000);
+    const afterSync = (await shell(restarted)).projects.find((project) => project.id === model.id);
+    const outcome = afterSync?.cad?.lastOutcome;
+    const outcomeAt = outcome?.completedAt ? Date.parse(outcome.completedAt) : Number.NaN;
+    await drawer("failed")
+      .waitFor({ timeout: 30_000 })
+      .catch(() => undefined);
+    await sleep(300);
+    await shot(tab, "turn-sync-failed.png");
+    const failedText = (await drawer("failed").isVisible())
+      ? await drawer("failed").innerText()
+      : "";
+    seen.turnSyncStale = { syncing, outcome, sentAt: sentStale?.at ?? null, yesAt, failedText };
+    checks["step 8: Yes syncs through the tab, and the message sends after the sync ended"] =
+      outcome?.kind === "sync" &&
+      sentStale !== null &&
+      outcomeAt >= yesAt - 1_000 &&
+      sentStale.at >= outcomeAt - 1_000;
+    checks["step 8: the failed sync's drawer says the message went with the last synced model"] =
+      failedText.includes("Could not sync.") &&
+      failedText.includes("Sent with the last synced model.");
+
+    // The desktop layout: a plain tab on the server, on the same model, never asks.
+    const sidebarApp = tab
+      .frames()
+      .find((frame) => frame.url().startsWith(restarted.httpUrl.replace(/\/$/, "")));
+    const threadPath = sidebarApp ? new URL(sidebarApp.url()).pathname : "/";
+    const desktopTab = await turnBrowser.newPage();
+    await desktopTab.setViewportSize({ width: 1280, height: 800 });
+    await desktopTab.goto(
+      embeddedAppUrl({
+        server: restarted.httpUrl,
+        search: new URLSearchParams({ path: threadPath }).toString(),
+        token: restarted.token,
+      }),
+    );
+    const desktopLogFrom = logged().length;
+    await sendIn(
+      desktopTab,
+      desktopTab.locator('[data-chat-composer-surface="true"]'),
+      "Desktop: stale model, no question.",
+    );
+    const sentDesktop = await turnWith("Desktop:", 15_000);
+    const desktopAsked = (await desktopTab.locator("[data-turn-sync]").count()) > 0;
+    await sleep(500);
+    await desktopTab.screenshot({ path: NodePath.join(out, "turn-sync-desktop.png") });
+    checks["step 8: the desktop layout sends at once and never shows the prompt or checks"] =
+      sentDesktop !== null && !desktopAsked && checksSince(desktopLogFrom) === 0;
+  } catch (cause) {
+    checks["step 8: the step finished"] = false;
+    console.error(cause);
+    for (const [index, open] of (turnBrowser?.pages() ?? []).entries())
+      await open
+        .screenshot({ path: NodePath.join(out, `turn-sync-failed-${index}.png`), timeout: 30_000 })
+        .catch(() => {});
+  } finally {
+    await turnBrowser?.close().catch(() => undefined);
+    await turnDesktop?.close().catch(() => undefined);
+  }
+}
+
+/** Writes `summary.json`, prints each check, and sets the exit code. */
+function report() {
+  NodeFS.writeFileSync(
+    NodePath.join(out, "summary.json"),
+    JSON.stringify({ checks, ...seen }, null, 2),
+  );
+  for (const [check, passed] of Object.entries(checks))
+    console.log(passed ? "pass" : "FAIL", check);
+  console.log(out);
+  process.exitCode = Object.values(checks).every(Boolean) ? 0 : 1;
+}
+
+if (values.only === "turn-sync") {
+  await turnSyncInSidebar(onshapeUrl);
+  report();
+  process.exit();
+}
+
 await desktopFirst(onshapeUrl);
 
 try {
@@ -1133,10 +1507,5 @@ try {
   NodeFS.rmSync(modelDir, { recursive: true, force: true });
 }
 
-NodeFS.writeFileSync(
-  NodePath.join(out, "summary.json"),
-  JSON.stringify({ checks, ...seen }, null, 2),
-);
-for (const [check, passed] of Object.entries(checks)) console.log(passed ? "pass" : "FAIL", check);
-console.log(out);
-process.exitCode = Object.values(checks).every(Boolean) ? 0 : 1;
+await turnSyncInSidebar(onshapeUrl);
+report();
