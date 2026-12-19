@@ -1,8 +1,9 @@
 /**
  * PROTOTYPE. The native messaging host. Chrome starts it when the extension's background calls
  * `chrome.runtime.connectNative`, and it lives as long as that port. The background opens the
- * port for the first Onshape document tab or the first page that asks for the server, and closes
- * it when the last tab and the last extension page have gone (`src/broker.ts`).
+ * port when the browser starts and keeps it open, with or without Onshape tabs and extension
+ * pages, so it ends when the browser closes. A host that exits is started again after a wait
+ * (`src/broker.ts`).
  *
  *   background  <- native messaging (stdin/stdout) ->  this host  -- finds -->  Cadsense server
  *                                                          ^                         |
@@ -14,7 +15,8 @@
  *   extension's pages load the app from. Which server that is depends on the mode, below.
  * - It is that server's session relay (`relay.ts`). The server's `OnshapeTransport` sends each
  *   Onshape call to a local socket here, with a secret. The host passes it to the background as
- *   `onshape_request`, a tab signed in to Onshape makes it, and the tab's answer goes back.
+ *   `onshape_request`, the background makes it with the browser's Onshape cookies, and its
+ *   answer goes back.
  *
  * The host has two modes (`hostMode` in `attach.ts`):
  *
@@ -22,9 +24,9 @@
  *   desktop app show one database. The host starts nothing: it reads the desktop's runtime file,
  *   proves the server, and gives it the relay through the server's relay route (`attach.ts`).
  *   It does that when it starts, for each `open_backend`, and by itself each time the desktop
- *   writes the file. So a desktop that runs has the relay as soon as an Onshape tab made the
- *   browser start this host, and a server the desktop starts again has it too, with no page
- *   asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
+ *   writes the file. So a desktop that runs has the relay as soon as the browser started this
+ *   host, and a desktop that starts later, or starts its server again, has it too, with no tab
+ *   and no page. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
  *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
  *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
  * - Standalone, when `CADSENSE_POC_HOME` is set and the launcher names no runtime file (a named
@@ -318,7 +320,7 @@ const onExtensionMessage = (message: ExtensionMessage) => {
     log(`the extension ${said.version ?? "(no version)"} said hello: ${verdict.kind}`);
     return send({ type: "hello", ...ownHello });
   }
-  // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
+  // Who the browser is signed in to Onshape as. The relay tells a server that asks.
   if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
   // An extension too old for this host, or from before the handshake, gets no server and no
@@ -367,7 +369,7 @@ let stopping = false;
 const shutdown = () => {
   if (stopping) return;
   stopping = true;
-  // Every way here means the background is gone, so no tab can take a call. The relay stops
+  // Every way here means the background is gone, so nothing can make a call. The relay stops
   // listening first: a call the server sends while the host lets go below then fails to
   // connect, which the server reads as "never ran" and may try on another browser.
   relay.close();
@@ -406,7 +408,7 @@ process.stdin.on("data", (chunk: Buffer) => {
 // The same for failures outside a message.
 process.on("uncaughtException", (cause) => report("The host hit an error", cause));
 process.on("unhandledRejection", (cause) => report("The host hit an error", cause));
-// Chrome closes stdin when the background closes the port or goes away, and the host then shuts
+// Chrome closes stdin when the browser closes or the background goes away, and the host then shuts
 // down in order. A host that is killed outright runs none of this. In standalone mode the server
 // `startBackend` started still stops, because it watches a pipe that closes with this process. In
 // attach mode the desktop's server drops the relay when it next finds its socket gone.

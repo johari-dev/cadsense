@@ -1,13 +1,13 @@
 /**
  * PROTOTYPE. The host's session relay: an HTTP server on a local socket that the Cadsense server
- * sends its Onshape calls to, and that passes each one to the background for a tab to make with
- * the user's Onshape cookies.
+ * sends its Onshape calls to, and that passes each one to the extension's background, which
+ * makes it with the browser's Onshape cookies.
  *
  *   const relay = makeRelay({ send, log });
  *   relay.server.listen(socketPath);
  *   relay.useSecret(secret);   // the secret this host gives the server it serves
- *   relay.answer(message);     // a tab's `onshape_response` or `onshape_chunk`
- *   relay.setUser(userId);     // the Onshape user the browser's tabs report now
+ *   relay.answer(message);     // the background's `onshape_response` or `onshape_chunk`
+ *   relay.setUser(userId);     // the Onshape user the browser is signed in as now
  *   relay.id                   // this relay's id
  *   relay.close();
  *
@@ -16,33 +16,34 @@
  * `x-cadsense-relay`:
  *
  * - `unauthorized` (502): the secret was missing or wrong. Checked first, before the body is read,
- *   so such a call never reaches a tab. Until `useSecret`, every call is refused.
- * - `refused` (502): `allowedOnshapeCall` refused the call. The tab checks each call again. This
- *   check is here too so that a mistaken caller cannot reach the user's Onshape session through a
- *   background or content script that is wrong.
- * - `no-tab` (503): the browser had no Onshape tab to take the call.
+ *   so such a call never reaches the browser. Until `useSecret`, every call is refused.
+ * - `refused` (502): `allowedOnshapeCall` refused the call. The background checks each call
+ *   again. This check is here too so that a mistaken caller cannot reach the user's Onshape
+ *   session through a background that is wrong.
+ * - `no-tab` (503): the browser had no Onshape tab to take the call. Only an extension from
+ *   before the background made the calls itself says so.
  * - `wrong-relay` (421): the call named a relay (`ONSHAPE_RELAY_ID_HEADER`), and it is not this
- *   one. Checked before the body is read. The call goes to no tab.
+ *   one. Checked before the body is read. The call goes nowhere.
  * - `wrong-user` (409): the call named the Onshape user it must run as
- *   (`ONSHAPE_RELAY_USER_HEADER`, passed to the tab as `asUser`), and the tab is signed in as
- *   another user, as none, or does not know who. The tab did not make the call.
+ *   (`ONSHAPE_RELAY_USER_HEADER`, passed to the background as `asUser`), and the browser is
+ *   signed in as another user, as none, or does not know who. The call was not made.
  *
  * A server ties an operation to one browser and one Onshape account with those two. To choose,
  * it asks who this relay is: `GET` on `ONSHAPE_RELAY_STATUS_PATH`, with the secret, answers the
- * relay's id and the Onshape user the browser's tabs last reported (`setUser`).
+ * relay's id and the Onshape user the background last reported (`setUser`).
  *
  * A call the server stops waiting for, at its deadline, because its operation was stopped or
  * because it went away, is forgotten, and the background is told to stop it (`onshape_cancel`),
- * so the tab's fetch does not run on. What a tab still sends for it is dropped.
+ * so its fetch does not run on. What the background still sends for it is dropped.
  *
  * What the relay does depends on what the extension can do (`useExtension`, from the handshake).
- * Without `onshape-call-binding` a call that names its user gets 409 `wrong-user` and goes to no
- * tab, and `GET /relay` names no user. Without `onshape-cancel` no cancel is sent.
+ * Without `onshape-call-binding` a call that names its user gets 409 `wrong-user` and goes
+ * nowhere, and `GET /relay` names no user. Without `onshape-cancel` no cancel is sent.
  *
  * Each call's id is `<this relay's random id>:<count>`. It is the call's name on the whole way to
- * the tab and back, and no other host process ever makes the same one: not the host a browser
- * starts after this one went away, and not another browser's. An answer that names a call this
- * relay does not hold is dropped.
+ * the browser and back, and no other host process ever makes the same one: not the host a
+ * browser starts after this one went away, and not another browser's. An answer that names a
+ * call this relay does not hold is dropped.
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
@@ -87,9 +88,9 @@ export function makeRelay(options: {
    * before or starts later, and another browser's. Random, so no two are alike.
    */
   const id = NodeCrypto.randomBytes(12).toString("base64url");
-  /** The Onshape user the browser's tabs last reported. Null until they do, and when signed out. */
+  /** The Onshape user the background last reported. Null until it does, and when signed out. */
   let userId: string | null = null;
-  /** Calls no tab has fully answered yet, with the body bytes received so far, for the log. */
+  /** Calls not fully answered yet, with the body bytes received so far, for the log. */
   const calls = new Map<string, { readonly response: NodeHttp.ServerResponse; bytes: number }>();
   let callCount = 0;
 
@@ -104,7 +105,7 @@ export function makeRelay(options: {
       return response.writeHead(502, { [VERDICT_HEADER]: "unauthorized" }).end();
     }
     const asked = new URL(request.url ?? "/", "http://host");
-    // Who this relay is. Nothing goes to a tab.
+    // Who this relay is. Nothing goes to the browser.
     if (request.method === "GET" && asked.pathname === ONSHAPE_RELAY_STATUS_PATH) {
       // An extension that cannot check the user has no user to tell.
       const status: OnshapeSessionRelayStatus = {
@@ -116,15 +117,15 @@ export function makeRelay(options: {
         .end(JSON.stringify(status));
     }
     // A call for one relay only, which is not this one: the server took this host for the one
-    // an operation started in. It goes to no tab.
+    // an operation started in. It goes nowhere.
     const named = request.headers[ONSHAPE_RELAY_ID_HEADER];
     if (named !== undefined && named !== id) {
       log(`refused a call meant for another relay: ${request.method}`);
       return response.writeHead(421, { [VERDICT_HEADER]: "wrong-relay" }).end();
     }
     const asUser = request.headers[ONSHAPE_RELAY_USER_HEADER];
-    // A call that must run as one user, and an extension whose tabs would not check that: no
-    // tab gets it, as when a tab refuses it.
+    // A call that must run as one user, and an extension that would not check that: it goes
+    // nowhere, as when the extension refuses it.
     if (asUser !== undefined && !extension.includes("onshape-call-binding")) {
       log(`refused a call bound to a user: this extension cannot check the user`);
       return response.writeHead(409, { [VERDICT_HEADER]: "wrong-user" }).end();
@@ -145,8 +146,8 @@ export function makeRelay(options: {
       const callId = `${id}:${++callCount}`;
       calls.set(callId, { response, bytes: 0 });
       // A call that ends normally is forgotten before its response ends, so this finds it only
-      // when the server stopped waiting first. The tab is then told to stop the call: its fetch
-      // would run on, and a download would be read to its end for nobody.
+      // when the server stopped waiting first. The background is then told to stop the call:
+      // its fetch would run on, and a download would be read to its end for nobody.
       response.once("close", () => {
         if (!calls.delete(callId)) return;
         log(`onshape call ${callId} dropped: the server stopped waiting`);
@@ -159,13 +160,13 @@ export function makeRelay(options: {
         id: callId,
         ...call,
         accept: request.headers.accept ?? "application/json",
-        // The tab checks it, where the call runs with the user's session.
+        // The background checks it, where the call runs with the user's session.
         ...(typeof asUser === "string" ? { asUser } : {}),
       });
     });
   });
 
-  /** Writes a tab's answer back to the server. An answer to a call no longer waiting is dropped. */
+  /** Writes the browser's answer back to the server. One for a call nobody waits for is dropped. */
   const answer = (message: OnshapeAnswer) => {
     const call = calls.get(message.id);
     if (!call) return;
@@ -176,9 +177,9 @@ export function makeRelay(options: {
       );
       if (message.status === 0) {
         calls.delete(message.id);
-        // A tab that closed mid-body: the status already went out, so cut the body short.
+        // A call that failed mid-body: the status already went out, so cut the body short.
         if (response.headersSent) return response.destroy();
-        // No tab made the call, and the server is told which way.
+        // The browser did not make the call, and the server is told which way.
         if (message.refused)
           return response
             .writeHead(message.refused === "no-tab" ? 503 : 409, {
@@ -206,7 +207,7 @@ export function makeRelay(options: {
     answer,
     /** This relay's id: the same for the life of the host process, and no other host's. */
     id,
-    /** The Onshape user the browser's tabs report now, or null. Told to a server that asks. */
+    /** The Onshape user the background reports now, or null. Told to a server that asks. */
     setUser: (reported: string | null) => {
       userId = reported;
     },

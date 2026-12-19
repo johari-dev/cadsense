@@ -25,11 +25,30 @@
  *
  * What it proves, in this order:
  *
- * 0. Desktop first, in a browser and a base dir of its own. The desktop runs, and the browser
- *    opens an Onshape document tab and nothing else: no toolbar page, no sidebar. The host starts
- *    for the tab and gives the desktop's server its relay. A model for the document, made in a
- *    plain tab on the server's address as the desktop app makes it, is read through the Onshape
- *    tab. When the Onshape tab closes, the host takes its relay back and exits.
+ * 0. The browser's relay, in a browser and a base dir of their own, with no toolbar page and no
+ *    sidebar. The host starts with the browser, with no tab open and no desktop running. The
+ *    desktop starts after it and gets the relay from that host, which watched its runtime file.
+ *    The browser then opens an Onshape document tab. A model for the document, made in a plain
+ *    tab on the server's address as the desktop app makes it, is read through the relay, and the
+ *    extension's background makes the read, not the tab. Then the reads the server makes for that
+ *    model keep working (`regressions` below):
+ *    - with the Onshape tab frozen, as Chromium freezes a hidden tab,
+ *    - while the Onshape tab reloads: the host neither exits nor takes its relay back,
+ *    - with no Onshape tab open at all: the host stays, with its relay.
+ *    When the browser closes, the host takes its relay back and exits.
+ *
+ *    Failure modes these checks are for, written before the code:
+ *    - A call goes to an Onshape tab that is frozen, and never comes back: the server waits out
+ *      its deadline, and the sync fails with "The Onshape tab in your browser did not answer".
+ *    - A call that names no document goes to the oldest Onshape tab, which is frozen, though the
+ *      right tab is in front.
+ *    - With no Onshape tab open, the browser has nothing to make the call with, and the server
+ *      is told `no-tab`.
+ *    - The host is let go when the last tab goes, so a reload, or a moment with no tab, takes the
+ *      relay from the server for seconds, and a sync in that gap fails.
+ *    - The host starts only for a tab or a page, so a desktop that starts with only a browser
+ *      open never gets a relay.
+ *    - The host never exits, and its relay stays at the server after the browser has closed.
  * 1. With no desktop running, the toolbar page and the Onshape sidebar show the "Cadsense desktop
  *    isn't running" card. After the stand-in starts, Try again reaches the app.
  *    The page runs on a credential the server issued for it, not the runtime file's token, and
@@ -37,24 +56,24 @@
  * 2. A model and a thread made in a plain browser tab on the server's own address (the "desktop")
  *    show in the extension's toolbar page and in the Onshape sidebar's Threads tab. The
  *    extension's API calls go to the runtime file's address.
- * 3. The attached server reads the Onshape document through the tab. The host's log names the
- *    relayed call, so the relay it registered with the server works. The model the sidebar makes
- *    for the document shows in the "desktop" tab, too. That model reads Onshape through the
- *    browser only (`onshapeProjectAccess`), and its operations ran through the browser, on no
- *    key.
+ * 3. The attached server reads the Onshape document through the browser's relay. The host's log
+ *    names the relayed call, so the relay it registered with the server works. The model the
+ *    sidebar makes for the document shows in the "desktop" tab, too. That model reads Onshape
+ *    through the browser only (`onshapeProjectAccess`), and its operations ran through the
+ *    browser, on no key.
  * 4. The desktop's server stops and starts again on the same port with the same token, as the
  *    desktop restarts a server process that crashed. No page asks the host anything, the host
  *    gives the new server its relay because the desktop wrote its file, and the new server's
- *    read of the document goes through the tab. The new server has forgotten the page's
+ *    read of the document goes through the relay. The new server has forgotten the page's
  *    credential, and the page gets a new one that works.
- *    Then this script holds a read in the tab until the server's deadline of a minute has
- *    passed: the host hears that the server stopped waiting, and the tab's fetch is aborted.
- *    Then the host is killed while a read is held in the tab. That fetch is aborted too, and no
- *    host gets an answer to it. The browser starts a new host, which gives the server its
- *    relay, and the next read goes through the new host, under another id.
+ *    Then this script holds a read in the background until the server's deadline of a minute
+ *    has passed: the host hears that the server stopped waiting, and the background's fetch is
+ *    aborted. Then the host is killed while a read is held in the background. That fetch is
+ *    aborted too, and no host gets an answer to it. The background starts a new host, which
+ *    gives the server its relay, and the next read goes through the new host, under another id.
  * 5. The desktop closes: an open page ends on the card, and so does a page whose frame never got
  *    the app. It starts again on another port with another token: Try again reaches the new
- *    server, with the same models, and that server's read of the document goes through the tab.
+ *    server, with the same models, and that server's read of the document goes through the relay.
  *    From start to end the host has started no process: every server here is the stand-in's.
  * 6. The extension's own page asks the server nothing, idle or not. It learns that the server is
  *    gone from the app it frames. An open page left alone for 20 seconds sends no request that
@@ -87,8 +106,9 @@
  *
  * Keeps under --out (default `.cadsense/e2e-attach/<timestamp>`):
  *
- *   cold-onshape-tab.png      the Onshape tab of the desktop-first step: no Cadsense sidebar
+ *   cold-onshape-tab.png      the Onshape tab of the first step: no Cadsense sidebar
  *   cold-desktop-tab.png      the plain tab on the server, after it read the document
+ *   cold-reader-tab.png       the plain tab whose Try again made the first step's later reads
  *   cold-base/                that step's base dir, with its server log and host log
  *   not-running-toolbar.png   the toolbar page with no desktop running
  *   not-running-sidebar.png   the Onshape sidebar with no desktop running
@@ -131,7 +151,7 @@ import {
 } from "@cadsense/contracts/browserExtension";
 import { onshapeProjectAccess } from "@cadsense/contracts";
 import { onshapeSourceKey, parseOnshapeTabUrl } from "@cadsense/contracts/onshapeUrls";
-import { embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
+import { embeddedAppUrl, sidebarEmbedSearch } from "@cadsense/contracts/sidebarEmbed";
 import type { BrowserContext, FrameLocator, Page, Route } from "playwright-core";
 
 import { launchWithExtension } from "./chromium.ts";
@@ -418,14 +438,21 @@ const readOf = (documentId: string) =>
 
 /**
  * Makes the server read the Onshape document `documentId` again, and gives the host's log line
- * for that read once the host has passed it to the tab, or null. It does not wait for the tab's
- * answer. `logStart` is where in the host's log to look from.
+ * for that read once the host has passed it to the browser, or null. It does not wait for the
+ * answer. `logStart` is where in the host's log `log` to look from. Group 2 of the line is the
+ * path of the call.
  *
- * `sidebarApp` is the app in the Onshape sidebar, on the signed-out profile this run uses. Its
- * import ended on a failed step, whose Try again starts the server's read of the document.
+ * `sidebarApp` is the app in its sidebar layout, bound to the document, on the signed-out
+ * profile this run uses: in the Onshape sidebar, or in a plain tab on the server. Its import
+ * ended on a failed step, whose Try again starts the server's read of the document.
  */
-async function askRead(sidebarApp: FrameLocator, documentId: string, logStart: number) {
-  const logged = () => NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
+async function askRead(
+  sidebarApp: FrameLocator | Page,
+  documentId: string,
+  logStart: number,
+  log = hostLog,
+) {
+  const logged = () => NodeFS.readFileSync(log, "utf8").slice(logStart);
   const again = sidebarApp
     .locator("[data-embed-import] [data-embed-failure]")
     .getByRole("button", { name: "Try again" });
@@ -442,13 +469,18 @@ async function askRead(sidebarApp: FrameLocator, documentId: string, logStart: n
 
 /**
  * Makes the server read the document again (`askRead`), and says whether that read went through
- * the tab: the host's log names the relayed call and the status Onshape gave the tab for it. Any
- * status counts. A signed-out tab is refused the assembly (401), and a call with no tab to make
- * it is logged with status 0.
+ * the browser's relay: the host's log names the relayed call and the status Onshape gave the
+ * browser for it. Any status counts. A signed-out browser is refused the assembly (401), and a
+ * call the browser could not make is logged with status 0.
  */
-async function readThroughTab(sidebarApp: FrameLocator, documentId: string, logStart: number) {
-  const logged = () => NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
-  const asked = await askRead(sidebarApp, documentId, logStart);
+async function readThroughRelay(
+  sidebarApp: FrameLocator | Page,
+  documentId: string,
+  logStart: number,
+  log = hostLog,
+) {
+  const logged = () => NodeFS.readFileSync(log, "utf8").slice(logStart);
+  const asked = await askRead(sidebarApp, documentId, logStart, log);
   const answer = asked
     ? await waitForText(logged, new RegExp(`onshape call ${asked[1]} answered (\\d+)`), 60_000)
     : null;
@@ -497,51 +529,72 @@ let browser: BrowserContext | null = null;
 let desktop: Desktop | null = null;
 
 /**
- * 0. Desktop first. The desktop app runs, and the person opens the document in Onshape and
- * nothing of Cadsense: no toolbar page, no sidebar. A sync started in the desktop app must
- * still go through that tab. This step has a browser and a base dir of its own, because the
- * steps after it start with no desktop, no model and no extension page.
+ * 0. The browser's relay. The browser runs with the extension and nothing of Cadsense open: no
+ * toolbar page, no sidebar. The desktop starts after it, and the person opens the document in
+ * Onshape. A sync started in the desktop app must go through this browser, whatever the
+ * Onshape tab is doing. This step has a browser and a base dir of its own, because the steps
+ * after it start with no desktop, no model and no extension page.
  */
-async function desktopFirst(onshapeUrl: string) {
+async function browserRelay(onshapeUrl: string) {
   let coldBrowser: BrowserContext | null = null;
   let coldDesktop: Desktop | null = null;
+  const logged = () =>
+    NodeFS.existsSync(coldBase.hostLog) ? NodeFS.readFileSync(coldBase.hostLog, "utf8") : "";
+  /** Waits for the hosts of this step to be `count`, for at most `limitMs`, and gives them. */
+  const hostsReach = async (count: number, limitMs: number) => {
+    let found = hostProcesses(coldBase.runtimeFile);
+    for (let waited = 0; found.hosts.length !== count && waited < limitMs; waited += 250) {
+      await sleep(250);
+      found = hostProcesses(coldBase.runtimeFile);
+    }
+    return found;
+  };
   try {
-    coldDesktop = await startDesktop(coldBase);
-    const server = coldDesktop;
     coldBrowser = await launchWithExtension({ runtimeFile: coldBase.runtimeFile });
-    const logged = () =>
-      NodeFS.existsSync(coldBase.hostLog) ? NodeFS.readFileSync(coldBase.hostLog, "utf8") : "";
+    /** The paths of the Onshape API calls the extension's background made, not a page. */
+    const backgroundCalls = new Set<string>();
+    coldBrowser.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.serviceWorker() !== null && url.origin === "https://cad.onshape.com")
+        backgroundCalls.add(url.pathname);
+    });
     /** Every extension page this browser showed, as a tab or as a frame of one. */
     const extensionPages: string[] = [];
-    coldBrowser.on("page", (opened) =>
+    const watchPage = (opened: Page) =>
       opened.on("framenavigated", (frame) => {
         if (frame.url().startsWith("chrome-extension://")) extensionPages.push(frame.url());
-      }),
+      });
+    coldBrowser.on("page", watchPage);
+    for (const open of coldBrowser.pages()) watchPage(open);
+
+    // The browser alone starts the host: no Onshape tab, no extension page, and no desktop.
+    const hostsAlone = await hostsReach(1, 30_000);
+    checks["the host starts with the browser, with no Onshape tab, no page and no desktop"] =
+      hostsAlone.hosts.length === 1 && hostsAlone.started.length === 0;
+
+    // The desktop starts after the browser. The host, which watches its runtime file, gives the
+    // new server this browser's relay, with no tab and no page asking.
+    coldDesktop = await startDesktop(coldBase);
+    const server = coldDesktop;
+    const given = await waitForText(
+      logged,
+      new RegExp(`${server.httpUrl} started, and took this browser's relay`),
+      30_000,
     );
+    checks["a desktop that starts after the browser gets the running host's relay, with no tab"] =
+      given !== null && hostProcesses(coldBase.runtimeFile).hosts[0] === hostsAlone.hosts[0];
+
     const onshapeTab = coldBrowser.pages()[0] ?? (await coldBrowser.newPage());
-    onshapeTab.on("framenavigated", (frame) => {
-      if (frame.url().startsWith("chrome-extension://")) extensionPages.push(frame.url());
-    });
     await onshapeTab.setViewportSize({ width: 1440, height: 900 });
     await onshapeTab.goto(onshapeUrl, { waitUntil: "domcontentloaded" });
     await onshapeTab.waitForFunction(() => document.title.includes(" | "), null, {
       timeout: 120_000,
     });
     const documentId = parseOnshapeTabUrl(onshapeTab.url())?.documentId ?? "";
-
-    // The tab alone started the host, and the host gave the running desktop its relay.
-    const given = await waitForText(
-      logged,
-      new RegExp(`${server.httpUrl} runs, and took this browser's relay as the host started`),
-      60_000,
-    );
-    const hostsWithTab = hostProcesses(coldBase.runtimeFile);
+    const tabTitle = (await onshapeTab.title()).split(" | ").slice(1).join(" | ");
     await onshapeTab
       .screenshot({ path: NodePath.join(out, "cold-onshape-tab.png"), timeout: 60_000 })
       .catch(() => undefined);
-    checks[
-      "desktop first: an Onshape tab alone starts the host, which gives the desktop its relay"
-    ] = given !== null && hostsWithTab.hosts.length === 1 && hostsWithTab.started.length === 0;
     checks["desktop first: no page asked the host for the server"] =
       !logged().includes("server ready at");
 
@@ -563,40 +616,136 @@ async function desktopFirst(onshapeUrl: string) {
     const project = (await shell(server)).projects.find(
       (made) => made.onshapeSource?.documentId === documentId,
     );
-    checks["desktop first: a read the desktop started went through the Onshape tab"] =
+    checks["desktop first: a read the desktop started went through the browser's relay"] =
       answer !== null && /^2\d\d$/.test(answer[1] ?? "");
+    checks["desktop first: the extension's background made that read, not the Onshape tab"] =
+      asked !== null && backgroundCalls.has(asked[2] ?? "");
     checks["desktop first: the desktop's model for the document needed no API key"] =
       project !== undefined;
     checks["desktop first: the browser showed no extension page, as a tab or as a sidebar"] =
       extensionPages.length === 0 &&
       (await onshapeTab.locator("#cadsense-poc-panel").count()) === 0;
 
-    // The last Onshape tab closes, and no extension page is open: the host takes its relay
-    // back and exits. The plain tab on the server is no extension page.
+    // The model's later reads. A plain tab on the server shows the app's sidebar layout for the
+    // document, apart from the Onshape tab: that one is frozen, reloaded and closed below. Its
+    // import ends signed out, and its Try again makes the server read the document again.
+    const readerTab = await coldBrowser.newPage();
+    await readerTab.goto(
+      embeddedAppUrl({
+        server: server.httpUrl,
+        search: sidebarEmbedSearch({ url: onshapeUrl, title: tabTitle }),
+        token: server.token,
+      }),
+    );
+    await readerTab
+      .locator("[data-embed-import] [data-embed-failure]")
+      .first()
+      .waitFor({ timeout: 300_000 })
+      .catch(() => undefined);
+    await readerTab
+      .screenshot({ path: NodePath.join(out, "cold-reader-tab.png"), timeout: 60_000 })
+      .catch(() => undefined);
+    /**
+     * One later read: whether Onshape's answer came back through the relay, and whether the
+     * extension's background made it. A read that throws on the way counts as one that did not.
+     */
+    const laterRead = async () => {
+      const logStart = NodeFS.statSync(coldBase.hostLog).size;
+      const read = await readThroughRelay(readerTab, documentId, logStart, coldBase.hostLog).catch(
+        (cause: unknown) => ({ call: String(cause), status: null, answered: false }),
+      );
+      const path = read.call === null ? undefined : readOf(documentId).exec(read.call)?.[2];
+      return { ...read, byBackground: path !== undefined && backgroundCalls.has(path) };
+    };
+    const regressions: Record<string, unknown> = {};
+    const hostAtReads = hostProcesses(coldBase.runtimeFile).hosts[0];
+
+    // The Onshape tab frozen, as Chromium freezes a hidden tab: its page runs nothing. Headless
+    // Chromium keeps a visible page running through the freeze (its timers and fetches went on
+    // when this was tried), so the page's script is also paused in the debugger, which stops
+    // its content script as a freeze does.
+    const cdp = await coldBrowser.newCDPSession(onshapeTab);
+    await cdp.send("Page.setWebLifecycleState", { state: "frozen" });
+    await cdp.send("Debugger.enable");
+    const paused = new Promise<void>((resolve) => cdp.once("Debugger.paused", () => resolve()));
+    await cdp.send("Debugger.pause");
+    // Onshape's page runs script all the time, so the pause comes at once.
+    const pausedInTime = await Promise.race([
+      paused.then(() => true),
+      sleep(10_000).then(() => false),
+    ]);
+    const whileFrozen = { ...(await laterRead()), pausedInTime };
+    await cdp.send("Debugger.resume");
+    await cdp.send("Debugger.disable");
+    await cdp.send("Page.setWebLifecycleState", { state: "active" });
+    regressions.frozen = whileFrozen;
+    checks["with the Onshape tab frozen, a server read through the relay gets Onshape's answer"] =
+      whileFrozen.pausedInTime && whileFrozen.answered && whileFrozen.byBackground;
+
+    // The Onshape tab reloads. The read is asked for as the reload starts, and the host neither
+    // exits nor takes its relay back from the server.
+    const reloadLogStart = NodeFS.statSync(coldBase.hostLog).size;
+    const reloaded = onshapeTab.reload({ waitUntil: "domcontentloaded" });
+    const duringReload = await laterRead();
+    await reloaded;
+    await onshapeTab.waitForFunction(() => document.title.includes(" | "), null, {
+      timeout: 120_000,
+    });
+    // Long enough for a host that was let go to exit and its replacement to start (about 9 s).
+    await sleep(10_000);
+    // A host that was let go takes its relay back, and the next one gives it as it starts.
+    const relayLeft = /took this browser's relay (?:back|as the host started)/.test(
+      logged().slice(reloadLogStart),
+    );
+    const hostsAfterReload = hostProcesses(coldBase.runtimeFile);
+    regressions.reload = { read: duringReload, hosts: hostsAfterReload, relayLeft };
+    checks["a reload of the Onshape tab leaves the relay registered, with the same host"] =
+      !relayLeft &&
+      hostsAfterReload.hosts.length === 1 &&
+      hostsAfterReload.hosts[0] === hostAtReads;
+    checks["a server read made as the Onshape tab reloads gets Onshape's answer"] =
+      duringReload.answered && duringReload.byBackground;
+
+    // No Onshape tab at all.
+    const closeLogStart = NodeFS.statSync(coldBase.hostLog).size;
     await onshapeTab.close();
+    await sleep(10_000);
+    const withNoTab = await laterRead();
+    const hostsWithNoTab = hostProcesses(coldBase.runtimeFile);
+    const sinceClose = logged().slice(closeLogStart);
+    regressions.noTab = { read: withNoTab, hosts: hostsWithNoTab };
+    checks["with no Onshape tab open, a server read through the relay gets Onshape's answer"] =
+      withNoTab.answered && withNoTab.byBackground;
+    checks["with no Onshape tab open, the host stays and keeps its relay"] =
+      !sinceClose.includes("took this browser's relay back") &&
+      hostsWithNoTab.hosts.length === 1 &&
+      hostsWithNoTab.hosts[0] === hostAtReads;
+
+    // The browser closes: the host takes its relay back and exits.
+    const closing = coldBrowser;
+    coldBrowser = null;
+    await closing.close();
     const takenBack = await waitForText(
       logged,
       new RegExp(`took this browser's relay back from ${server.httpUrl}`),
       30_000,
     );
-    let hostsAfter = hostProcesses(coldBase.runtimeFile);
-    for (let waited = 0; hostsAfter.hosts.length > 0 && waited < 15_000; waited += 250) {
-      await sleep(250);
-      hostsAfter = hostProcesses(coldBase.runtimeFile);
-    }
-    checks["desktop first: when the Onshape tab closes, the host takes its relay back and exits"] =
+    const hostsAfter = await hostsReach(0, 15_000);
+    checks["when the browser closes, the host takes its relay back and exits"] =
       takenBack !== null && hostsAfter.hosts.length === 0;
-    seen.desktopFirst = {
+    seen.browserRelay = {
       baseDir: coldBase.dir,
-      hostsWithTab,
+      hostsAlone,
       hostsAfter,
       read: asked?.[0] ?? null,
       status: answer ? Number(answer[1]) : null,
       connectionId: project?.onshapeSource?.connectionId ?? null,
       extensionPages,
+      regressions,
+      backgroundCalls: backgroundCalls.size,
     };
   } catch (cause) {
-    checks["desktop first: the step finished"] = false;
+    checks["the browser relay step finished"] = false;
     console.error(cause);
     for (const [index, open] of (coldBrowser?.pages() ?? []).entries())
       await open
@@ -607,7 +756,7 @@ async function desktopFirst(onshapeUrl: string) {
     await coldDesktop?.close().catch(() => undefined);
   }
 }
-await desktopFirst(onshapeUrl);
+await browserRelay(onshapeUrl);
 
 try {
   // The host as the desktop app registers it: attached to this base dir's runtime file. It copies
@@ -834,7 +983,7 @@ try {
   const relayedCalls = relayed.match(/onshape call \S+: \S+ \S+/g) ?? [];
   const answers = relayed.match(/onshape call \S+ answered \d+/g) ?? [];
   seen.relayed = { calls: relayedCalls, answers, signedOut: await signIn.isVisible() };
-  checks["the attached server's Onshape read of the document went through the tab"] =
+  checks["the attached server's Onshape read of the document went through the browser's relay"] =
     relayedCalls.some((call) => call.includes(`/d/${documentId}/`)) &&
     answers.some((answer) => / answered 2\d\d$/.test(answer)) &&
     !relayed.includes("refused relay request");
@@ -931,24 +1080,25 @@ try {
     credentialAfter !== "" &&
     !desktopTokens.has(credentialAfter);
   await tab.bringToFront();
-  const readAgain = await readThroughTab(inTab, documentId, restartLogStart);
+  const readAgain = await readThroughRelay(inTab, documentId, restartLogStart);
   seen.samePlaceRestart = readAgain;
-  checks["that server's Onshape read of the document went through the tab"] =
+  checks["that server's Onshape read of the document went through the browser's relay"] =
     readAgain.answered && unasked.includes(given);
 
-  // From here this script holds the tab's reads of the document: a read stays in the tab, not
-  // answered, until the script lets it go. So each step below happens in the order written,
-  // whatever the network does.
+  // From here this script holds the extension background's reads of the document: a read stays
+  // in the background, not answered, until the script lets it go. So each step below happens in
+  // the order written, whatever the network does. The Onshape page's own requests go on.
   const isRead = (url: URL) =>
     url.pathname.startsWith("/api/v17/") && url.pathname.includes(`/d/${documentId}/`);
-  /** The reads held in the tab now. */
+  /** The reads held in the background now. */
   const held: Array<{ readonly path: string; readonly route: Route }> = [];
   let holding = true;
-  await tab.route(isRead, (route) => {
-    if (!holding) return route.continue();
+  const routedBrowser = browser;
+  await routedBrowser.route(isRead, (route) => {
+    if (!holding || route.request().serviceWorker() === null) return route.continue();
     held.push({ path: new URL(route.request().url()).pathname, route });
   });
-  /** The held read the host's log line `asked` is about, once it is in the tab. */
+  /** The held read the host's log line `asked` is about, once it is in the background. */
   const heldFor = async (asked: RegExpExecArray | null) => {
     if (asked === null) return undefined;
     for (let waited = 0; waited < 30_000; waited += 100) {
@@ -959,13 +1109,14 @@ try {
     return undefined;
   };
   /**
-   * How the held read ends when the tab stops it, for at most `limitMs`: Chrome's error text
-   * for the tab's fetch, or null when the fetch was not stopped. It is taken out of `held`.
+   * How the held read ends when the background stops it, for at most `limitMs`: Chrome's error
+   * text for the background's fetch, or null when the fetch was not stopped. It is taken out of
+   * `held`.
    */
-  const stoppedInTab = (read: (typeof held)[number] | undefined, limitMs: number) => {
+  const stoppedInBackground = (read: (typeof held)[number] | undefined, limitMs: number) => {
     if (!read) return Promise.resolve(null);
     held.splice(held.indexOf(read), 1);
-    return tab
+    return routedBrowser
       .waitForEvent("requestfailed", {
         predicate: (request) => request === read.route.request(),
         timeout: limitMs,
@@ -977,11 +1128,11 @@ try {
   };
 
   // The server stops waiting for a read, at its deadline of a minute. The host hears the
-  // server's connection close and tells the browser, and the tab stops its fetch.
+  // server's connection close and tells the browser, and the background stops its fetch.
   const deadlineLogStart = NodeFS.statSync(hostLog).size;
   const sinceDeadline = () => NodeFS.readFileSync(hostLog, "utf8").slice(deadlineLogStart);
   const lateAsked = await askRead(inTab, documentId, deadlineLogStart);
-  const lateStopped = stoppedInTab(await heldFor(lateAsked), 90_000);
+  const lateStopped = stoppedInBackground(await heldFor(lateAsked), 90_000);
   const dropped = lateAsked
     ? await waitForText(
         sinceDeadline,
@@ -990,20 +1141,24 @@ try {
       )
     : null;
   const lateEnd = await lateStopped;
-  seen.deadline = { read: lateAsked?.[0] ?? null, dropped: dropped?.[0] ?? null, tab: lateEnd };
-  checks["a read the server stopped waiting for is stopped in the tab"] =
+  seen.deadline = {
+    read: lateAsked?.[0] ?? null,
+    dropped: dropped?.[0] ?? null,
+    background: lateEnd,
+  };
+  checks["a read the server stopped waiting for is stopped in the background"] =
     dropped !== null && lateEnd !== null && lateEnd.includes("ERR_ABORTED");
 
-  // The host is killed while a read is in the tab:
-  //   the old host's read is in the tab -> the host is killed -> the tab stops that read, which
-  //   nobody waits for -> the browser starts a new host -> the new host's read is in the tab
-  //   -> the tab answers it.
+  // The host is killed while a read is in the background:
+  //   the old host's read is in the background -> the host is killed -> the background stops
+  //   that read, which nobody waits for, and starts a new host -> the new host's read is in the
+  //   background -> Onshape answers it.
   const killLogStart = NodeFS.statSync(hostLog).size;
   const sinceKill = () => NodeFS.readFileSync(hostLog, "utf8").slice(killLogStart);
   const oldHost = hostProcesses().hosts[0];
   const oldAsked = await askRead(inTab, documentId, killLogStart);
   const oldHeld = await heldFor(oldAsked);
-  const oldStopped = stoppedInTab(oldHeld, 60_000);
+  const oldStopped = stoppedInBackground(oldHeld, 60_000);
   // Only the host this run's browser started, found by this run's runtime file.
   if (oldHost !== undefined && oldHeld) process.kill(oldHost, "SIGKILL");
   const oldEnd = await oldStopped;
@@ -1013,7 +1168,7 @@ try {
     60_000,
   );
   const hostsAfterKill = hostProcesses();
-  // The server's next read goes to the new host, which passes it to the same tab.
+  // The server's next read goes to the new host, which passes it to the background.
   const newLogStart = NodeFS.statSync(hostLog).size;
   const newAsked = newHostGiven ? await askRead(inTab, documentId, newLogStart) : null;
   const newHeld = await heldFor(newAsked);
@@ -1027,24 +1182,28 @@ try {
         60_000,
       )
     : null;
-  await tab.unroute(isRead);
+  await routedBrowser.unroute(isRead);
   const afterKill = sinceKill();
   const relayOf = (asked: RegExpExecArray | null) => asked?.[1]?.split(":")[0] ?? null;
   seen.hostKilled = {
     oldHost: oldHost ?? null,
     hostsAfterKill,
     oldRead: oldAsked?.[0] ?? null,
-    oldReadInTab: oldEnd,
+    oldReadInBackground: oldEnd,
     newRead: newAsked?.[0] ?? null,
     newStatus: newAnswer ? Number(newAnswer[1]) : null,
   };
-  checks["a host killed with a read in the tab is replaced, and the new host gives its relay"] =
+  checks[
+    "a host killed with a read in the background is replaced, and the new host gives its relay"
+  ] =
     oldHeld !== undefined &&
     newHostGiven !== null &&
     hostsAfterKill.hosts.length === 1 &&
     hostsAfterKill.hosts[0] !== oldHost &&
     hostsAfterKill.started.length === 0;
-  checks["the read the killed host left in the tab is stopped there, and no host gets an answer"] =
+  checks[
+    "the read the killed host left in the background is stopped there, and no host gets an answer"
+  ] =
     oldAsked !== null &&
     oldEnd !== null &&
     oldEnd.includes("ERR_ABORTED") &&
@@ -1053,9 +1212,9 @@ try {
     relayOf(oldAsked) !== null &&
     relayOf(newAsked) !== null &&
     relayOf(oldAsked) !== relayOf(newAsked);
-  // Onshape's own answer, whatever it is: this signed-out tab is refused the assembly (401).
-  // Not 0, which is a call the tab did not make.
-  checks["a read made after the host was replaced got Onshape's answer through the tab"] =
+  // Onshape's own answer, whatever it is: this signed-out browser is refused the assembly
+  // (401). Not 0, which is a call the browser did not make.
+  checks["a read made after the host was replaced got Onshape's answer through the relay"] =
     newHeld !== undefined && newAnswer !== null && Number(newAnswer[1]) >= 200;
 
   const origins = [...new Set(apiCalls.map(({ origin }) => origin))];
@@ -1147,15 +1306,16 @@ try {
   checks["a toolbar page opened after the restart reaches the new server"] =
     (await appOrigin(reopened)) === new URL(second.httpUrl).origin;
   // The Onshape sidebar ended on the card as well. Its Try again reaches the new server, and that
-  // server's read of the document goes through the tab: the host gave it the relay, and it works.
+  // server's read of the document goes through the relay: the host gave it the relay, and it works.
   await tab.bringToFront();
   const secondLogStart = NodeFS.statSync(hostLog).size;
   await sidebarPage().getByRole("button", { name: "Try again" }).click({ timeout: 60_000 });
   await inTab.locator("[data-embed-shell][data-embed-project]").waitFor({ timeout: 120_000 });
-  const readOnSecond = await readThroughTab(inTab, documentId, secondLogStart);
+  const readOnSecond = await readThroughRelay(inTab, documentId, secondLogStart);
   seen.secondServerRead = readOnSecond;
-  checks["after the restart on another port, the new server's Onshape read went through the tab"] =
-    readOnSecond.answered;
+  checks[
+    "after the restart on another port, the new server's Onshape read went through the relay"
+  ] = readOnSecond.answered;
 
   // 7. Two configurations of one tab. A link names the configuration, Onshape opens the tab in
   // it and then takes it out of the address, and only then is the Cadsense button pressed: the
