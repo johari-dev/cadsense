@@ -225,7 +225,6 @@ export function makeBroker(options: {
       ...(message.stale ? { stale: true } : {}),
       desktop: {
         version: from.hello?.said.version ?? null,
-        serverVersion: message.serverVersion ?? null,
         lacks: verdict.desktopLacks,
       },
     };

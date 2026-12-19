@@ -99,7 +99,6 @@ describe("the bundled host", () => {
       type: "backend",
       httpUrl: server.httpUrl,
       token: "page-1",
-      serverVersion: "1.0.0",
     });
     // It said what it is first, with the version the desktop's launcher gave it.
     expect(await host.hostHello()).toMatchObject({ protocol: 1, version: "1.2.3" });
