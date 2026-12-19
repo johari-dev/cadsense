@@ -67,9 +67,16 @@ export const HostMessage = Schema.Union([
     /** JSON text. Present on a POST. */
     body: Schema.optionalKey(Schema.String),
   }),
+  /**
+   * The server stopped waiting for the `onshape_request` with this id: its deadline passed, its
+   * operation was stopped, or it went away. The tab stops the call, and nothing more about it
+   * is to come back.
+   */
+  Schema.Struct({ type: Schema.Literal("onshape_cancel"), id: Schema.String }),
 ]);
 export type HostMessage = typeof HostMessage.Type;
 export type OnshapeRequest = Extract<HostMessage, { type: "onshape_request" }>;
+export type OnshapeCancel = Extract<HostMessage, { type: "onshape_cancel" }>;
 
 /**
  * The background's answer to `open_backend` from a page. Why there is no server:
@@ -108,8 +115,13 @@ export type TabMessage =
     }
   | { readonly type: "chunk"; readonly id: string; readonly data: string; readonly last: boolean };
 
-/** The background to a content script: one Onshape call to make with the page's session. */
-export interface TabRequest {
-  readonly type: "fetch";
-  readonly request: Pick<OnshapeRequest, "id" | "method" | "url" | "accept" | "body">;
-}
+/**
+ * The background to a content script: one Onshape call to make with the page's session
+ * (`fetch`), or stop the call with this id and say nothing more about it (`cancel`).
+ */
+export type TabRequest =
+  | {
+      readonly type: "fetch";
+      readonly request: Pick<OnshapeRequest, "id" | "method" | "url" | "accept" | "body">;
+    }
+  | { readonly type: "cancel"; readonly id: string };

@@ -6,6 +6,7 @@
  *   const relay = yield* fakeRelay(200);   // scoped: closes with the test
  *   relay.socketPath, relay.secret         // what a host registers
  *   relay.calls                            // each call it accepted
+ *   relay.abandoned                        // each call the server stopped waiting for
  *   relay.refused                          // the secret of each call it refused
  *   yield* relay.close                     // the host went away, with its socket
  */
@@ -34,7 +35,13 @@ export interface FakeRelayCall {
  * resolves, and completes `slow.asked` when a call arrives, as a tab that takes its time does.
  * While `noTab()` is true, it answers as a host with no Onshape tab open. While `loseReply()` is
  * true, it takes the call and then cuts the connection without an answer, as a host that dies
- * with the call in a tab does.
+ * with the call in a tab does. With `partial`, it sends the status and the first half of the
+ * body, completes `partial.sent`, and never sends the rest, as a tab in the middle of a large
+ * download does.
+ *
+ * A call whose connection closes before its answer ended is one the server stopped waiting for:
+ * the real host then tells the tab to stop it. Such calls are in `abandoned`, and the first one
+ * completes `stopped`.
  */
 export const fakeRelay = (
   status: number | ((call: FakeRelayCall) => number),
@@ -43,6 +50,8 @@ export const fakeRelay = (
     readonly secret?: string;
     readonly body?: (call: FakeRelayCall) => unknown;
     readonly slow?: { readonly asked: Deferred.Deferred<void>; readonly answer: Promise<void> };
+    readonly partial?: { readonly sent: Deferred.Deferred<void> };
+    readonly stopped?: Deferred.Deferred<void>;
     readonly noTab?: () => boolean;
     readonly loseReply?: () => boolean;
   },
@@ -57,6 +66,7 @@ export const fakeRelay = (
             ? `\\\\.\\pipe\\${NodePath.basename(directory)}`
             : NodePath.join(directory, "relay.sock");
         const calls: Array<FakeRelayCall> = [];
+        const abandoned: Array<FakeRelayCall> = [];
         const refused: Array<string | string[] | undefined> = [];
         const server = NodeHttp.createServer((incoming, outgoing) => {
           const sent = incoming.headers["x-cadsense-relay-secret"];
@@ -73,6 +83,11 @@ export const fakeRelay = (
           if (options?.loseReply?.()) return void incoming.socket.destroy();
           if (options?.noTab?.())
             return outgoing.writeHead(503, { "x-cadsense-relay": "no-tab" }).end();
+          outgoing.once("close", () => {
+            if (outgoing.writableEnded) return;
+            abandoned.push(call);
+            if (options?.stopped) Deferred.doneUnsafe(options.stopped, Effect.void);
+          });
           const slow = options?.slow;
           if (slow) Deferred.doneUnsafe(slow.asked, Effect.void);
           void (slow?.answer ?? Promise.resolve()).then(() => {
@@ -80,8 +95,11 @@ export const fakeRelay = (
               "content-type": "application/json",
               "retry-after": "7",
             });
-            outgoing.end(
-              JSON.stringify(options?.body?.(call) ?? { via: options?.name ?? "relay" }),
+            const body = JSON.stringify(options?.body?.(call) ?? { via: options?.name ?? "relay" });
+            const partial = options?.partial;
+            if (!partial) return outgoing.end(body);
+            outgoing.write(body.slice(0, Math.ceil(body.length / 2)), () =>
+              Deferred.doneUnsafe(partial.sent, Effect.void),
             );
           });
         });
@@ -96,7 +114,7 @@ export const fakeRelay = (
               resolve();
             });
           }));
-        return { socketPath, secret, calls, refused, close: Effect.promise(close) };
+        return { socketPath, secret, calls, abandoned, refused, close: Effect.promise(close) };
       }),
     ),
     ({ close }) => close,

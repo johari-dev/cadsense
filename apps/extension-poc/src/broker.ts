@@ -34,6 +34,10 @@
  *   made the call. So is an answer from a tab the call was not given to.
  * - A tab that closes fails its calls at once, to the hosts that asked, and not at the server's
  *   deadline.
+ * - A call nobody waits for any more is stopped in its tab (`cancel`), so its fetch does not run
+ *   on: when the host says the server stopped waiting (`onshape_cancel`), and when the host
+ *   that asked has gone. The broker forgets the call first, so what the tab still sends for it
+ *   is dropped.
  */
 import { relayTab } from "./onshape-relay.ts";
 import type {
@@ -94,9 +98,18 @@ export function makeBroker(options: {
   /** The browser found no host to start. Only a page that asks tries again. */
   let notInstalled = false;
 
-  /** Forgets the calls `gone` asked for. A tab's late answer to one then finds no call. */
-  const forgetCallsOf = (gone: Host) => {
-    for (const [id, call] of calls) if (call.host === gone) calls.delete(id);
+  /**
+   * Forgets the call `id` and tells the tab that holds it to stop: nobody waits for its answer.
+   * What the tab still sends for it finds no call, and is dropped.
+   */
+  const stop = (id: string, call: { readonly tab: Tab }) => {
+    calls.delete(id);
+    call.tab.port.postMessage({ type: "cancel", id });
+  };
+
+  /** Stops the calls `gone` asked for. It has gone, so their answers have nowhere to go. */
+  const stopCallsOf = (gone: Host) => {
+    for (const [id, call] of calls) if (call.host === gone) stop(id, call);
   };
 
   /** Starts a host. Chrome starts the process when the port opens. */
@@ -121,7 +134,7 @@ export function makeBroker(options: {
     if (host === null || tabs.size > 0 || pages > 0 || waiters.length > 0) return;
     const idle = host;
     host = null;
-    forgetCallsOf(idle);
+    stopCallsOf(idle);
     idle.port.disconnect();
   };
 
@@ -155,6 +168,12 @@ export function makeBroker(options: {
         calls.set(message.id, { host: from, tab: chosen.tab });
         return chosen.tab.port.postMessage({ type: "fetch", request });
       }
+      case "onshape_cancel": {
+        // Only the host that made a call stops it. One that has ended is not there to stop.
+        const call = calls.get(message.id);
+        if (call?.host === from) stop(message.id, call);
+        return;
+      }
       case "backend":
         return answerWaiters({ ok: true, httpUrl: message.httpUrl, token: message.token });
       case "backend_failed":
@@ -172,7 +191,7 @@ export function makeBroker(options: {
     host = null;
     notInstalled = /not found/i.test(why);
     // Its calls have nobody to answer to.
-    forgetCallsOf(gone);
+    stopCallsOf(gone);
     answerWaiters({
       ok: false,
       reason: notInstalled ? "not_installed" : "host_stopped",

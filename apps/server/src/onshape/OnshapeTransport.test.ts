@@ -517,6 +517,13 @@ describe("bounded Onshape JSON transport", () => {
  * - The same on a new connection: the reply is lost after the relay took the call.
  * - The HTTP client keeps connections and sends a call again by itself when a kept one fails.
  * - A relay whose reply was lost is dropped as if its host had gone, though it still listens.
+ *
+ * And a call the server stops waiting for. The host tells the tab to stop a call when the
+ * call's connection closes (`apps/extension-poc/host/relay.ts`), so the connection must close:
+ * - The deadline passes, or the operation is interrupted, and the connection to the relay stays
+ *   open. The host never learns, and the tab's fetch runs on.
+ * - The same once the answer's status has arrived and its body is on its way: a caller that
+ *   stops a download, or whose guard refuses the next piece, leaves the tab downloading.
  */
 describe("browser session relay transport", () => {
   /** The browser session of a server whose bootstrap envelope named `onshapeSessionRelay`, or none. */
@@ -786,6 +793,65 @@ describe("browser session relay transport", () => {
         relay.calls.map((call) => call.headers.connection),
         ["close", "close"],
       );
+    }),
+  );
+
+  it.effect("closes the relay connection of a call it stops waiting for, before any answer", () =>
+    Effect.gen(function* () {
+      const answer = Promise.withResolvers<void>();
+      for (const how of ["deadline", "interrupt"] as const) {
+        const asked = yield* Deferred.make<void>();
+        const stopped = yield* Deferred.make<void>();
+        const relay = yield* fakeRelay(200, { slow: { asked, answer: answer.promise }, stopped });
+        yield* Effect.gen(function* () {
+          const pending = yield* (yield* session)
+            .execute(request)
+            .pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(asked);
+          assert.lengthOf(relay.abandoned, 0);
+          if (how === "deadline") yield* TestClock.adjust("60 seconds");
+          else yield* Fiber.interrupt(pending);
+          // The relay saw the connection close, which is when the host stops the tab's call.
+          yield* Deferred.await(stopped);
+          assert.lengthOf(relay.abandoned, 1);
+        }).pipe(Effect.provide(browserSessionLayer(registration(relay))));
+      }
+      answer.resolve();
+    }),
+  );
+
+  it.effect("closes the relay connection of a call it stops while the body is on its way", () =>
+    Effect.gen(function* () {
+      for (const how of ["interrupt", "guard"] as const) {
+        const sent = yield* Deferred.make<void>();
+        const stopped = yield* Deferred.make<void>();
+        const reading = yield* Deferred.make<void>();
+        const relay = yield* fakeRelay(200, {
+          partial: { sent },
+          stopped,
+          body: () => ({ parts: "x".repeat(4096) }),
+        });
+        yield* Effect.gen(function* () {
+          const pending = yield* (yield* session)
+            .execute({
+              ...request,
+              responseType: "binary",
+              // The first piece arrives, and the caller's guard is asked about it.
+              beforeChunk: () =>
+                Deferred.succeed(reading, undefined).pipe(
+                  Effect.andThen(how === "guard" ? Effect.fail("no room") : Effect.void),
+                ),
+            })
+            .pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(sent);
+          yield* Deferred.await(reading);
+          if (how === "interrupt") yield* Fiber.interrupt(pending);
+          // The guard's refusal is the caller's own failure. Either way the download stops.
+          else assert.isTrue((yield* Fiber.join(pending))._tag === "Failure");
+          yield* Deferred.await(stopped);
+          assert.lengthOf(relay.abandoned, 1);
+        }).pipe(Effect.provide(browserSessionLayer(registration(relay))));
+      }
     }),
   );
 

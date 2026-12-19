@@ -34,6 +34,15 @@
  *     of the old host's first call. A tab still busy with the old call answers late, and the new
  *     host takes that for the answer to its own call: one request gets another's answer.
  * 14. Two browsers' hosts give two calls the same id, and anything that sees both mixes them up.
+ *
+ * Cancelling:
+ *
+ * 15. The server stops waiting for a call (its deadline, an operation that was stopped, the
+ *     server going away) and the browser is never told. The tab's fetch runs on, and a large
+ *     download is read to its end for nobody.
+ * 16. The server stops waiting while the body is on its way: the status and some pieces went
+ *     out already. The browser is not told, or a later piece is written to a closed response.
+ * 17. The browser is told to stop a call that ended as it should, or is told twice.
  */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -61,9 +70,14 @@ async function startRelay(secret: string | null = SECRET) {
       ? `\\\\.\\pipe\\${NodePath.basename(directory)}`
       : NodePath.join(directory, "relay.sock");
   const sent: OnshapeRequest[] = [];
+  /** The ids of the calls the relay told the browser to stop. */
+  const cancelled: string[] = [];
   const logged: string[] = [];
   const relay = makeRelay({
-    send: (request) => sent.push(request),
+    send: (message) => {
+      if (message.type === "onshape_request") sent.push(message);
+      else cancelled.push(message.id);
+    },
     log: (line) => logged.push(line),
   });
   if (secret !== null) relay.useSecret(secret);
@@ -72,7 +86,7 @@ async function startRelay(secret: string | null = SECRET) {
     relay.close();
     NodeFS.rmSync(directory, { recursive: true, force: true });
   });
-  return { relay, socketPath, sent, logged };
+  return { relay, socketPath, sent, cancelled, logged };
 }
 
 /**
@@ -209,6 +223,73 @@ describe("calls the server gave up on", () => {
     expect(logged.filter((line) => line.endsWith("dropped: the server stopped waiting"))).toEqual([
       `onshape call ${id} dropped: the server stopped waiting`,
     ]);
+  });
+});
+
+describe("cancelling", () => {
+  const headers = { "x-cadsense-relay-secret": SECRET };
+  const status = { type: "onshape_response", status: 200, contentType: null, retryAfter: null };
+
+  it("tells the browser to stop a call the server stopped waiting for, once (15, 17)", async () => {
+    const { relay, socketPath, sent, cancelled, logged } = await startRelay();
+    const abandoned = call(socketPath, headers);
+    abandoned.answer.catch(() => {});
+    await waitFor(() => sent.length === 1);
+    const id = sent[0]!.id;
+    expect(cancelled).toEqual([]);
+
+    // The server's deadline, or its operation was stopped: it destroys its request.
+    abandoned.request.destroy();
+    await waitFor(() => cancelled.length > 0);
+    expect(cancelled).toEqual([id]);
+
+    // A call that ends as it should is not cancelled, also once its connection closes.
+    const whole = call(socketPath, headers);
+    await waitFor(() => sent.length === 2);
+    const wholeId = sent[1]!.id;
+    relay.answer({ ...status, type: "onshape_response", id: wholeId });
+    relay.answer({ type: "onshape_chunk", id: wholeId, data: btoa("all of it"), last: true });
+    expect((await whole.answer).body).toBe("all of it");
+    whole.request.destroy();
+    // And neither is one the tab could not make.
+    const failed = call(socketPath, headers);
+    await waitFor(() => sent.length === 3);
+    relay.answer({ ...status, type: "onshape_response", id: sent[2]!.id, status: 0 });
+    expect((await failed.answer).status).toBe(502);
+    // The relay has seen both connections close by the time a further call has gone through.
+    const after = call(socketPath, headers);
+    await waitFor(() => sent.length === 4);
+    relay.answer({ ...status, type: "onshape_response", id: sent[3]!.id, status: 0 });
+    await after.answer;
+    expect(cancelled).toEqual([id]);
+    expect(logged.filter((line) => line.endsWith("the server stopped waiting"))).toHaveLength(1);
+  });
+
+  it("tells the browser to stop a call whose body is on its way, and drops the rest (16)", async () => {
+    const { relay, socketPath, sent, cancelled } = await startRelay();
+    // The server's side, by hand: it must see the first piece arrive before it gives up.
+    const firstPiece = Promise.withResolvers<string>();
+    const request = NodeHttp.request(
+      { socketPath, path: `/?url=${encodeURIComponent(READ)}`, headers },
+      (response) => response.once("data", (piece: Buffer) => firstPiece.resolve(String(piece))),
+    );
+    request.on("error", () => {});
+    request.end();
+    await waitFor(() => sent.length === 1);
+    const id = sent[0]!.id;
+    relay.answer({ ...status, type: "onshape_response", id });
+    relay.answer({ type: "onshape_chunk", id, data: btoa("piece one"), last: false });
+    expect(await firstPiece.promise).toBe("piece one");
+
+    // With one piece read, the server stops: its download failed, or its operation was stopped.
+    request.destroy();
+    await waitFor(() => cancelled.length > 0);
+    expect(cancelled).toEqual([id]);
+
+    // The tab had more on its way. Nothing is written, nothing throws, and nothing more is said.
+    relay.answer({ type: "onshape_chunk", id, data: btoa("piece two"), last: false });
+    relay.answer({ type: "onshape_chunk", id, data: btoa("piece three"), last: true });
+    expect(cancelled).toEqual([id]);
   });
 });
 

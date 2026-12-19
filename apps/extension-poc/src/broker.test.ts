@@ -38,6 +38,16 @@
  *     until a page asks.
  * 15. A host that cannot start is started again without end: none is installed, or it dies at
  *     once.
+ *
+ * Cancelling:
+ *
+ * 16. The host says the server stopped waiting for a call, and the tab is not told. Its fetch
+ *     runs on, and a large download is read to its end for nobody.
+ * 17. The tab is told, and what it had already sent on its way is still passed to the host.
+ * 18. Another tab than the one that holds the call is told to stop, or a host stops a call it
+ *     did not make.
+ * 19. A host goes away with calls in tabs (it was killed), and their fetches run on.
+ * 20. A cancel for a call that has ended, or that never was, does something.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -266,6 +276,61 @@ describe("pages that ask for the server", () => {
     host().on.disconnected("Native host has exited.");
     expect(stopped).toEqual([
       { ok: false, reason: "host_stopped", message: "Native host has exited." },
+    ]);
+  });
+});
+
+describe("cancelling", () => {
+  const cancel = (id: string) => ({ type: "onshape_cancel", id }) as const;
+
+  it("tells the tab that holds the call to stop it, and passes on nothing more (16, 17, 18)", () => {
+    const { host, openTab, ask } = start();
+    ask();
+    const shows = openTab(1, { url: tabUrl(DOCUMENT_A) });
+    const other = openTab(2, { url: tabUrl(DOCUMENT_B) });
+    host().on.message(request("call-1", DOCUMENT_A));
+    // The tab sent the status and one piece. Then the server stopped waiting.
+    shows.received(fetched("call-1"));
+    shows.received(chunk("call-1", false));
+    host().on.message(cancel("call-1"));
+    expect(shows.given.at(-1)).toEqual({ type: "cancel", id: "call-1" });
+    expect(other.given).toEqual([]);
+
+    // The pieces the tab sent before it heard are dropped.
+    const before = relayed(host().sent).length;
+    shows.received(chunk("call-1", false));
+    shows.received(chunk("call-1", true));
+    expect(relayed(host().sent)).toHaveLength(before);
+    // And a tab that closes now has no call to fail.
+    shows.disconnected();
+    expect(relayed(host().sent)).toHaveLength(before);
+  });
+
+  it("stops no call for a cancel that names an ended call, or none (20)", () => {
+    const { host, openTab, ask } = start();
+    ask();
+    const tab = openTab(1);
+    host().on.message(request("call-1"));
+    tab.received(fetched("call-1"));
+    tab.received(chunk("call-1", true));
+    const given = tab.given.length;
+    host().on.message(cancel("call-1"));
+    host().on.message(cancel("never-made"));
+    expect(tab.given).toHaveLength(given);
+  });
+
+  it("stops the calls of a host that went away, in the tabs that hold them (19)", () => {
+    const { host, openTab, ask } = start();
+    ask();
+    const tab = openTab(1);
+    host().on.message(request("call-1"));
+    host().on.message(request("call-2"));
+    tab.received(fetched("call-1"));
+    tab.received(chunk("call-1", true));
+    host().on.disconnected("Native host has exited.");
+    // The call that had ended is not stopped. The one still in the tab is.
+    expect(tab.given.filter((message) => message.type === "cancel")).toEqual([
+      { type: "cancel", id: "call-2" },
     ]);
   });
 });

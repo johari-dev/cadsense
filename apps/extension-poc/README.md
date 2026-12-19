@@ -149,7 +149,8 @@ The real desktop app is Electron and needs a display, so the script stands in fo
 the server with the desktop's bootstrap envelope on a new base folder under `--out`, and writes
 `runtime/server.json` there as the desktop does. The host is registered as the desktop registers
 it, with `--runtime-file`. The server, the web app, the host and the extension are real. No agent
-runs, so it spends nothing of a Claude or Codex plan. It takes about three minutes.
+runs, so it spends nothing of a Claude or Codex plan. It takes about three minutes, one of
+which is the wait for the server's deadline.
 
 - Desktop first, in a browser and a base folder of its own (`cold-base/`): the stand-in runs,
   and the browser opens an Onshape document tab and no Cadsense page. The host starts for the
@@ -166,10 +167,11 @@ runs, so it spends nothing of a Claude or Codex plan. It takes about three minut
 - The stand-in's server stops and starts again on the same port with the same token, as the
   desktop restarts a server process that crashed. The host gives the new server its relay with no
   page asking, and that server's read of the document goes through the tab.
-- The host is killed while a read is in the tab, which the script holds there. The browser
-  starts a new host, and its read is held in the tab too. The script then answers the old read
-  with status 418: no host gets that answer. The new read is answered by Onshape, through the
-  new host, under an id the old host never used.
+- The script holds a read in the tab until the server's deadline of a minute has passed. The
+  host logs that the server stopped waiting, and the tab's `fetch` is aborted.
+- The host is killed while a read is in the tab, which the script holds there. The tab's
+  `fetch` for it is aborted, and no host gets an answer to it. The browser starts a new host,
+  and the next read is answered by Onshape through it, under an id the old host never used.
 - The stand-in closes: an open page ends on the card, and so does a page whose frame never got
   the app. It starts again on another port with another token: Try again reaches the new server,
   and that server's read of the document goes through the tab too.

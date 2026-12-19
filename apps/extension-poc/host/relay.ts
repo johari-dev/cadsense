@@ -20,8 +20,9 @@
  *   background or content script that is wrong.
  * - `no-tab` (503): the browser had no Onshape tab to take the call.
  *
- * A call the server stops waiting for, at its deadline or because it went away, is forgotten. A
- * tab's late answer to it is dropped.
+ * A call the server stops waiting for, at its deadline, because its operation was stopped or
+ * because it went away, is forgotten, and the background is told to stop it (`onshape_cancel`),
+ * so the tab's fetch does not run on. What a tab still sends for it is dropped.
  *
  * Each call's id is `<this relay's random id>:<count>`. It is the call's name on the whole way to
  * the tab and back, and no other host process ever makes the same one: not the host a browser
@@ -32,7 +33,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import { allowedOnshapeCall } from "@cadsense/contracts/onshapeUrls";
 
-import type { ExtensionMessage, OnshapeRequest } from "../src/protocol.ts";
+import type { ExtensionMessage, OnshapeCancel, OnshapeRequest } from "../src/protocol.ts";
 
 const SECRET_HEADER = "x-cadsense-relay-secret";
 const VERDICT_HEADER = "x-cadsense-relay";
@@ -43,8 +44,8 @@ type OnshapeAnswer = Extract<ExtensionMessage, { type: "onshape_response" | "ons
 const digest = (value: string) => NodeCrypto.createHash("sha256").update(value).digest();
 
 export function makeRelay(options: {
-  /** Sends a call on to the background. */
-  readonly send: (request: OnshapeRequest) => void;
+  /** Sends a call on to the background, or tells it to stop one. */
+  readonly send: (message: OnshapeRequest | OnshapeCancel) => void;
   /** One line for `host.log`. */
   readonly log: (line: string) => void;
 }) {
@@ -85,9 +86,12 @@ export function makeRelay(options: {
       const callId = `${id}:${++callCount}`;
       calls.set(callId, { response, bytes: 0 });
       // A call that ends normally is forgotten before its response ends, so this finds it only
-      // when the server stopped waiting first.
+      // when the server stopped waiting first. The tab is then told to stop the call: its fetch
+      // would run on, and a download would be read to its end for nobody.
       response.once("close", () => {
-        if (calls.delete(callId)) log(`onshape call ${callId} dropped: the server stopped waiting`);
+        if (!calls.delete(callId)) return;
+        log(`onshape call ${callId} dropped: the server stopped waiting`);
+        send({ type: "onshape_cancel", id: callId });
       });
       log(`onshape call ${callId}: ${call.method} ${new URL(call.url).pathname}`);
       send({

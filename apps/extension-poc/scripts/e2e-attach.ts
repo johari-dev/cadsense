@@ -39,9 +39,11 @@
  *    desktop restarts a server process that crashed. No page asks the host anything, the host
  *    gives the new server its relay because the desktop wrote its file, and the new server's
  *    read of the document goes through the tab.
- *    Then the host is killed while a read is in the tab, held there by this script. The browser
- *    starts a new host, which gives the server its relay. The tab then answers the old read:
- *    that answer reaches no host. The next read goes through the new host, under another id.
+ *    Then this script holds a read in the tab until the server's deadline of a minute has
+ *    passed: the host hears that the server stopped waiting, and the tab's fetch is aborted.
+ *    Then the host is killed while a read is held in the tab. That fetch is aborted too, and no
+ *    host gets an answer to it. The browser starts a new host, which gives the server its
+ *    relay, and the next read goes through the new host, under another id.
  * 5. The desktop closes: an open page ends on the card, and so does a page whose frame never got
  *    the app. It starts again on another port with another token: Try again reaches the new
  *    server, with the same models, and that server's read of the document goes through the tab.
@@ -742,18 +744,12 @@ try {
   checks["that server's Onshape read of the document went through the tab"] =
     readAgain.answered && unasked.includes(given);
 
-  // The host is killed while a read is in the tab. This script holds the tab's reads of the
-  // document, so each step below happens in this order, whatever the network does:
-  //   the old host's read is in the tab -> the host is killed -> the browser starts a new host
-  //   -> the new host's read is in the tab too -> the tab answers the old read (418, a status
-  //   Onshape never gives) -> the tab answers the new read.
-  // The old answer must reach no host: not the dead one, and not the new one as the answer to
-  // its own read.
-  const killLogStart = NodeFS.statSync(hostLog).size;
-  const sinceKill = () => NodeFS.readFileSync(hostLog, "utf8").slice(killLogStart);
+  // From here this script holds the tab's reads of the document: a read stays in the tab, not
+  // answered, until the script lets it go. So each step below happens in the order written,
+  // whatever the network does.
   const isRead = (url: URL) =>
     url.pathname.startsWith("/api/v17/") && url.pathname.includes(`/d/${documentId}/`);
-  /** The reads held in the tab, each with what lets it go: on to Onshape, or with an answer. */
+  /** The reads held in the tab now. */
   const held: Array<{ readonly path: string; readonly route: Route }> = [];
   let holding = true;
   await tab.route(isRead, (route) => {
@@ -770,11 +766,55 @@ try {
     }
     return undefined;
   };
+  /**
+   * How the held read ends when the tab stops it, for at most `limitMs`: Chrome's error text
+   * for the tab's fetch, or null when the fetch was not stopped. It is taken out of `held`.
+   */
+  const stoppedInTab = (read: (typeof held)[number] | undefined, limitMs: number) => {
+    if (!read) return Promise.resolve(null);
+    held.splice(held.indexOf(read), 1);
+    return tab
+      .waitForEvent("requestfailed", {
+        predicate: (request) => request === read.route.request(),
+        timeout: limitMs,
+      })
+      .then(
+        (request) => request.failure()?.errorText ?? "",
+        () => null,
+      );
+  };
+
+  // The server stops waiting for a read, at its deadline of a minute. The host hears the
+  // server's connection close and tells the browser, and the tab stops its fetch.
+  const deadlineLogStart = NodeFS.statSync(hostLog).size;
+  const sinceDeadline = () => NodeFS.readFileSync(hostLog, "utf8").slice(deadlineLogStart);
+  const lateAsked = await askRead(inTab, documentId, deadlineLogStart);
+  const lateStopped = stoppedInTab(await heldFor(lateAsked), 90_000);
+  const dropped = lateAsked
+    ? await waitForText(
+        sinceDeadline,
+        new RegExp(`onshape call ${lateAsked[1]} dropped: the server stopped waiting`),
+        90_000,
+      )
+    : null;
+  const lateEnd = await lateStopped;
+  seen.deadline = { read: lateAsked?.[0] ?? null, dropped: dropped?.[0] ?? null, tab: lateEnd };
+  checks["a read the server stopped waiting for is stopped in the tab"] =
+    dropped !== null && lateEnd !== null && lateEnd.includes("ERR_ABORTED");
+
+  // The host is killed while a read is in the tab:
+  //   the old host's read is in the tab -> the host is killed -> the tab stops that read, which
+  //   nobody waits for -> the browser starts a new host -> the new host's read is in the tab
+  //   -> the tab answers it.
+  const killLogStart = NodeFS.statSync(hostLog).size;
+  const sinceKill = () => NodeFS.readFileSync(hostLog, "utf8").slice(killLogStart);
   const oldHost = hostProcesses().hosts[0];
   const oldAsked = await askRead(inTab, documentId, killLogStart);
   const oldHeld = await heldFor(oldAsked);
+  const oldStopped = stoppedInTab(oldHeld, 60_000);
   // Only the host this run's browser started, found by this run's runtime file.
   if (oldHost !== undefined && oldHeld) process.kill(oldHost, "SIGKILL");
+  const oldEnd = await oldStopped;
   const newHostGiven = await waitForText(
     sinceKill,
     new RegExp(`${first.httpUrl} runs, and took this browser's relay as the host started`),
@@ -784,18 +824,8 @@ try {
   // The server's next read goes to the new host, which passes it to the same tab.
   const newLogStart = NodeFS.statSync(hostLog).size;
   const newAsked = newHostGiven ? await askRead(inTab, documentId, newLogStart) : null;
-  if (oldHeld) held.splice(held.indexOf(oldHeld), 1);
   const newHeld = await heldFor(newAsked);
-  // The tab answers the old read first, and its page has the answer before the next step.
-  if (oldHeld) {
-    const answeredOld = tab.waitForEvent("requestfinished", {
-      predicate: (request) => request === oldHeld.route.request(),
-      timeout: 60_000,
-    });
-    await oldHeld.route.fulfill({ status: 418, contentType: "text/plain", body: "the old one" });
-    await answeredOld;
-  }
-  // Then the new read, and every other, goes on to Onshape.
+  // The new read, and every other from here on, goes on to Onshape.
   holding = false;
   for (const { route } of held) await route.continue().catch(() => undefined);
   const newAnswer = newAsked
@@ -812,6 +842,7 @@ try {
     oldHost: oldHost ?? null,
     hostsAfterKill,
     oldRead: oldAsked?.[0] ?? null,
+    oldReadInTab: oldEnd,
     newRead: newAsked?.[0] ?? null,
     newStatus: newAnswer ? Number(newAnswer[1]) : null,
   };
@@ -821,20 +852,19 @@ try {
     hostsAfterKill.hosts.length === 1 &&
     hostsAfterKill.hosts[0] !== oldHost &&
     hostsAfterKill.started.length === 0;
+  checks["the read the killed host left in the tab is stopped there, and no host gets an answer"] =
+    oldAsked !== null &&
+    oldEnd !== null &&
+    oldEnd.includes("ERR_ABORTED") &&
+    !afterKill.includes(`onshape call ${oldAsked[1]} answered`);
   checks["the new host's reads have ids no read of the old host had"] =
     relayOf(oldAsked) !== null &&
     relayOf(newAsked) !== null &&
     relayOf(oldAsked) !== relayOf(newAsked);
-  checks["the tab's late answer to the old host's read reached no host"] =
-    oldHeld !== undefined &&
-    newHeld !== undefined &&
-    oldAsked !== null &&
-    !afterKill.includes("answered 418") &&
-    !afterKill.includes(`onshape call ${oldAsked[1]} answered`);
   // Onshape's own answer, whatever it is: this signed-out tab is refused the assembly (401).
-  // Not the 418 this script gave the old read, and not 0, which is a call the tab did not make.
+  // Not 0, which is a call the tab did not make.
   checks["a read made after the host was replaced got Onshape's answer through the tab"] =
-    newAnswer !== null && Number(newAnswer[1]) >= 200 && Number(newAnswer[1]) !== 418;
+    newHeld !== undefined && newAnswer !== null && Number(newAnswer[1]) >= 200;
 
   const origins = [...new Set(apiCalls.map(({ origin }) => origin))];
   seen.apiCalls = { origins, count: apiCalls.length, sample: apiCalls.slice(0, 20) };

@@ -59,7 +59,11 @@ Runs in every `https://cad.onshape.com/*` page.
   Over it, it reports the tab's address, title and Onshape sign-in, and makes the Onshape calls the
   server asks for. Each call runs as a same-origin `fetch` from the page, so it carries the user's
   Onshape cookies. The script checks each call with `allowedOnshapeCall` before it runs it, and
-  sends the answer back in 3 MB base64 pieces.
+  sends the answer back in 3 MB base64 pieces. `src/tab-calls.ts` does this, and is tested with
+  a stand-in for `fetch`.
+- Stops a call when the background says nobody waits for it any more (`cancel`): it aborts the
+  `fetch` and sends nothing more for that call. It stops every call when its port to the
+  background closes.
 - Removes its button and sidebar when the extension is reloaded or removed.
 
 ### Background (`src/background.ts`)
@@ -94,6 +98,9 @@ The service worker. It holds the one native messaging port. What it decides is i
   goes to that connection only, and only from that tab. A tab's late answer for a call whose
   host has gone is dropped, also when another host has connected since: that host never made
   the call.
+- Stops a call in its tab (`cancel`) when the host says the server stopped waiting for it
+  (`onshape_cancel`), and when the host that asked for it has gone. It forgets the call first,
+  so what the tab still sends for it goes nowhere.
 - Opens a full tab of the app when the sidebar asks (`open_desktop_tab`). The new tab is
   `desktop.html?embed=off&path=<route>`, so it gets the token again.
 - Opens `desktop.html` when the user clicks the toolbar button.
@@ -212,8 +219,12 @@ looks for the desktop.
   `<relay id>:<count>`, and it names the call on every hop to the tab and back. A host that
   starts again has another relay id, and so does another browser's host, so a tab's late answer
   to an old call never has the id of a new one.
-- A call the server stops waiting for (its 60 second deadline, or the server went away) is
-  forgotten when its request closes. A tab's late answer to it is dropped.
+- A call the server stops waiting for (its 60 second deadline, an operation that was stopped,
+  or the server went away) is forgotten when its request closes, and the host tells the
+  background to stop it (`onshape_cancel`). The background passes that to the tab that holds
+  the call, and the tab aborts its `fetch`, so a download nobody waits for is not read to its
+  end. What a tab still sends for the call is dropped at each step: the tab sends nothing after
+  the cancel, the background has forgotten the call, and so has the host.
 - stdout is the native messaging channel, so nothing else may write there.
 
 ### Server (`apps/server`)

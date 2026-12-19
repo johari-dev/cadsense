@@ -13,10 +13,12 @@
  *   refused with 401 or 403, and again when the user comes back to the page, so a session that
  *   ended or a sign-in made in another tab shows.
  * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
- *   user's Onshape session, and no API key is needed. `allowedOnshapeCall` decides which calls.
+ *   user's Onshape session, and no API key is needed. `tab-calls.ts` makes them:
+ *   `allowedOnshapeCall` decides which calls, and a call the server stopped waiting for is
+ *   stopped here too.
  *
  * It connects as soon as the page shows a document tab, not at the first press of the button: the
- * desktop app in the toolbar's tab reads Onshape through this page too, with no sidebar open.
+ * desktop app reads Onshape through this page too, with no sidebar and no toolbar page open.
  *
  * While the sidebar is open, the Onshape page is squeezed into the space beside it rather than
  * covered: see `SQUEEZE_CSS`. The sidebar and the button sit on `<html>`, outside that space.
@@ -30,7 +32,6 @@
  * behind it. It then takes its button and sidebar away and stops (`extensionGone`).
  */
 import {
-  allowedOnshapeCall,
   ONSHAPE_API_BASE_PATH,
   ONSHAPE_PUBLIC_STACK_ORIGIN,
   onshapeTabKey,
@@ -45,6 +46,7 @@ import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import { TAB_PORT_NAME } from "./ports.ts";
 import type { TabMessage, TabRequest } from "./protocol.ts";
+import { makeTabCalls } from "./tab-calls.ts";
 import { followStep, type FollowState } from "./tab-follow.ts";
 
 /**
@@ -63,7 +65,6 @@ const extensionOrigin = new URL(chrome.runtime.getURL("")).origin;
  * Tailwind, and it would style the Onshape page.
  */
 declare const __CADSENSE_THEME_TOKENS__: string;
-const CHUNK_BYTES = 3 * 1024 * 1024;
 /** The sidebar's docked width in pixels at first, and the range a drag may set. */
 const PANEL_WIDTH = 480;
 const MIN_PANEL_WIDTH = 360;
@@ -198,67 +199,27 @@ const report = () => {
   });
 };
 
-/** Base64 of a byte range, built in pieces so the argument list stays small. */
-const toBase64 = (bytes: Uint8Array) => {
-  let binary = "";
-  for (let start = 0; start < bytes.length; start += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  return btoa(binary);
-};
-
-/** Makes one Onshape API call with this page's session and sends the answer back in pieces. */
-async function relay({ request }: TabRequest) {
-  const failed = () =>
-    toBackground({
-      type: "fetched",
-      id: request.id,
-      status: 0,
-      contentType: null,
-      retryAfter: null,
-    });
-  // The call runs with the user's Onshape session, so this is the check that counts. The
-  // address and body it returns are the ones it judged, and the ones sent.
-  const call = allowedOnshapeCall(request.method, request.url, request.body);
-  if (!call) return failed();
-  try {
-    // Onshape's own client echoes this cookie in a header on requests that change something.
-    const xsrf = /(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)?.[1];
-    const response = await fetch(call.url, {
-      method: call.method,
-      headers: {
-        Accept: request.accept,
-        ...(call.body === undefined ? {} : { "Content-Type": "application/json" }),
-        ...(xsrf ? { "X-XSRF-TOKEN": decodeURIComponent(xsrf) } : {}),
-      },
-      ...(call.body === undefined ? {} : { body: call.body }),
-    });
-    // Onshape refused the page's session: it may have ended, or never been.
-    if (response.status === 401 || response.status === 403) void checkSession();
-    const body = new Uint8Array(await response.arrayBuffer());
-    toBackground({
-      type: "fetched",
-      id: request.id,
-      status: response.status,
-      contentType: response.headers.get("content-type"),
-      retryAfter: response.headers.get("retry-after"),
-    });
-    for (let start = 0; start === 0 || start < body.length; start += CHUNK_BYTES)
-      toBackground({
-        type: "chunk",
-        id: request.id,
-        data: toBase64(body.subarray(start, start + CHUNK_BYTES)),
-        last: start + CHUNK_BYTES >= body.length,
-      });
-  } catch {
-    failed();
-  }
-}
+/**
+ * The Onshape API calls this page makes for the server, each with the page's session, and
+ * stopped when the server no longer waits for it (`tab-calls.ts`).
+ */
+const calls = makeTabCalls({
+  fetch: (url, init) => fetch(url, init),
+  send: toBackground,
+  xsrfToken: () => {
+    const cookie = /(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)?.[1];
+    return cookie === undefined ? undefined : decodeURIComponent(cookie);
+  },
+  sessionRefused: () => void checkSession(),
+});
 
 function connect() {
   background = chrome.runtime.connect({ name: TAB_PORT_NAME });
-  background.onMessage.addListener((message: TabRequest) => void relay(message));
+  background.onMessage.addListener((message: TabRequest) => calls.handle(message));
   background.onDisconnect.addListener(() => {
     background = null;
+    // The background's worker stopped: the answers to the calls it gave have nowhere to go.
+    calls.stopAll();
   });
   report();
   // Asked once at load, not on every reconnect after the background's worker stopped. A refused
