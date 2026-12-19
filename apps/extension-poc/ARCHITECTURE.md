@@ -311,6 +311,10 @@ version (`serverVersion`, from `/.well-known/cadsense/environment`).
 - It decides with the same `negotiate` as the background. An extension from before the
   handshake, or one too old for it, gets `backend_failed` with text that says to update the
   extension, and no server and no credential.
+- No server gets the relay until the extension's `hello` says the two work together. Until then
+  the relay has no secret, so it takes no call, and the host gives it to no server: not as it
+  starts, and not when the desktop writes its runtime file. A compatible `hello` that comes late
+  gives it then.
 - The relay does only what the extension can do (`relay.useExtension`). Without
   `onshape-call-binding` a call that names its user gets 409 `wrong-user` and goes nowhere,
   and `GET /relay` names no user. Without `onshape-cancel` it sends no `onshape_cancel`.

@@ -23,10 +23,11 @@
  * - Attach, the default. The server is the Cadsense desktop app's, so the extension and the
  *   desktop app show one database. The host starts nothing: it reads the desktop's runtime file,
  *   proves the server, and gives it the relay through the server's relay route (`attach.ts`).
- *   It does that when it starts, for each `open_backend`, and by itself each time the desktop
- *   writes the file. So a desktop that runs has the relay as soon as the browser started this
- *   host, and a desktop that starts later, or starts its server again, has it too, with no tab
- *   and no page. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
+ *   It does that once the extension's `hello` says the two work together, for each
+ *   `open_backend`, and by itself each time the desktop writes the file. So a desktop that runs
+ *   has the relay as soon as the browser started this host, and a desktop that starts later, or
+ *   starts its server again, has it too, with no tab and no page. An extension from before the
+ *   handshake, or one too old, gets no relay at all: its page shows a card. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
  *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
  *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
  * - Standalone, when `CADSENSE_POC_HOME` is set and the launcher names no runtime file (a named
@@ -193,7 +194,8 @@ const newRelaySecret = () => e2eRelaySecret || NodeCrypto.randomBytes(32).toStri
 
 /**
  * Where the extension's pages find the server: `open` for each `open_backend`, `close` at exit.
- * `start` runs once the relay listens, before any page has asked.
+ * `start` runs once the relay listens, before any page has asked. None is made until the
+ * extension's hello says it works with this host (`servers` below).
  */
 interface Servers {
   readonly start: () => void;
@@ -253,7 +255,22 @@ const standalone = (home: string): Servers => {
   };
 };
 
-const servers = mode.kind === "standalone" ? standalone(mode.home) : attached(mode.runtimeFile);
+/**
+ * The servers, made when the extension's hello says it works with this host, and not before.
+ * Until then the relay has no secret, so it takes no call, and no server is given it: not at
+ * the start, and not when the desktop writes its runtime file. An extension from before the
+ * handshake, or one too old, shows a card, and the server must not read Onshape through it.
+ */
+let servers: Servers | null = null;
+/** Whether the relay listens, so a server may be given it (`Servers.start`). */
+let relayListens = false;
+/** Makes the servers, once, for an extension the handshake found compatible. */
+const serve = () => {
+  if (servers !== null) return servers;
+  servers = mode.kind === "standalone" ? standalone(mode.home) : attached(mode.runtimeFile);
+  if (relayListens) servers.start();
+  return servers;
+};
 
 /** The credentials the extension's pages get, in place of the server's token. */
 const pages = pageCredentials({ log });
@@ -311,14 +328,17 @@ const report = (what: string, cause: unknown) =>
 
 const onExtensionMessage = (message: ExtensionMessage) => {
   // The extension says what it is, first. The relay does only what it can, and the host says
-  // what it is in return, before anything else it sends.
+  // what it is in return, before anything else it sends. Only then, and only for an extension
+  // that works with this host, does a server get the relay.
   if (message.type === "hello") {
     const { type: _type, ...said } = message;
     extensionHello = said;
     const verdict = negotiate(said, ownHello);
     relay.useExtension(verdict.kind === "compatible" ? verdict.on : []);
     log(`the extension ${said.version ?? "(no version)"} said hello: ${verdict.kind}`);
-    return send({ type: "hello", ...ownHello });
+    send({ type: "hello", ...ownHello });
+    if (verdict.kind === "compatible") serve();
+    return;
   }
   // Who the browser is signed in to Onshape as. The relay tells a server that asks.
   if (message.type === "onshape_user") return relay.setUser(message.userId);
@@ -334,7 +354,7 @@ const onExtensionMessage = (message: ExtensionMessage) => {
     log(`no server for this extension: ${message}`);
     return send({ type: "backend_failed", message });
   }
-  servers
+  serve()
     .open()
     .then(async (server) => {
       // The pages get a credential of their own, never the server's token this host holds. A
@@ -377,7 +397,7 @@ const shutdown = () => {
   // taken back from the desktop's server. Each is a request on this machine with a 2 second
   // limit, so a server that answers nothing holds the exit for one limit, not two. In standalone
   // mode closing stops the server, whose credentials end with it anyway.
-  void Promise.allSettled([pages.revokeAll(), servers.close()])
+  void Promise.allSettled([pages.revokeAll(), servers?.close()])
     .then((results) => {
       for (const result of results)
         if (result.status === "rejected")
@@ -418,5 +438,6 @@ process.once("SIGINT", shutdown);
 
 relay.server.listen(sessionSocketPath, () => {
   log(`host started in ${mode.kind} mode, relay at ${sessionSocketPath}`);
-  servers.start();
+  relayListens = true;
+  servers?.start();
 });
