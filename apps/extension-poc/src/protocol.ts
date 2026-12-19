@@ -156,8 +156,9 @@ export const ExtensionMessage = Schema.Union([
   /**
    * Asks where the real Cadsense server is. The host answers each one with `backend` or
    * `backend_failed`, and looks again each time: the server may have gone or moved.
-   * `credential` is the one a page already has. The host answers with it again while the server
-   * still accepts it, and otherwise with a new one.
+   * `credential` is the one a page already has, which it sends to check its server. The host
+   * answers with it again, marked `stale` when the server no longer accepts it, and issues
+   * nothing for a check: a page with a stale one starts over and asks without one.
    */
   Schema.Struct({
     type: Schema.Literal("open_backend"),
@@ -205,12 +206,14 @@ export const HostMessage = Schema.Union([
    * The real Cadsense server: where the desktop's web app loads from, and the bearer token the
    * extension's pages use there. That is a credential the server issued for them
    * (`host/credential.ts`), never the server's own token. `serverVersion` is the server's own
-   * version, when it says it.
+   * version, when it says it. `stale`: the answer to a check with a credential the server no
+   * longer accepts, which is `token`.
    */
   Schema.Struct({
     type: Schema.Literal("backend"),
     httpUrl: Schema.String,
     token: Schema.String,
+    stale: Schema.optionalKey(Schema.Literal(true)),
     serverVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
   /**
@@ -268,6 +271,8 @@ export type BackendAnswer =
       readonly ok: true;
       readonly httpUrl: string;
       readonly token: string;
+      /** The page's own credential, which the server no longer accepts: start over. */
+      readonly stale?: true;
       readonly desktop: {
         readonly version: string | null;
         readonly serverVersion: string | null;

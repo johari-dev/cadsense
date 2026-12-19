@@ -75,7 +75,8 @@
  * 30. The host answers a page with the token in the runtime file, the desktop's full authority
  *     for its whole run.
  * 31. A page that checks its server gets a new credential each time, or keeps one the server no
- *     longer accepts (the server started again and forgot it), or keeps a value it made up.
+ *     longer accepts (the server started again and forgot it), or keeps a value it made up. Or
+ *     the check issues a credential the page never uses: it starts over and asks again.
  * 32. The host exits and leaves the credentials it issued alive.
  * 33. A server that issues none (an older one) makes the host fall back to the desktop's token.
  *
@@ -390,13 +391,17 @@ describe("the host in attach mode", () => {
     await first.stop();
     const second = await startDesktopServer("second-token");
     writeRuntimeFile(runtimeFile, second);
-    // 31: the page's credential was the first server's, so the new one issues another.
+    // 31: the page's credential was the first server's. The new server does not accept it, and
+    // the page is told so. It starts over, and its fresh ask gets one of the new server's.
     expect(await host.ask("page-1")).toEqual({
       type: "backend",
       httpUrl: second.httpUrl,
       token: "page-1",
+      stale: true,
       serverVersion: "1.0.0",
     });
+    expect(second.issued).toEqual([]);
+    expect(await host.ask()).toMatchObject({ httpUrl: second.httpUrl, token: "page-1" });
     expect(second.issued).toEqual(["session-1"]);
     // Given for the ask, and once more if the watch on the file saw the write first.
     expect(second.relayCalls.length).toBeGreaterThan(0);
@@ -555,15 +560,19 @@ describe("the extension pages' credential", () => {
     const first = await host.ask();
     expect(first).toMatchObject({ type: "backend", token: "page-1" });
     // 31: a page that checks its server sends what it has, and keeps it.
-    expect(await host.ask("page-1")).toMatchObject({ token: "page-1" });
-    // Something it did not get from this server, or the desktop's own token, is not kept.
-    expect(await host.ask("made-up")).toMatchObject({ token: "page-2" });
-    expect(await host.ask("desktop-token")).toMatchObject({ token: "page-3" });
-    expect(server.issued).toEqual(["session-1", "session-2", "session-3"]);
+    const kept = await host.ask("page-1");
+    expect(kept).toMatchObject({ token: "page-1" });
+    expect(kept).not.toHaveProperty("stale");
+    // Something it did not get from this server, or the desktop's own token, is stale. Nothing
+    // is issued for a check: the page starts over and asks afresh.
+    expect(await host.ask("made-up")).toMatchObject({ token: "made-up", stale: true });
+    expect(await host.ask("desktop-token")).toMatchObject({ token: "desktop-token", stale: true });
+    expect(server.issued).toEqual(["session-1"]);
+    expect(await host.ask()).toMatchObject({ token: "page-2" });
 
     // 32: the browser goes. What the host issued is revoked.
     expect(await host.end()).toBe(0);
-    expect(server.revoked.toSorted()).toEqual(["session-1", "session-2", "session-3"]);
+    expect(server.revoked.toSorted()).toEqual(["session-1", "session-2"]);
   });
 
   it("33: never hands out the desktop's token when the server issues no credential", async () => {

@@ -6,11 +6,13 @@
  * that.
  *
  *   const pages = pageCredentials({ log });
- *   const token = await pages.forPage(server, kept);   // server: { httpUrl, token } the host holds
- *   await pages.revokeAll();                           // when the host exits
+ *   const token = await pages.forPage(server);          // server: { httpUrl, token } the host holds
+ *   const stale = await pages.isStale(server, kept);    // a page checks its server
+ *   await pages.revokeAll();                            // when the host exits
  *
  * - `kept` is the credential a page already has, which it sends when it checks whether its server
- *   is still there. While the server accepts it, the page keeps it, and nothing new is issued.
+ *   is still there. While the server accepts it, the page keeps it. Otherwise the page is told it
+ *   is stale, starts over, and asks for a new one. A check issues nothing.
  * - A credential has the web app's scopes. It cannot give the server a relay or issue another,
  *   and the server ends it after a while unused and when it stops. See `EnvironmentAuth.ts`.
  * - When the host exits it revokes what it issued. A host that is killed revokes nothing: those
@@ -40,10 +42,14 @@ export function pageCredentials(options: {
   const issued: Array<{ readonly server: Server; readonly sessionId: string }> = [];
 
   return {
-    /** A credential for a page of the extension on `server`. Throws when none can be had. */
-    forPage: async (server: Server, kept?: string): Promise<string> => {
-      if (kept !== undefined && kept !== server.token && (await sessionFor(server.httpUrl, kept)))
-        return kept;
+    /**
+     * Whether `server` still accepts `kept`, the credential a page sends to check its server. It
+     * issues nothing: a page whose credential is stale starts over and asks for a new one.
+     */
+    isStale: async (server: Server, kept: string): Promise<boolean> =>
+      kept === server.token || (await sessionFor(server.httpUrl, kept)) !== true,
+    /** A new credential for a page of the extension on `server`. Throws when none can be had. */
+    forPage: async (server: Server): Promise<string> => {
       const response = await fetch(new URL(BROWSER_EXTENSION_SESSION_PATH, server.httpUrl), {
         method: "POST",
         headers: { authorization: `Bearer ${server.token}` },

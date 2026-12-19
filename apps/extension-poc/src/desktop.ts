@@ -186,7 +186,8 @@ window.addEventListener("pagehide", () => {
 
 /**
  * Asks the background, and through it the host, where the server is now. `credential` is the one
- * this page has, which the host answers with again while the server still accepts it.
+ * this page has, which the host answers with again, marked `stale` when the server no longer
+ * accepts it.
  */
 const openBackend = (credential?: string): Promise<BackendAnswer> =>
   chrome.runtime.sendMessage({ type: "open_backend", ...(credential ? { credential } : {}) });
@@ -205,15 +206,21 @@ let rechecking = false;
  * desktop's new server, or the card that says why there is none. The host proves a server before
  * it names it, so an app that only lost its connection for a while, to a server that is still
  * there, is left alone. A server that started again in the same place has forgotten the
- * credential, so the host answers with a new one, and the page starts over with it. One check at
- * a time.
+ * credential, so the host says it is stale, issuing nothing, and the page starts over and asks
+ * for a new one. One check at a time.
  */
 async function recheckServer(framed: Extract<BackendAnswer, { ok: true }>) {
   if (rechecking) return;
   rechecking = true;
   try {
     const now = await openBackend(framed.token);
-    if (!now.ok || now.httpUrl !== framed.httpUrl || now.token !== framed.token) location.reload();
+    if (
+      !now.ok ||
+      now.stale === true ||
+      now.httpUrl !== framed.httpUrl ||
+      now.token !== framed.token
+    )
+      location.reload();
   } finally {
     rechecking = false;
   }

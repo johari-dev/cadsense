@@ -217,6 +217,7 @@ export function makeBroker(options: {
       ok: true,
       httpUrl: message.httpUrl,
       token: message.token,
+      ...(message.stale ? { stale: true } : {}),
       desktop: {
         version: from.hello?.said.version ?? null,
         serverVersion: message.serverVersion ?? null,
@@ -294,7 +295,7 @@ export function makeBroker(options: {
      * A page asks where the real Cadsense server is. `respond` gets the host's answer, or why
      * there is none. Each ask goes to the host again, because the desktop may have closed or
      * restarted its server since the last one. `credential` is the one the page has, which the
-     * host answers with again while the server still accepts it.
+     * host answers with again, marked `stale` when the server no longer accepts it.
      */
     openBackend: (respond: (answer: BackendAnswer) => void, credential?: string) => {
       waiters.push(respond);

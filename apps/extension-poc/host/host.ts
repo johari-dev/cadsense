@@ -325,17 +325,21 @@ const onExtensionMessage = (message: ExtensionMessage) => {
   servers
     .open()
     .then(async (server) => {
-      // The pages get a credential of their own, never the server's token this host holds.
-      const [token, serverVersion] = await Promise.all([
-        pages.forPage(server, message.credential),
+      // The pages get a credential of their own, never the server's token this host holds. A
+      // page that checks its server with the one it has is told whether that is stale, and
+      // nothing is issued for the check.
+      const kept = message.credential;
+      const [token, stale, serverVersion] = await Promise.all([
+        kept === undefined ? pages.forPage(server) : kept,
+        kept === undefined ? false : pages.isStale(server, kept),
         serverVersionOf(server.httpUrl),
       ]);
-      return { httpUrl: server.httpUrl, token, serverVersion };
+      return { httpUrl: server.httpUrl, token, stale, serverVersion };
     })
     .then(
-      ({ httpUrl, token, serverVersion }) => {
-        log(`server ready at ${httpUrl}`);
-        send({ type: "backend", httpUrl, token, serverVersion });
+      ({ httpUrl, token, stale, serverVersion }) => {
+        log(`server ready at ${httpUrl}${stale ? ", and the page's credential is stale" : ""}`);
+        send({ type: "backend", httpUrl, token, ...(stale ? { stale } : {}), serverVersion });
       },
       (cause: unknown) => {
         const message = cause instanceof Error ? cause.message : String(cause);

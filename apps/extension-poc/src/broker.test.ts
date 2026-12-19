@@ -654,7 +654,15 @@ describe("the handshake", () => {
 
   it("passes a page's credential to the host when the page checks its server (31)", () => {
     const { host, ask } = start();
-    ask("page-credential");
+    const answers = ask("page-credential");
     expect(host().sent.at(-1)).toEqual({ type: "open_backend", credential: "page-credential" });
+    // The server no longer accepts it: the page is told so, and starts over.
+    host().on.message({
+      type: "backend",
+      httpUrl: "http://127.0.0.1:1/",
+      token: "page-credential",
+      stale: true,
+    });
+    expect(answers).toEqual([{ ...ready("http://127.0.0.1:1/", "page-credential"), stale: true }]);
   });
 });

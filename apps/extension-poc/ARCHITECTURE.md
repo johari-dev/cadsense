@@ -92,8 +92,8 @@ The service worker. It holds the one native messaging port. What it decides is i
   there is none (`not_installed`, `desktop_not_running`, `host_stopped`, `server_failed`). It asks
   the host each time, because the desktop may have closed or restarted its server. It answers only
   senders whose origin is the extension's own, so a content script never gets the credential. A
-  page that rechecks its server sends the credential it has (`credential`), which the host
-  answers with again while the server still accepts it.
+  page that rechecks its server sends the credential it has (`credential`). The host answers with
+  it again, marked `stale` when the server no longer accepts it.
 - Says `hello` first to every host it starts, with this extension's protocol, capabilities and
   version, and decides from the host's `hello` what is on (see "The handshake" under
   "Contracts"). A host that answers a page before any `hello` is from before the handshake: what
@@ -253,8 +253,9 @@ That token never goes to the browser.
 
 - For each `open_backend` the host asks the server for a credential for the extension's pages
   (`POST /api/auth/extension-session` with its token) and answers with that. A page that rechecks
-  its server sends the credential it has. While the server accepts it, the host answers with it
-  again and issues nothing.
+  its server sends the credential it has. The host answers with it again, marked `stale` when
+  the server no longer accepts it, and issues nothing for the check. A page with a stale one
+  starts over and asks for a new one.
 - A server that issues none makes the host answer `backend_failed`. It never falls back to its
   own token.
 - When the browser closes the port, the host revokes every credential it issued (`DELETE` on the
