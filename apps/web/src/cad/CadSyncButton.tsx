@@ -104,11 +104,13 @@ function CadSyncProgressToast({
   operationId,
   toastId,
   showApiCalls,
+  onshapeHost,
 }: {
   environmentId: Project["environmentId"];
   operationId: CadOperationId;
   toastId: ToastId;
   showApiCalls: boolean;
+  onshapeHost: string | undefined;
 }) {
   const state = useAtomValue(cadProgressEnvironment.watch({ environmentId, input: {} }));
   const progress = AsyncResult.isSuccess(state)
@@ -117,9 +119,15 @@ function CadSyncProgressToast({
   useEffect(() => {
     if (!progress) return;
     toastManager.update(toastId, {
-      description: <CadSyncProgressDescription progress={progress} showApiCalls={showApiCalls} />,
+      description: (
+        <CadSyncProgressDescription
+          progress={progress}
+          showApiCalls={showApiCalls}
+          onshapeHost={onshapeHost}
+        />
+      ),
     });
-  }, [progress, toastId, showApiCalls]);
+  }, [progress, toastId, showApiCalls, onshapeHost]);
   return null;
 }
 
@@ -328,7 +336,7 @@ export function CadSyncButton({
       const metered = (description: string) =>
         outcome.apiCalls?.route === "api-key" ? (
           <span className="flex items-start gap-1.5">
-            <CadSyncApiBadge />
+            <CadSyncApiBadge host={project.onshapeSource?.host} />
             <span>{description}</span>
           </span>
         ) : (
@@ -378,6 +386,7 @@ export function CadSyncButton({
           operationId={started.operationId}
           toastId={started.toastId}
           showApiCalls={showApiCalls}
+          onshapeHost={project.onshapeSource?.host}
         />
       ) : null}
       <Tooltip>

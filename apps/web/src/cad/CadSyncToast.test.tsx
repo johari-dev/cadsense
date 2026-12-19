@@ -6,12 +6,19 @@
  * - A key sync shows no "API" badge, so it looks free.
  * - Before the sync chose a route, the toast shows a count or a badge it cannot back up.
  * - Turning off "Onshape API calls per sync" also hides the badge, so a key sync looks free.
+ *
+ * And the badge's hover text, which says how to sync without spending the key:
+ * - It tells the user to install the extension where the app does not offer it yet, so the link
+ *   they look for is not there.
+ * - It suggests the browser for a document on another Onshape host, which the browser route
+ *   cannot read.
+ * - In the Onshape sidebar, where the extension is already installed, it says to install it.
  */
 import { CadOperationId, ProjectId, type CadOperationProgress } from "@cadsense/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { CadSyncProgressDescription } from "./CadSyncToast";
+import { cadSyncApiBadgeHint, CadSyncProgressDescription } from "./CadSyncToast";
 
 const progress = (route?: CadOperationProgress["route"]): CadOperationProgress => ({
   operationId: CadOperationId.make("6f1d2c3b-1a2b-4c3d-8e9f-0a1b2c3d4e5f"),
@@ -50,5 +57,34 @@ describe("the running sync's toast", () => {
     const shown = markup(progress("api-key"), false);
     expect(shown).toContain('data-api-badge="true"');
     expect(shown).not.toContain("38");
+  });
+});
+
+describe("the API badge's hover text", () => {
+  const cad = "https://cad.onshape.com";
+  const counted = "This sync's calls count against your API key's yearly allowance.";
+  it.each([
+    [
+      "the desktop app, with the extension offered",
+      { host: cad, extensionOffered: true, inSidebar: false },
+      "Install the Cadsense browser extension and open this document in your browser to sync through your Onshape session instead of the API.",
+    ],
+    [
+      "the Onshape sidebar, where the extension is installed",
+      { host: cad, extensionOffered: true, inSidebar: true },
+      "Open this document in Onshape in this browser to sync through your Onshape session instead of the API.",
+    ],
+    [
+      "an app that does not offer the extension yet",
+      { host: cad, extensionOffered: false, inSidebar: false },
+      counted,
+    ],
+    [
+      "a document on another Onshape host",
+      { host: "https://acme.onshape.com", extensionOffered: true, inSidebar: false },
+      counted,
+    ],
+  ])("in %s", (_case, input, expected) => {
+    expect(cadSyncApiBadgeHint(input)).toBe(expected);
   });
 });
