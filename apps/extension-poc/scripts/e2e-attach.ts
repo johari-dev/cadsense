@@ -889,10 +889,12 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     seen.turnSync = { model: model.id, summaryRead: summary.status, current };
     if (current === null)
       throw new Error(`The tab could not read the workspace's revision (${summary.status}).`);
-    // The tab then answers the check's read with that revision, as a signed-in tab is answered.
-    // Only this run's browser sees the answer; the read still goes server, host, tab.
+    // The browser then answers the check's read with that revision, as a signed-in browser is
+    // answered. Routed for the whole browser, so the read is caught whichever part of the
+    // extension makes it: the tab, or the background service worker. Only this run's browser
+    // sees the answer; the read still goes server, host, extension.
     const revisionReads: string[] = [];
-    await tab.route(
+    await turnBrowser.route(
       (url) => url.pathname.endsWith("/currentmicroversion"),
       (route) => {
         revisionReads.push(new URL(route.request().url()).pathname);
