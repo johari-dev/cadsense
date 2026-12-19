@@ -1,21 +1,26 @@
 /**
- * PROTOTYPE. The extension's service worker. It holds the one native host connection and passes
- * messages between the host and the extension's other parts:
+ * PROTOTYPE. The extension's service worker. It holds the one native host connection, makes the
+ * Onshape calls the host asks for, and answers the extension's pages:
  *
- *   desktop.html -- open_backend --------+
- *                                         +-- here -- native messaging -- host/host.ts
- *   content.ts in an Onshape tab -- port -+
+ *   desktop.html -- open_backend --+
+ *                                   +-- here -- native messaging -- host/host.ts
+ *   cad.onshape.com <-- fetch -----+
  *
  * - `desktop.html` asks where the real Cadsense server is. The host finds the desktop app's (or,
  *   in its standalone mode, starts one) and answers. Each ask goes to the host again, because
  *   the desktop may have closed or restarted its server since the last one.
- * - Each Onshape call the host asks for goes to the content script of an Onshape tab, which makes
- *   it with that page's signed-in session.
+ * - Each Onshape call the host asks for is made here, with this browser's Onshape cookies
+ *   (`onshape-calls.ts`). No Onshape tab takes part, so a tab that is frozen, reloading or
+ *   closed changes nothing. The extension may reach cad.onshape.com because its content script
+ *   runs there, and it reads the XSRF cookie through `chrome.cookies`.
+ * - Who is signed in to Onshape comes from Onshape's `sessioninfo`, asked from here
+ *   (`onshape-session.ts`): when the worker starts, when a call names its user, and when Onshape
+ *   refuses a call's session. The host is told each change.
  *
  * What goes where is decided in `broker.ts`, which knows nothing of Chrome. This file gives it
  * Chrome's ports and decides who may connect: the server's token goes only to the extension's own
- * pages, and Onshape calls only to a content script in a cad.onshape.com page. Both listeners
- * check the sender's origin.
+ * pages, and only a content script in a cad.onshape.com page counts as an Onshape tab. Both
+ * listeners check the sender's origin.
  *
  * The host runs from the first Onshape document tab on, with no page open: the server can then
  * read Onshape through this browser for a sync started in the desktop app. It is let go when the
@@ -31,6 +36,8 @@ import { fullTabSearch, isAppPath } from "@cadsense/contracts/sidebarEmbed";
 import * as Schema from "effect/Schema";
 
 import { makeBroker } from "./broker.ts";
+import { makeOnshapeCalls } from "./onshape-calls.ts";
+import { makeOnshapeSession } from "./onshape-session.ts";
 import { PAGE_PORT_NAME, TAB_PORT_NAME } from "./ports.ts";
 import {
   HOST_NAME,
@@ -38,7 +45,6 @@ import {
   MIN_DESKTOP_VERSION,
   OWN_PROTOCOL,
   readHello,
-  type TabMessage,
 } from "./protocol.ts";
 
 const decodeHostMessage = Schema.decodeUnknownSync(HostMessage);
@@ -46,6 +52,12 @@ const decodeHostMessage = Schema.decodeUnknownSync(HostMessage);
 /** This extension's release, as the package wrote it (`version_name`), else Chrome's version. */
 const manifest = chrome.runtime.getManifest();
 const extensionVersion = manifest.version_name ?? manifest.version;
+
+/** Who is signed in to Onshape in this browser. The broker tells the host each change. */
+const session = makeOnshapeSession({
+  fetch: (url, init) => fetch(url, init),
+  changed: (next) => broker.reportUser(next.signedIn ? next.userId : null),
+});
 
 const broker = makeBroker({
   // What this extension says it is in its `hello`. See "The handshake" in `protocol.ts`.
@@ -70,12 +82,30 @@ const broker = makeBroker({
     );
     return port;
   },
+  calls: makeOnshapeCalls({
+    fetch: (url, init) => fetch(url, init),
+    // Onshape's own client sends this cookie back in a header on each POST. The background has
+    // no `document.cookie`: the cookie is read through Chrome.
+    xsrfToken: async () => {
+      const cookie = await chrome.cookies
+        .get({ url: ONSHAPE_PUBLIC_STACK_ORIGIN, name: "XSRF-TOKEN" })
+        .catch(() => null);
+      return cookie === null ? undefined : decodeURIComponent(cookie.value);
+    },
+    session: {
+      signedInUser: session.signedInUser,
+      refused: () => void session.check(),
+    },
+  }),
 });
 
-// Only the content script in a cad.onshape.com page gets Onshape calls to make. A port's name is
-// whatever its opener wrote, so the sender's origin decides. An extension page (`desktop.html`)
-// holds a port for as long as it is open, which is all that port is for: the host stays while a
-// page is open.
+// The host is told who is signed in from the start, not only once a call asks.
+void session.check();
+
+// A content script in a cad.onshape.com document tab holds a port for as long as its tab shows a
+// document, and an extension page (`desktop.html`) for as long as it is open. Neither carries
+// messages: the host runs while one is open. A port's name is whatever its opener wrote, so the
+// sender's origin decides.
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === PAGE_PORT_NAME && port.sender?.origin === location.origin)
     return port.onDisconnect.addListener(broker.pageConnected().disconnected);
@@ -86,9 +116,7 @@ chrome.runtime.onConnect.addListener((port) => {
     tabId === undefined
   )
     return port.disconnect();
-  const tab = broker.tabConnected(tabId, port);
-  port.onMessage.addListener((message: TabMessage) => tab.received(message));
-  port.onDisconnect.addListener(tab.disconnected);
+  port.onDisconnect.addListener(broker.tabConnected(tabId).disconnected);
 });
 
 /** From `desktop.html`: open the desktop app in a tab of its own, at the route `path`. */

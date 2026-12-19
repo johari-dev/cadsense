@@ -1,26 +1,17 @@
-/* oxlint-disable unicorn/require-post-message-target-origin -- these are extension ports, which take no target origin */
 /**
  * PROTOTYPE. The content script for cad.onshape.com. On an assembly or part studio tab it adds a
  * Cadsense logo button, which opens the extension's sidebar (`desktop.html`) docked at the right edge
  * of the Onshape page. The sidebar slides in at once with a loading shell, and its page fades in
  * over the shell when it has drawn. Its left edge drags to resize it, and the width is kept. While
- * it is open it follows the page to other tabs and documents (`follow`). On a document tab it
- * also keeps a port to the background, and does the two things only a script in the Onshape page
- * can:
+ * it is open it follows the page to other tabs and documents (`follow`). It tells the open
+ * sidebar which Onshape tab the page shows, with the configuration it was opened in, and whether
+ * the user is signed in. It asks Onshape (`sessioninfo`, `onshape-session.ts`) once the page
+ * shows a document, and again when the user comes back to the page, so a session that ended or
+ * a sign-in made in another tab shows.
  *
- * - It reports which Onshape tab is open and whether the user is signed in, to the background and
- *   to the open sidebar. It asks Onshape (`sessioninfo`) at load, again when a relayed call is
- *   refused with 401 or 403, and again when the user comes back to the page, so a session that
- *   ended or a sign-in made in another tab shows. The background also gets the signed-in user's
- *   id, which the server can tie a call to: such a call runs here only while that user is
- *   signed in.
- * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
- *   user's Onshape session, and no API key is needed. `tab-calls.ts` makes them:
- *   `allowedOnshapeCall` decides which calls, and a call the server stopped waiting for is
- *   stopped here too.
- *
- * It connects as soon as the page shows a document tab, not at the first press of the button: the
- * desktop app reads Onshape through this page too, with no sidebar and no toolbar page open.
+ * It makes no Onshape call for the server: the background does (`onshape-calls.ts`). On a
+ * document tab it keeps a port to the background, which runs the native host while a document
+ * tab is open.
  *
  * While the sidebar is open, the Onshape page is squeezed into the space beside it rather than
  * covered: see `SQUEEZE_CSS`. The sidebar and the button sit on `<html>`, outside that space.
@@ -33,12 +24,8 @@
  * After the extension is reloaded or removed, this script lives on in the page with no extension
  * behind it. It then takes its button and sidebar away and stops (`extensionGone`).
  */
-import {
-  ONSHAPE_API_BASE_PATH,
-  ONSHAPE_PUBLIC_STACK_ORIGIN,
-  onshapeTabKey,
-} from "@cadsense/contracts/onshapeUrls";
-import type { OnshapePageSession, SidebarEmbedMessage } from "@cadsense/contracts";
+import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
+import type { SidebarEmbedMessage } from "@cadsense/contracts";
 import {
   decodeSidebarEmbedMessage,
   type SidebarTab,
@@ -46,10 +33,9 @@ import {
 } from "@cadsense/contracts/sidebarEmbed";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
+import { makeOnshapeSession } from "./onshape-session.ts";
 import { TAB_PORT_NAME } from "./ports.ts";
-import type { TabMessage, TabRequest } from "./protocol.ts";
 import { tabAddress } from "./tab-address.ts";
-import { makeTabCalls } from "./tab-calls.ts";
 import { followStep, type FollowState } from "./tab-follow.ts";
 
 /**
@@ -143,19 +129,6 @@ const panelUrl = (tab: SidebarTab) =>
 let panel: { readonly box: HTMLDivElement; readonly frame: HTMLIFrameElement } | null = null;
 let open = false;
 let background: chrome.runtime.Port | null = null;
-/**
- * The page's Onshape sign-in, from `sessioninfo`. Null until Onshape has answered. `userId` is
- * the signed-in user's id in that answer, which the server can tie a call to. The sidebar gets
- * the sign-in and the name, not the id.
- */
-let session: (OnshapePageSession & { readonly userId: string | null }) | null = null;
-/** When Onshape last answered `sessioninfo`, as `Date.now()` gives it. */
-let sessionAnsweredAt = 0;
-/**
- * How long that answer stands for who is signed in, for a read that names its user. After it,
- * such a read asks Onshape again first. The page runs no timer for this.
- */
-const SESSION_FRESH_MS = 30_000;
 /** The user pressed the Cadsense button: the next tab sent to the sidebar says so (`opened`). */
 let pressed = false;
 /** The tab the sidebar was last told about, sent again when the sign-in changes. */
@@ -206,118 +179,44 @@ logo.src = chrome.runtime.getURL("icons/icon-48.png");
 logo.alt = "";
 button.append(logo);
 
-const toBackground = (message: TabMessage) => background?.postMessage(message);
-
 const panelOpen = () => open;
 
-const report = () => {
-  const onTab = boundTo() !== "";
+/** Shows the Cadsense button on a document tab while the sidebar is closed. */
+const showButton = () => {
   // The open sidebar has its own close button, so the Cadsense button hides while it is open.
-  button.style.display = onTab && !panelOpen() ? "flex" : "none";
-  toBackground({
-    type: "tab",
-    tab: {
-      url: onTab ? location.href : null,
-      title: document.title,
-      signedIn: session?.signedIn ?? null,
-      userId: session?.userId ?? null,
-    },
-  });
+  button.style.display = boundTo() !== "" && !panelOpen() ? "flex" : "none";
 };
 
 /**
- * The Onshape API calls this page makes for the server, each with the page's session, and
- * stopped when the server no longer waits for it (`tab-calls.ts`).
+ * The page's Onshape sign-in, for the sidebar. When it changes, the open sidebar is told the tab
+ * again with it.
  */
-const calls = makeTabCalls({
+const session = makeOnshapeSession({
   fetch: (url, init) => fetch(url, init),
-  send: toBackground,
-  xsrfToken: () => {
-    const cookie = /(?:^|; )XSRF-TOKEN=([^;]+)/.exec(document.cookie)?.[1];
-    return cookie === undefined ? undefined : decodeURIComponent(cookie);
-  },
-  sessionRefused: () => void checkSession(),
-  signedInUser: async (fresh) => {
-    const ask = fresh || session === null || Date.now() - sessionAnsweredAt > SESSION_FRESH_MS;
-    // An answer Onshape did not give leaves the user not known, whatever the page knew before.
-    if (ask && !(await checkSession())) return null;
-    return session?.userId ?? null;
+  changed: () => {
+    if (told) tellSidebar(told, false);
   },
 });
+/** Whether this page has asked Onshape who is signed in. It asks once it shows a document. */
+let askedSession = false;
+const askSessionOnce = () => {
+  if (askedSession || boundTo() === "") return;
+  askedSession = true;
+  void session.check();
+};
 
+/** The port that keeps the native host running while this document tab is open. */
 function connect() {
   background = chrome.runtime.connect({ name: TAB_PORT_NAME });
-  background.onMessage.addListener((message: TabRequest) => calls.handle(message));
   background.onDisconnect.addListener(() => {
     background = null;
-    // The background's worker stopped: the answers to the calls it gave have nowhere to go.
-    calls.stopAll();
   });
-  report();
-  // Asked once at load, not on every reconnect after the background's worker stopped. A refused
-  // call and the user's return to the page ask again (`checkSession`).
-  if (session === null) void checkSession();
-}
-
-/** The account's name in a `sessioninfo` answer, if it has one. */
-function sessionName(info: unknown): string | null {
-  if (typeof info !== "object" || info === null) return null;
-  const text = (key: string) => {
-    const value: unknown = Reflect.get(info, key);
-    return typeof value === "string" ? value.trim() : "";
-  };
-  return text("name") || [text("firstName"), text("lastName")].join(" ").trim() || null;
-}
-
-/**
- * The user's id in a `sessioninfo` answer, if it has one. Onshape's API description gives the
- * answer (`BTUserOAuth2SummaryInfo`) an `id`, "Id of the resource", beside the `name` above.
- */
-function sessionUserId(info: unknown): string | null {
-  if (typeof info !== "object" || info === null) return null;
-  const id: unknown = Reflect.get(info, "id");
-  return typeof id === "string" && id.trim() !== "" ? id.trim() : null;
-}
-
-let checking: Promise<boolean> | null = null;
-/**
- * Asks Onshape whether this page is signed in, and gives whether Onshape answered. A signed-in
- * session gets its user, with a name and an id. A visitor on a public link gets 204 and no body.
- * Any other answer leaves what is known as it was. One question at a time: a burst of refused
- * calls asks once. Tells the background and the sidebar when the answer changed.
- */
-function checkSession(): Promise<boolean> {
-  checking ??= fetch(`${ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_BASE_PATH}/users/sessioninfo`)
-    .then(async (response) => {
-      if (response.status !== 200 && response.status !== 204) return false;
-      const info: unknown =
-        response.status === 200 ? await response.json().catch(() => null) : null;
-      const next: NonNullable<typeof session> =
-        response.status === 200
-          ? { signedIn: true, name: sessionName(info), userId: sessionUserId(info) }
-          : { signedIn: false, name: null, userId: null };
-      sessionAnsweredAt = Date.now();
-      if (
-        session?.signedIn === next.signedIn &&
-        session.name === next.name &&
-        session.userId === next.userId
-      )
-        return true;
-      session = next;
-      report();
-      if (told) tellSidebar(told, false);
-      return true;
-    })
-    .catch(() => false)
-    .finally(() => {
-      checking = null;
-    });
-  return checking;
 }
 
 // Back from another tab, perhaps the one where the user signed in to Onshape.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && background && !extensionGone()) void checkSession();
+  if (document.visibilityState === "visible" && askedSession && !extensionGone())
+    void session.check();
 });
 
 /**
@@ -448,15 +347,14 @@ function follow(settled: boolean): boolean {
 function tellSidebar(tab: SidebarTab, opened: boolean) {
   told = tab;
   if (!panel || !("ready" in panel.box.dataset)) return;
+  const known = session.current();
   panel.frame.contentWindow?.postMessage(
     {
       cadsenseTab: {
         ...tab,
         ...(opened ? { opened: true } : {}),
         // The sidebar shows who is signed in by name. The id is for the server's calls only.
-        ...(session === null
-          ? {}
-          : { session: { signedIn: session.signedIn, name: session.name } }),
+        ...(known === null ? {} : { session: { signedIn: known.signedIn, name: known.name } }),
       },
     } satisfies SidebarEmbedMessage,
     extensionOrigin,
@@ -480,7 +378,7 @@ function setPanelOpen(next: boolean) {
     squeeze.remove();
     resizeOnshape();
   }
-  report();
+  showButton();
 }
 
 button.addEventListener("click", () => {
@@ -501,7 +399,7 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
     panel.box.dataset.ready = "";
     // The page may have moved on while the frame loaded. The frame's address has no sign-in, so
     // it gets the tab again with it.
-    if (!follow(true) && session !== null && told) tellSidebar(told, false);
+    if (!follow(true) && session.current() !== null && told) tellSidebar(told, false);
   }
   if (message.cadsensePanel === "close") setPanelOpen(false);
 });
@@ -535,13 +433,15 @@ const poll = setInterval(() => {
   // Also after the page moved from Onshape's document list to a document, and after the
   // background's worker stopped and dropped the port.
   if (!background && boundTo() !== "") connect();
+  askSessionOnce();
   // First what the page knows of its tab's name, which `follow` reads.
   page = followStep(page, { tab: boundTo(), title: document.title }, false).state;
   follow(false);
   const current = `${location.href}\n${document.title}`;
   if (current === shown) return;
   shown = current;
-  report();
+  showButton();
 }, 1000);
 if (boundTo() !== "") connect();
-else report();
+askSessionOnce();
+showButton();

@@ -14,7 +14,8 @@
  *   extension's pages load the app from. Which server that is depends on the mode, below.
  * - It is that server's session relay (`relay.ts`). The server's `OnshapeTransport` sends each
  *   Onshape call to a local socket here, with a secret. The host passes it to the background as
- *   `onshape_request`, a tab signed in to Onshape makes it, and the tab's answer goes back.
+ *   `onshape_request`, the background makes it with the browser's Onshape cookies, and its
+ *   answer goes back.
  *
  * The host has two modes (`hostMode` in `attach.ts`):
  *
@@ -318,7 +319,7 @@ const onExtensionMessage = (message: ExtensionMessage) => {
     log(`the extension ${said.version ?? "(no version)"} said hello: ${verdict.kind}`);
     return send({ type: "hello", ...ownHello });
   }
-  // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
+  // Who the browser is signed in to Onshape as. The relay tells a server that asks.
   if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
   // An extension too old for this host, or from before the handshake, gets no server and no
@@ -367,7 +368,7 @@ let stopping = false;
 const shutdown = () => {
   if (stopping) return;
   stopping = true;
-  // Every way here means the background is gone, so no tab can take a call. The relay stops
+  // Every way here means the background is gone, so nothing can make a call. The relay stops
   // listening first: a call the server sends while the host lets go below then fails to
   // connect, which the server reads as "never ran" and may try on another browser.
   relay.close();
