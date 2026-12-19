@@ -20,16 +20,28 @@ export const AuthOrchestrationOperateScope = "orchestration:operate" as const;
  * extension's pages use. The credentials those pages get are issued without it.
  */
 export const AuthExtensionHostScope = "extension:host" as const;
+/**
+ * Acts that reach past the app's projects into the computer, or change what the server runs:
+ * file RPCs in a folder that is no project, registering a folder as a project, browsing folders,
+ * the file manager, process command lines and signals, and the settings that pick provider
+ * binaries, their launch, and where traces go. The desktop's token has it. The browser
+ * extension's pages do not (`RpcAuthorization.ts` on the server).
+ */
+export const AuthEnvironmentAdminScope = "environment:admin" as const;
 export const AuthEnvironmentScope = Schema.Literals([
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
   AuthExtensionHostScope,
+  AuthEnvironmentAdminScope,
 ]);
 export type AuthEnvironmentScope = typeof AuthEnvironmentScope.Type;
 export const AuthEnvironmentScopes = Schema.Array(AuthEnvironmentScope);
 export type AuthEnvironmentScopes = typeof AuthEnvironmentScopes.Type;
 
-/** What a client that runs the web app needs, the browser extension's pages included. */
+/**
+ * What a client that runs the web app asks for. The browser extension's pages get these and no
+ * more: the app inside its projects.
+ */
 export const AuthStandardClientScopes = [
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
@@ -38,6 +50,7 @@ export const AuthStandardClientScopes = [
 export const AuthAdministrativeScopes = [
   ...AuthStandardClientScopes,
   AuthExtensionHostScope,
+  AuthEnvironmentAdminScope,
 ] as const;
 
 export const AuthTokenExchangeGrantType =

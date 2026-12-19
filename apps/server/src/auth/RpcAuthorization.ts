@@ -1,12 +1,36 @@
+/**
+ * What each session may do over the app's websocket and its HTTP dispatch.
+ *
+ * The desktop's token has every scope. The browser extension's pages lack
+ * `environment:admin` (`AuthEnvironmentAdminScope`), so they get the app inside its projects:
+ * - an RPC that reaches the computer outside the projects needs it (`RPC_REQUIRED_SCOPES`);
+ * - so does a command that registers a folder as a project (`requiredScopeForCommand`), and a
+ *   settings change that decides what the server runs or where it sends data
+ *   (`requiredScopeForSettingsPatch`);
+ * - a file RPC without it must name a registered project's root, which must not hold the
+ *   server's base dir (`makeWorkspaceRootAccess`).
+ */
 import {
+  AuthEnvironmentAdminScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  type ClientOrchestrationCommand,
+  EnvironmentAuthorizationError,
   ORCHESTRATION_WS_METHODS,
   type AuthEnvironmentScope,
+  type ServerSettingsPatch,
   WS_METHODS,
   WsRpcGroup,
 } from "@cadsense/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import type * as RpcGroup from "effect/unstable/rpc/RpcGroup";
+
+import * as ServerConfig from "../config.ts";
+import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import type { AuthenticatedSession } from "./EnvironmentAuth.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
@@ -32,11 +56,11 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetSettings]: AuthOrchestrationReadScope,
   [WS_METHODS.serverUpdateSettings]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetTraceDiagnostics]: AuthOrchestrationReadScope,
-  [WS_METHODS.serverGetProcessDiagnostics]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverGetProcessDiagnostics]: AuthEnvironmentAdminScope,
   [WS_METHODS.serverGetProcessResourceHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetResourceTelemetryHistory]: AuthOrchestrationReadScope,
   [WS_METHODS.serverRetryResourceTelemetry]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverSignalProcess]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverSignalProcess]: AuthEnvironmentAdminScope,
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.serverReportHostPowerState]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetBackgroundPolicy]: AuthOrchestrationReadScope,
@@ -45,8 +69,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.projectsSearchContents]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsSearchEntries]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsWriteFile]: AuthOrchestrationOperateScope,
-  [WS_METHODS.shellOpenInFileManager]: AuthOrchestrationOperateScope,
-  [WS_METHODS.filesystemBrowse]: AuthOrchestrationReadScope,
+  [WS_METHODS.shellOpenInFileManager]: AuthEnvironmentAdminScope,
+  [WS_METHODS.filesystemBrowse]: AuthEnvironmentAdminScope,
   [WS_METHODS.assetsCreateUrl]: AuthOrchestrationReadScope,
   [WS_METHODS.attachmentsCreateUploadUrl]: AuthOrchestrationOperateScope,
   [WS_METHODS.attachmentsDelete]: AuthOrchestrationOperateScope,
@@ -65,7 +89,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.onshapeProjectsFindForTab]: AuthOrchestrationReadScope,
   [WS_METHODS.onshapeProjectsOpenForTab]: AuthOrchestrationOperateScope,
   [WS_METHODS.localCadFilesList]: AuthOrchestrationReadScope,
-  [WS_METHODS.localCadProjectsCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.localCadProjectsCreate]: AuthEnvironmentAdminScope,
   [WS_METHODS.localCadProjectsSetFile]: AuthOrchestrationOperateScope,
   [WS_METHODS.localCadSourceCheck]: AuthOrchestrationReadScope,
   [WS_METHODS.cadUserStart]: AuthOrchestrationOperateScope,
@@ -113,3 +137,98 @@ export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope 
   }
   return requiredScope;
 }
+
+/** The scope a client command needs. Registering a folder as a project needs admin. */
+export function requiredScopeForCommand(command: ClientOrchestrationCommand): AuthEnvironmentScope {
+  switch (command.type) {
+    case "project.create":
+      return AuthEnvironmentAdminScope;
+    case "project.meta.update":
+      return command.workspaceRoot === undefined
+        ? AuthOrchestrationOperateScope
+        : AuthEnvironmentAdminScope;
+    default:
+      return AuthOrchestrationOperateScope;
+  }
+}
+
+/**
+ * The scope a settings change needs. What picks the programs the server starts and how
+ * (provider binaries, homes, launch arguments, whole provider instances with their environment),
+ * where traces go, and turning on the agents' browser needs admin.
+ */
+export function requiredScopeForSettingsPatch(patch: ServerSettingsPatch): AuthEnvironmentScope {
+  const { codex, claudeAgent } = patch.providers ?? {};
+  const launches = [codex, claudeAgent].some(
+    (provider) =>
+      provider !== undefined &&
+      (provider.binaryPath !== undefined ||
+        provider.homePath !== undefined ||
+        provider.launchArgs !== undefined),
+  );
+  return launches ||
+    codex?.shadowHomePath !== undefined ||
+    patch.providerInstances !== undefined ||
+    patch.observability !== undefined ||
+    patch.enableAgentBrowserAccess === true
+    ? AuthEnvironmentAdminScope
+    : AuthOrchestrationOperateScope;
+}
+
+/** The refusal of a call that needs `requiredScope`, with why when the scope alone does not say. */
+export const authorizationError = (requiredScope: AuthEnvironmentScope, reason?: string) =>
+  new EnvironmentAuthorizationError({
+    message:
+      reason === undefined
+        ? `The authenticated token is missing required scope: ${requiredScope}.`
+        : `${reason} That needs scope: ${requiredScope}.`,
+    requiredScope,
+  });
+
+/**
+ * The check a file RPC makes of the `cwd` it is given, for `session`. With admin any folder
+ * passes, as it always has for the desktop. Without it the folder must be an active project's
+ * root, as the project records it, and its real path must neither hold the server's base dir
+ * nor sit inside it, unless it is a managed workspace there. Paths inside the root are the file
+ * RPCs' own check (`WorkspacePaths`, `WorkspaceFileSystem`).
+ */
+export const makeWorkspaceRootAccess = Effect.fn("RpcAuthorization.makeWorkspaceRootAccess")(
+  function* (session: AuthenticatedSession) {
+    const projections = yield* ProjectionSnapshotQuery;
+    const config = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+
+    const realPath = (target: string) =>
+      fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
+    /** Whether `child` is `parent` or inside it. */
+    const within = (parent: string, child: string) => {
+      const relative = path.relative(parent, child);
+      return (
+        relative === "" ||
+        (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+      );
+    };
+    const refuse = (cwd: string, why: string) =>
+      Effect.fail(authorizationError(AuthEnvironmentAdminScope, `'${cwd}' ${why}.`));
+
+    return (cwd: string): Effect.Effect<void, EnvironmentAuthorizationError> => {
+      if (session.scopes.includes(AuthEnvironmentAdminScope)) return Effect.void;
+      return Effect.gen(function* () {
+        const project = yield* projections
+          .getActiveProjectByWorkspaceRoot(cwd)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(project)) return yield* refuse(cwd, "is no project's folder");
+        const root = yield* fileSystem.realPath(cwd).pipe(Effect.option);
+        if (Option.isNone(root)) return yield* refuse(cwd, "cannot be read");
+        const baseDir = yield* realPath(config.baseDir);
+        if (within(root.value, baseDir)) return yield* refuse(cwd, "holds the app's own data");
+        if (
+          within(baseDir, root.value) &&
+          !within(yield* realPath(config.managedWorkspacesDir), root.value)
+        )
+          return yield* refuse(cwd, "is inside the app's own data");
+      });
+    };
+  },
+);
