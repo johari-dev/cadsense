@@ -1,6 +1,7 @@
 /**
  * The app's layout as a sidebar inside another page (see `embedMode.ts`): a header as tall as the
- * desktop's top bar, then one column with a tab for each entry of `TABS`. Chat is the routed chat
+ * desktop's top bar (the document's name, "Opened in <configuration>" for a tab opened in one,
+ * and the open thread's title), then one column with a tab for each entry of `TABS`. Chat is the routed chat
  * view, unchanged. Model is the desktop's right panel (`EmbedPanelSlot`): the model over its
  * comments, or a drawing or file a card opened. Comments lists the active thread's CAD comments
  * with the agent's picture of each, read without the model (`EmbedComments`). Threads is the
@@ -26,6 +27,7 @@ import {
 } from "@cadsense/client-runtime/state/runtime";
 import { Button } from "@cadsense/ui/button";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@cadsense/ui/tabs";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   ArrowSquareOutIcon,
   DotsThreeIcon,
@@ -60,6 +62,7 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import { EmbedComments } from "./EmbedComments";
 import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
 import { EmbedPanelSlot, EmbedPanelTitleSlot } from "./EmbedPanelSlot";
+import { openedInConfiguration } from "./openedInConfiguration";
 import { nextBoundTab, onshapeTabName, shownOnshapeTab, tabKey } from "./onshapeTabStore";
 import { OnshapeTabBinding, useOnshapeTabProject } from "./OnshapeTabBinding";
 import {
@@ -246,6 +249,8 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
     : boundTab
       ? (boundTab.title ?? project?.title ?? onshapeTabName(boundTab))
       : (project?.title ?? "Cadsense");
+  // The configuration the tab was opened in, under the document's name. Not another model's.
+  const configuration = boundTab && !otherThread ? openedInConfiguration(boundTab) : null;
 
   return (
     <div
@@ -274,6 +279,25 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
           <div className="min-w-0 flex-1 leading-tight">
             {/* In an Onshape tab the sidebar is about that tab's document, also while it imports. */}
             <div className="truncate text-sm font-medium text-foreground">{documentName}</div>
+            {/* "Opened in": the sidebar knows the configuration the tab was opened in, and not
+                a later change in Onshape's Configurations panel. Three lines fit the 52 px. */}
+            {configuration ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <div
+                      data-embed-configuration
+                      className="truncate text-[11px] text-tertiary-foreground"
+                    />
+                  }
+                >
+                  Opened in <span className="text-secondary-label">{configuration}</span>
+                </TooltipTrigger>
+                <TooltipPopup side="bottom" align="start" className="max-w-96">
+                  Opened in {configuration}
+                </TooltipPopup>
+              </Tooltip>
+            ) : null}
             {headerThread ? (
               <ThreadTitleMenu
                 key={scopedThreadKey(headerThread.ref)}

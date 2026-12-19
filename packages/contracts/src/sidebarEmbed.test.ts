@@ -17,6 +17,11 @@
  *     the user opened the sidebar there, or who is signed in. Or a broken one passes: an `opened`
  *     that is not true or false, a session with no sign-in flag, a name that is not text, a key
  *     present with no value. The two decoders must agree on each.
+ * 10. A tab's configuration names (`configurationNames`, Onshape's names and display values for
+ *     the configuration its address names) are dropped on the way, so the header shows only the
+ *     address's ids. Or a broken list passes: not an array, an entry that is not an object, a
+ *     name or value that is not text, a missing key. Or an entry keeps a key it did not declare.
+ *     A message without the list, from a content script older than it, must still pass.
  *  9. The app's word on its server ("connected", "lost") is dropped on the way to desktop.html,
  *     so a page whose server went away stays a dead frame. Or another word passes, and
  *     desktop.html starts over for nothing. Or the word carries an address along.
@@ -107,6 +112,52 @@ const messages: ReadonlyArray<readonly [string, unknown]> = [
       },
     },
   ],
+  [
+    "a tab with configuration names",
+    {
+      cadsenseTab: {
+        url: tabUrl,
+        title: "x",
+        configurationNames: [{ id: "Length", name: "Length", value: "30 in" }],
+      },
+    },
+  ],
+  [
+    "a tab with no configuration names",
+    { cadsenseTab: { url: tabUrl, title: "x", configurationNames: [] } },
+  ],
+  [
+    "configuration names that are not a list",
+    { cadsenseTab: { url: tabUrl, title: "x", configurationNames: { Length: "30 in" } } },
+  ],
+  [
+    "a configuration name that is not an object",
+    { cadsenseTab: { url: tabUrl, title: "x", configurationNames: ["Length = 30 in"] } },
+  ],
+  [
+    "a configuration value that is not text",
+    {
+      cadsenseTab: {
+        url: tabUrl,
+        title: "x",
+        configurationNames: [{ id: "Length", name: "Length", value: 30 }],
+      },
+    },
+  ],
+  [
+    "a configuration name with no id",
+    { cadsenseTab: { url: tabUrl, title: "x", configurationNames: [{ name: "L", value: "1" }] } },
+  ],
+  [
+    "an extra key in a configuration name",
+    {
+      cadsenseTab: {
+        url: tabUrl,
+        title: "x",
+        configurationNames: [{ id: "L", name: "L", value: "1", html: "<b>" }],
+      },
+    },
+  ],
   ["a connected server", { cadsenseServer: "connected" }],
   ["a lost server", { cadsenseServer: "lost" }],
   ["another word on the server", { cadsenseServer: "reconnecting" }],
@@ -145,6 +196,9 @@ describe("decodeSidebarEmbedMessage", () => {
       "a tab with a session",
       "a tab with a nameless session",
       "an extra key in a session",
+      "a tab with configuration names",
+      "a tab with no configuration names",
+      "an extra key in a configuration name",
       "a connected server",
       "a lost server",
       "a lost server with an address",
@@ -178,6 +232,30 @@ describe("decodeSidebarEmbedMessage", () => {
         title: "x",
         opened: true,
         session: { signedIn: true, name: "Ada L" },
+      },
+    });
+  });
+
+  it("10: keeps a tab's configuration names, and nothing else in them", () => {
+    expect(
+      decodeSidebarEmbedMessage({
+        cadsenseTab: {
+          url: tabUrl,
+          title: "x",
+          configurationNames: [
+            { id: "EffectiveLength", name: "EffectiveLength", value: "30 in", explicit: true },
+            { id: "List_a", name: "Hex Material", value: "7075" },
+          ],
+        },
+      }),
+    ).toEqual({
+      cadsenseTab: {
+        url: tabUrl,
+        title: "x",
+        configurationNames: [
+          { id: "EffectiveLength", name: "EffectiveLength", value: "30 in" },
+          { id: "List_a", name: "Hex Material", value: "7075" },
+        ],
       },
     });
   });

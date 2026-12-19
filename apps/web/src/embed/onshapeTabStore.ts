@@ -3,12 +3,14 @@
  * single-page app, so the user moves between tabs and documents with no page load. The extension
  * then sends the new tab here (`cadsenseTab`), and `SidebarEmbedShell` decides when the sidebar
  * follows. It sends the same tab again when its name changes, with an empty name when Onshape has
- * not named it yet, and when the page's sign-in changes.
+ * not named it yet, when the page's sign-in changes, and when Onshape's names for the tab's
+ * configuration have come.
  *
  * `createOnshapeTabStore` builds the store for a window, the way `selectPlatform` builds the
  * platform, so a test passes its own. `shownOnshapeTab` is the app's one store.
  */
 import {
+  type OnshapeConfigurationName,
   onshapeSourceKey,
   type OnshapePageSession,
   readEmbedSearch,
@@ -37,6 +39,11 @@ export interface OnshapeTab {
    * and a download by itself. A tab the open sidebar merely followed to waits for Review.
    */
   readonly asked: boolean;
+  /**
+   * Onshape's names and display values for the configuration `url` names, once the Onshape page
+   * has read them. The header shows the address's own text until then (`openedInConfiguration`).
+   */
+  readonly configurationNames?: ReadonlyArray<OnshapeConfigurationName>;
 }
 
 /** A tab's name to show, with a stand-in until Onshape has named it. */
@@ -136,12 +143,13 @@ export function createOnshapeTabStore(win: EmbedWindow | null, sidebar: boolean)
       if (event.source !== win.parent || event.origin !== hostOrigin) return;
       const message = Option.getOrNull(decodeMessage(event.data));
       if (message === null || !("cadsenseTab" in message)) return;
-      const { url, title, opened, session: next } = message.cadsenseTab;
+      const { url, title, opened, session: next, configurationNames } = message.cadsenseTab;
       const sameTab = shown !== null && tabKey(shown) === tabKey({ url });
       shown = {
         url,
         title: title || null,
         asked: opened === true || (sameTab && shown !== null && shown.asked),
+        ...(configurationNames ? { configurationNames } : {}),
       };
       if (next) session = next;
       keep(shown);

@@ -50,6 +50,16 @@ Runs in every `https://cad.onshape.com/*` page.
   (`tab-address.ts`). Onshape opens a tab in the configuration a link names (`?configuration=`)
   and takes it out of the address once the tab is up, so the script reads it from the address
   the page was loaded at, which the browser keeps.
+- Reads the names a person sees for that configuration, for the sidebar's header
+  (`tab-configuration.ts`). The address holds Onshape's ids and base units
+  (`EffectiveLength=0.762+meter`). Onshape's `configurationencodings/<configuration>` read with
+  `includeDisplay=true` gives each parameter's name and its value in Onshape's display units
+  ("30 in"). The page makes it as a same-origin `fetch` with the user's session, checked by
+  `allowedOnshapeCall` (it is a GET), never through the server or an API key. It is made at most
+  once per configuration of a tab while the page lives, with a 10 second limit, and the names go
+  to the sidebar in `cadsenseTab` (`configurationNames`) once they come. A public document
+  answers a signed-out page too. A refused, failed or slow read sends nothing, and the header
+  keeps the address's own text.
 - Squeezes the Onshape page into the space beside the sidebar instead of covering it
   (`SQUEEZE_CSS`).
 - Resizes the sidebar from its left edge, between 360 and 900 px, and keeps the width in
@@ -405,6 +415,13 @@ project the desktop app made with an API key is its tab's project in the sidebar
   thread's menu, New thread, a gear for settings, Open in a full tab, Close), then tabs: Chat,
   Model, Comments, Threads. While the Model tab shows a drawing or file, the header drops the
   document name for the Back row.
+  - For a tab opened in a configuration, a muted line under the document name reads "Opened in
+    Length = 20 in, Hook = Wide", cut with an ellipsis, whole in a tooltip
+    (`openedInConfiguration.ts`). It uses Onshape's names when the page has read them, else the
+    address's own text ("EffectiveLength = 0.762 meter"). It says "Opened in" because the sidebar
+    knows only the configuration the tab was opened in. A tab with no configuration has no line.
+    The three lines (name, configuration, thread title) fit the 52 px header. The Model tab's
+    one-row header and another model's thread opened from Threads show no line.
   - Chat is the app's routed chat view.
   - Model is the desktop CAD panel with the comments list docked below.
   - Comments is list-first, with a picture per comment and "Open in model".
@@ -483,8 +500,11 @@ except on the content script's port.
   `ONSHAPE_RELAY_USER_HEADER`). The secret and verdict headers are spelled out on each side,
   in `OnshapeSessionRelay.ts` and `host/relay.ts`.
 
-`onshapeUrls.ts` has no runtime imports, and `sidebarEmbed.ts` imports only it, so the content
-script can bundle both into the Onshape page without Effect. `HOST_NAME` in `src/protocol.ts` must
+`onshapeUrls.ts` has no runtime imports, and `sidebarEmbed.ts` and `onshapeConfiguration.ts`
+(the configuration's text for the header, and the address of Onshape's read of its names) import
+only it, so the content script can bundle them into the Onshape page without Effect.
+`onshapeConfiguration.ts` is apart so the desktop's start does not carry it: only the sidebar's
+lazy chunk and the content script import it. `HOST_NAME` in `src/protocol.ts` must
 equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 
 ## Security model
@@ -641,7 +661,11 @@ brings back the Cadsense button.
   Onshape keeps a tab's configuration out of its address, and a change in its Configurations
   panel reaches a Part Studio only over Onshape's own websocket, which a content script cannot
   read. After such a change the sidebar stays on the project of the configuration the tab was
-  opened in. The sidebar's header names the tab, and not its configuration.
+  opened in. The sidebar's header says so: "Opened in" and that configuration.
+- Onshape's names for a configuration have been seen from a signed-out page on a public
+  document only. A private document needs a signed-in page, which the end-to-end runs do not
+  have: they cover a refused and a silent read with a stand-in Onshape, which leave the
+  address's own text.
 - With several browsers, a call goes to the one whose host registered last. Only a browser with
   no Onshape tab for the call passes it on. When a tab takes the call and Onshape refuses it,
   such as a signed-out tab, that is the answer, and no other browser is asked.

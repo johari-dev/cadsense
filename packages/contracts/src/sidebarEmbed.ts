@@ -24,6 +24,9 @@
  *   `session` is the page's Onshape sign-in once the page has asked Onshape (`sessioninfo`), and
  *   the page sends its tab again when that changes. It rides on this kind because desktop.html
  *   passes only this kind from the page to the app.
+ *   `configurationNames` is Onshape's names and display values for the configuration the address
+ *   names, once the page has read them (`tab-configuration.ts` in the extension). The app shows
+ *   the address's own ids until then, and when they never come.
  * - `cadsenseServer`: the app to desktop.html, about the server desktop.html framed it from.
  *   "connected" once, when the app first has its connection. "lost" when that connection has been
  *   gone for a while (see `embedServerReport.logic.ts` in the app), once for each time it goes.
@@ -35,7 +38,11 @@
  * The web app decodes with the Schema; the extension's pages with `decodeSidebarEmbedMessage`,
  * which the tests hold to the same answers.
  */
-import type { OnshapePageSession, SidebarEmbedMessage } from "./browserExtension.ts";
+import type {
+  OnshapeConfigurationName,
+  OnshapePageSession,
+  SidebarEmbedMessage,
+} from "./browserExtension.ts";
 import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "./onshapeUrls.ts";
 
 /**
@@ -80,16 +87,20 @@ export function decodeSidebarEmbedMessage(data: unknown): SidebarEmbedMessage | 
       "title" in tab &&
       typeof tab.title === "string"
     ) {
-      // Both are optional keys: absent is fine, present must be well formed.
+      // These are optional keys: absent is fine, present must be well formed.
       if ("opened" in tab && typeof tab.opened !== "boolean") return null;
       const session = "session" in tab ? decodeSession(tab.session) : undefined;
       if (session === null) return null;
+      const configurationNames =
+        "configurationNames" in tab ? decodeConfigurationNames(tab.configurationNames) : undefined;
+      if (configurationNames === null) return null;
       return {
         cadsenseTab: {
           url: tab.url,
           title: tab.title,
           ...("opened" in tab && typeof tab.opened === "boolean" ? { opened: tab.opened } : {}),
           ...(session === undefined ? {} : { session }),
+          ...(configurationNames === undefined ? {} : { configurationNames }),
         },
       };
     }
@@ -107,6 +118,24 @@ function decodeSession(data: unknown): OnshapePageSession | null {
   if (!("signedIn" in data) || typeof data.signedIn !== "boolean") return null;
   if (!("name" in data) || (data.name !== null && typeof data.name !== "string")) return null;
   return { signedIn: data.signedIn, name: data.name };
+}
+
+/** A tab message's `configurationNames`, or null when it is not a list of them. */
+function decodeConfigurationNames(data: unknown): Array<OnshapeConfigurationName> | null {
+  if (!Array.isArray(data)) return null;
+  const names: Array<OnshapeConfigurationName> = [];
+  for (const entry of data) {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !("id" in entry && typeof entry.id === "string") ||
+      !("name" in entry && typeof entry.name === "string") ||
+      !("value" in entry && typeof entry.value === "string")
+    )
+      return null;
+    names.push({ id: entry.id, name: entry.name, value: entry.value });
+  }
+  return names;
 }
 
 /** The query (no `?`) that opens the app as the sidebar of the Onshape tab `tab`. */
