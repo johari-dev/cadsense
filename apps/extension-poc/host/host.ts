@@ -253,13 +253,16 @@ let stopping = false;
 const shutdown = () => {
   if (stopping) return;
   stopping = true;
+  // Every way here means the background is gone, so no tab can take a call. The relay stops
+  // listening first: a call the server sends while the host lets go below then fails to
+  // connect, which the server reads as "never ran" and may try on another browser.
+  relay.close();
   // In attach mode this takes the relay back from the desktop's server, which is a request on
   // this machine with a short deadline. In standalone mode it stops the server.
   void servers
     .close()
     .catch((cause: unknown) => report("The host could not let go of its server", cause))
     .finally(() => {
-      relay.close();
       NodeFS.rmSync(workDir, { recursive: true, force: true });
       process.exit(0);
     });
