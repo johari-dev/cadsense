@@ -306,29 +306,32 @@ not use `execute`, which lets each call find a browser.
 - This is independent of routes and connections. Nothing calls it yet:
   `OnshapeConnections.begin` still sends each call with `execute`.
 
-**Connections.** Each call travels by the connection it names. The built-in connection
-`BROWSER_SESSION_ONSHAPE_CONNECTION_ID` goes through a relay, unsigned. Every API-key connection
-signs its calls and goes straight to Onshape. The built-in connection is listed only while the
-server holds a relay, and it cannot be renamed, re-keyed or removed. Calls through it count on
-its own row, never on a key.
+**Connections and accesses.** An access is one way to reach Onshape for one account
+(`OnshapeAccess.ts`). The browser session goes through a relay, unsigned
+(`OnshapeBrowserAccess.ts`). An API key signs its calls and goes straight to Onshape. The
+built-in connection `BROWSER_SESSION_ONSHAPE_CONNECTION_ID` is the row the browser's calls count
+on: it is listed only while the server holds a relay, and it cannot be renamed, re-keyed or
+removed. Calls through the browser count on that row, never on a key.
 
 **The route of an operation** (`OnshapeConnections.begin`). A catalog refresh and a CAD sync are
 each one operation. Its first read goes through `begin`, which decides the route once and makes
 that read on it.
 
-- The browser first. The tab can read the document when the operation's first read answers
-  through a relay. When an API key could be used instead, the tab must also be signed in, which
-  the server asks Onshape's `sessioninfo` through the relay. That check is needed because a
-  signed-out tab can list a public document and is then refused its geometry. The tab has 5
-  seconds to answer it (`SESSION_CHECK_DEADLINE`). A frozen tab that takes the call and never
-  answers would otherwise add the relay's full minute to every operation.
+- The browser first. The server asks the tab Onshape's `sessioninfo` through the relay: whether
+  it is signed in. When an API key could be used instead, a signed-out tab is passed over,
+  because it can list a public document and is then refused its geometry. With nothing after
+  it, a signed-out tab is still used, so a public document still reads. The tab has 5 seconds to
+  answer (`SESSION_CHECK_DEADLINE`). A frozen tab that takes the call and never answers would
+  otherwise add the relay's full minute to every operation. The tab can then read the document
+  when the operation's first read answers through the relay.
 - Else an API key: the connection the project saved. For a project saved on the built-in
   connection (made in the sidebar) it is the one saved connection for the project's Onshape
   host. With none or several, the operation fails and says what to do: sign in or open the
   document in the browser, add an API key, or choose a saved connection.
-- `begin` returns the connection the operation runs on. `OnshapeCadRoots` and
-  `OnshapeSnapshotAcquisition` pass it to every later read, and `OnshapeBulkAcquisition` picks
-  its fetch profile and geometry key from it. No caller chooses a route.
+- `begin` returns a handle for the operation (`OnshapeOperation`), bound to the access it chose.
+  `OnshapeCadRoots` and `OnshapeSnapshotAcquisition` make every later read through it, and
+  `OnshapeBulkAcquisition` picks its fetch profile and geometry key from what it says
+  (`fetchProfile`). No caller names a connection to pick a route.
 - The route is fixed for the operation. A read through the built-in connection never falls back
   to a key: the browser's fetch profile reads every Part Studio, 16 at a time, and would spend
   hundreds of metered calls on a key. An operation whose route fails mid-way fails, and the next
@@ -367,6 +370,28 @@ that read on it.
   "Through your browser, not metered" or "With your API key", with that key's remaining calls.
 - Only `https://cad.onshape.com` goes to a relay. A document on another Onshape host uses its
   key.
+
+**Adding an access kind.** A kind is an adapter at the seam in `OnshapeAccess.ts`. A new one,
+such as an official Onshape app, implements:
+
+- An `OnshapeAccessKind`: its `kind` name, and `open(choice, { host, ask })`, which offers the
+  access it has for one operation on `host`, bound to one account. It may `ask` Onshape through
+  that access first (the browser asks who is signed in). It answers with a doubt when the access
+  may not serve (`OnshapeAccessUnavailable`), and fails only for what no other access would
+  change.
+- The `OnshapeAccess` it offers: `kind`; `account`, who it acts as, when known; `meter`, the
+  saved connection its billed calls count on and whether that count is a budget the server
+  enforces (null: counted nowhere); `fetchProfile`, "metered" or "unmetered", which sets the
+  importer's tolerances, concurrency, geometry key and checkpoint; and `send`, one request as
+  `OnshapeTransport.execute` takes it, with what the access adds (a signature, a token, a relay).
+  An error only the access can tell (its browser went away) is an `OnshapeConnectionError` that
+  `doubtOf` in `OnshapeConnections.ts` classifies.
+
+It is registered in two places, both inside the seam: the `kinds` of `OnshapeConnections.make`
+(or `OnshapeExtraAccessKinds`, as `OnshapeAccess.test.ts` does for a test-only kind), and the
+order `onshapeAccessOrder` makes from a project's choice. For an operation's outcome to name it,
+its `kind` is added to `OnshapeRoute` in contracts; until then the outcome records its account
+and calls and no route. Nothing outside the seam changes: callers read what the handle says.
 
 **The project of an Onshape tab** (`OnshapeProjects.findForTab` and `openForTab`). Only the
 server says which project an Onshape tab belongs to. A client sends the tab's address, and the

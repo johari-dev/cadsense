@@ -142,10 +142,12 @@ export const layer = Layer.effect(
                     }
                   : {}),
               };
+              // A 204 has no content: Onshape's `sessioninfo` answers a visitor with one.
               if (
                 request.responseType === undefined ||
                 response.status < 200 ||
-                response.status >= 300
+                response.status >= 300 ||
+                response.status === 204
               ) {
                 return result;
               }

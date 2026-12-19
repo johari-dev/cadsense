@@ -31,7 +31,7 @@ import { cadTransferArtifacts } from "../cad/CadTransferArtifacts.ts";
 import { ServerConfig } from "../config.ts";
 import { normalizeCadGeometry, CadGeometryError } from "../cad/CadGeometry.ts";
 import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
-import { OnshapeConnections } from "./OnshapeConnections.ts";
+import { OnshapeConnections, onshapeAccessOrder } from "./OnshapeConnections.ts";
 import {
   makeBulkAcquisition,
   onshapeBulkTessellationProfile,
@@ -153,31 +153,26 @@ export const make = Effect.gen(function* () {
           };
     if (pinned) yield* progress.step("reading");
     yield* store.checkReserve();
-    // `begin` decides whether this sync reads through a browser tab or with an API key. Every
-    // later read, and the fetch profile, follow the connection it gives.
-    const started = yield* connections.begin({
-      connectionId: saved.connectionId,
+    // `begin` chooses the access this sync reads through, among those the project allows. Every
+    // later read goes through the handle it gives, and the fetch profile is that access's.
+    const operation = yield* connections.begin({
       host: saved.host,
+      order: onshapeAccessOrder(saved),
       ...first,
     });
-    const source: OnshapeProjectSource = { ...saved, connectionId: started.connectionId };
+    const source = saved;
     const read = Effect.fn(function* (path: string, query = "") {
       yield* store.checkReserve();
-      return yield* connections.readJson({
-        connectionId: source.connectionId,
-        host: source.host,
-        path,
-        query,
-      });
+      return yield* operation.readJson({ path, query });
     });
-    const definition = !pinned && input.root.kind === "assembly" ? started.body : undefined;
+    const definition = !pinned && input.root.kind === "assembly" ? operation.body : undefined;
     const microversionId = pinned
       ? source.workspaceId
       : definition !== undefined
         ? (yield* decodeDefinitionMicroversion(definition).pipe(
             Effect.catchTag("SchemaError", invalidResponse),
           )).rootAssembly.documentMicroversion
-        : (yield* decodeMicroversion(started.body).pipe(
+        : (yield* decodeMicroversion(operation.body).pipe(
             Effect.catchTag("SchemaError", invalidResponse),
           )).microversion;
     const root: CadSnapshotRoot = {
@@ -191,7 +186,7 @@ export const make = Effect.gen(function* () {
       tessellationProfile:
         source.workspaceType === "m"
           ? ONSHAPE_TESSELLATION_PROFILE
-          : onshapeBulkTessellationProfile(source.connectionId),
+          : onshapeBulkTessellationProfile(operation.fetchProfile),
     };
     const context = {
       root,
@@ -205,8 +200,8 @@ export const make = Effect.gen(function* () {
       ),
       createdAt: DateTime.formatIso(yield* DateTime.now),
     };
-    if (!pinned) return yield* acquireBulk(context, source, definition);
-    const response = started.body;
+    if (!pinned) return yield* acquireBulk(context, operation, definition);
+    const response = operation.body;
     let draft = yield* root.kind === "assembly"
       ? parseAssemblySnapshotDraft(context, response)
       : parsePartStudioSnapshotDraft(context, response);
@@ -244,9 +239,7 @@ export const make = Effect.gen(function* () {
       request.query.set("rollbackBarIndex", "-1");
       request.query.set("outputSeparateFaceNodes", "false");
       request.query.set("outputFaceAppearances", "true");
-      const downloaded = yield* connections.readBinary({
-        connectionId: source.connectionId,
-        host: source.host,
+      const downloaded = yield* operation.readBinary({
         path: `${request.path}/partid/${encodeURIComponent(part.source.partId)}/gltf`,
         query: request.query.toString(),
         beforeRequest: store.checkReserve(),

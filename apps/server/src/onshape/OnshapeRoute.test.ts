@@ -99,15 +99,19 @@ const DOCUMENT_ID = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const WORKSPACE_ID = "bbbbbbbbbbbbbbbbbbbbbbbb";
 const ELEMENTS_PATH = `/api/v17/documents/d/${DOCUMENT_ID}/w/${WORKSPACE_ID}/elements`;
 const SESSIONINFO_URL = `${HOST}/api/v17/users/sessioninfo`;
-/** An operation's first read: the document's element list. */
+/** A read of the document's element list. */
+const documentRead = { path: ELEMENTS_PATH, query: "withThumbnails=false" };
+/** An operation's first read, for a project saved on `connectionId`. */
 const firstRead = (connectionId: OnshapeConnectionId) => ({
-  connectionId,
   host: HOST,
-  path: ELEMENTS_PATH,
-  query: "withThumbnails=false",
+  order: OnshapeConnections.onshapeAccessOrder({ connectionId }),
+  ...documentRead,
 });
+/** What an operation's handle says of the access it runs on: a tab's, or a key's. */
+const THROUGH_TAB = "unmetered";
+const ON_KEY = "metered";
 const key = { name: "Team CAD", host: "cad.onshape.com", accessKeyId: "access", secretKey: "s" };
-const BROWSER_PROFILE = onshapeBulkTessellationProfile(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+const BROWSER_PROFILE = onshapeBulkTessellationProfile(THROUGH_TAB);
 
 /** A tab's answer by what is asked: Onshape's sign-in check, or anything about the document. */
 const tab =
@@ -202,10 +206,10 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
 
       const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
 
-      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      assert.equal(started.fetchProfile, THROUGH_TAB);
       assert.deepEqual(started.body, { via: "relay" });
       // The operation's later reads name the connection it was given.
-      yield* harness.tracked(connections.readBinary(firstRead(started.connectionId)));
+      yield* harness.tracked(started.readBinary(documentRead));
       // Onshape itself heard only the key's verification, when it was saved.
       assert.lengthOf(harness.direct, 1);
       assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
@@ -235,14 +239,11 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
       yield* session.remove(relay.socketPath);
       const withKey = yield* connections.begin(firstRead(saved.connectionId));
 
-      // The importer picks its tolerances, concurrency and geometry key from this id alone.
-      assert.equal(onshapeBulkTessellationProfile(throughTab.connectionId), BROWSER_PROFILE);
-      assert.notEqual(onshapeBulkTessellationProfile(withKey.connectionId), BROWSER_PROFILE);
-      assert.equal(
-        OnshapeConnections.onshapeAccessKind(throughTab.connectionId),
-        "browser-session",
-      );
-      assert.equal(OnshapeConnections.onshapeAccessKind(withKey.connectionId), "api-key");
+      // The importer picks its tolerances, concurrency and geometry key from this alone.
+      assert.equal(onshapeBulkTessellationProfile(throughTab.fetchProfile), BROWSER_PROFILE);
+      assert.notEqual(onshapeBulkTessellationProfile(withKey.fetchProfile), BROWSER_PROFILE);
+      assert.equal(throughTab.fetchProfile, THROUGH_TAB);
+      assert.equal(withKey.fetchProfile, ON_KEY);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -298,7 +299,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
 
         const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
 
-        assert.equal(started.connectionId, saved.connectionId);
+        assert.equal(started.fetchProfile, ON_KEY);
         assert.deepEqual(started.body, { via: "api-key" });
         // The verification when the key was saved, then the first read, once (5).
         assert.lengthOf(harness.direct, 2);
@@ -325,7 +326,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
 
       const started = yield* connections.begin(firstRead(saved.connectionId));
 
-      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      assert.equal(started.fetchProfile, THROUGH_TAB);
       assert.deepEqual(started.body, { via: "with-tab" });
       assert.lengthOf(harness.direct, 1);
     }).pipe(Effect.provide(harness.layer));
@@ -341,26 +342,22 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
         const saved = yield* connections.create(key);
         yield* offer(relay);
         const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
-        assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+        assert.equal(started.fetchProfile, THROUGH_TAB);
 
         yield* relay.close;
-        const json = yield* connections
-          .readJson(firstRead(started.connectionId))
-          .pipe(Effect.asVoid, Effect.flip);
-        const binary = yield* connections
-          .readBinary(firstRead(started.connectionId))
-          .pipe(Effect.flip);
+        const json = yield* started.readJson(documentRead).pipe(Effect.asVoid, Effect.flip);
+        const binary = yield* started.readBinary(documentRead).pipe(Effect.flip);
 
         // The failure says to open the browser again. Nothing went to Onshape with the key.
         assert.deepEqual(
           [json._tag, binary._tag],
-          ["OnshapeResponseError", "OnshapeConnectionNotFoundError"],
+          ["OnshapeResponseError", "OnshapeResponseError"],
         );
         assert.lengthOf(harness.direct, 1);
         assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
 
         const next = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
-        assert.equal(next.connectionId, saved.connectionId);
+        assert.equal(next.fetchProfile, ON_KEY);
         assert.deepEqual(
           harness.reported.routes.map(({ route }) => route),
           ["browser-session", "api-key"],
@@ -383,7 +380,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
         host: enterprise,
       });
 
-      assert.equal(started.connectionId, saved.connectionId);
+      assert.equal(started.fetchProfile, ON_KEY);
       assert.lengthOf(relay.calls, 0);
       assert.isTrue(harness.direct[1]!.url.startsWith(`${enterprise}/api/v17/documents/`));
     }).pipe(Effect.provide(harness.layer));
@@ -441,7 +438,7 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
 
       const started = yield* harness.tracked(connections.begin(builtIn));
 
-      assert.equal(started.connectionId, saved.connectionId);
+      assert.equal(started.fetchProfile, ON_KEY);
       assert.deepEqual(started.body, { via: "api-key" });
       assert.match(harness.direct.at(-1)!.authorization ?? "", /^On access:HmacSHA256:/);
       assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
@@ -490,11 +487,11 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
 
       const started = yield* connections.begin(builtIn);
 
-      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
-      // With no key to choose instead, the sign-in is not asked about.
+      assert.equal(started.fetchProfile, THROUGH_TAB);
+      // With no key to choose instead, a signed-out tab is still used.
       assert.deepEqual(
         relay.calls.map((call) => new URL(call.url).pathname),
-        [ELEMENTS_PATH],
+        ["/api/v17/users/sessioninfo", ELEMENTS_PATH],
       );
     }).pipe(Effect.provide(harness.layer));
   });
@@ -526,18 +523,16 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
-      const saved = yield* connections.create(key);
+      yield* connections.create(key);
       yield* offer(yield* fakeRelay(tab({ session: 204, document: 200 })));
-      assert.equal((yield* connections.begin(builtIn)).connectionId, saved.connectionId);
+      assert.equal((yield* connections.begin(builtIn)).fetchProfile, ON_KEY);
     }).pipe(Effect.provide(harness.layer));
   });
 });
 
 it.layer(NodeServices.layer)("a document the tab is refused part way through", (it) => {
   /** A read an operation makes after its first: the geometry of a Part Studio. */
-  const geometry = (connectionId: OnshapeConnectionId, documentId = DOCUMENT_ID, query = "") => ({
-    connectionId,
-    host: HOST,
+  const geometry = (documentId = DOCUMENT_ID, query = "") => ({
     path: `/api/v17/partstudios/d/${documentId}/m/${"e".repeat(24)}/e/${"f".repeat(24)}/gltf`,
     query,
   });
@@ -550,7 +545,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
   const route = (connectionId: OnshapeConnectionId) =>
     Effect.flatMap(OnshapeConnections.OnshapeConnections, (connections) =>
       Effect.map(connections.begin(firstRead(connectionId)), (started) =>
-        OnshapeConnections.onshapeAccessKind(started.connectionId),
+        started.fetchProfile === THROUGH_TAB ? "browser-session" : "api-key",
       ),
     );
   /** One operation through the tab that fails at its geometry read. Gives the failure's tag. */
@@ -558,8 +553,8 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
       const started = yield* connections.begin(firstRead(connectionId));
-      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
-      const failure = yield* connections.readBinary(read(started.connectionId)).pipe(Effect.flip);
+      assert.equal(started.fetchProfile, THROUGH_TAB);
+      const failure = yield* started.readBinary(read()).pipe(Effect.flip);
       return failure._tag;
     });
 
@@ -575,14 +570,19 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       const tabCalls = relay.calls.length;
       const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
 
-      assert.equal(started.connectionId, saved.connectionId);
+      assert.equal(started.fetchProfile, ON_KEY);
       assert.deepEqual(started.body, { via: "api-key" });
       // The tab is not asked again, and the key's read is signed and counted.
       assert.lengthOf(relay.calls, tabCalls);
       assert.match(harness.direct.at(-1)!.authorization ?? "", /^On access:HmacSHA256:/);
       assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+      // The fallback is recorded, never silent.
       assert.deepEqual(harness.reported.routes, [
-        { route: "api-key", connectionId: saved.connectionId },
+        {
+          route: "api-key",
+          connectionId: saved.connectionId,
+          fallback: { from: "browser-session" },
+        },
       ]);
     }).pipe(Effect.provide(harness.layer));
   });
@@ -625,9 +625,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       yield* offer(yield* fakeRelay(signedIn, { noTab: () => noTab }));
       const started = yield* connections.begin(firstRead(saved.connectionId));
       noTab = true;
-      const failure = yield* connections
-        .readBinary(geometry(started.connectionId))
-        .pipe(Effect.flip);
+      const failure = yield* started.readBinary(geometry()).pipe(Effect.flip);
       assert.equal(failure._tag, "OnshapeResponseError");
 
       // The user opens the document again.
@@ -697,7 +695,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
         ...firstRead(saved.connectionId),
         path: ELEMENTS_PATH.replace(DOCUMENT_ID, other),
       });
-      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      assert.equal(started.fetchProfile, THROUGH_TAB);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -710,8 +708,8 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       yield* offer(yield* fakeRelay(noGeometry(() => 403)));
 
       // The importer reads a linked part at its own document, and names the one being synced.
-      yield* failPartWay(saved.connectionId, (connectionId) =>
-        geometry(connectionId, linked, `linkDocumentId=${DOCUMENT_ID}`),
+      yield* failPartWay(saved.connectionId, () =>
+        geometry(linked, `linkDocumentId=${DOCUMENT_ID}`),
       );
       assert.equal(yield* route(saved.connectionId), "api-key");
     }).pipe(Effect.provide(harness.layer));
@@ -754,7 +752,7 @@ it.layer(NodeServices.layer)("a tab that does not answer the sign-in check", (it
       yield* TestClock.adjust("1 second");
       const started = yield* Fiber.join(pending);
 
-      assert.equal(started.connectionId, saved.connectionId);
+      assert.equal(started.fetchProfile, ON_KEY);
       assert.deepEqual(started.body, { via: "api-key" });
       // Only the check went to the tab. The first read did not wait on it too.
       assert.deepEqual(
@@ -784,7 +782,7 @@ it.layer(NodeServices.layer)("a tab that does not answer the sign-in check", (it
       answer.resolve();
       const started = yield* Fiber.join(pending);
 
-      assert.equal(started.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+      assert.equal(started.fetchProfile, THROUGH_TAB);
       assert.lengthOf(harness.direct, 1);
     }).pipe(Effect.provide(harness.layer));
   });
@@ -807,7 +805,7 @@ it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
 
         // The tab's first read is limited: the operation runs on the key.
         const first = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
-        assert.equal(first.connectionId, saved.connectionId);
+        assert.equal(first.fetchProfile, ON_KEY);
         assert.deepEqual(first.body, { via: "api-key" });
         assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
         assert.lengthOf(relay.calls, 2);
@@ -815,12 +813,12 @@ it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
         // Until the tab's Retry-After has passed it is not asked at all.
         document = 200;
         const second = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(second.connectionId, saved.connectionId);
+        assert.equal(second.fetchProfile, ON_KEY);
         assert.lengthOf(relay.calls, 2);
 
         yield* TestClock.adjust(RETRY_AFTER);
         const third = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(third.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+        assert.equal(third.fetchProfile, THROUGH_TAB);
       }).pipe(Effect.provide(harness.layer));
     },
   );
@@ -860,7 +858,7 @@ it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
         harness.state.directStatus = 200;
         yield* offer(relay);
         const throughTab = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(throughTab.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+        assert.equal(throughTab.fetchProfile, THROUGH_TAB);
         assert.deepEqual(throughTab.body, { via: "relay" });
 
         // The key itself is still left alone: a read on it fails without a call.
@@ -871,7 +869,7 @@ it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
 
         yield* TestClock.adjust("30 seconds");
         const after = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(after.connectionId, saved.connectionId);
+        assert.equal(after.fetchProfile, ON_KEY);
       }).pipe(Effect.provide(harness.layer));
     },
   );
@@ -902,7 +900,7 @@ it.layer(NodeServices.layer)("the built-in connection, as relays come and go", (
       yield* relay.close;
       assert.isTrue(yield* listed);
       yield* connections
-        .readJson(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
+        .begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
         .pipe(Effect.asVoid, Effect.flip);
       assert.isFalse(yield* listed);
     }).pipe(Effect.provide(harness.layer));
@@ -927,8 +925,9 @@ it.layer(NodeServices.layer)("a relay's secret", (it) => {
       yield* offer(gone);
       yield* gone.close;
       yield* session.register({ socket: refusing.socketPath, secret });
+      // Through the browser only: the saved key would serve the read.
       const failure = yield* connections
-        .readJson(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
+        .begin({ ...firstRead(saved.connectionId), order: [{ kind: "browser-session" }] })
         .pipe(Effect.asVoid, Effect.sandbox, Effect.flip);
 
       assert.deepEqual(refusing.refused, [secret]);

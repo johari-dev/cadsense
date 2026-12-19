@@ -85,8 +85,6 @@ const makeHarness = Effect.fn(function* (options?: {
         apiUsage: unsupported,
         replaceCredentials: unsupported,
         remove: unsupported,
-        readJson: unsupported,
-        readBinary: unsupported,
       }),
     ),
     Layer.succeed(

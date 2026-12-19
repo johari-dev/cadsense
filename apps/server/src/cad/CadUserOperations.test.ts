@@ -189,8 +189,6 @@ const harness = Effect.fn(function* (options?: {
     Layer.succeed(OnshapeSnapshotAcquisition, { acquire: unused }),
     Layer.succeed(OnshapeConnections, {
       begin: unused,
-      readBinary: unused,
-      readJson: unused,
       list: unused,
       create: unused,
       rename: unused,

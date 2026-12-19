@@ -203,7 +203,9 @@ const failureReason = (
           : "Choose an available Onshape connection in project settings.";
         break;
       case "OnshapeApiKeyRequiredError":
-        // Its message says which of the two the user can do.
+      case "OnshapeBrowserRefusedError":
+      case "OnshapeBrowserUnavailableError":
+        // Its message says what to do.
         detail = error.message;
         break;
       case "OnshapeNetworkError":
@@ -228,6 +230,8 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeInsufficientPermissionsError: "cad_import_errors_onshape_auth",
   OnshapeConnectionNotFoundError: "cad_import_errors_onshape_auth",
   OnshapeApiKeyRequiredError: "cad_import_errors_onshape_auth",
+  OnshapeBrowserRefusedError: "cad_import_errors_onshape_auth",
+  OnshapeBrowserUnavailableError: "cad_import_errors_onshape_auth",
   OnshapeInvalidHostError: "cad_import_errors_onshape_auth",
   OnshapeAnnualQuotaExceededError: "cad_import_errors_onshape_limit",
   OnshapeRateLimitError: "cad_import_errors_onshape_limit",
@@ -381,26 +385,22 @@ export const make = Effect.gen(function* () {
         const apiCalls = Effect.gen(function* () {
           if (tracking === null || source.kind !== "onshape") return {};
           const calls = yield* tracking.apiCalls;
-          // The usage is the connection's the operation ran on, which `OnshapeConnections.begin`
-          // chose. An operation that failed before that names the project's own.
+          // The usage is that of the connection the chosen access counts on, which
+          // `OnshapeConnections.begin` chose. An operation that failed before that names the
+          // project's own.
           const route = yield* tracking.route;
-          const usage = yield* connections
-            .apiUsage(
-              Option.match(route, {
-                onNone: () => source.source.connectionId,
-                onSome: (decided) => decided.connectionId,
-              }),
-            )
-            .pipe(Effect.option);
-          return Option.isSome(usage)
-            ? {
-                apiCalls: {
-                  calls,
-                  usage: usage.value,
-                  ...(Option.isSome(route) ? { route: route.value.route } : {}),
-                },
-              }
-            : {};
+          const counted = Option.match(route, {
+            onNone: () => source.source.connectionId,
+            onSome: (decided) => decided.connectionId,
+          });
+          const usage =
+            counted === null
+              ? Option.none()
+              : yield* connections.apiUsage(counted).pipe(Effect.option);
+          if (Option.isNone(usage)) return {};
+          if (Option.isNone(route)) return { apiCalls: { calls, usage: usage.value } };
+          const { connectionId: _counted, ...recorded } = route.value;
+          return { apiCalls: { calls, usage: usage.value, ...recorded } };
         });
         const readThroughBrowser = Effect.gen(function* () {
           if (source.kind !== "onshape") return false;

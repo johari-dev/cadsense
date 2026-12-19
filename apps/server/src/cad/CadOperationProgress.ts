@@ -1,4 +1,5 @@
 import type {
+  OnshapeAccount,
   CadOperationId,
   CadOperationProgress as CadOperationProgressEntry,
   CadSyncStep,
@@ -15,12 +16,19 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 /**
- * The way one operation reaches Onshape, which `OnshapeConnections.begin` decides once: through a
- * browser tab or with an API key, and the connection every one of its calls names.
+ * The access one operation reaches Onshape by, which `OnshapeConnections.begin` chooses once, as
+ * the operation's outcome records it (`CadOperationApiCalls`). `begin` reports it before the
+ * access's first request, so a failure is told by the access that made it.
  */
 export interface OnshapeOperationRoute {
-  readonly route: OnshapeRoute;
-  readonly connectionId: OnshapeConnectionId;
+  /** The kind of access, when the outcome can name it. */
+  readonly route?: OnshapeRoute;
+  /** The connection whose yearly count its calls go on, if any. */
+  readonly connectionId: OnshapeConnectionId | null;
+  /** The Onshape account it acts as, when known. */
+  readonly account?: OnshapeAccount;
+  /** The access before it that Onshape refused this document, and as whom, when known. */
+  readonly fallback?: { readonly from: OnshapeRoute; readonly account?: OnshapeAccount };
 }
 
 /**

@@ -6,8 +6,6 @@ import {
   type CadGeometryAsset,
   type CadSnapshotContext,
   type CadSnapshotManifest,
-  type OnshapeConnectionId,
-  type OnshapeProjectSource,
   ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import {
@@ -23,12 +21,12 @@ import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
 import { batchOnshapeGeometry } from "./OnshapeGeometryBatching.ts";
 import { CadSnapshotStore } from "../cad/CadSnapshotStore.ts";
 import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
-import {
-  OnshapeConnections,
-  onshapeAccessKind,
-  type OnshapeReadRequest,
-  type OnshapeJsonMethod,
-} from "./OnshapeConnections.ts";
+import type {
+  OnshapeFetchProfile,
+  OnshapeJsonMethod,
+  OnshapeOperation,
+  OnshapeOperationRead,
+} from "./OnshapeAccess.ts";
 import { readOnshapeExportGeometry } from "./OnshapeExportGeometry.ts";
 import { readOnshapeThreeMf } from "./OnshapeThreeMf.ts";
 import {
@@ -42,8 +40,8 @@ import { acquireSnapshotMetadata, onshapeDefinitionQuery } from "./OnshapeSnapsh
 import { OnshapeSyncState } from "./OnshapeSyncState.ts";
 
 /**
- * How part geometry is read from Part Studios, which differs by whether the connection's calls
- * are metered.
+ * How part geometry is read from Part Studios, which differs by the operation's fetch profile:
+ * whether the access it runs on spends a metered allowance (`OnshapeAccess.fetchProfile`).
  *
  * Metered, as with an API key: one 3MF export supplies most parts for four calls, and only parts
  * the archive cannot identify are read from their studios. The export is the slow step. Measured
@@ -59,13 +57,13 @@ import { OnshapeSyncState } from "./OnshapeSyncState.ts";
  * on Onshape's tessellation. It also bounds memory to that many responses. Metered reads stay one
  * at a time, which keeps an API key under Onshape's rate limit.
  */
-const sourceGeometry = (connectionId: OnshapeConnectionId) =>
-  onshapeAccessKind(connectionId) === "api-key"
+const sourceGeometry = (profile: OnshapeFetchProfile) =>
+  profile === "metered"
     ? { skipExport: false, concurrency: 1, angleTolerance: "0.1", chordTolerance: "0.0005" }
     : { skipExport: true, concurrency: 16, angleTolerance: "0.2", chordTolerance: "0.001" };
-/** Names the tessellation in every geometry key, so assets of the two modes never mix. */
-export const onshapeBulkTessellationProfile = (connectionId: OnshapeConnectionId) =>
-  onshapeAccessKind(connectionId) === "api-key"
+/** Names the tessellation in every geometry key, so assets of the two profiles never mix. */
+export const onshapeBulkTessellationProfile = (profile: OnshapeFetchProfile) =>
+  profile === "metered"
     ? "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5"
     : "onshape-source-angle-0.2-chord-1mm-meters-z-up-opacity-v1";
 export const ONSHAPE_TRANSLATION_MAX_POLLS = 24;
@@ -182,8 +180,8 @@ const sameLook = (a: DraftPart["metadata"] | undefined, b: DraftPart["metadata"]
   a?.bodyType === b?.bodyType && NodeUtil.isDeepStrictEqual(a?.appearance, b?.appearance);
 const MAX_BATCH_PARTS = 64;
 const MAX_BATCH_QUERY = 6000;
-const sourceQuery = (source: OnshapeProjectSource, draft: CadSnapshotDraft, part: DraftPart) => {
-  const { angleTolerance, chordTolerance } = sourceGeometry(source.connectionId);
+const sourceQuery = (profile: OnshapeFetchProfile, draft: CadSnapshotDraft, part: DraftPart) => {
+  const { angleTolerance, chordTolerance } = sourceGeometry(profile);
   const query = new URLSearchParams({
     configuration: part.source.fullConfiguration || part.source.configuration || "default",
     angleTolerance,
@@ -201,7 +199,7 @@ const sourceQuery = (source: OnshapeProjectSource, draft: CadSnapshotDraft, part
  * response memory. Each batch is one request unless the response omits a part.
  */
 export const sourceGeometryBatches = (
-  source: OnshapeProjectSource,
+  profile: OnshapeFetchProfile,
   draft: CadSnapshotDraft,
   parts: readonly DraftPart[],
 ) => {
@@ -213,7 +211,7 @@ export const sourceGeometryBatches = (
   const batches: DraftPart[][] = [];
   for (const members of studios.values()) {
     let batch: DraftPart[] = [];
-    let length = sourceQuery(source, draft, members[0]!).toString().length;
+    let length = sourceQuery(profile, draft, members[0]!).toString().length;
     const base = length;
     for (const part of members) {
       const added = encodeURIComponent(part.source.partId).length + 8;
@@ -235,12 +233,11 @@ export const sourceGeometryBatches = (
 
 /** One export job per root, with bounded polling and durable resume on the next explicit sync. */
 export const makeBulkAcquisition = Effect.gen(function* () {
-  const connections = yield* OnshapeConnections;
   const state = yield* OnshapeSyncState;
   const store = yield* CadSnapshotStore;
   /** Geometry for one batch of parts from one Part Studio, pinned to each part's revision. */
   const fetchSourceGeometry = Effect.fn(function* (
-    source: OnshapeProjectSource,
+    operation: OnshapeOperation,
     draft: CadSnapshotDraft,
     batch: readonly DraftPart[],
   ) {
@@ -252,12 +249,10 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     const revision = `${linked ? "v" : "m"}/${linked ? first.documentVersion : first.documentMicroversion}`;
     const geometry = new Map<string, Uint8Array>();
     if (batch.length > 1) {
-      const query = sourceQuery(source, draft, batch[0]!);
+      const query = sourceQuery(operation.fetchProfile, draft, batch[0]!);
       for (const part of batch) query.append("partId", part.source.partId);
-      const response = yield* connections
+      const response = yield* operation
         .readBinary({
-          connectionId: source.connectionId,
-          host: first.host,
           path: `${ONSHAPE_API_BASE_PATH}/partstudios/d/${first.documentId}/${revision}/e/${first.elementId}/gltf`,
           query: query.toString(),
           beforeRequest: store.checkReserve(),
@@ -296,11 +291,9 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     // A failed or partial batch falls back only for its unresolved parts.
     for (const part of batch) {
       if (geometry.has(part.geometryKey)) continue;
-      const response = yield* connections.readBinary({
-        connectionId: source.connectionId,
-        host: part.source.host,
+      const response = yield* operation.readBinary({
         path: `${ONSHAPE_API_BASE_PATH}/parts/d/${part.source.documentId}/${revision}/e/${part.source.elementId}/partid/${encodeURIComponent(part.source.partId)}/gltf`,
-        query: sourceQuery(source, draft, part).toString(),
+        query: sourceQuery(operation.fetchProfile, draft, part).toString(),
         beforeRequest: store.checkReserve(),
         beforeChunk: (bytes) => store.checkReserve(bytes),
       });
@@ -330,7 +323,7 @@ export const makeBulkAcquisition = Effect.gen(function* () {
    * each stored part in no fixed order. `beforeBatch` runs as each batch starts, for progress.
    */
   const fetchAndStore = <E, R>(
-    source: OnshapeProjectSource,
+    operation: OnshapeOperation,
     draft: CadSnapshotDraft,
     batches: readonly (readonly DraftPart[])[],
     beforeBatch: Effect.Effect<void>,
@@ -341,23 +334,26 @@ export const makeBulkAcquisition = Effect.gen(function* () {
       (batch) =>
         Effect.gen(function* () {
           yield* beforeBatch;
-          const geometry = yield* fetchSourceGeometry(source, draft, batch);
+          const geometry = yield* fetchSourceGeometry(operation, draft, batch);
           for (const part of batch)
             yield* onAsset(yield* storeAsset(part, geometry.get(part.geometryKey)!));
         }),
-      { concurrency: sourceGeometry(source.connectionId).concurrency, discard: true },
+      { concurrency: sourceGeometry(operation.fetchProfile).concurrency, discard: true },
     );
-  /** `definition` is the root assembly definition the caller already read at this revision. */
+  /**
+   * `operation` is the sync, on the access `OnshapeConnections.begin` chose for it. `definition`
+   * is the root assembly definition the caller already read at this revision.
+   */
   return Effect.fn("OnshapeBulkAcquisition.acquire")(function* (
     context: CadSnapshotContext,
-    source: OnshapeProjectSource,
+    operation: OnshapeOperation,
     definition?: unknown,
   ) {
     const { root } = context;
     const progress = yield* CadProgressReporter;
-    // One checkpoint for each route of a root. A project's syncs change route from one to the
-    // next (`OnshapeConnections.begin`), and the routes tessellate differently, so the geometry
-    // of one is no baseline for the other. With one checkpoint for both, a browser sync of an
+    // One checkpoint for each fetch profile of a root. A project's syncs change access from one
+    // to the next (`OnshapeConnections.begin`), and the profiles tessellate differently, so the
+    // geometry of one is no baseline for the other. With one checkpoint for both, a browser sync of an
     // edit would replace the key's: the key's next sync would have nothing to carry forward, and
     // an export the key had not finished would be submitted again, all on metered calls.
     //
@@ -369,20 +365,21 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     // A model that did not change gets no second snapshot when the route changes: the sync keeps
     // the one the other route made of this revision (`elsewhere`, below).
     //
-    // The key's checkpoint keeps the name earlier versions gave it.
-    const route = onshapeAccessKind(source.connectionId);
-    const checkpointKey = (of: typeof route) =>
+    // Each checkpoint keeps the name earlier versions gave it when they kept one per route: the
+    // key's (metered) has no suffix, and the browser's (unmetered) is named after its route.
+    const profile = operation.fetchProfile;
+    const checkpointKey = (of: OnshapeFetchProfile) =>
       NodeCrypto.createHash("sha256")
         .update(context.projectId)
         .update("\0")
         .update(context.rootId)
-        .update(of === "api-key" ? "" : `\0${of}`)
+        .update(of === "metered" ? "" : "\0browser-session")
         .digest("hex");
-    const cacheKey = checkpointKey(route);
+    const cacheKey = checkpointKey(profile);
     // What the other route last made of this root. When that is this revision, this sync keeps
     // it (see below). A checkpoint that cannot be read is no reason to fail this route's sync.
     const elsewhere = yield* state
-      .withEntry(checkpointKey(route === "api-key" ? "browser-session" : "api-key"), (entry) =>
+      .withEntry(checkpointKey(profile === "metered" ? "unmetered" : "metered"), (entry) =>
         entry.read(),
       )
       .pipe(Effect.orElseSucceed(() => null));
@@ -391,15 +388,9 @@ export const makeBulkAcquisition = Effect.gen(function* () {
       .update(root.microversionId)
       .update(root.tessellationProfile)
       .digest("hex");
-    const read = Effect.fn(function* (
-      request: Omit<OnshapeReadRequest, "connectionId" | "host"> & OnshapeJsonMethod,
-    ) {
+    const read = Effect.fn(function* (request: OnshapeOperationRead & OnshapeJsonMethod) {
       yield* store.checkReserve();
-      return yield* connections.readJson({
-        ...request,
-        connectionId: source.connectionId,
-        host: source.host,
-      });
+      return yield* operation.readJson(request);
     });
     const pin = () =>
       read({
@@ -559,12 +550,12 @@ export const makeBulkAcquisition = Effect.gen(function* () {
           const missing = draft.parts.filter(
             (part) => part.geometryRequired && !reusable.has(part.geometryKey),
           );
-          const batches = sourceGeometryBatches(source, draft, missing);
+          const batches = sourceGeometryBatches(profile, draft, missing);
           // An export costs a submission, a status poll, the download, and for a workspace a
           // revision check, plus fallbacks. Fetch missing sources directly when that costs no
           // more, and always when calls are unmetered, because the export is the slow step.
           if (
-            sourceGeometry(source.connectionId).skipExport ||
+            sourceGeometry(profile).skipExport ||
             batches.length <= (root.originalRevision.kind === "w" ? 4 : 3)
           ) {
             const assets: CadGeometryAsset[] = [];
@@ -578,7 +569,7 @@ export const makeBulkAcquisition = Effect.gen(function* () {
               assets.push(asset);
             }
             yield* fetchAndStore(
-              source,
+              operation,
               draft,
               batches,
               Effect.suspend(() =>
@@ -686,10 +677,8 @@ export const makeBulkAcquisition = Effect.gen(function* () {
           yield* progress.step("downloading", { done: 0 });
           // Report each further MiB, not each chunk.
           let reportedBytes = 0;
-          const downloaded = yield* connections.readBinary({
+          const downloaded = yield* operation.readBinary({
             bulkExport: true,
-            connectionId: source.connectionId,
-            host: root.host,
             path: `${ONSHAPE_API_BASE_PATH}/documents/d/${exported.documentId}/externaldata/${exported.externalId}`,
             query: "",
             beforeRequest: store.checkReserve(),
@@ -769,9 +758,9 @@ export const makeBulkAcquisition = Effect.gen(function* () {
         // Bulk exports can omit bodies. Fetch only absent source geometry, a few batches in
         // memory at a time, pinned to its inspected revision; never publish an incomplete scene.
         yield* fetchAndStore(
-          source,
+          operation,
           draft,
-          sourceGeometryBatches(source, draft, missing),
+          sourceGeometryBatches(profile, draft, missing),
           Effect.suspend(() => progress.step("building", { done: assets.length, total: required })),
           add,
         );

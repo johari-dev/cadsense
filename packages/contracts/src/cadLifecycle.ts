@@ -9,7 +9,13 @@ import {
 } from "./baseSchemas.ts";
 import type { OrchestrationProjectShell, OrchestrationThread } from "./orchestration.ts";
 import { CadCaptureId, CadHash, CadRootKind, CadSnapshotId, CadUuid } from "./cad.ts";
-import { OnshapeApiUsage, OnshapeElementId, OnshapeRoute, OnshapeWorkspaceId } from "./onshape.ts";
+import {
+  OnshapeAccount,
+  OnshapeApiUsage,
+  OnshapeElementId,
+  OnshapeRoute,
+  OnshapeWorkspaceId,
+} from "./onshape.ts";
 
 export const CadOperationId = CadUuid.pipe(Schema.brand("CadOperationId"));
 export type CadOperationId = typeof CadOperationId.Type;
@@ -58,6 +64,13 @@ export const CadOperationApiCalls = Schema.Struct({
   // Absent on an operation that failed before it had a route, and on outcomes recorded before
   // operations chose one.
   route: Schema.optionalKey(OnshapeRoute),
+  // The Onshape account the route acted as, when known: through a browser, its signed-in user.
+  account: Schema.optionalKey(OnshapeAccount),
+  // Onshape refused `from`'s account (`account`, when known) this document, so the operation ran
+  // on the next route the project allows. Absent when nothing was refused.
+  fallback: Schema.optionalKey(
+    Schema.Struct({ from: OnshapeRoute, account: Schema.optionalKey(OnshapeAccount) }),
+  ),
 });
 export type CadOperationApiCalls = typeof CadOperationApiCalls.Type;
 export const CadOperationOutcome = Schema.Struct({

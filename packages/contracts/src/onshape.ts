@@ -65,6 +65,17 @@ export const isBrowserSessionConnectionId = (connectionId: OnshapeConnectionId):
 export const OnshapeRoute = Schema.Literals(["browser-session", "api-key"]);
 export type OnshapeRoute = typeof OnshapeRoute.Type;
 
+/**
+ * An Onshape account an operation acted as: through a browser, the user its tab is signed in as.
+ * `id` is Onshape's user id (the `id` of its `sessioninfo` answer). `name` is absent when Onshape
+ * did not say.
+ */
+export const OnshapeAccount = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  name: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+});
+export type OnshapeAccount = typeof OnshapeAccount.Type;
+
 export const OnshapeDocumentId = TrimmedNonEmptyString.check(
   Schema.isPattern(ONSHAPE_ENTITY_ID_PATTERN),
 ).pipe(Schema.brand("OnshapeDocumentId"));
@@ -415,6 +426,49 @@ export class OnshapeApiKeyRequiredError extends Schema.TaggedErrorClass<OnshapeA
   }
 }
 
+/**
+ * Onshape refused the account of the browser an operation read through this document (401 or
+ * 403). There is no key to check: the tab is signed out, or signed in as someone who may not open
+ * the document. `account` is that someone, when known.
+ */
+export class OnshapeBrowserRefusedError extends Schema.TaggedErrorClass<OnshapeBrowserRefusedError>()(
+  "OnshapeBrowserRefusedError",
+  { account: Schema.optionalKey(OnshapeAccount) },
+) {
+  override get message(): string {
+    const advice =
+      "Sign in to Onshape in this browser tab, with an account that can open this document.";
+    return this.account?.name === undefined ? advice : `${advice} ${this.account.name} cannot.`;
+  }
+}
+
+/**
+ * The browser an operation reads through cannot serve it, and the project allows nothing else,
+ * or the operation was already running there:
+ *
+ * - "no-browser": no browser with the Cadsense extension has the server's relay.
+ * - "not-answering": the browser's Onshape tab did not answer.
+ * - "gone": the browser the operation was reading through went away.
+ * - "wrong-user": that browser is now signed in to Onshape as another account.
+ */
+export class OnshapeBrowserUnavailableError extends Schema.TaggedErrorClass<OnshapeBrowserUnavailableError>()(
+  "OnshapeBrowserUnavailableError",
+  { reason: Schema.Literals(["no-browser", "not-answering", "gone", "wrong-user"]) },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "no-browser":
+        return "This project reads Onshape through the Cadsense browser extension. Open the document in Onshape in a browser that has the extension, then try again.";
+      case "not-answering":
+        return "The Onshape tab in your browser did not answer. Reload it, then try again.";
+      case "gone":
+        return "The browser that was reading Onshape for this project is no longer connected. Open the document in Onshape in that browser, then try again.";
+      case "wrong-user":
+        return "The browser signed in to Onshape as another account while this ran. Try again.";
+    }
+  }
+}
+
 export const OnshapeConnectionPersistenceOperation = Schema.Literals([
   "list",
   "create",
@@ -451,6 +505,8 @@ export const OnshapeConnectionError = Schema.Union([
   OnshapeConnectionConflictError,
   OnshapeBuiltInConnectionError,
   OnshapeApiKeyRequiredError,
+  OnshapeBrowserRefusedError,
+  OnshapeBrowserUnavailableError,
   OnshapeConnectionPersistenceError,
 ]);
 export type OnshapeConnectionError = typeof OnshapeConnectionError.Type;

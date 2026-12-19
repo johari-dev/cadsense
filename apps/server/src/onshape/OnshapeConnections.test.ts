@@ -955,12 +955,28 @@ it.layer(NodeServices.layer)("OnshapeConnections", (it) => {
   );
 });
 
+/**
+ * Begins an operation on the saved key `connectionId` alone, whose first read is `first`: what a
+ * project that reads with that key only does.
+ */
+const onKey = (
+  connectionId: OnshapeConnectionId,
+  first: { readonly host: string; readonly path: string; readonly query: string },
+) =>
+  Effect.flatMap(OnshapeConnections.OnshapeConnections, (connections) =>
+    connections.begin({
+      ...first,
+      order: [{ kind: OnshapeConnections.API_KEY_ACCESS_KIND, connectionId }],
+    }),
+  );
+
 it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
   const target = {
     host: "https://cad.onshape.com",
     path: "/api/v17/documents/example",
     query: "configuration=Size%3DLarge%3BWidth%3D20+mm",
   };
+  const read = { path: target.path, query: target.query };
 
   it.effect(
     "signs an external 3MF translation as POST and rejects other exports and document-writing options",
@@ -970,9 +986,8 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         const connections = yield* OnshapeConnections.OnshapeConnections;
         const signer = yield* OnshapeRequestSigner.OnshapeRequestSigner;
         const saved = yield* connections.create(createInput);
+        const operation = yield* onKey(saved.connectionId, target);
         const exportRequest = {
-          connectionId: saved.connectionId,
-          host: target.host,
           path: `/api/v17/assemblies/d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}/translations`,
           query: "",
           method: "POST" as const,
@@ -983,7 +998,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
             advancedParams: { configuration: "Length=10 mm;Color=Red+Blue" },
           },
         };
-        yield* connections.readJson(exportRequest);
+        yield* operation.readJson(exportRequest);
         const request = harness.state.requests.at(-1)!;
         assert.equal(request.method, "POST");
         assert.deepEqual(yield* decodeJson(request.body), exportRequest.body);
@@ -1001,7 +1016,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         const threeMfRequest = exportRequest;
         // The server never starts a glTF export, so the rule refuses one before anything is sent.
         const beforeGltf = harness.state.requests.length;
-        const gltfExport = yield* connections
+        const gltfExport = yield* operation
           .readJson({
             ...exportRequest,
             path: exportRequest.path.replace("/translations", "/export/gltf"),
@@ -1011,13 +1026,13 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         assert.equal(gltfExport._tag, "Failure");
         assert.equal(harness.state.requests.length, beforeGltf);
         const beforeRejectedFormat = harness.state.requests.length;
-        const rejectedFormat = yield* connections
+        const rejectedFormat = yield* operation
           .readJson({ ...threeMfRequest, body: { ...threeMfRequest.body, formatName: "STEP" } })
           .pipe(Effect.exit);
         assert.equal(rejectedFormat._tag, "Failure");
         assert.equal(harness.state.requests.length, beforeRejectedFormat);
         const count = harness.state.requests.length;
-        const rejected = yield* connections
+        const rejected = yield* operation
           .readJson({ ...exportRequest, body: { ...exportRequest.body, storeInDocument: true } })
           .pipe(Effect.exit);
         assert.equal(rejected._tag, "Failure");
@@ -1034,6 +1049,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         const connections = yield* OnshapeConnections.OnshapeConnections;
         const signer = yield* OnshapeRequestSigner.OnshapeRequestSigner;
         const saved = yield* connections.create(createInput);
+        const operation = yield* onKey(saved.connectionId, target);
         harness.state.responses.push(
           {
             status: 307,
@@ -1049,9 +1065,8 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
           },
         );
         let checks = 0;
-        const result = yield* connections.readBinary({
-          ...target,
-          connectionId: saved.connectionId,
+        const result = yield* operation.readBinary({
+          ...read,
           beforeRequest: Effect.sync(() => {
             checks++;
           }),
@@ -1061,7 +1076,8 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
           contentType: "model/gltf+json",
         });
         assert.equal(checks, 3);
-        const requests = harness.state.requests.slice(1);
+        // After the key's verification and the operation's first read.
+        const requests = harness.state.requests.slice(2);
         assert.deepEqual(
           requests.map((item) => item.url),
           [
@@ -1097,6 +1113,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
       return Effect.gen(function* () {
         const connections = yield* OnshapeConnections.OnshapeConnections;
         const saved = yield* connections.create(createInput);
+        const operation = yield* onKey(saved.connectionId, target);
         for (const location of [
           "https://example.com/asset",
           "https://cad.onshape.com.example.com/asset",
@@ -1111,18 +1128,14 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
           const calls = harness.state.requests.length;
           harness.state.responses.push({ status: 307, retryAfter: null, location });
           assert.equal(
-            (yield* connections
-              .readBinary({ ...target, connectionId: saved.connectionId })
-              .pipe(Effect.flip))._tag,
+            (yield* operation.readBinary(read).pipe(Effect.flip))._tag,
             "OnshapeRedirectError",
           );
           assert.equal(harness.state.requests.length, calls + 1);
         }
         harness.state.responses.push({ status: 307, retryAfter: null });
         assert.equal(
-          (yield* connections
-            .readBinary({ ...target, connectionId: saved.connectionId })
-            .pipe(Effect.flip))._tag,
+          (yield* operation.readBinary(read).pipe(Effect.flip))._tag,
           "OnshapeRedirectError",
         );
       }).pipe(Effect.provide(harness.layer));
@@ -1134,6 +1147,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
       const saved = yield* connections.create(createInput);
+      const operation = yield* onKey(saved.connectionId, target);
       for (let index = 0; index < 4; index++)
         harness.state.responses.push({
           status: 307,
@@ -1141,20 +1155,17 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
           location: `/asset/${index}`,
         });
       assert.equal(
-        (yield* connections
-          .readBinary({ ...target, connectionId: saved.connectionId })
-          .pipe(Effect.flip))._tag,
+        (yield* operation.readBinary(read).pipe(Effect.flip))._tag,
         "OnshapeRedirectError",
       );
-      assert.equal(harness.state.requests.length, 5);
+      // The key's verification, the operation's first read, then the four hops.
+      assert.equal(harness.state.requests.length, 6);
       harness.state.responses.push({ status: 307, retryAfter: null, location: "/asset/json" });
       assert.equal(
-        (yield* connections
-          .readJson({ ...target, connectionId: saved.connectionId })
-          .pipe(Effect.asVoid, Effect.flip))._tag,
+        (yield* operation.readJson(read).pipe(Effect.asVoid, Effect.flip))._tag,
         "OnshapeRedirectError",
       );
-      assert.equal(harness.state.requests.length, 6);
+      assert.equal(harness.state.requests.length, 7);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -1163,13 +1174,13 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
       const saved = yield* connections.create(createInput);
+      const operation = yield* onKey(saved.connectionId, target);
       const failure = new ReserveFailure();
       const totals: number[] = [];
       assert.strictEqual(
-        yield* connections
+        yield* operation
           .readBinary({
-            ...target,
-            connectionId: saved.connectionId,
+            ...read,
             beforeChunk: (received) => {
               totals.push(received);
               return Effect.fail(failure);
@@ -1179,7 +1190,8 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         failure,
       );
       assert.deepEqual(totals, [3]);
-      assert.equal(harness.state.requests.length, 2);
+      // The key's verification, the operation's first read, then the read that failed.
+      assert.equal(harness.state.requests.length, 3);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -1188,25 +1200,25 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
       const saved = yield* connections.create(createInput);
+      const operation = yield* onKey(saved.connectionId, target);
       const failure = new ReserveFailure();
       assert.equal(
-        yield* connections
+        yield* operation
           .readBinary({
-            ...target,
-            connectionId: saved.connectionId,
+            ...read,
             beforeRequest: Effect.fail(failure),
           })
           .pipe(Effect.flip),
         failure,
       );
-      assert.equal(harness.state.requests.length, 1);
+      // The key's verification and the operation's first read only.
+      assert.equal(harness.state.requests.length, 2);
       harness.state.responses.push({ status: 307, retryAfter: null, location: "/asset/final" });
       let checks = 0;
       assert.equal(
-        yield* connections
+        yield* operation
           .readBinary({
-            ...target,
-            connectionId: saved.connectionId,
+            ...read,
             beforeRequest: Effect.suspend(() =>
               ++checks === 1 ? Effect.void : Effect.fail(failure),
             ),
@@ -1215,7 +1227,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         failure,
       );
       assert.equal(checks, 2);
-      assert.equal(harness.state.requests.length, 2);
+      assert.equal(harness.state.requests.length, 3);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -1224,6 +1236,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
       const saved = yield* connections.create(createInput);
+      const operation = yield* onKey(saved.connectionId, target);
       for (const [status, tag] of [
         [401, "OnshapeInvalidCredentialsError"],
         [402, "OnshapeAnnualQuotaExceededError"],
@@ -1232,28 +1245,19 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         [500, "OnshapeNetworkError"],
       ] as const) {
         harness.state.status = status;
-        assert.equal(
-          (yield* connections
-            .readBinary({ ...target, connectionId: saved.connectionId })
-            .pipe(Effect.flip))._tag,
-          tag,
-        );
+        assert.equal((yield* operation.readBinary(read).pipe(Effect.flip))._tag, tag);
       }
       harness.state.responses.push(
         { status: 307, retryAfter: null, location: "/asset/final" },
         { status: 429, retryAfter: "60" },
       );
       assert.equal(
-        (yield* connections
-          .readBinary({ ...target, connectionId: saved.connectionId })
-          .pipe(Effect.flip))._tag,
+        (yield* operation.readBinary(read).pipe(Effect.flip))._tag,
         "OnshapeRateLimitError",
       );
       const calls = harness.state.requests.length;
       assert.equal(
-        (yield* connections
-          .readBinary({ ...target, connectionId: saved.connectionId })
-          .pipe(Effect.flip))._tag,
+        (yield* operation.readBinary(read).pipe(Effect.flip))._tag,
         "OnshapeRateLimitError",
       );
       assert.equal(harness.state.requests.length, calls);
@@ -1272,10 +1276,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         accessKeyId: NEW_ACCESS_KEY,
         secretKey: NEW_SECRET_KEY,
       });
-      const body = yield* connections.readJson({
-        ...target,
-        connectionId: saved.connectionId,
-      });
+      const { body } = yield* onKey(saved.connectionId, target);
       assert.deepEqual(body, { elements: [] });
       const request = harness.state.requests[2]!;
       assert.equal(request.url, `${target.host}${target.path}?${target.query}`);
@@ -1301,24 +1302,23 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
       return Effect.gen(function* () {
         const connections = yield* OnshapeConnections.OnshapeConnections;
         const saved = yield* connections.create(createInput);
-        const read = { ...target, connectionId: saved.connectionId };
+        const read = onKey(saved.connectionId, target);
         assert.equal(
-          (yield* connections
-            .readJson({
-              ...read,
-              connectionId: OnshapeConnectionId.make("00000000-0000-4000-8000-000000000000"),
-            })
-            .pipe(Effect.asVoid, Effect.flip))._tag,
+          (yield* onKey(
+            OnshapeConnectionId.make("00000000-0000-4000-8000-000000000000"),
+            target,
+          ).pipe(Effect.asVoid, Effect.flip))._tag,
           "OnshapeConnectionNotFoundError",
         );
         assert.equal(
-          (yield* connections
-            .readJson({ ...read, host: "https://enterprise.onshape.com" })
-            .pipe(Effect.asVoid, Effect.flip))._tag,
+          (yield* onKey(saved.connectionId, {
+            ...target,
+            host: "https://enterprise.onshape.com",
+          }).pipe(Effect.asVoid, Effect.flip))._tag,
           "OnshapeInvalidHostError",
         );
         harness.state.failRead = true;
-        const failure = yield* connections.readJson(read).pipe(Effect.asVoid, Effect.flip);
+        const failure = yield* read.pipe(Effect.asVoid, Effect.flip);
         assert.equal(failure._tag, "OnshapeInvalidCredentialsError");
         assert.notInclude(failure.message, OLD_SECRET_KEY);
         assert.notProperty(failure, "cause");
@@ -1331,18 +1331,18 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         ]) {
           harness.state.secrets.set(secret, new TextEncoder().encode(text));
           assert.equal(
-            (yield* connections.readJson(read).pipe(Effect.asVoid, Effect.flip))._tag,
+            (yield* read.pipe(Effect.asVoid, Effect.flip))._tag,
             "OnshapeInvalidCredentialsError",
           );
         }
         harness.state.secrets.clear();
         assert.equal(
-          (yield* connections.readJson(read).pipe(Effect.asVoid, Effect.flip))._tag,
+          (yield* read.pipe(Effect.asVoid, Effect.flip))._tag,
           "OnshapeInvalidCredentialsError",
         );
         yield* connections.remove({ connectionId: saved.connectionId });
         assert.equal(
-          (yield* connections.readJson(read).pipe(Effect.asVoid, Effect.flip))._tag,
+          (yield* read.pipe(Effect.asVoid, Effect.flip))._tag,
           "OnshapeConnectionNotFoundError",
         );
         assert.equal(harness.state.requests.length, 1);
@@ -1364,16 +1364,16 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         "/api/v9/a",
       ]) {
         assert.equal(
-          (yield* connections
-            .readJson({ ...target, path, connectionId: saved.connectionId })
-            .pipe(Effect.asVoid, Effect.flip))._tag,
+          (yield* onKey(saved.connectionId, { ...target, path }).pipe(Effect.asVoid, Effect.flip))
+            ._tag,
           "OnshapeNetworkError",
         );
       }
       assert.equal(
-        (yield* connections
-          .readJson({ ...target, query: "x=1#fragment", connectionId: saved.connectionId })
-          .pipe(Effect.asVoid, Effect.flip))._tag,
+        (yield* onKey(saved.connectionId, { ...target, query: "x=1#fragment" }).pipe(
+          Effect.asVoid,
+          Effect.flip,
+        ))._tag,
         "OnshapeNetworkError",
       );
       assert.equal(harness.state.requests.length, 1);
@@ -1394,23 +1394,17 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
       ] as const) {
         harness.state.status = status;
         assert.equal(
-          (yield* connections
-            .readJson({ ...target, connectionId: saved.connectionId })
-            .pipe(Effect.asVoid, Effect.flip))._tag,
+          (yield* onKey(saved.connectionId, target).pipe(Effect.asVoid, Effect.flip))._tag,
           tag,
         );
       }
       harness.state.status = 429;
       harness.state.retryAfter = "60";
-      yield* connections
-        .readJson({ ...target, connectionId: saved.connectionId })
-        .pipe(Effect.asVoid, Effect.flip);
+      yield* onKey(saved.connectionId, target).pipe(Effect.asVoid, Effect.flip);
       const count = harness.state.requests.length;
       harness.state.status = 200;
       assert.equal(
-        (yield* connections
-          .readJson({ ...target, connectionId: saved.connectionId })
-          .pipe(Effect.asVoid, Effect.flip))._tag,
+        (yield* onKey(saved.connectionId, target).pipe(Effect.asVoid, Effect.flip))._tag,
         "OnshapeRateLimitError",
       );
       assert.equal(
@@ -1421,7 +1415,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
       );
       assert.equal(harness.state.requests.length, count);
       yield* TestClock.adjust("60 seconds");
-      yield* connections.readJson({ ...target, connectionId: saved.connectionId });
+      yield* onKey(saved.connectionId, target);
       assert.equal(harness.state.requests.length, count + 1);
     }).pipe(Effect.provide(harness.layer));
   });
@@ -1433,17 +1427,16 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
       const saved = yield* connections.create(createInput);
       harness.state.verificationStarted = yield* Deferred.make<void>();
       harness.state.verificationRelease = yield* Deferred.make<void>();
-      const read = yield* connections
-        .readJson({ ...target, connectionId: saved.connectionId })
-        .pipe(Effect.forkChild);
+      const read = yield* onKey(saved.connectionId, target).pipe(
+        Effect.map((operation) => operation.body),
+        Effect.forkChild,
+      );
       yield* Deferred.await(harness.state.verificationStarted);
       yield* connections.remove({ connectionId: saved.connectionId });
       yield* Deferred.succeed(harness.state.verificationRelease, undefined);
       assert.deepEqual(yield* Fiber.join(read), { elements: [] });
       assert.equal(
-        (yield* connections
-          .readJson({ ...target, connectionId: saved.connectionId })
-          .pipe(Effect.asVoid, Effect.flip))._tag,
+        (yield* onKey(saved.connectionId, target).pipe(Effect.asVoid, Effect.flip))._tag,
         "OnshapeConnectionNotFoundError",
       );
       assert.equal(harness.state.requests.length, 2);
@@ -1457,20 +1450,26 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
     path: "/api/v17/documents/example",
     query: "",
   };
-  const browserSession = { ...target, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID };
+  /** An operation through the browser alone, whose first read is `target`. */
+  const browserSession = Effect.flatMap(OnshapeConnections.OnshapeConnections, (connections) =>
+    connections.begin({ ...target, order: [{ kind: "browser-session" }] }),
+  );
+  const read = { path: target.path, query: target.query };
 
   it.effect("relays the browser session connection's reads unsigned and counts them", () => {
     const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
 
-      assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
-      assert.deepEqual((yield* connections.readBinary(browserSession)).bytes, new Uint8Array([9]));
+      const operation = yield* browserSession;
+      assert.deepEqual(operation.body, { via: "relay" });
+      assert.deepEqual((yield* operation.readBinary(read)).bytes, new Uint8Array([9]));
 
       assert.equal(harness.state.requests.length, 0);
-      assert.equal(harness.state.relayRequests.length, 2);
+      // The sign-in check, the first read, the binary read.
+      assert.equal(harness.state.relayRequests.length, 3);
       assert.equal(
-        harness.state.relayRequests[0]?.url,
+        harness.state.relayRequests[1]?.url,
         "https://cad.onshape.com/api/v17/documents/example",
       );
       for (const request of harness.state.relayRequests) {
@@ -1478,7 +1477,7 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
         assert.isUndefined(request.headers["On-Nonce"]);
       }
       assert.equal(harness.state.secrets.size, 0);
-      assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 2);
+      assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 3);
       assert.deepEqual(
         (yield* connections.list()).connections.map((connection) => connection.connectionId),
         [BROWSER_SESSION_ONSHAPE_CONNECTION_ID],
@@ -1491,7 +1490,7 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
       const saved = yield* connections.create(createInput);
-      yield* connections.readJson({ ...target, connectionId: saved.connectionId });
+      yield* onKey(saved.connectionId, target);
       yield* connections.replaceCredentials({
         connectionId: saved.connectionId,
         host: "cad.onshape.com",
@@ -1526,8 +1525,7 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
     const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
     harness.state.relayStatus = 401;
     return Effect.gen(function* () {
-      const connections = yield* OnshapeConnections.OnshapeConnections;
-      const error = yield* connections.readJson(browserSession).pipe(Effect.asVoid, Effect.flip);
+      const error = yield* browserSession.pipe(Effect.asVoid, Effect.flip);
       assert.equal(error._tag, "OnshapeInvalidCredentialsError");
     }).pipe(Effect.provide(harness.layer));
   });
@@ -1554,7 +1552,7 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
       for (const error of errors) assert.equal(error._tag, "OnshapeBuiltInConnectionError");
       assert.equal(harness.state.requests.length, 0);
       assert.equal(harness.state.relayRequests.length, 0);
-      assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
+      assert.deepEqual((yield* browserSession).body, { via: "relay" });
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -1562,9 +1560,9 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
     const harness = makeMemoryHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
-      const error = yield* connections.readJson(browserSession).pipe(Effect.asVoid, Effect.flip);
+      const error = yield* browserSession.pipe(Effect.asVoid, Effect.flip);
 
-      assert.equal(error._tag, "OnshapeConnectionNotFoundError");
+      assert.equal(error._tag, "OnshapeBrowserUnavailableError");
       assert.deepEqual((yield* connections.list()).connections, []);
       assert.equal(harness.state.requests.length, 0);
     }).pipe(Effect.provide(harness.layer));
@@ -1579,7 +1577,7 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
       const withRelay = makeHarness(persistence, undefined, true);
       const saved = yield* Effect.gen(function* () {
         const connections = yield* OnshapeConnections.OnshapeConnections;
-        yield* connections.readJson(browserSession);
+        yield* browserSession;
         return yield* connections.create(createInput);
       }).pipe(Effect.provide(withRelay.layer));
 
@@ -1587,28 +1585,26 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
       const withoutRelay = makeHarness(persistence, withRelay.state);
       yield* Effect.gen(function* () {
         const connections = yield* OnshapeConnections.OnshapeConnections;
-        const error = yield* connections.readJson(browserSession).pipe(Effect.asVoid, Effect.flip);
-        const binaryError = yield* connections
-          .readBinary(browserSession)
-          .pipe(Effect.asVoid, Effect.flip);
+        const error = yield* browserSession.pipe(Effect.asVoid, Effect.flip);
 
-        assert.equal(error._tag, "OnshapeConnectionNotFoundError");
-        assert.equal(binaryError._tag, "OnshapeConnectionNotFoundError");
+        assert.equal(error._tag, "OnshapeBrowserUnavailableError");
         assert.deepEqual(
           (yield* connections.list()).connections.map((connection) => connection.connectionId),
           [saved.connectionId],
         );
         // Nothing was signed with a placeholder key or sent anywhere.
         assert.equal(withRelay.state.requests.length, 1);
-        assert.equal(withRelay.state.relayRequests.length, 1);
+        // The sign-in check and the first read of the first server.
+        assert.equal(withRelay.state.relayRequests.length, 2);
       }).pipe(Effect.provide(withoutRelay.layer));
 
       // A later server with a relay finds the same connection, through every startup sweep.
       const again = makeHarness(persistence, withRelay.state, true);
       yield* Effect.gen(function* () {
         const connections = yield* OnshapeConnections.OnshapeConnections;
-        assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
-        assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 2);
+        assert.deepEqual((yield* browserSession).body, { via: "relay" });
+        // Two calls on each server with a relay: the sign-in check and the first read.
+        assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 4);
         assert.equal((yield* connections.list()).connections.length, 2);
       }).pipe(Effect.provide(again.layer));
     }),
@@ -1657,21 +1653,22 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
           (yield* connections.list()).connections.map((connection) => connection.name).sort(),
           ["Browser session 2", "browser session"],
         );
-        assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
+        assert.deepEqual((yield* browserSession).body, { via: "relay" });
       }).pipe(Effect.provide(withRelay.layer));
     }),
   );
 
-  it("reads the browser session connection through a tab and every other with its key", () => {
-    assert.equal(
-      OnshapeConnections.onshapeAccessKind(BROWSER_SESSION_ONSHAPE_CONNECTION_ID),
-      "browser-session",
+  it("tries the browser first, then the key a project saved, or the one saved key", () => {
+    const key = OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111");
+    assert.deepEqual(
+      OnshapeConnections.onshapeAccessOrder({
+        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+      }),
+      [{ kind: "browser-session" }, { kind: "api-key" }],
     );
-    assert.equal(
-      OnshapeConnections.onshapeAccessKind(
-        OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111"),
-      ),
-      "api-key",
-    );
+    assert.deepEqual(OnshapeConnections.onshapeAccessOrder({ connectionId: key }), [
+      { kind: "browser-session" },
+      { kind: "api-key", connectionId: key },
+    ]);
   });
 });
