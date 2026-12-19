@@ -34,8 +34,8 @@ export interface OnshapeOperationRoute extends Omit<CadOperationApiCalls, "calls
 /**
  * What Onshape code reports while a CAD operation runs. `step` names the current sync step, with
  * the units it has finished when it counts them; `apiCall` records one call the operation made on
- * its route; `route` records that route, once it is decided. Outside a tracked operation all
- * three do nothing, so the same code serves scripts and tests.
+ * its route; `route` records that route, once it is decided, and the live entry shows a chosen
+ * one. Outside a tracked operation all three do nothing, so the same code serves scripts and tests.
  */
 export interface CadProgressReporterShape {
   readonly step: (
@@ -127,8 +127,13 @@ export const make = Effect.gen(function* () {
         return update((entry) => ({ ...entry, apiCalls }));
       }),
       route: (decided) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           route = Option.some(decided);
+          // An access passed over names no route: the live entry keeps the one chosen, if any.
+          const chosen = decided.chosen ? decided.route : undefined;
+          return chosen === undefined
+            ? Effect.void
+            : update((entry) => ({ ...entry, route: chosen }));
         }),
     };
     return {

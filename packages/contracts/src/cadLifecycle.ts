@@ -154,7 +154,11 @@ export const CadOperationProgress = Schema.Struct({
   // Units the step has finished, and how many it has when known: parts, or bytes downloaded.
   done: Schema.optionalKey(NonNegativeInt),
   total: Schema.optionalKey(NonNegativeInt),
+  // Every Onshape call the operation made so far, on whichever route. Only a key's are metered.
   apiCalls: NonNegativeInt,
+  // The route the operation chose, once it chose one. A browser's calls are not metered, so the
+  // sync toast shows a count, and its "API" badge, for "api-key" only.
+  route: Schema.optionalKey(OnshapeRoute),
 });
 export type CadOperationProgress = typeof CadOperationProgress.Type;
 export const CadOperation = Schema.Struct({
