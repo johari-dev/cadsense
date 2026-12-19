@@ -117,6 +117,18 @@ export const OnshapePageSession = Schema.Struct({
 export type OnshapePageSession = typeof OnshapePageSession.Type;
 
 /**
+ * One parameter of the configuration a tab's address names, as Onshape shows it to a person: the
+ * parameter's id in the address, its name, and its value with Onshape's display units ("30 in").
+ * The Onshape page reads these from Onshape (`onshapeConfigurationNamesUrl`).
+ */
+export const OnshapeConfigurationName = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  value: Schema.String,
+});
+export type OnshapeConfigurationName = typeof OnshapeConfigurationName.Type;
+
+/**
  * A message posted between the Onshape page, the extension's `desktop.html` and the web app it
  * frames as the Onshape sidebar. `sidebarEmbed.ts` says who sends each kind, and holds the
  * extension's decoder for it, which must give this Schema's answers.
@@ -130,6 +142,7 @@ export const SidebarEmbedMessage = Schema.Union([
       title: Schema.String,
       opened: Schema.optionalKey(Schema.Boolean),
       session: Schema.optionalKey(OnshapePageSession),
+      configurationNames: Schema.optionalKey(Schema.Array(OnshapeConfigurationName)),
     }),
   }),
   Schema.Struct({ cadsenseServer: Schema.Literals(["connected", "lost"]) }),

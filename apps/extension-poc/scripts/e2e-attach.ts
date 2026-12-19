@@ -61,6 +61,13 @@
  *    out of the address. The sidebar shows a model of its own for each, the server holds one for
  *    each, and each is the same model again after the page is loaded again and after the sidebar
  *    is closed and opened.
+ *    The sidebar's header says "Opened in" and the configuration: none for the default, Onshape's
+ *    names for the other ("EffectiveLength = 30 in", which this public document gives a
+ *    signed-out tab), still after Onshape took the configuration out of the address. The page
+ *    reads the names once per load. A stand-in Onshape that refuses the read, or never answers
+ *    it, leaves the address's own text ("EffectiveLength = 0.762 meter") at once, and no error.
+ *    At the mock's 420 px, with a thread open, the three lines fit the 52 px header, and four
+ *    parameters are one line cut with an ellipsis, whole in the tooltip.
  *
  * The profile is signed out of Onshape, and the run never signs in. No agent runs, so it spends
  * nothing of a Claude or Codex plan.
@@ -83,6 +90,9 @@
  *   restarted-toolbar.png     the toolbar page on the restarted server
  *   configuration-default.png the Onshape tab in its default configuration, with its model
  *   configuration-other.png   the same tab in the other configuration, with that one's model
+ *   header-one-parameter.png  the sidebar's header at 420 px: name, "Opened in", thread
+ *   header-four-parameters.png  the same with four parameters, cut with an ellipsis
+ *   header-*-hover.png        the sidebar with the line's tooltip, the whole list
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
  *   base/                     the stand-in desktop's base dir: the server's data, its log
@@ -1004,6 +1014,34 @@ try {
   const configuredUrl = new URL(defaultUrl);
   configuredUrl.searchParams.set("configuration", values["onshape-configuration"]);
   const shownShell = inTab.locator("[data-embed-shell][data-embed-project]");
+  /** Each read the Onshape tab made of a configuration's names, with when. */
+  const namesReads: Array<{ readonly at: number; readonly url: string }> = [];
+  tab.on("request", (request) => {
+    if (request.url().includes("/configurationencodings/"))
+      namesReads.push({ at: Date.now(), url: request.url() });
+  });
+  const line = inTab.locator("[data-embed-configuration]");
+  /**
+   * What the sidebar's header shows: its height and the app's top bar height, the "Opened in"
+   * line (null with none), how many lines its title column has, whether they all sit inside the
+   * header, and whether the line is cut with an ellipsis.
+   */
+  const headerShows = () =>
+    inTab.locator("[data-embed-shell] > header").evaluate((header) => {
+      const box = header.getBoundingClientRect();
+      const shown = header.querySelector<HTMLElement>("[data-embed-configuration]");
+      const column = shown?.parentElement;
+      const rows = column ? [...column.children].map((row) => row.getBoundingClientRect()) : [];
+      return {
+        height: box.height,
+        topbar: getComputedStyle(header).getPropertyValue("--workspace-topbar-height").trim(),
+        width: box.width,
+        line: shown?.textContent ?? null,
+        rows: rows.length,
+        fits: rows.every((row) => row.top >= box.top && row.bottom <= box.bottom),
+        truncated: shown ? shown.scrollWidth > shown.clientWidth : false,
+      };
+    });
   /** Loads the Onshape tab at `url`, presses the Cadsense button, and reads what the sidebar is on. */
   const sidebarOn = async (url: URL, picture?: string) => {
     await tab.goto(url.href, { waitUntil: "domcontentloaded" });
@@ -1037,10 +1075,30 @@ try {
     };
   };
   const defaultFirst = await sidebarOn(defaultUrl, "configuration-default.png");
+  const defaultHeader = await headerShows();
   const configuredFirst = await sidebarOn(configuredUrl, "configuration-other.png");
+  // The header names the configuration the link opened the tab in, though Onshape has taken it
+  // out of the address. Onshape's read gives the names it shows: this public document answers
+  // a signed-out tab.
+  const configuredHeader = await headerShows();
+  const friendly = await line
+    .filter({ hasText: "EffectiveLength = 30 in" })
+    .waitFor({ timeout: 30_000 })
+    .then(
+      () => true,
+      () => false,
+    );
+  // A while later, the address still bare: the line stays.
+  await tab.waitForTimeout(5_000);
+  const configuredLater = { header: await headerShows(), address: tab.url() };
   // Each again, after a new load of the page.
   const defaultAgain = await sidebarOn(defaultUrl);
+  const readsBeforeAgain = namesReads.length;
   const configuredAgain = await sidebarOn(configuredUrl);
+  await line
+    .filter({ hasText: "= 30 in" })
+    .waitFor({ timeout: 30_000 })
+    .catch(() => undefined);
   // And after the sidebar is closed and opened on the page as it is.
   // The close is sent as a DOM event, not a pointer click. Headless Chromium gave a pointer click
   // on the sidebar's frame, just after a load of the page, to the frame's element in the Onshape
@@ -1093,6 +1151,144 @@ try {
         model.id === configuredFirst.project &&
         model.configuration === values["onshape-configuration"],
     );
+
+  // The header's "Opened in" line. Onshape's names for this document's configuration, from a
+  // signed-out tab: "EffectiveLength = 30 in". The address's own text, when the read is refused
+  // or never answers: "EffectiveLength = 0.762 meter".
+  const readsAfterAgain = namesReads.slice(readsBeforeAgain);
+  const reopenedLine = await line.textContent().catch(() => null);
+  const fitsTopbar = (shown: Awaited<ReturnType<typeof headerShows>>) =>
+    shown.topbar === "52px" && shown.height === 52 && shown.fits;
+  checks["a tab opened with no configuration has no Opened in line, and the 52 px header"] =
+    defaultHeader.line === null && fitsTopbar(defaultHeader);
+  checks["a configured tab's header shows Opened in with the configuration, in 52 px"] =
+    configuredHeader.line !== null &&
+    /^Opened in EffectiveLength = (?:0\.762 meter|30 in)$/.test(configuredHeader.line) &&
+    fitsTopbar(configuredHeader);
+  checks["Onshape's read gave the names it shows: Opened in EffectiveLength = 30 in"] = friendly;
+  checks["the line stays after Onshape took the configuration out of the address"] =
+    configuredFirst.bareAddress &&
+    !new URL(configuredLater.address).searchParams.has("configuration") &&
+    configuredLater.header.line === "Opened in EffectiveLength = 30 in";
+  checks["one load of a configured tab reads its names once, also after a close and reopen"] =
+    readsAfterAgain.length === 1 && reopenedLine === "Opened in EffectiveLength = 30 in";
+
+  // A stand-in Onshape refuses the read, then never answers it: the header shows the address's
+  // text at once, and keeps it, with no error.
+  // One function, so `unroute` takes away the very route `route` set.
+  const isNamesRead = (url: URL) => url.pathname.includes("/configurationencodings/");
+  const standIn = async (answer: "refuse" | "hang") => {
+    const held: Route[] = [];
+    await tab.route(isNamesRead, (route) =>
+      answer === "refuse"
+        ? route.fulfill({ status: 403, body: '{"message":"Forbidden","status":403}' })
+        : void held.push(route),
+    );
+    await sidebarOn(configuredUrl);
+    const atOnce = await headerShows();
+    // Past the page's 10 second limit on the read.
+    await tab.waitForTimeout(answer === "hang" ? 12_000 : 3_000);
+    const later = await headerShows();
+    // The import card below has its own signed-out failure. The header has none.
+    const errors = await inTab
+      .locator("[data-embed-shell] > header")
+      .getByText(/error|fail|could not|couldn't/i)
+      .count();
+    await tab.unroute(isNamesRead);
+    for (const route of held) await route.abort().catch(() => undefined);
+    return { atOnce, later, errors };
+  };
+  const refused = await standIn("refuse");
+  const hung = await standIn("hang");
+  const decoded = "Opened in EffectiveLength = 0.762 meter";
+  checks["a refused read leaves the address's text, with no error"] =
+    refused.atOnce.line === decoded && refused.later.line === decoded && refused.errors === 0;
+  checks["a read that never answers does not hold the header, and leaves the address's text"] =
+    hung.atOnce.line === decoded && hung.later.line === decoded && hung.errors === 0;
+
+  // The header at the mock's 420 px, with a thread open: three lines. One parameter, then four.
+  const fourUrl = new URL(defaultUrl);
+  fourUrl.searchParams.set(
+    "configuration",
+    "EffectiveLength=0.508+meter;List_SuhRK5LkLKyMck=Default;Bore_Adder=0.0002032+meter;Tube_OD=0.0508+meter",
+  );
+  const headerAt420 = async (url: URL, threadTitle: string, picture: string) => {
+    await sidebarOn(url);
+    await tab.evaluate(() =>
+      document.documentElement.style.setProperty("--cadsense-panel-width", "420px"),
+    );
+    const projectId = (await shownShell.getAttribute("data-embed-project")) ?? "";
+    const threadId = `attach-e2e-header-${Date.now()}`;
+    const made = await fetch(new URL("api/orchestration/dispatch", second.httpUrl), {
+      method: "POST",
+      headers: { authorization: `Bearer ${second.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "thread.create",
+        commandId: `${threadId}-command`,
+        threadId,
+        projectId,
+        title: threadTitle,
+        modelSelection: { instanceId: "claude", model: "claude-haiku" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: new Date().toISOString(),
+      }),
+    });
+    await inTab.locator('[data-embed-tab="threads"]').click();
+    await inTab.locator(`[data-testid="thread-title-${threadId}"]`).click({ timeout: 60_000 });
+    await inTab.locator("[data-embed-thread-menu]").waitFor({ timeout: 60_000 });
+    // Onshape's names, when its read answers: its lengths are in inches, the address's in meters.
+    await line
+      .filter({ hasNotText: "meter" })
+      .waitFor({ timeout: 30_000 })
+      .catch(() => undefined);
+    const header = inTab.locator("[data-embed-shell] > header");
+    await header.screenshot({ path: NodePath.join(out, picture) });
+    const shown = await headerShows();
+    await line.hover();
+    const tip = inTab.locator('[data-slot="tooltip-popup"]');
+    const tipText = await tip
+      .waitFor({ timeout: 5_000 })
+      .then(() => tip.textContent())
+      .catch(() => null);
+    await tab
+      .locator("#cadsense-poc-panel")
+      .screenshot({ path: NodePath.join(out, picture.replace(".png", "-hover.png")) })
+      .catch(() => undefined);
+    await inTab.locator("[data-embed-shell] > header").hover({ position: { x: 4, y: 4 } });
+    return { made: made.status, shown, tipText };
+  };
+  const one = await headerAt420(
+    configuredUrl,
+    "Roller clearance review",
+    "header-one-parameter.png",
+  );
+  const four = await headerAt420(fourUrl, "Roller clearance review", "header-four-parameters.png");
+  seen.configurationLine = {
+    defaultHeader,
+    configuredHeader,
+    friendly,
+    configuredLater,
+    namesReads,
+    readsAfterAgain,
+    reopenedLine,
+    refused,
+    hung,
+    one,
+    four,
+  };
+  checks["at 420 px the header holds the name, Opened in and the thread in 52 px"] =
+    one.made === 200 &&
+    four.made === 200 &&
+    // The sidebar's 420 px less its 1 px left border, as the mock's 420 px frame.
+    one.shown.width === 419 &&
+    one.shown.line === "Opened in EffectiveLength = 30 in" &&
+    [one.shown, four.shown].every((shown) => shown.rows === 3 && fitsTopbar(shown));
+  checks["four parameters are one line, cut with an ellipsis, and whole on hover"] =
+    four.shown.truncated &&
+    four.shown.line ===
+      "Opened in EffectiveLength = 20 in, Hex Material = 7075, Bore Adder = 0.008 in, Tube OD = 2 in" &&
+    four.tipText === four.shown.line;
   const hostsAtEnd = hostProcesses();
   seen.hostProcesses = { atStart: hostsAtStart, afterKill: hostsAfterKill, atEnd: hostsAtEnd };
   // One host from the start until this run killed it, and its replacement from then on.

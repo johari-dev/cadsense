@@ -5,8 +5,7 @@
  * of the Onshape page. The sidebar slides in at once with a loading shell, and its page fades in
  * over the shell when it has drawn. Its left edge drags to resize it, and the width is kept. While
  * it is open it follows the page to other tabs and documents (`follow`). On a document tab it
- * also keeps a port to the background, and does the two things only a script in the Onshape page
- * can:
+ * also keeps a port to the background, and does what only a script in the Onshape page can:
  *
  * - It reports which Onshape tab is open and whether the user is signed in, to the background and
  *   to the open sidebar. It asks Onshape (`sessioninfo`) at load, again when a relayed call is
@@ -14,6 +13,8 @@
  *   ended or a sign-in made in another tab shows. The background also gets the signed-in user's
  *   id, which the server can tie a call to: such a call runs here only while that user is
  *   signed in.
+ * - It reads the names Onshape shows for the configuration the tab was opened in, once per
+ *   configuration, and sends them to the sidebar's header (`tab-configuration.ts`).
  * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
  *   user's Onshape session, and no API key is needed. `tab-calls.ts` makes them:
  *   `allowedOnshapeCall` decides which calls, and a call the server stopped waiting for is
@@ -36,6 +37,7 @@
 import {
   ONSHAPE_API_BASE_PATH,
   ONSHAPE_PUBLIC_STACK_ORIGIN,
+  onshapeSourceKey,
   onshapeTabKey,
 } from "@cadsense/contracts/onshapeUrls";
 import type { OnshapePageSession, SidebarEmbedMessage } from "@cadsense/contracts";
@@ -50,6 +52,7 @@ import { TAB_PORT_NAME } from "./ports.ts";
 import type { TabMessage, TabRequest } from "./protocol.ts";
 import { tabAddress } from "./tab-address.ts";
 import { makeTabCalls } from "./tab-calls.ts";
+import { makeConfigurationNames } from "./tab-configuration.ts";
 import { followStep, type FollowState } from "./tab-follow.ts";
 
 /**
@@ -444,10 +447,26 @@ function follow(settled: boolean): boolean {
   return true;
 }
 
-/** Sends the sidebar's frame the tab it is on, with the page's sign-in once it is known. */
+/**
+ * The names Onshape shows for the configuration each tab was opened in, read once per
+ * configuration (`tab-configuration.ts`). When they come, the sidebar gets its tab again with
+ * them, if it is still on that configuration.
+ */
+const configurationNames = makeConfigurationNames({
+  fetch: (url, init) => fetch(url, init),
+  named: (key) => {
+    if (told && onshapeSourceKey(told.url) === key) tellSidebar(told, false);
+  },
+});
+
+/**
+ * Sends the sidebar's frame the tab it is on, with the page's sign-in once it is known, and the
+ * names of the tab's configuration once Onshape has given them.
+ */
 function tellSidebar(tab: SidebarTab, opened: boolean) {
   told = tab;
   if (!panel || !("ready" in panel.box.dataset)) return;
+  const names = configurationNames.of(tab.url);
   panel.frame.contentWindow?.postMessage(
     {
       cadsenseTab: {
@@ -457,6 +476,7 @@ function tellSidebar(tab: SidebarTab, opened: boolean) {
         ...(session === null
           ? {}
           : { session: { signedIn: session.signedIn, name: session.name } }),
+        ...(names === undefined ? {} : { configurationNames: names }),
       },
     } satisfies SidebarEmbedMessage,
     extensionOrigin,
@@ -499,9 +519,9 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
   if (message === null || !("cadsensePanel" in message)) return;
   if (message.cadsensePanel === "ready") {
     panel.box.dataset.ready = "";
-    // The page may have moved on while the frame loaded. The frame's address has no sign-in, so
-    // it gets the tab again with it.
-    if (!follow(true) && session !== null && told) tellSidebar(told, false);
+    // The page may have moved on while the frame loaded. The frame's address has no sign-in and
+    // no configuration names, so it gets the tab again with what the page knows of them.
+    if (!follow(true) && told) tellSidebar(told, false);
   }
   if (message.cadsensePanel === "close") setPanelOpen(false);
 });
