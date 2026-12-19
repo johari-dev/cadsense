@@ -8,13 +8,14 @@
  *
  *   node scripts/e2e-attach.ts --onshape-url <public Onshape tab url>
  *                              [--onshape-configuration <a configuration of that tab>]
- *                              [--out <dir>] [--file <cad file>] [--only turn-sync]
+ *                              [--out <dir>] [--file <cad file>] [--only turn-sync|host-upgrade]
  *
  * `pnpm e2e:attach` passes a public document. Without `--onshape-url` the run stops at once: the
  * relay is half of what attach mode is for, and a run that skipped it would pass without it.
  * `--onshape-configuration` is a second configuration of that tab, as Onshape writes one in a
  * link's `configuration` parameter. Its default is one of `pnpm e2e:attach`'s document.
- * `--only turn-sync` runs steps 9 and 10 alone, which have a browser and a base dir of their own.
+ * `--only turn-sync` runs steps 9 and 10 alone, which have a browser and a base dir of their own,
+ * and `--only host-upgrade` step 11 alone, likewise.
  *
  * The real desktop app is Electron and needs a display, so the stand-in does what the desktop
  * does for its server and nothing else: it starts `apps/server/src/bin.ts` with the desktop's
@@ -172,6 +173,9 @@
  *   layout-shifts-turn-sync.json  step 9's layout shifts and composer samples, raw
  *   layout-shifts-turn-sync.txt   the same, ranked by element, with the chat's moves
  *   turn-sync-base/           step 9's base dir, with its server log, host log and database
+ *   upgrade-before.png        step 11: the toolbar page on the desktop's card, its host too old
+ *   upgrade-after.png         the same page after the desktop's update and Try again
+ *   upgrade-base/             step 11's base dir, with its server log and host log
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
  *   host-to-browser.ndjson    each message the main browser's hosts sent it, one per line
@@ -196,8 +200,10 @@ import { onshapeSourceKey, parseOnshapeTabUrl } from "@cadsense/contracts/onshap
 import { embeddedAppUrl, sidebarEmbedSearch } from "@cadsense/contracts/sidebarEmbed";
 import type { BrowserContext, FrameLocator, Page, Route } from "playwright-core";
 
-import { launchWithExtension } from "./chromium.ts";
-import { extensionId, type HostLaunch } from "./install-host.ts";
+import { chromium } from "playwright-core";
+
+import { findChromium, launchWithExtension } from "./chromium.ts";
+import { extensionId, type HostLaunch, installForUserDataDir } from "./install-host.ts";
 import {
   chatMoves,
   dragSidebar,
@@ -212,7 +218,7 @@ const packageDir = NodePath.resolve(import.meta.dirname, "..");
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
-    /** "turn-sync" runs steps 9 and 10 alone. */
+    /** "turn-sync" runs steps 9 and 10 alone, "host-upgrade" step 11. */
     only: { type: "string" },
     file: { type: "string", default: "../server/src/localCad/testFixtures/dm1-id-214.stp" },
     /** A public Onshape tab to open the sidebar on, and to read through. Required. */
@@ -1604,8 +1610,111 @@ function report() {
   process.exitCode = Object.values(checks).every(Boolean) ? 0 : 1;
 }
 
+/**
+ * 11. The desktop's host goes from too old to compatible while the browser stays open, with a
+ * desktop, browser and base dir of its own. Before: the page shows the desktop's card, and no
+ * server gets the relay. The desktop's launcher is then written for a current host, as an update
+ * does. After Try again, with no browser restart: the page frames the app, the server has the
+ * relay, and a read the desktop starts goes through this browser.
+ */
+async function hostUpgrade(onshapeUrl: string) {
+  const base = baseAt(NodePath.join(out, "upgrade-base"));
+  const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-upgrade-profile-"));
+  const logged = () =>
+    NodeFS.existsSync(base.hostLog) ? NodeFS.readFileSync(base.hostLog, "utf8") : "";
+  let upgradeBrowser: BrowserContext | null = null;
+  let upgradeDesktop: Desktop | null = null;
+  try {
+    upgradeDesktop = await startDesktop(base);
+    const server = upgradeDesktop;
+    // A host whose protocol is older than this extension works with.
+    installForUserDataDir(profile, {
+      runtimeFile: base.runtimeFile,
+      e2eHostHello: JSON.stringify({ protocol: 0, version: "0.0.1" }),
+    });
+    const dist = NodePath.join(packageDir, "dist");
+    upgradeBrowser = await chromium.launchPersistentContext(profile, {
+      executablePath: findChromium(),
+      headless: true,
+      viewport: { width: 1280, height: 800 },
+      // As `launchWithExtension`, on a profile this step keeps, to write its launcher again.
+      args: [
+        `--disable-extensions-except=${dist}`,
+        `--load-extension=${dist}`,
+        "--enable-unsafe-swiftshader",
+      ],
+    });
+    const page = upgradeBrowser.pages()[0] ?? (await upgradeBrowser.newPage());
+    await page.goto(toolbarUrl);
+    const before = await settled(page);
+    await page.screenshot({ path: NodePath.join(out, "upgrade-before.png") });
+    // Hosts started for this browser so far, each let go: none gave the server the relay.
+    await sleep(2_000);
+    const relayBefore = logged().includes("took this browser's relay");
+
+    // The update: the launcher now starts a current host. The browser stays open.
+    installForUserDataDir(profile, { runtimeFile: base.runtimeFile });
+    const logStart = logged().length;
+    await Promise.all([
+      page.waitForEvent("load"),
+      page.locator("#status .card").getByRole("button", { name: "Try again" }).click(),
+    ]);
+    const after = await settled(page);
+    await page.screenshot({ path: NodePath.join(out, "upgrade-after.png") });
+    const loggedAfter = () => logged().slice(logStart);
+    const given = await waitForText(loggedAfter, /took this browser's relay/, 30_000);
+
+    // A read the desktop starts: a model made from the document's link in a plain tab on the
+    // server, as in step 0. The host's log names the relayed call and Onshape's answer.
+    const documentId = parseOnshapeTabUrl(onshapeUrl)?.documentId ?? "";
+    const desktopTab = await upgradeBrowser.newPage();
+    await desktopTab.goto(
+      embeddedAppUrl({ server: server.httpUrl, search: "", token: server.token }),
+    );
+    await desktopTab.getByLabel("Onshape link").fill(onshapeUrl, { timeout: 120_000 });
+    await desktopTab.getByLabel("CAD name").fill("After the update");
+    await desktopTab.getByRole("button", { name: "Continue" }).click();
+    const asked = await waitForText(loggedAfter, readOf(documentId), 120_000);
+    const answer = asked
+      ? await waitForText(
+          loggedAfter,
+          new RegExp(`onshape call ${asked[1]} answered (\\d+)`),
+          60_000,
+        )
+      : null;
+    seen.hostUpgrade = {
+      before,
+      relayBefore,
+      after,
+      given: given?.[0] ?? null,
+      read: asked?.[0] ?? null,
+      status: answer?.[1] ?? null,
+      hosts: hostProcesses(base.runtimeFile).hosts.length,
+    };
+    checks["upgrade: a host too old ends the page on the desktop's card, and gets no relay"] =
+      before.reason === "desktop_too_old" && !relayBefore;
+    checks[
+      "upgrade: after the desktop's update, Try again reaches the app, with no browser restart"
+    ] = after.state === "ready" && given !== null;
+    checks["upgrade: then a read the desktop starts goes through the browser's relay"] =
+      answer !== null && /^2\d\d$/.test(answer[1] ?? "");
+  } catch (cause) {
+    checks["upgrade: the step finished"] = false;
+    console.error(cause);
+  } finally {
+    await upgradeBrowser?.close().catch(() => undefined);
+    await upgradeDesktop?.close().catch(() => undefined);
+    NodeFS.rmSync(profile, { recursive: true, force: true });
+  }
+}
+
 if (values.only === "turn-sync") {
   await turnSyncInSidebar(onshapeUrl);
+  report();
+  process.exit();
+}
+if (values.only === "host-upgrade") {
+  await hostUpgrade(onshapeUrl);
   report();
   process.exit();
 }
@@ -2661,4 +2770,5 @@ try {
 }
 
 await turnSyncInSidebar(onshapeUrl);
+await hostUpgrade(onshapeUrl);
 report();
