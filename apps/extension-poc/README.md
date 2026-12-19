@@ -3,7 +3,8 @@
 A Chrome extension that shows the Cadsense web app in a toolbar tab and in a sidebar beside
 Onshape. A native messaging host attaches it to the server the Cadsense desktop app runs, so the
 extension and the desktop app share one database: the same projects, threads and review comments.
-The server reads Onshape through the user's signed-in tab when it can, with no API key.
+The server reads Onshape through the user's signed-in browser when it can, with no API key: the
+extension's background makes those calls with the browser's Onshape cookies, with no tab.
 [ARCHITECTURE.md](ARCHITECTURE.md) has the design, the security model and what is not built yet.
 
 ## The host's two modes
@@ -163,11 +164,16 @@ it, with `--runtime-file`. The server, the web app, the host and the extension a
 runs, so it spends nothing of a Claude or Codex plan. It takes about three minutes, one of
 which is the wait for the server's deadline.
 
-- Desktop first, in a browser and a base folder of its own (`cold-base/`): the stand-in runs,
-  and the browser opens an Onshape document tab and no Cadsense page. The host starts for the
-  tab and gives the server its relay. A model made from the document's link in a plain tab on
-  the server's address is read through the Onshape tab, with no API key. When the Onshape tab
-  closes, the host takes its relay back and exits.
+- The browser's relay, in a browser and a base folder of their own (`cold-base/`), with no
+  Cadsense page. The host starts with the browser, before any tab and before the stand-in. The
+  stand-in starts after it and gets the relay from that host, which watched its runtime file.
+  The browser opens an Onshape document tab. A model made from the document's link in a plain
+  tab on the server's address is read through the relay with no API key, and the extension's
+  background makes the read, not the tab. Then the server's reads of that model still get
+  Onshape's answer through the background with the Onshape tab frozen (the CDP freeze, with the
+  page's script paused, since headless Chromium keeps a visible page running), while the tab
+  reloads, and with no Onshape tab open. The host neither exits nor takes its relay back through
+  the reload and the close. When the browser closes, the host takes its relay back and exits.
 - With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
   running". After the stand-in starts, Try again reaches the app. The page runs on a credential
   the server issued for it, not the runtime file's token, and the relay route refuses that
@@ -177,20 +183,21 @@ which is the wait for the server's deadline.
 - A model and a thread made in a plain browser tab on the server's own address show in the
   extension's toolbar page and in the Onshape sidebar's Threads tab. The extension's API calls go
   to the runtime file's address.
-- The attached server reads the document through the tab, which the host's log shows, and the
+- The attached server reads the document through the relay, which the host's log shows, and the
   model the sidebar makes shows in the plain tab. The profile is signed out of Onshape.
 - The stand-in's server stops and starts again on the same port with the same token, as the
   desktop restarts a server process that crashed. The host gives the new server its relay with no
-  page asking, and that server's read of the document goes through the tab. The new server has
+  page asking, and that server's read of the document goes through the relay. The new server has
   forgotten the page's credential, and the page gets a new one.
-- The script holds a read in the tab until the server's deadline of a minute has passed. The
-  host logs that the server stopped waiting, and the tab's `fetch` is aborted.
-- The host is killed while a read is in the tab, which the script holds there. The tab's
-  `fetch` for it is aborted, and no host gets an answer to it. The browser starts a new host,
-  and the next read is answered by Onshape through it, under an id the old host never used.
+- The script holds a read in the background until the server's deadline of a minute has passed.
+  The host logs that the server stopped waiting, and the background's `fetch` is aborted.
+- The host is killed while a read is in the background, which the script holds there. The
+  background's `fetch` for it is aborted, and no host gets an answer to it. The background starts
+  a new host a second later, and the next read is answered by Onshape through it, under an id
+  the old host never used.
 - The stand-in closes: an open page ends on the card, and so does a page whose frame never got
   the app. It starts again on another port with another token: Try again reaches the new server,
-  and that server's read of the document goes through the tab too.
+  and that server's read of the document goes through the relay too.
 - No host has started a process, at the first card and at the end (read from `/proc`).
 - The extension's own page sends the server no request, from start to end. A page left alone for
   20 seconds sends none that asks whether the server is there.
@@ -219,7 +226,7 @@ The host starts its own server here. There are no fakes.
 - It checks the toolbar page with no host ("isn't installed") and with a host whose server cannot
   start.
 - It checks that the host's relay refuses traversal addresses, other origins, DELETE, PUT and
-  non-export POSTs, and passes a read and an export.
+  non-export POSTs, and passes a read and an export, which the background makes with no tab.
 - It checks the data folder modes (0700, 0600 for the lock and log).
 - It adds a STEP file as a model, picks `--model` (default Opus 5.5), sends a prompt and waits for
   the agent. This spends a little of the signed-in Claude plan on this machine.
@@ -231,12 +238,14 @@ The host starts its own server here. There are no fakes.
 - A first run: a second browser and server with no AI provider ready. The import card must offer
   the reviewer sign-in up to its link, and drop it once a provider is ready. It never finishes a
   sign-in. `--first-run-only` stops after this part.
-- The sidebar in the Onshape page: relay through the tab, binding to the document, resize, tab
+- The sidebar in the Onshape page: the background makes the relayed reads, not the tab, binding
+  to the document, resize, tab
   following, close and reopen, full tab, and an extension reload. The profile is signed out of
   Onshape, so the import ends at "Sign in to Onshape".
 - Calls tied to one browser and one account, sent to the relay as the server would send them:
-  the relay says who it is, a call that names it goes through the tab, a call that names
-  another relay goes nowhere, and the signed-out tab refuses a call that names an Onshape user.
+  the relay says who it is, a call that names it goes through the browser, a call that names
+  another relay goes nowhere, and the signed-out browser refuses a call that names an Onshape
+  user.
 
 Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-desktop/<timestamp>/`, with
 `home/`, the host's data with the server's under `app/`.
@@ -262,7 +271,7 @@ A standalone host:
 Either:
 
 - The background's console: click "service worker" on the extension's card in
-  `chrome://extensions`. It warns when a call goes through a tab that shows another document.
+  `chrome://extensions`.
 
 ## Troubleshooting
 
