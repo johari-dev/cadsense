@@ -273,6 +273,13 @@ export function useHostTestKit() {
         else received.push(message);
       }
     });
+    /** Sends `message` as it is, whatever its shape: what a newer extension might send. */
+    const sendRaw = (message: unknown) => {
+      const body = Buffer.from(JSON.stringify(message));
+      const header = Buffer.alloc(4);
+      header.writeUInt32LE(body.length);
+      child.stdin.write(Buffer.concat([header, body]));
+    };
     const send = (message: ExtensionMessage) => {
       const body = Buffer.from(JSON.stringify(message));
       const header = Buffer.alloc(4);
@@ -296,6 +303,7 @@ export function useHostTestKit() {
       });
     return {
       send,
+      sendRaw,
       next,
       /** The host's `hello`, once it has said it. */
       hostHello: () => hello.promise,

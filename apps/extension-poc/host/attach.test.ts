@@ -90,6 +90,8 @@
  * 35. An extension from before the handshake, or one too old for the host, gets a server and a
  *     credential anyway. Or it gets nothing it can show: it can only show a failure's text.
  * 36. Something the launcher should have named reads as a version: a browser's own argument.
+ * 40. A newer extension changes the type of a field of its `hello`. The host cannot decode it,
+ *     takes the extension for one from before the handshake, and serves it nothing.
  *
  * And standalone mode, which development and the end-to-end run still use:
  *
@@ -685,6 +687,25 @@ describe("the handshake, from the host's side", () => {
     expect(await tooOld.ask()).toMatchObject({ type: "backend_failed" });
     // Neither got a credential.
     expect(server.issued).toEqual([]);
+  });
+});
+
+describe("a newer extension", () => {
+  it("40: whose hello changed a field's type is served, judged by its protocol", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile], {}, { extension: null });
+    host.sendRaw({
+      type: "hello",
+      protocol: 2,
+      oldestPeerProtocol: 1,
+      minPeerVersion: "1.0.0",
+      capabilities: { "page-credential": { since: 1 } },
+      version: { release: "2.0.0" },
+    });
+    expect(await host.ask()).toMatchObject({ type: "backend", token: "page-1" });
   });
 });
 

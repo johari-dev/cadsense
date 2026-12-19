@@ -19,10 +19,45 @@
  *    fixed one.
  * 8. A side that says it is newer than the other's oldest, but lacks the pages' credential, is
  *    taken as able to run: the browser would get the desktop's token.
+ * 9. A newer host changes the type of a field of its `hello` (its capabilities, its version), and
+ *    the background, which reads it strictly, takes it for a host from before the handshake: the
+ *    page says the desktop needs an update when the desktop is newer. Or the reader keeps what
+ *    it cannot read, and a capability shows as on. A newer side whose capabilities cannot be
+ *    read must be judged by its protocol number: neither too old nor lacking anything.
  */
 import { describe, expect, it } from "vite-plus/test";
 
-import { type Hello, negotiate } from "./protocol.ts";
+import { type Hello, negotiate, readHello } from "./protocol.ts";
+
+describe("readHello", () => {
+  it("9: reads a newer side's protocol, and drops the fields it cannot read", () => {
+    expect(
+      readHello({
+        type: "hello",
+        protocol: 2,
+        oldestPeerProtocol: "one",
+        minPeerVersion: { release: "2.0.0" },
+        capabilities: { "page-credential": true },
+        version: 2,
+      }),
+    ).toEqual({
+      protocol: 2,
+      oldestPeerProtocol: 1,
+      minPeerVersion: null,
+      capabilities: [],
+      version: null,
+    });
+    expect(
+      readHello({ type: "hello", protocol: 1, capabilities: ["page-credential", 3, "x"] }),
+    ).toMatchObject({ capabilities: ["page-credential", "x"] });
+  });
+
+  it("9: reads nothing that is no hello, or has no protocol number", () => {
+    expect(readHello({ type: "backend", httpUrl: "x", token: "t" })).toBeNull();
+    expect(readHello({ type: "hello", protocol: "2" })).toBeNull();
+    expect(readHello(null)).toBeNull();
+  });
+});
 
 /** A side as it says it is: protocol 1, works with peers from 1 on, with every capability. */
 const side = (overrides: Partial<Hello> = {}): Hello => ({
@@ -79,6 +114,18 @@ describe("negotiate", () => {
         desktopLacks: [],
         extensionLacks: [],
       },
+    },
+    {
+      name: "9: a newer desktop whose capabilities this extension cannot read: runs, nothing to update",
+      extension: side(),
+      host: side({ protocol: 2, capabilities: [], version: null }),
+      verdict: { kind: "compatible", on: [], desktopLacks: [], extensionLacks: [] },
+    },
+    {
+      name: "9: a newer extension whose capabilities the host cannot read: runs, nothing to update",
+      extension: side({ protocol: 2, capabilities: [] }),
+      host: side(),
+      verdict: { kind: "compatible", on: [], desktopLacks: [], extensionLacks: [] },
     },
     {
       name: "2, 6: desktop older than the extension works with: update the desktop, with both versions",

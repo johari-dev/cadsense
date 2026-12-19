@@ -595,7 +595,14 @@ except on the content script's port.
     host's `oldestPeerProtocol`, or it lacks `page-credential`.
   - Otherwise compatible: `on` is what both can do, `desktopLacks` what only the extension can
     do (the sidebar's update row), `extensionLacks` what only the host can do.
+  - A side newer than the other (a higher protocol) is judged by its protocol only: it is not
+    found lacking `page-credential`, and nothing is reported as what it lacks, because its
+    capabilities may have names or a shape the older side cannot read. What is on is still only
+    what both list.
     `src/protocol.test.ts` holds it to a table.
+- **Each side reads the other's `hello` leniently first** (`readHello`): the protocol number,
+  which every release keeps, and of the rest what it can read. A newer side that changed a
+  field's type is then judged by its protocol, not taken for one from before the handshake.
 - **The versions the cards name.** `MIN_DESKTOP_VERSION` and `MIN_EXTENSION_VERSION` in
   `src/protocol.ts`. Null means the side's own release, because the desktop and the extension
   ship from one release at one version, and protocol 1 first ships in this release. They must be

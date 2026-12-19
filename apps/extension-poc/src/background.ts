@@ -37,6 +37,7 @@ import {
   HostMessage,
   MIN_DESKTOP_VERSION,
   OWN_PROTOCOL,
+  readHello,
   type TabMessage,
 } from "./protocol.ts";
 
@@ -57,7 +58,12 @@ const broker = makeBroker({
   // away, the port disconnects.
   connectHost: (on) => {
     const port = chrome.runtime.connectNative(HOST_NAME);
-    port.onMessage.addListener((raw: unknown) => on.message(decodeHostMessage(raw)));
+    port.onMessage.addListener((raw: unknown) => {
+      // A `hello` is read leniently first, so a newer host that changed a field of it is judged
+      // by its protocol number, not taken for a host from before the handshake.
+      const hello = readHello(raw);
+      on.message(hello === null ? decodeHostMessage(raw) : { type: "hello", ...hello });
+    });
     port.onDisconnect.addListener(() =>
       // Chrome's own text, such as "Specified native messaging host not found."
       on.disconnected(chrome.runtime.lastError?.message ?? "The native host disconnected."),

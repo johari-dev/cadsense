@@ -112,13 +112,20 @@ export type Verdict =
  * Decides from what each side said in `hello`, null for a side that said none (one from before
  * the handshake). The desktop's card comes first: with a desktop too old for the extension, the
  * extension cannot run at all.
+ *
+ * A side newer than the other (a higher protocol) is judged by its protocol only. Its capabilities
+ * may have names, or a shape, the older side cannot read, so the older side neither finds it
+ * lacking what it needs nor reports what it lacks. What is on is still only what both list.
  */
 export function negotiate(extension: Hello | null, host: Hello | null): Verdict {
-  const lacksRequired = (side: Hello) =>
+  /** Whether `side` lacks what is required, as `judge` can tell: not when `side` is newer. */
+  const lacksRequired = (side: Hello, judge: Hello) =>
+    side.protocol <= judge.protocol &&
     REQUIRED_CAPABILITIES.some((capability) => !side.capabilities.includes(capability));
   if (
     host === null ||
-    (extension !== null && (host.protocol < extension.oldestPeerProtocol || lacksRequired(host)))
+    (extension !== null &&
+      (host.protocol < extension.oldestPeerProtocol || lacksRequired(host, extension)))
   )
     return {
       kind: "update-desktop",
@@ -128,7 +135,7 @@ export function negotiate(extension: Hello | null, host: Hello | null): Verdict 
   if (
     extension === null ||
     extension.protocol < host.oldestPeerProtocol ||
-    lacksRequired(extension)
+    lacksRequired(extension, host)
   )
     return {
       kind: "update-extension",
@@ -140,12 +147,39 @@ export function negotiate(extension: Hello | null, host: Hello | null): Verdict 
   return {
     kind: "compatible",
     on: CAPABILITIES.filter((capability) => has(extension)(capability) && has(host)(capability)),
-    desktopLacks: CAPABILITIES.filter(
-      (capability) => has(extension)(capability) && !has(host)(capability),
-    ),
-    extensionLacks: CAPABILITIES.filter(
-      (capability) => has(host)(capability) && !has(extension)(capability),
-    ),
+    desktopLacks:
+      host.protocol > extension.protocol
+        ? []
+        : CAPABILITIES.filter((capability) => has(extension)(capability) && !has(host)(capability)),
+    extensionLacks:
+      extension.protocol > host.protocol
+        ? []
+        : CAPABILITIES.filter((capability) => has(host)(capability) && !has(extension)(capability)),
+  };
+}
+
+/**
+ * A `hello` read leniently: the protocol number, which every release keeps, and of the rest what
+ * can be read (an unreadable version is null, unreadable capabilities none, an unreadable oldest
+ * protocol 1). Null when `message` is no `hello` or has no protocol number. Each side reads the
+ * other's `hello` with this first, so a newer side that changed a field's type is judged by its
+ * protocol (`negotiate`), not taken for one from before the handshake.
+ */
+export function readHello(message: unknown): Hello | null {
+  if (typeof message !== "object" || message === null) return null;
+  if (!("type" in message) || message.type !== "hello") return null;
+  if (!("protocol" in message) || typeof message.protocol !== "number") return null;
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  const oldest = "oldestPeerProtocol" in message ? message.oldestPeerProtocol : null;
+  const capabilities = "capabilities" in message ? message.capabilities : null;
+  return {
+    protocol: message.protocol,
+    oldestPeerProtocol: typeof oldest === "number" ? oldest : 1,
+    minPeerVersion: text("minPeerVersion" in message ? message.minPeerVersion : null),
+    capabilities: Array.isArray(capabilities)
+      ? capabilities.filter((capability): capability is string => typeof capability === "string")
+      : [],
+    version: text("version" in message ? message.version : null),
   };
 }
 

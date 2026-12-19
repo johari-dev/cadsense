@@ -67,6 +67,7 @@ import {
   MIN_EXTENSION_VERSION,
   negotiate,
   OWN_PROTOCOL,
+  readHello,
 } from "../src/protocol.ts";
 
 /** Whether this runs on Windows, where sockets are named pipes. */
@@ -291,7 +292,16 @@ let extensionHello: Hello | null = null;
 
 // --- The native messaging port ----------------------------------------------------------------
 
-const decodeExtensionMessage = Schema.decodeUnknownSync(Schema.fromJsonString(ExtensionMessage));
+const decodeExtensionMessageStrictly = Schema.decodeUnknownSync(ExtensionMessage);
+/**
+ * One message from the background. A `hello` is read leniently first (`readHello`), so a newer
+ * extension that changed a field of it is judged by its protocol number.
+ */
+const decodeExtensionMessage = (body: string): ExtensionMessage => {
+  const parsed: unknown = JSON.parse(body);
+  const hello = readHello(parsed);
+  return hello === null ? decodeExtensionMessageStrictly(parsed) : { type: "hello", ...hello };
+};
 
 /** Logs a failure the host can carry on after. */
 const report = (what: string, cause: unknown) =>
