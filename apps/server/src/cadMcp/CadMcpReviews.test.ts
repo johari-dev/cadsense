@@ -120,6 +120,7 @@ const onshape = Layer.mergeAll(
   Layer.succeed(OnshapeProjects, {
     create: onshapeUnused,
     setConnection: onshapeUnused,
+    setAccess: onshapeUnused,
     findForTab: onshapeUnused,
     openForTab: onshapeUnused,
   }),

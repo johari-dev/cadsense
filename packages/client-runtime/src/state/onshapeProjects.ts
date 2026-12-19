@@ -60,6 +60,13 @@ export function createOnshapeProjectAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    /** How the project's operations reach Onshape: browser then key, browser only, key only. */
+    setAccess: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:onshape-projects:set-access",
+      tag: WS_METHODS.onshapeProjectsSetAccess,
+      scheduler,
+      concurrency,
+    }),
     forTab,
     /**
      * Opens the tab's project, which the server makes when the tab has none. The server gives

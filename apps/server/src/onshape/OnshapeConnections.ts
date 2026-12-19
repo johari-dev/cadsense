@@ -16,12 +16,12 @@ import {
   type OnshapeConnectionReplaceCredentialsInput,
   type OnshapeConnectionSetApiLimitInput,
   type OnshapeApiUsage,
-  OnshapeApiKeyRequiredError,
   OnshapeBuiltInConnectionError,
   type OnshapeAccount,
   OnshapeRoute,
   type OnshapeProjectSource,
   isOnshapeConnectionError,
+  onshapeProjectAccess,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   isBrowserSessionConnectionId,
   DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
@@ -177,19 +177,25 @@ export interface OnshapeOperationStartInput extends OnshapeOperationRead {
 }
 
 /**
- * The accesses a project's operations may run on, in the order the project prefers them. A
- * project saved on the built-in browser session connection tries the browser and then the one
- * saved connection for its Onshape host, when there is exactly one; any other tries the browser
- * and then its own connection.
+ * The accesses a project's operations may run on, in the order the project prefers them: what the
+ * user chose (`onshapeProjectAccess`). A key is used only when the project names it.
  */
 export const onshapeAccessOrder = (
-  source: Pick<OnshapeProjectSource, "connectionId">,
-): ReadonlyArray<OnshapeAccessChoice> => [
-  { kind: BROWSER_SESSION_ACCESS_KIND },
-  isBrowserSessionConnectionId(source.connectionId)
-    ? { kind: API_KEY_ACCESS_KIND }
-    : { kind: API_KEY_ACCESS_KIND, connectionId: source.connectionId },
-];
+  source: Pick<OnshapeProjectSource, "connectionId" | "accessMode">,
+): ReadonlyArray<OnshapeAccessChoice> => {
+  const access = onshapeProjectAccess(source);
+  switch (access.mode) {
+    case "browser-only":
+      return [{ kind: BROWSER_SESSION_ACCESS_KIND }];
+    case "browser-then-key":
+      return [
+        { kind: BROWSER_SESSION_ACCESS_KIND },
+        { kind: API_KEY_ACCESS_KIND, connectionId: access.connectionId },
+      ];
+    case "key-only":
+      return [{ kind: API_KEY_ACCESS_KIND, connectionId: access.connectionId }];
+  }
+};
 
 /**
  * Saved Onshape connections, and every operation on a project's document. An operation (a
@@ -998,23 +1004,6 @@ export const make = Effect.gen(function* () {
       );
   });
 
-  /**
-   * The one saved API-key connection for `host`, for a project saved on the built-in connection.
-   * Otherwise how many there are to choose from.
-   */
-  const onlyKeyFor = Effect.fn("OnshapeConnections.onlyKeyFor")(function* (host: string) {
-    const rows = yield* queryRows("list").pipe(Effect.mapError(() => new OnshapeNetworkError()));
-    const saved = rows.flatMap((row) =>
-      row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID && row.host === host
-        ? [OnshapeConnectionId.make(row.connectionId)]
-        : [],
-    );
-    const only = saved.length === 1 ? saved[0] : undefined;
-    return only === undefined
-      ? Result.fail(saved.length === 0 ? ("none" as const) : ("several" as const))
-      : Result.succeed(only);
-  });
-
   /** An API key: the saved connection the choice names, signed, counted on that connection. */
   const keyKind: OnshapeAccessKind = {
     kind: API_KEY_ACCESS_KIND,
@@ -1066,98 +1055,74 @@ export const make = Effect.gen(function* () {
       const reporter = yield* CadProgressReporter;
       const host = yield* normalizeHost(input.host);
       const first = yield* readUrl(host, input);
-      // A project saved on the built-in connection falls back to the one saved key for its host.
-      let keyless: "none" | "several" | null = null;
-      const order: Array<OnshapeAccessChoice> = [];
-      for (const choice of input.order) {
-        if (choice.kind !== API_KEY_ACCESS_KIND || choice.connectionId !== undefined) {
-          order.push(choice);
-          continue;
-        }
-        const only = yield* onlyKeyFor(host);
-        if (Result.isSuccess(only)) order.push({ ...choice, connectionId: only.success });
-        else keyless = only.failure;
-      }
+      const { order } = input;
       const ask: OnshapeAccessAsk = (access, read) =>
         Effect.flatMap(readUrl(host, read), (url) =>
           request(access, url, { responseType: "json" }),
         );
       let fallback: OnshapeOperationRoute["fallback"];
 
-      const choose = Effect.gen(function* () {
-        for (const [index, choice] of order.entries()) {
-          const hasNext = index < order.length - 1;
-          const kind = kinds.get(choice.kind);
-          if (kind === undefined)
-            return yield* Effect.die(new Error(`No Onshape access kind "${choice.kind}".`));
-          // Onshape refused this kind the document part way through an earlier operation.
-          const before = yield* refusedBefore(choice.kind, input.path, input.query);
-          if (Option.isSome(before) && decideAccess("refused-before", hasNext) !== "use") {
-            if (isRoute(choice.kind))
-              fallback = {
-                from: choice.kind,
-                ...(before.value.account === null ? {} : { account: before.value.account }),
-              };
-            continue;
-          }
-          // What an access is asked counts for the operation only if it then runs on it.
-          let asked = 0;
-          const attempt = yield* Effect.gen(function* () {
-            const offer = yield* kind.open(choice, { host, ask });
-            if (offer.doubt !== null) {
-              const step = decideAccess(offer.doubt.reason, hasNext);
-              if (step === "fail" || (step === "use" && offer.access === null))
-                return yield* offer.doubt.error;
-              if (step !== "use") return { served: false, doubt: offer.doubt, step } as const;
-            }
-            if (offer.access === null) return yield* offer.doubt.error;
-            const access = offer.access;
-            const answer = yield* request(access, first, { responseType: "json" }).pipe(
-              Effect.result,
-            );
-            if (Result.isSuccess(answer))
-              return { served: true, access, body: answer.success.body } as const;
-            const doubt = { reason: doubtOf(answer.failure), error: answer.failure };
-            const step = decideAccess(doubt.reason, hasNext);
-            if (step === "fail" || step === "use") return yield* answer.failure;
-            return { served: false, doubt, step, account: access.account } as const;
-          }).pipe(
-            Effect.provideService(CadProgressReporter, {
-              ...reporter,
-              apiCall: Effect.sync(() => {
-                asked++;
-              }),
-            }),
-            Effect.provideService(RemembersRefusals, false),
-          );
-          if (attempt.served) {
-            for (let counted = 0; counted < asked; counted++) yield* reporter.apiCall;
-            const { access } = attempt;
-            const route = isRoute(access.kind) ? access.kind : undefined;
-            yield* reporter.route({
-              ...(route === undefined ? {} : { route }),
-              connectionId: access.meter?.connectionId ?? null,
-              ...(access.account === null ? {} : { account: access.account }),
-              ...(fallback === undefined ? {} : { fallback }),
-            });
-            return operationOn(access, host, attempt.body);
-          }
+      for (const [index, choice] of order.entries()) {
+        const hasNext = index < order.length - 1;
+        const kind = kinds.get(choice.kind);
+        if (kind === undefined)
+          return yield* Effect.die(new Error(`No Onshape access kind "${choice.kind}".`));
+        // Onshape refused this kind the document part way through an earlier operation.
+        const before = yield* refusedBefore(choice.kind, input.path, input.query);
+        if (Option.isSome(before) && decideAccess("refused-before", hasNext) !== "use") {
+          if (isRoute(choice.kind))
+            fallback = {
+              from: choice.kind,
+              ...(before.value.account === null ? {} : { account: before.value.account }),
+            };
+          continue;
         }
-        // Only a project whose every access was left out for an earlier refusal gets here.
-        return yield* new OnshapeNetworkError();
-      });
-      return yield* choose.pipe(
-        // A project saved on the built-in connection, with no one key to use instead. What the
-        // browser side answered says what to do there: sign in, or open the document. An answer
-        // that is no more than "no browser" or "could not reach Onshape" does not.
-        Effect.catch((error) =>
-          keyless !== null &&
-          (error._tag === "OnshapeNetworkError" ||
-            (error._tag === "OnshapeBrowserUnavailableError" && error.reason === "no-browser"))
-            ? Effect.fail(new OnshapeApiKeyRequiredError({ saved: keyless }))
-            : Effect.fail(error),
-        ),
-      );
+        // What an access is asked counts for the operation only if it then runs on it.
+        let asked = 0;
+        const attempt = yield* Effect.gen(function* () {
+          const offer = yield* kind.open(choice, { host, ask });
+          if (offer.doubt !== null) {
+            const step = decideAccess(offer.doubt.reason, hasNext);
+            if (step === "fail" || (step === "use" && offer.access === null))
+              return yield* offer.doubt.error;
+            if (step !== "use") return { served: false, doubt: offer.doubt, step } as const;
+          }
+          if (offer.access === null) return yield* offer.doubt.error;
+          const access = offer.access;
+          const answer = yield* request(access, first, { responseType: "json" }).pipe(
+            Effect.result,
+          );
+          if (Result.isSuccess(answer))
+            return { served: true, access, body: answer.success.body } as const;
+          const doubt = { reason: doubtOf(answer.failure), error: answer.failure };
+          const step = decideAccess(doubt.reason, hasNext);
+          if (step === "fail" || step === "use") return yield* answer.failure;
+          return { served: false, doubt, step, account: access.account } as const;
+        }).pipe(
+          Effect.provideService(CadProgressReporter, {
+            ...reporter,
+            apiCall: Effect.sync(() => {
+              asked++;
+            }),
+          }),
+          Effect.provideService(RemembersRefusals, false),
+        );
+        if (attempt.served) {
+          for (let counted = 0; counted < asked; counted++) yield* reporter.apiCall;
+          const { access } = attempt;
+          const route = isRoute(access.kind) ? access.kind : undefined;
+          yield* reporter.route({
+            ...(route === undefined ? {} : { route }),
+            connectionId: access.meter?.connectionId ?? null,
+            ...(access.account === null ? {} : { account: access.account }),
+            ...(fallback === undefined ? {} : { fallback }),
+          });
+          return operationOn(access, host, attempt.body);
+        }
+      }
+      // The last access is never passed over (`decideAccess` "use" or "fail" with nothing
+      // after it), so only an empty order gets here.
+      return yield* new OnshapeNetworkError();
     },
   );
 

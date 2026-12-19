@@ -48,7 +48,12 @@ import {
   TurnId,
 } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
-import { OnshapeConnectionId, OnshapeProjectSource } from "./onshape.ts";
+import {
+  OnshapeAccessMode,
+  OnshapeConnectionId,
+  OnshapeProjectAccess,
+  OnshapeProjectSource,
+} from "./onshape.ts";
 import { LocalCadProjectSource } from "./localCad.ts";
 import {
   CadCatalog,
@@ -1039,6 +1044,17 @@ export const OnshapeProjectSetConnectionCommand = Schema.Struct({
 });
 
 /**
+ * Server-only command produced after validating the access: a key mode's connection is a saved
+ * one for the project's Onshape host, and a browser mode's host is one a browser can read.
+ */
+export const OnshapeProjectSetAccessCommand = Schema.Struct({
+  type: Schema.Literal("project.onshape.access.set"),
+  commandId: CommandId,
+  projectId: ProjectId,
+  access: OnshapeProjectAccess,
+});
+
+/**
  * Server-only command that creates a local CAD project with its file in one step, so the decider
  * can check the file against other projects in the folder. Produced after resolving the file.
  */
@@ -1164,6 +1180,7 @@ const InternalOrchestrationCommand = Schema.Union([
   ThreadTurnLifecycleSettleCommand,
   OnshapeProjectCreateCommand,
   OnshapeProjectSetConnectionCommand,
+  OnshapeProjectSetAccessCommand,
   OnshapeProjectWorkspaceReadyCommand,
   LocalCadProjectCreateCommand,
   LocalCadProjectSetCommand,
@@ -1225,6 +1242,9 @@ export const ProjectMetaUpdatedPayload = Schema.Struct({
   workspaceRoot: Schema.optional(TrimmedNonEmptyString),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   onshapeConnectionId: Schema.optional(OnshapeConnectionId),
+  // Written with the connection by every change of either since modes existed. Events from
+  // before carry none, and the source keeps no mode: it follows its connection.
+  onshapeAccessMode: Schema.optional(OnshapeAccessMode),
   onshapeManagedWorkspaceReady: Schema.optional(Schema.Boolean),
   localCadSource: Schema.optional(LocalCadProjectSource),
   updatedAt: IsoDateTime,

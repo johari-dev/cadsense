@@ -1659,17 +1659,24 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
     }),
   );
 
-  it("tries the browser first, then the key a project saved, or the one saved key", () => {
+  it("orders a project's accesses by its mode, and uses only a key it names", () => {
     const key = OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111");
-    assert.deepEqual(
-      OnshapeConnections.onshapeAccessOrder({
-        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
-      }),
-      [{ kind: "browser-session" }, { kind: "api-key" }],
-    );
+    const builtIn = BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
+    // Saved before modes: by the connection.
+    assert.deepEqual(OnshapeConnections.onshapeAccessOrder({ connectionId: builtIn }), [
+      { kind: "browser-session" },
+    ]);
     assert.deepEqual(OnshapeConnections.onshapeAccessOrder({ connectionId: key }), [
       { kind: "browser-session" },
       { kind: "api-key", connectionId: key },
     ]);
+    assert.deepEqual(
+      OnshapeConnections.onshapeAccessOrder({ connectionId: key, accessMode: "key-only" }),
+      [{ kind: "api-key", connectionId: key }],
+    );
+    assert.deepEqual(
+      OnshapeConnections.onshapeAccessOrder({ connectionId: key, accessMode: "browser-only" }),
+      [{ kind: "browser-session" }],
+    );
   });
 });

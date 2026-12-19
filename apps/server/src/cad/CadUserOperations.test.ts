@@ -3,7 +3,7 @@ import {
   CadUserOperationError,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   LocalCadError,
-  OnshapeApiKeyRequiredError,
+  OnshapeBrowserUnavailableError,
   type OnshapeConnectionError,
   OnshapeConnectionNotFoundError,
   OnshapeInvalidCredentialsError,
@@ -336,20 +336,13 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
         }),
         "Check this connection's credentials in Settings.",
       );
-      // A sidebar project in a server no browser is connected to, with no one key to use instead.
+      // A sidebar project, browser only, in a server no browser is connected to.
       assert.include(
         yield* reasonOf({
-          onshapeFails: new OnshapeApiKeyRequiredError({ saved: "none" }),
+          onshapeFails: new OnshapeBrowserUnavailableError({ reason: "no-browser" }),
           browserSession: true,
         }),
-        "in a browser that has the extension, or add an Onshape API key in Settings.",
-      );
-      assert.include(
-        yield* reasonOf({
-          onshapeFails: new OnshapeApiKeyRequiredError({ saved: "several" }),
-          browserSession: true,
-        }),
-        "or choose a saved connection in project settings.",
+        "Open the document in Onshape in a browser that has the extension, then try again.",
       );
       // The browser an operation was reading through went away mid-way.
       assert.include(

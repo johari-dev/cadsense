@@ -202,7 +202,6 @@ const failureReason = (
           ? "The browser that was reading Onshape for this project is no longer connected. Open the document in Onshape in that browser, then try again."
           : "Choose an available Onshape connection in project settings.";
         break;
-      case "OnshapeApiKeyRequiredError":
       case "OnshapeBrowserRefusedError":
       case "OnshapeBrowserUnavailableError":
         // Its message says what to do.
@@ -229,7 +228,6 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeInvalidCredentialsError: "cad_import_errors_onshape_auth",
   OnshapeInsufficientPermissionsError: "cad_import_errors_onshape_auth",
   OnshapeConnectionNotFoundError: "cad_import_errors_onshape_auth",
-  OnshapeApiKeyRequiredError: "cad_import_errors_onshape_auth",
   OnshapeBrowserRefusedError: "cad_import_errors_onshape_auth",
   OnshapeBrowserUnavailableError: "cad_import_errors_onshape_auth",
   OnshapeInvalidHostError: "cad_import_errors_onshape_auth",

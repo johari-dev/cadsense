@@ -329,10 +329,18 @@ that read on it.
   answer (`SESSION_CHECK_DEADLINE`). A frozen tab that takes the call and never answers would
   otherwise add the relay's full minute to every operation. The tab can then read the document
   when the operation's first read answers through the relay.
-- Else an API key: the connection the project saved. For a project saved on the built-in
-  connection (made in the sidebar) it is the one saved connection for the project's Onshape
-  host. With none or several, the operation fails and says what to do: sign in or open the
-  document in the browser, add an API key, or choose a saved connection.
+- What comes after the browser, if anything, is the project's choice (`accessMode` on its
+  Onshape source, `onshapeProjectAccess`): "browser-then-key", the browser and then the API-key
+  connection the project names; "browser-only", never a key, and an operation the browser cannot
+  serve fails and says what to do; "key-only", the named connection and never the browser. A key
+  is used only when the project names it. The user sets it with `onshape.projects.setAccess`
+  (`OnshapeProjects.setAccess`), which checks that a named key is a saved API-key connection for
+  the project's Onshape host, and that a browser can read that host. A source saved before modes
+  has none, and follows its connection: a project made in the sidebar (the built-in connection)
+  is "browser-only", and one saved with a key is "browser-then-key" with that key. Choosing a
+  connection alone (`onshape.projects.setConnection`) writes the mode it means with it: the
+  built-in connection means "browser-only", and a key keeps "key-only" or else means
+  "browser-then-key".
 - `begin` returns a handle for the operation (`OnshapeOperation`), bound to the access it chose.
   `OnshapeCadRoots` and `OnshapeSnapshotAcquisition` make every later read through it, and
   `OnshapeBulkAcquisition` picks its fetch profile and geometry key from what it says
@@ -586,9 +594,10 @@ and presses Try again. Nothing starts the desktop app for them.
 The extension shows the desktop app's own server. A project, thread or review comment made in one
 shows in the other, because there is one database.
 
-- A project made in the sidebar is saved on the built-in connection. In the desktop app it syncs
-  through the browser while a browser with the extension has the document open. Without one it
-  syncs with the saved API-key connection for its Onshape host, when there is exactly one.
+- A project made in the sidebar is saved on the built-in connection, and reads through the
+  browser only. In the desktop app it syncs through the browser while a browser with the
+  extension has the document open. Without one its sync fails and says to open the document in
+  such a browser. It spends no key, unless the user sets it to one.
 - A project made in the desktop app with an API key syncs through the browser when a signed-in
   tab can read its document, and spends nothing of the key's yearly allowance. Otherwise it uses
   its key, as before.

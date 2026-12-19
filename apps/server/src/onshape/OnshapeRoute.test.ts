@@ -18,9 +18,9 @@
  *  5. The first read is made twice on the route that was chosen.
  *  6. The calls that tried the tab show in the count of an operation that then ran on the key, or
  *     the key's own calls are not counted.
- *  7. A project made in the sidebar (the built-in connection) with no browser: one saved key is
- *     not used. With none, or several, a key is picked anyway, or the failure does not say what
- *     to do. A key for another Onshape host is used.
+ *  7. A project made in the sidebar (the built-in connection, "browser only") with no browser
+ *     spends a key it does not name, such as the one saved key for its host, or fails without
+ *     saying what to do.
  *  8. A sidebar project with a signed-out tab and no key loses the advice to sign in.
  *  9. Two browsers, and the most recent has no Onshape tab: the operation fails, or uses the key.
  * 10. The browser goes away mid-operation and the next read falls through to the key.
@@ -72,12 +72,18 @@
  * 31. That browser signs in to Onshape as someone else, and the operation goes on as that user.
  * 32. The operation's outcome does not say which Onshape account it ran as.
  * 33. A browser that is signed out is chosen though another is signed in.
+ *
+ * And the project's choice (`OnshapeProjectSource.accessMode`):
+ *
+ * 34. A "key only" project reads through a browser that could serve it.
+ * 35. A "browser then key" project's fallback uses another key than the one it names.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   OnshapeConnectionHost,
   OnshapeDocumentId,
   OnshapeWorkspaceId,
+  type OnshapeAccessMode,
   type OnshapeConnectionId,
   type OnshapeProjectSource,
 } from "@cadsense/contracts";
@@ -439,53 +445,23 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
 it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
   const builtIn = firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
 
-  it.effect("with no browser, uses the one saved key for its Onshape host (7)", () => {
+  it.effect("with no browser, spends nothing on the one saved key and says what to do (7)", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
       const saved = yield* connections.create(key);
-      // A key for another Onshape host is not a choice.
-      yield* connections.create({ ...key, name: "Acme", host: "acme.onshape.com" });
 
-      const started = yield* harness.tracked(connections.begin(builtIn));
+      const error = yield* harness.tracked(connections.begin(builtIn)).pipe(Effect.flip);
 
-      assert.equal(started.fetchProfile, ON_KEY);
-      assert.deepEqual(started.body, { via: "api-key" });
-      assert.match(harness.direct.at(-1)!.authorization ?? "", /^On access:HmacSHA256:/);
-      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
-      assert.deepEqual(harness.reported.routes, [
-        { route: "api-key", connectionId: saved.connectionId },
-      ]);
-    }).pipe(Effect.provide(harness.layer));
-  });
-
-  it.effect("with no browser and no saved key, says to open the extension or add a key (7)", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const { connections } = yield* services;
-      yield* connections.create({ ...key, name: "Acme", host: "acme.onshape.com" });
-
-      const error = yield* connections.begin(builtIn).pipe(Effect.flip);
-
-      assert.equal(error._tag, "OnshapeApiKeyRequiredError");
-      assert.match(error.message, /browser that has the extension, or add an Onshape API key/);
-      // Only the other host's key was ever sent anywhere, when it was saved.
+      assert.equal(error._tag, "OnshapeBrowserUnavailableError");
+      assert.match(
+        error.message,
+        /Open the document in Onshape in a browser that has the extension/,
+      );
+      // Only the key's own verification, when it was saved.
       assert.lengthOf(harness.direct, 1);
-    }).pipe(Effect.provide(harness.layer));
-  });
-
-  it.effect("with no browser and several saved keys, picks none and says to choose (7)", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const { connections } = yield* services;
-      yield* connections.create(key);
-      yield* connections.create({ ...key, name: "Second" });
-
-      const error = yield* connections.begin(builtIn).pipe(Effect.flip);
-
-      assert.equal(error._tag, "OnshapeApiKeyRequiredError");
-      assert.match(error.message, /or choose a saved connection in project settings/);
-      assert.lengthOf(harness.direct, 2);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+      assert.deepEqual(harness.reported.routes, []);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -530,13 +506,53 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("with a signed-out tab and one saved key, runs on the key (4)", () => {
+  it.effect("with a signed-out tab and one saved key, reads through the tab (7)", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
       yield* connections.create(key);
       yield* offer(yield* fakeRelay(tab({ session: 204, document: 200 })));
-      assert.equal((yield* connections.begin(builtIn)).fetchProfile, ON_KEY);
+      assert.equal((yield* connections.begin(builtIn)).fetchProfile, THROUGH_TAB);
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("the project's choice of access", (it) => {
+  const project = (accessMode: OnshapeAccessMode, connectionId: OnshapeConnectionId) => ({
+    ...firstRead(connectionId),
+    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode }),
+  });
+
+  it.effect("key only: never asks a browser that could serve it (34)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const relay = yield* fakeRelay(signedIn);
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
+
+      const started = yield* connections.begin(project("key-only", saved.connectionId));
+
+      assert.equal(started.fetchProfile, ON_KEY);
+      assert.lengthOf(relay.calls, 0);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("browser then key: falls back to the key it names, and no other (35)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const other = yield* connections.create(key);
+      const named = yield* connections.create({ ...key, name: "Named", accessKeyId: "named" });
+
+      const started = yield* connections.begin(project("browser-then-key", named.connectionId));
+
+      assert.equal(started.fetchProfile, ON_KEY);
+      assert.match(harness.direct.at(-1)!.authorization ?? "", /^On named:HmacSHA256:/);
+      assert.equal((yield* connections.apiUsage(other.connectionId)).used, 1);
+      assert.equal((yield* connections.apiUsage(named.connectionId)).used, 2);
     }).pipe(Effect.provide(harness.layer));
   });
 });
