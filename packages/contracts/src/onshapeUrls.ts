@@ -77,13 +77,16 @@ export function parseOnshapeTabUrl(url: string): OnshapeTabIds | null {
 }
 
 /**
- * Names one tab of a document: `<document>/<workspace>/<tab>`, the same for every address of it
- * whatever its case, query or fragment. Null when `url` is not a tab's address. A tab has one
- * name and one title, whatever configuration it shows: `onshapeSourceKey` tells those apart.
+ * Names one tab of a document: `<document>/<w, v or m>/<workspace, version or microversion>/<tab>`,
+ * the same for every address of it whatever its case, query or fragment. Null when `url` is not
+ * a tab's address. A tab has one name and one title, whatever configuration it shows:
+ * `onshapeSourceKey` tells those apart.
  */
 export function onshapeTabKey(url: string): string | null {
   const ids = parseOnshapeTabUrl(url);
-  return ids?.elementId ? `${ids.documentId}/${ids.workspaceId}/${ids.elementId}` : null;
+  return ids?.elementId
+    ? `${ids.documentId}/${ids.workspaceType}/${ids.workspaceId}/${ids.elementId}`
+    : null;
 }
 
 /**

@@ -8,8 +8,8 @@
  *  4. It accepts more path after the tab, or a path with the wrong id length.
  *  5. It drops the workspace type, or accepts one other than w, v or m.
  *  6. A link with no tab is refused, though the server opens one as a document's workspace.
- *  7. Two addresses of one tab, with different queries or case, get different keys, or a link
- *     with no tab gets a key.
+ *  7. Two addresses of one tab, with different queries or case, get different keys, a link
+ *     with no tab gets a key, or a version and a workspace share one.
  *  8. It throws on text that is not an address.
  *
  * Ways `onshapeUrlConfiguration` and `onshapeSourceKey` could fail. The server keeps two
@@ -146,8 +146,15 @@ describe("parseOnshapeTabUrl", () => {
 
 describe("onshapeTabKey", () => {
   it("7: names a tab the same for every spelling of its address", () => {
-    expect(onshapeTabKey(tab)).toBe(`${D}/${W}/${E}`);
-    expect(onshapeTabKey(`${tab.replace(D, D.toUpperCase())}?renderMode=0`)).toBe(`${D}/${W}/${E}`);
+    expect(onshapeTabKey(tab)).toBe(`${D}/w/${W}/${E}`);
+    expect(onshapeTabKey(`${tab.replace(D, D.toUpperCase())}?renderMode=0`)).toBe(
+      `${D}/w/${W}/${E}`,
+    );
+  });
+
+  it("7: tells a version from a workspace", () => {
+    expect(onshapeTabKey(tab.replace("/w/", "/v/"))).toBe(`${D}/v/${W}/${E}`);
+    expect(onshapeTabKey(tab.replace("/w/", "/M/"))).toBe(`${D}/m/${W}/${E}`);
   });
 
   it("7: has no key for a link with no tab, or another address", () => {
@@ -195,7 +202,7 @@ describe("onshapeSourceKey", () => {
 
   it("11: is the same for every spelling of one source's address", () => {
     const key = onshapeSourceKey(long);
-    expect(key).toBe(`${D}/${W}/${E}?configuration=Length%3DLong`);
+    expect(key).toBe(`${D}/w/${W}/${E}?configuration=Length%3DLong`);
     expect(onshapeSourceKey(long.replace(D, D.toUpperCase()))).toBe(key);
     expect(onshapeSourceKey(`${tab}?renderMode=0&configuration=Length%3DLong&uiState=1#x`)).toBe(
       key,
@@ -215,7 +222,7 @@ describe("onshapeSourceKey", () => {
       onshapeSourceKey(`${tab}?configuration=${encodeURIComponent(value)}`),
     );
     expect(new Set(keys).size).toBe(keys.length);
-    for (const key of keys) expect(key).toMatch(/^[0-9a-f/]+\?configuration=[\w%.~!*'()-]+$/);
+    for (const key of keys) expect(key).toMatch(/^[0-9a-fw/]+\?configuration=[\w%.~!*'()-]+$/);
   });
 
   it("14: has no key for an address with several configurations", () => {
