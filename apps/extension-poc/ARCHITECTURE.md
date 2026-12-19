@@ -6,7 +6,8 @@ extension and the desktop app show one database: the same projects, threads and 
 That server reads Onshape through the user's signed-in browser tab when it can, so the extension
 needs no Onshape API key.
 
-This is a prototype. The native host runs from this repo, and no packaged build ships it.
+This is a prototype. A packaged desktop app ships the native host and registers it, but only
+with `CADSENSE_REGISTER_EXTENSION_HOST=1` (see "Desktop app").
 
 ## Pieces
 
@@ -439,13 +440,33 @@ project the desktop app made with an API key is its tab's project in the sidebar
   registration, it runs only with `CADSENSE_REGISTER_EXTENSION_HOST=1` (`extensionCompanion.ts`),
   so a desktop user without the extension never has the token on disk. The host reads it.
 - `NativeHostRegistration.ts` writes a launcher and host manifest for Chrome, Edge and Chromium. It
-  runs only when `CADSENSE_REGISTER_EXTENSION_HOST=1` is set, and it skips packaged builds
-  (`host-not-packaged`), because no build bundles the host. It leaves a manifest alone when that
+  runs only when `CADSENSE_REGISTER_EXTENSION_HOST=1` is set. It leaves a manifest alone when that
   manifest names another launcher that still exists.
-- The launcher passes the host `--runtime-file` with this app's own `runtime/server.json`. A
-  development app keeps its data in a folder of its checkout, which the host could not guess.
-  The path is quoted for sh or for cmd.exe (`@cadsense/shared/launcherQuoting`). A path cmd.exe
-  cannot quote registers nothing.
+- A packaged app ships the host as one self-contained script. `vp pack` in this package
+  (`pnpm build:host`) bundles `host/host.ts` and everything it imports into
+  `dist-host/extension-host.mjs`, with no `node_modules` lookup at run time. The desktop build
+  depends on that task, and `scripts/build-desktop-artifact.ts` puts the file in the app's
+  resources as `native-host/extension-host.mjs` on macOS, Windows and Linux
+  (`BROWSER_EXTENSION_HOST_BUNDLE` in contracts).
+- At registration a packaged app copies that script into `<stateDir>/native-host`, beside the
+  launcher, and the launcher runs it with the app's own executable as Node
+  (`ELECTRON_RUN_AS_NODE=1`), as the app runs its server. The copy is there because an
+  AppImage's resources exist only while it is mounted. An AppImage's launcher starts the
+  AppImage file (`APPIMAGE`). Its `AppRun` puts `--no-sandbox` before the arguments on a system
+  without user namespaces, and Node refuses that flag, so the launcher passes `--no-sandbox`
+  after the script, where `AppRun` sees it and adds none. A development app runs `host/host.ts`
+  from its checkout with the first `node` on the PATH.
+- A browser starts the launcher with arguments of its own and an environment the app does not
+  control. The launcher sets `ELECTRON_RUN_AS_NODE=1`, clears `NODE_OPTIONS`, and passes the
+  host `--runtime-file` with this app's own `runtime/server.json` and `--desktop-version` with
+  its version (`BROWSER_EXTENSION_HOST_FLAGS`). A development app keeps its data in a folder of
+  its checkout, which the host could not guess. Every word is quoted for sh or for cmd.exe
+  (`@cadsense/shared/launcherQuoting`). A path cmd.exe cannot quote registers nothing. No window
+  or dock icon opens: Electron as Node starts no app.
+- `apps/desktop/scripts/cad-packaged-smoke.mjs` checks the packaged host on each system in CI
+  (`extension-host-smoke.mjs`): a launch with the switch on, `server.json` and the manifest
+  written, and the launcher started as a browser starts it, which must answer `open_backend`
+  with the running server.
 - The web app hides its extension entries in settings and onboarding while
   `BROWSER_EXTENSION_OFFERED` (`apps/web/src/browserExtension.ts`) is false. It is false until a
   store listing exists.
@@ -603,8 +624,6 @@ brings back the Cadsense button.
 
 ### Not built yet
 
-- Shipping the host in packaged desktop builds. `NativeHostRegistration` skips packaged apps
-  (`host-not-packaged`), so today only a desktop app run from this repo registers a host.
 - Turning the desktop's side on by default. The runtime file and host registration still need
   `CADSENSE_REGISTER_EXTENSION_HOST=1`.
 - Starting the desktop app from the extension. With the desktop closed, the card asks the user

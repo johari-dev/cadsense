@@ -1,0 +1,97 @@
+/**
+ * The host as the desktop app ships it: one script built by `vp pack` (`pnpm build:host`), run by
+ * plain Node from a folder with no `node_modules` anywhere above it, in attach mode against a
+ * stand-in for the desktop's server. The packaged app runs this same file with its own runtime
+ * (`ELECTRON_RUN_AS_NODE=1`), which the desktop's packaged smoke test covers on each system.
+ *
+ * Ways the bundle could fail, written before the build step:
+ *
+ * 1. It still imports a package at run time (a bare import that is not `node:`), so it dies with
+ *    ERR_MODULE_NOT_FOUND where no `node_modules` is, which is everywhere a user runs it.
+ * 2. It finds a file by its own place in the repo (`import.meta.dirname`) on the attach path, so
+ *    it works from `dist-host` and nowhere else.
+ * 3. Bundling changes what goes to standard output: a line outside native messaging's framing
+ *    breaks the browser's port.
+ * 4. It does not answer `open_backend` with the runtime file's server, or does not give that
+ *    server its relay.
+ * 5. It does not exit when the browser closes the port, or exits without taking the relay back.
+ * 6. The test runs a bundle left from an earlier build, not one of the source it sits beside.
+ */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { BROWSER_EXTENSION_HOST_BUNDLE } from "@cadsense/contracts/browserExtension";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+
+import { useHostTestKit, writeRuntimeFile } from "./host-test-support.ts";
+
+const packageDir = NodePath.resolve(import.meta.dirname, "..");
+const built = NodePath.join(packageDir, "dist-host", BROWSER_EXTENSION_HOST_BUNDLE.file);
+
+const { makeHome, startDesktopServer, startHost } = useHostTestKit();
+
+/** Every folder from `folder` up to the root. */
+const ancestors = (folder: string): string[] => {
+  const parent = NodePath.dirname(folder);
+  return parent === folder ? [folder] : [folder, ...ancestors(parent)];
+};
+
+describe("the bundled host", () => {
+  /** A folder of its own with only the bundle in it. */
+  let shipped: { readonly folder: string; readonly script: string };
+
+  beforeAll(() => {
+    // 6: built now, from this checkout.
+    NodeFS.rmSync(built, { force: true });
+    const build = NodeChildProcess.spawnSync(
+      NodePath.join(packageDir, "node_modules", ".bin", "vp"),
+      ["pack"],
+      { cwd: packageDir, encoding: "utf8" },
+    );
+    expect(build.status, `${build.stdout}\n${build.stderr}`).toBe(0);
+    const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-host-bundle-"));
+    const script = NodePath.join(folder, BROWSER_EXTENSION_HOST_BUNDLE.file);
+    NodeFS.copyFileSync(built, script);
+    shipped = { folder, script };
+    return () => NodeFS.rmSync(folder, { recursive: true, force: true });
+  }, 120_000);
+
+  it("1: imports nothing but Node's own modules", () => {
+    const source = NodeFS.readFileSync(shipped.script, "utf8");
+    // Statements at the start of a line. The bundle keeps its packages' comments, whose examples
+    // show imports of their own after a ` * `.
+    const imported = [
+      ...source.matchAll(/^(?:import|export)\b[^;]*?\bfrom\s*["']([^"']+)["']/gm),
+      ...source.matchAll(/^import\s*["']([^"']+)["']/gm),
+      ...source.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g),
+      ...source.matchAll(/\brequire\(\s*["']([^"']+)["']\s*\)/g),
+    ].map((match) => match[1]);
+    expect(imported.length).toBeGreaterThan(0);
+    expect(imported.filter((name) => !name?.startsWith("node:"))).toEqual([]);
+    // And there is no node_modules for it to fall back on.
+    for (const folder of ancestors(shipped.folder))
+      expect(NodeFS.existsSync(NodePath.join(folder, "node_modules")), folder).toBe(false);
+  });
+
+  it("2-5: runs from a folder of its own, attaches to the desktop's server, and lets go", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(
+      home,
+      ["--runtime-file", runtimeFile, "--desktop-version", "1.2.3", "chrome-extension://abc/"],
+      {},
+      { script: shipped.script, cwd: shipped.folder },
+    );
+
+    expect(await host.ask()).toMatchObject({ type: "backend", httpUrl: server.httpUrl });
+    expect(server.relayCalls[0]?.method).toBe("PUT");
+    expect(await host.end()).toBe(0);
+    expect(server.relayCalls.at(-1)?.method).toBe("DELETE");
+    // 3: only framed native messages went to standard output, and nothing failed.
+    expect(host.stray()).toBe("");
+    expect(host.errors()).toBe("");
+  }, 30_000);
+});

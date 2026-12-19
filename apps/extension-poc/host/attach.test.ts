@@ -75,206 +75,22 @@
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
  *     its log somewhere other than `<home>/host.log`.
  */
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
-import * as NodeNet from "node:net";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
-import type { ExtensionMessage, HostMessage } from "../src/protocol.ts";
 import { hostMode } from "./attach.ts";
+import {
+  deadPid,
+  publishRuntimeFile,
+  sleep,
+  until,
+  useHostTestKit,
+  writeRuntimeFile,
+} from "./host-test-support.ts";
 
-const hostPath = NodePath.join(import.meta.dirname, "host.ts");
-const RELAY_PATH = "/api/onshape/session-relay";
-
-const cleanups: Array<() => void | Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
-});
-
-/** A new folder that stands in for the user's home. Nothing outside it is read or written. */
-const makeHome = () => {
-  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-attach-test-"));
-  cleanups.push(() => NodeFS.rmSync(home, { recursive: true, force: true }));
-  return home;
-};
-
-/**
- * A stand-in for the desktop's server, with `token` as its bearer token. `anyToken` makes it say
- * yes to every token, as a program that is not a Cadsense server might. `withoutRelayRoutes`
- * makes it a server from before the relay routes.
- */
-async function startDesktopServer(
-  token: string,
-  options: {
-    readonly anyToken?: boolean;
-    readonly withoutRelayRoutes?: boolean;
-    /** The port to listen on. Any free one without it. */
-    readonly port?: number;
-    /** Each relay call is answered only once this resolves, to hold a registration on its way. */
-    readonly holdRelayCalls?: Promise<void>;
-  } = {},
-) {
-  /**
-   * Every token a request carried, and each relay registration and removal that arrived with the
-   * right token. `listening` says, for each registration, whether something listened on the
-   * socket it named when it arrived.
-   */
-  const tokens: string[] = [];
-  const relayCalls: Array<{ readonly method: string; readonly body: Record<string, unknown> }> = [];
-  const listening: boolean[] = [];
-  /** Whether a connection to the local socket `path` can be made now. */
-  const listens = (path: unknown) =>
-    new Promise<boolean>((resolve) => {
-      if (typeof path !== "string") return resolve(false);
-      const probe = NodeNet.connect(path);
-      probe.once("connect", () => {
-        probe.destroy();
-        resolve(true);
-      });
-      probe.once("error", () => resolve(false));
-    });
-  const server = NodeHttp.createServer((request, response) => {
-    const bearer = request.headers.authorization?.replace(/^Bearer /, "") ?? "";
-    tokens.push(bearer);
-    const authenticated = options.anyToken === true || bearer === token;
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", async () => {
-      if (request.url === "/api/auth/session")
-        return response
-          .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify({ authenticated }));
-      if (request.url !== RELAY_PATH || options.withoutRelayRoutes)
-        return response.writeHead(404).end();
-      if (!authenticated) return response.writeHead(401).end();
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-      if (request.method === "PUT") listening.push(await listens(body.socketPath));
-      relayCalls.push({ method: request.method ?? "", body });
-      await options.holdRelayCalls;
-      response.writeHead(204).end();
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("No port.");
-  const stop = () =>
-    new Promise<void>((resolve) => {
-      server.closeAllConnections();
-      server.close(() => resolve());
-    });
-  cleanups.push(stop);
-  return {
-    httpUrl: `http://127.0.0.1:${address.port}/`,
-    port: address.port,
-    token,
-    tokens,
-    relayCalls,
-    listening,
-    stop,
-  };
-}
-
-/** Writes the desktop's runtime file for `server`, owned by the process `pid`. */
-const writeRuntimeFile = (
-  path: string,
-  server: { readonly httpUrl: string; readonly token: string },
-  pid = process.pid,
-) => {
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
-  NodeFS.writeFileSync(path, JSON.stringify({ httpUrl: server.httpUrl, token: server.token, pid }));
-};
-
-/** Writes the runtime file as the desktop does: a temporary file, then a rename over it. */
-const publishRuntimeFile = (
-  path: string,
-  server: { readonly httpUrl: string; readonly token: string },
-) => {
-  writeRuntimeFile(`${path}.${process.pid}.tmp`, server);
-  NodeFS.renameSync(`${path}.${process.pid}.tmp`, path);
-};
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** Waits until `done` holds, for at most 10 seconds. */
-const until = async (done: () => boolean) => {
-  for (let waited = 0; !done() && waited < 10_000; waited += 25) await sleep(25);
-};
-
-/** The id of a process that has exited. */
-const deadPid = () => {
-  const child = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]);
-  return child.pid;
-};
-
-/**
- * Starts the host as a browser does, with `home` as the user's home and only the environment
- * given. `ask` sends `open_backend` and gives the host's answer. `next` waits for one more
- * message from the host. `unread` counts the messages the host sent that no one waited for. `end`
- * closes the port, as a browser that goes away does, and gives the host's exit code. `errors` is
- * what the host wrote to its standard error so far.
- */
-function startHost(home: string, args: ReadonlyArray<string>, env: Record<string, string> = {}) {
-  const child = NodeChildProcess.spawn(process.execPath, [hostPath, ...args], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, ...env },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
-  cleanups.push(async () => {
-    child.kill();
-    await exited;
-  });
-  let errors = "";
-  child.stderr.on("data", (chunk: Buffer) => (errors += chunk.toString("utf8")));
-  // A host that has exited takes no more input.
-  child.stdin.on("error", () => {});
-  const received: HostMessage[] = [];
-  const waiting: Array<(message: HostMessage) => void> = [];
-  let buffered: Buffer = Buffer.alloc(0);
-  child.stdout.on("data", (chunk: Buffer) => {
-    buffered = Buffer.concat([buffered, chunk]);
-    while (buffered.length >= 4 && buffered.length >= 4 + buffered.readUInt32LE(0)) {
-      const length = buffered.readUInt32LE(0);
-      const message = JSON.parse(buffered.subarray(4, 4 + length).toString("utf8")) as HostMessage;
-      buffered = buffered.subarray(4 + length);
-      const waiter = waiting.shift();
-      if (waiter) waiter(message);
-      else received.push(message);
-    }
-  });
-  const send = (message: ExtensionMessage) => {
-    const body = Buffer.from(JSON.stringify(message));
-    const header = Buffer.alloc(4);
-    header.writeUInt32LE(body.length);
-    child.stdin.write(Buffer.concat([header, body]));
-  };
-  const next = () =>
-    new Promise<HostMessage>((resolve, reject) => {
-      const ready = received.shift();
-      if (ready) return resolve(ready);
-      const timer = setTimeout(() => reject(new Error("The host sent nothing for 20 s.")), 20_000);
-      waiting.push((message) => {
-        clearTimeout(timer);
-        resolve(message);
-      });
-    });
-  return {
-    send,
-    next,
-    unread: () => received.length,
-    errors: () => errors,
-    ask: () => {
-      send({ type: "open_backend" });
-      return next();
-    },
-    end: () => {
-      child.stdin.end();
-      return exited;
-    },
-  };
-}
-
+const { makeHome, startDesktopServer, startHost } = useHostTestKit();
 const notRunning = { type: "backend_failed", reason: "desktop_not_running" };
 
 describe("where the host looks for the desktop's runtime file", () => {

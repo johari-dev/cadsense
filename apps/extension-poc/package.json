@@ -12,7 +12,8 @@
     "package": "node scripts/package.ts",
     "test": "vp test run",
     "typecheck": "tsgo --noEmit",
-    "verify-package": "node scripts/verify-package.ts"
+    "verify-package": "node scripts/verify-package.ts",
+    "build:host": "vp pack"
   },
   "dependencies": {
     "@cadsense/contracts": "workspace:*",

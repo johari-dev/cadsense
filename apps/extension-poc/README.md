@@ -23,9 +23,14 @@ pnpm --filter @cadsense/web build            # the server serves apps/web/dist
 pnpm --filter @cadsense/extension-poc build  # writes apps/extension-poc/dist
 ```
 
-The host runs `host/host.ts` from this checkout with Node, and in standalone mode
-`apps/server/src/bin.ts` too, so it needs the repo's `node_modules`. Rebuild the web app after web
-changes, and the extension after extension changes.
+A host installed for development runs `host/host.ts` from this checkout with Node, and in
+standalone mode `apps/server/src/bin.ts` too, so it needs the repo's `node_modules`. Rebuild the
+web app after web changes, and the extension after extension changes.
+
+`pnpm build:host` bundles the host into one script, `dist-host/extension-host.mjs`, which needs
+no `node_modules`. The desktop build runs it and ships the script in the app's resources. A
+packaged desktop app registers it and runs it with its own runtime (see "Through the desktop
+app").
 
 ## Install the host for development
 
@@ -109,12 +114,16 @@ also runs in WSL: it checks the runtime file's process and its `127.0.0.1` addre
 
 ### Through the desktop app
 
-A desktop app run from this repo (not a packaged build) registers the host for Chrome, Edge and
-Chromium when you start it with `CADSENSE_REGISTER_EXTENSION_HOST=1`. With that variable it also
-publishes `<base dir>/runtime/server.json` while its server runs. Its launcher sets no data
-folder and passes `--runtime-file` with that file's path, so the host attaches to that app's
-server, whichever folder the app keeps its data in. It leaves alone a registration that points at
+A desktop app registers the host for Chrome, Edge and Chromium when you start it with
+`CADSENSE_REGISTER_EXTENSION_HOST=1`. With that variable it also publishes
+`<base dir>/runtime/server.json` while its server runs. Its launcher sets no data folder and
+passes `--runtime-file` with that file's path, so the host attaches to that app's server,
+whichever folder the app keeps its data in. It leaves alone a registration that points at
 another file that still exists, such as one `install-host.ts` wrote.
+
+- A packaged app runs the bundled host (`native-host/extension-host.mjs` in its resources, copied
+  to `<state dir>/native-host`) with its own executable as Node. No Node install is needed.
+- A desktop app run from this repo runs `host/host.ts` with the first `node` on its PATH.
 
 ## Load the extension
 
@@ -302,13 +311,11 @@ settles. It writes a JSON file and a screenshot per zip.
   The desktop release does not wait on it.
 - **Publishing is off.** The `publish_extension` job adds the sideload zip to the GitHub release
   only when the repository variable `RELEASE_BROWSER_EXTENSION` is `true`. Leave it off until the
-  desktop app ships the native host: without the host, an installed extension can only say that
-  Cadsense desktop isn't installed.
+  desktop's side is on by default: without it, an installed extension can only say that Cadsense
+  desktop isn't installed.
 
 ### Before the first store release
 
-- **Ship the host in the desktop app.** Today the host is TypeScript that runs from this repo.
-  Packaged desktop builds register nothing (`host-not-packaged` in `NativeHostRegistration.ts`).
 - **Turn the desktop's side on.** The desktop publishes `runtime/server.json` and registers the
   host only with `CADSENSE_REGISTER_EXTENSION_HOST=1` (`extensionCompanion.ts`). Without both, the
   extension says the desktop isn't running.

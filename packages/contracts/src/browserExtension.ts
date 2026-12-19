@@ -25,6 +25,29 @@ export const BROWSER_EXTENSION_NATIVE_HOST_NAME = "app.cadsense.extension_poc";
  */
 export const BROWSER_EXTENSION_ID = "hijgapdckifoollegoihmjnlghhmbjoi";
 
+/**
+ * The native host as one self-contained script. `vp pack` in `apps/extension-poc` writes it to
+ * `dist-host/<file>`, the desktop build puts it in the app's resources under `<directory>/`, and
+ * a packaged app copies it beside the launcher it registers.
+ */
+export const BROWSER_EXTENSION_HOST_BUNDLE = {
+  directory: "native-host",
+  file: "extension-host.mjs",
+} as const;
+
+/**
+ * The arguments the desktop's launcher passes the host. A browser adds its own after them (the
+ * extension's origin, and on Windows `--parent-window`), which the host ignores.
+ *
+ * - `runtimeFile`: the path of this app's `runtime/server.json`.
+ * - `desktopVersion`: the version of the desktop app that wrote the launcher. The host tells the
+ *   extension, which can then say which side to update.
+ */
+export const BROWSER_EXTENSION_HOST_FLAGS = {
+  runtimeFile: "--runtime-file",
+  desktopVersion: "--desktop-version",
+} as const;
+
 /** Where the runtime file lives, as path segments under the Cadsense base directory. */
 export const DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS = ["runtime", "server.json"] as const;
 

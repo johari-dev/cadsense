@@ -13,29 +13,36 @@
  * - Where each browser looks. On Windows a registry value per browser points at one manifest
  *   file. On macOS and Linux each browser has a `NativeMessagingHosts` folder that holds its own
  *   copy of the manifest. A browser with no data folder is not installed and gets nothing.
- * - The launcher. A browser starts the manifest's `path` with no arguments and without the
- *   shell's PATH, so the manifest points at a small script that runs the host with a full path
- *   to node. The script and the Windows manifest live in `<stateDir>/native-host`.
+ * - The launcher. A browser starts the manifest's `path` with arguments of its own and an
+ *   environment this app does not control, so the manifest points at a small script that sets
+ *   what the host needs and runs it with full paths (`nativeHostLauncher`). The script, the
+ *   Windows manifest and the packaged host live in `<stateDir>/native-host`.
+ * - Which host, and with what. A packaged app ships the host as one script in its resources
+ *   (`BROWSER_EXTENSION_HOST_BUNDLE`), copies it beside the launcher, and runs it with its own
+ *   executable as Node (`ELECTRON_RUN_AS_NODE=1`), as it runs its server. The copy keeps a path
+ *   that lasts: an AppImage's resources are only mounted while it runs. An AppImage is started
+ *   through its own file (`APPIMAGE`), whose `AppRun` puts `--no-sandbox` before the arguments
+ *   when the system has no user namespaces. Node refuses that flag, so the launcher passes it
+ *   after the script, where `AppRun` sees it and adds none. A development app runs
+ *   `apps/extension-poc/host/host.ts` from its checkout with the first `node` on the PATH.
  * - Where this app's server is. The launcher passes the host `--runtime-file` with the path of
  *   the file this app publishes its server in (`DesktopServerRuntimeFile`), so the host attaches
- *   to this app. A development app keeps its data in a folder of its checkout, which the host
- *   could not guess. The path is quoted for the launcher's shell, whatever it holds. A path
- *   cmd.exe cannot quote registers nothing (`launcher-not-written`).
+ *   to this app, and `--desktop-version` with this app's version. A development app keeps its
+ *   data in a folder of its checkout, which the host could not guess. Every value is quoted for
+ *   the launcher's shell, whatever it holds. A path cmd.exe cannot quote registers nothing
+ *   (`launcher-not-written`).
  * - Ownership. A manifest for this host name that points at another launcher belongs to another
  *   app (another checkout, or the extension's own install script) and is left alone while that
  *   launcher exists. Once it is gone, the manifest is stale and this app takes it over.
- *
- * TODO(extension): packaged apps register nothing yet. The host is `apps/extension-poc/host/host.ts`,
- * TypeScript that runs from the repo with the repo's node_modules, and no build step bundles it
- * into the app. When a host launcher ships in the app's resources, point `hostCommand` at it for
- * `isPackaged` and drop the "host-not-packaged" skip.
  */
 import {
+  BROWSER_EXTENSION_HOST_BUNDLE,
+  BROWSER_EXTENSION_HOST_FLAGS,
   BROWSER_EXTENSION_ID,
   BROWSER_EXTENSION_NATIVE_HOST_NAME as HOST_NAME,
   DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS,
 } from "@cadsense/contracts";
-import { batArgument, shellWord } from "@cadsense/shared/launcherQuoting";
+import { batArgument, batSet, shellWord } from "@cadsense/shared/launcherQuoting";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -76,7 +83,6 @@ export type NativeHostRegistrationResult =
   | {
       readonly _tag: "Skipped";
       readonly reason:
-        | "host-not-packaged"
         | "host-not-found"
         | "node-not-found"
         | "launcher-not-written"
@@ -110,14 +116,46 @@ const HostManifest = Schema.Struct({
   allowed_origins: Schema.Array(Schema.String),
 });
 const encodeManifest = Schema.encodeSync(Schema.fromJsonString(HostManifest));
+
+/**
+ * The launcher's text: a POSIX shell script, or on Windows a batch file. It sets
+ * `ELECTRON_RUN_AS_NODE=1`, so this app's executable runs the host as Node, and clears
+ * `NODE_OPTIONS`, which the browser may pass on from the user's environment and which would
+ * change how the host starts. Then it runs `command`, each word quoted for its shell. Throws for
+ * a word cmd.exe cannot quote (a double quote or a line break).
+ */
+export const nativeHostLauncher = (shell: "sh" | "cmd", command: ReadonlyArray<string>): string =>
+  shell === "cmd"
+    ? [
+        "@echo off",
+        batSet("ELECTRON_RUN_AS_NODE", "1"),
+        batSet("NODE_OPTIONS", ""),
+        command.map(batArgument).join(" "),
+        "",
+      ].join("\r\n")
+    : [
+        "#!/bin/sh",
+        "ELECTRON_RUN_AS_NODE=1",
+        "export ELECTRON_RUN_AS_NODE",
+        "unset NODE_OPTIONS",
+        `exec ${command.map(shellWord).join(" ")}`,
+        "",
+      ].join("\n");
 /** The launcher an existing manifest names, whoever wrote it. */
 const decodeManifestLauncher = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ path: Schema.String })),
 );
 
-/** `searchPath` is the PATH to find node on, read when `register` runs. */
+/**
+ * `searchPath` is the PATH to find node on in a development app, read when `register` runs.
+ * `executablePath` is this app's own executable (`process.execPath`), and `appImagePath` the
+ * AppImage file it runs from, if it does (`APPIMAGE`). A packaged app runs the host with one of
+ * them.
+ */
 export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
   readonly searchPath: Effect.Effect<string>;
+  readonly executablePath: string;
+  readonly appImagePath: Option.Option<string>;
 }) {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -153,6 +191,59 @@ export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
       if (yield* exists(candidate)) return Option.some(candidate);
     }
     return Option.none<string>();
+  });
+
+  /**
+   * How the launcher starts the host: `runtime` runs `script`, and `trailing` goes after the
+   * host's own arguments. See "Which host" at the top of this file.
+   */
+  type HostCommand =
+    | {
+        readonly _tag: "Found";
+        readonly runtime: string;
+        readonly script: string;
+        readonly trailing: ReadonlyArray<string>;
+      }
+    | Extract<NativeHostRegistrationResult, { _tag: "Skipped" }>;
+
+  /** A packaged app: the bundle from its resources, copied beside the launcher. */
+  const packagedHost = Effect.fn("desktop.nativeHost.packagedHost")(function* (
+    hostDirectory: string,
+  ): Effect.fn.Return<HostCommand> {
+    const bundle = yield* read(
+      path.join(
+        environment.resourcesPath,
+        BROWSER_EXTENSION_HOST_BUNDLE.directory,
+        BROWSER_EXTENSION_HOST_BUNDLE.file,
+      ),
+    );
+    if (Option.isNone(bundle)) return { _tag: "Skipped", reason: "host-not-found" };
+    const script = path.join(hostDirectory, BROWSER_EXTENSION_HOST_BUNDLE.file);
+    const copied = yield* writeIfChanged(script, bundle.value, 0o644).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        logWarning("could not copy the native host", { path: script, error: error.message }).pipe(
+          Effect.as(false),
+        ),
+      ),
+    );
+    if (!copied) return { _tag: "Skipped", reason: "launcher-not-written" };
+    const appImage = platform === "linux" ? input.appImagePath : Option.none<string>();
+    return {
+      _tag: "Found",
+      runtime: Option.getOrElse(appImage, () => input.executablePath),
+      script,
+      trailing: Option.isSome(appImage) ? ["--no-sandbox"] : [],
+    };
+  });
+
+  /** A development app: the host's source in its checkout, run by the first node on the PATH. */
+  const checkoutHost = Effect.gen(function* (): Effect.fn.Return<HostCommand> {
+    const script = path.join(environment.rootDir, "apps", "extension-poc", "host", "host.ts");
+    if (!(yield* exists(script))) return { _tag: "Skipped", reason: "host-not-found" };
+    const node = yield* findNode;
+    if (Option.isNone(node)) return { _tag: "Skipped", reason: "node-not-found" };
+    return { _tag: "Found", runtime: node.value, script, trailing: [] };
   });
 
   /** macOS and Linux: a manifest in each installed browser's own folder. */
@@ -219,23 +310,26 @@ export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
     if (platform !== "win32" && platform !== "darwin" && platform !== "linux") {
       return { _tag: "Skipped", reason: "unsupported-platform" };
     }
-    // See the TODO at the top of this file.
-    if (environment.isPackaged) return { _tag: "Skipped", reason: "host-not-packaged" };
-    const hostPath = path.join(environment.rootDir, "apps", "extension-poc", "host", "host.ts");
-    if (!(yield* exists(hostPath))) return { _tag: "Skipped", reason: "host-not-found" };
-    const node = yield* findNode;
-    if (Option.isNone(node)) return { _tag: "Skipped", reason: "node-not-found" };
-
     const hostDirectory = path.join(environment.stateDir, "native-host");
     const onWindows = platform === "win32";
     const launcherPath = path.join(hostDirectory, onWindows ? "host.bat" : "run-host.sh");
+
+    const host = yield* environment.isPackaged ? packagedHost(hostDirectory) : checkoutHost;
+    if (host._tag === "Skipped") return host;
+
     // Where this app publishes its server. `DesktopServerRuntimeFile` writes the same path.
     const runtimeFile = path.join(environment.baseDir, ...DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS);
-    const quote = onWindows ? batArgument : shellWord;
-    const launcher = yield* Effect.try(() => {
-      const command = `${quote(node.value)} ${quote(hostPath)} --runtime-file ${quote(runtimeFile)}`;
-      return onWindows ? `@echo off\r\n${command}\r\n` : `#!/bin/sh\nexec ${command}\n`;
-    }).pipe(
+    const launcher = yield* Effect.try(() =>
+      nativeHostLauncher(onWindows ? "cmd" : "sh", [
+        host.runtime,
+        host.script,
+        BROWSER_EXTENSION_HOST_FLAGS.runtimeFile,
+        runtimeFile,
+        BROWSER_EXTENSION_HOST_FLAGS.desktopVersion,
+        environment.appVersion,
+        ...host.trailing,
+      ]),
+    ).pipe(
       // `batArgument` refuses a path with a quote or a line break in it.
       Effect.catch((error) =>
         logWarning("a path cannot be quoted for the native host launcher", {
@@ -293,5 +387,5 @@ export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
   });
 });
 
-export const layer = (input: { readonly searchPath: Effect.Effect<string> }) =>
+export const layer = (input: Parameters<typeof make>[0]) =>
   Layer.effect(NativeHostRegistration, make(input));
