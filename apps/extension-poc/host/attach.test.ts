@@ -91,6 +91,8 @@
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
  *     its log somewhere other than `<home>/host.log`.
+ * 37. The desktop's launcher names a runtime file, and `CADSENSE_POC_HOME`, left in the user's
+ *     shell from an `install-host.ts` run, makes the host start a server of its own anyway.
  */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -156,16 +158,23 @@ describe("where the host looks for the desktop's runtime file", () => {
     });
   });
 
-  it("14: is standalone exactly when CADSENSE_POC_HOME is set, whatever else is", () => {
+  it("14: is standalone when CADSENSE_POC_HOME is set and the launcher names no runtime file", () => {
     const pocHome = NodePath.join(NodePath.sep, "poc");
+    expect(hostMode({ CADSENSE_POC_HOME: pocHome, CADSENSE_HOME: "/data" }, [], home)).toEqual({
+      kind: "standalone",
+      home: pocHome,
+    });
+    expect(hostMode({ CADSENSE_POC_HOME: "" }, [], home).kind).toBe("attach");
+  });
+
+  it("37: attaches to the runtime file a launcher names, whatever CADSENSE_POC_HOME says", () => {
     expect(
       hostMode(
-        { CADSENSE_POC_HOME: pocHome, CADSENSE_HOME: "/data" },
+        { CADSENSE_POC_HOME: NodePath.join(NodePath.sep, "poc") },
         ["--runtime-file", "/x"],
         home,
       ),
-    ).toEqual({ kind: "standalone", home: pocHome });
-    expect(hostMode({ CADSENSE_POC_HOME: "" }, [], home).kind).toBe("attach");
+    ).toEqual({ kind: "attach", runtimeFile: "/x" });
   });
 });
 
@@ -632,7 +641,9 @@ describe("the host in standalone mode", () => {
     const runtimeFile = NodePath.join(home, ".cadsense", "runtime", "server.json");
     writeRuntimeFile(runtimeFile, server);
     const pocHome = NodePath.join(home, "poc-home");
-    const host = startHost(home, ["--runtime-file", runtimeFile], { CADSENSE_POC_HOME: pocHome });
+    // A launcher of `install-host.ts`, which names no runtime file. The desktop's default one is
+    // there, and must not be used.
+    const host = startHost(home, [], { CADSENSE_POC_HOME: pocHome });
 
     // No `open_backend` here: that starts the real Cadsense server, which the end-to-end run does.
     // The host writes its first log line once its relay listens.

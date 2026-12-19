@@ -33,6 +33,8 @@ export default defineConfig({
     // Every package goes in: a browser starts the host from the app's resources, where no
     // node_modules is.
     deps: { alwaysBundle: () => true, onlyBundle: false },
+    // The shipped host obeys none of the end-to-end runs' variables (see `e2eHooks` in host.ts).
+    define: { __CADSENSE_HOST_E2E_HOOKS__: "false" },
     outputOptions: { keepNames: true },
   },
   define: { __CADSENSE_THEME_TOKENS__: JSON.stringify(themeTokens) },

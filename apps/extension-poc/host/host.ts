@@ -27,7 +27,8 @@
  *   asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
  *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
  *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
- * - Standalone, exactly when `CADSENSE_POC_HOME` is set. The host starts its own server on that
+ * - Standalone, when `CADSENSE_POC_HOME` is set and the launcher names no runtime file (a named
+ *   runtime file always wins). The host starts its own server on that
  *   data folder (the server's data is in `app/` under it), or attaches to the one another host
  *   already runs there (`backend.ts`), and gives it the relay in its bootstrap envelope on
  *   standard input. It never looks for the desktop. Only the development install script
@@ -49,6 +50,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES } from "@cadsense/contracts/browserExtension";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import * as Effect from "effect/Effect";
 
@@ -141,11 +143,24 @@ if (homeAccessError) log(`could not close ${logDirectory} to other users: ${home
 process.stdout.on("error", () => {});
 
 /**
+ * Whether this host obeys the end-to-end runs' variables (`BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES`
+ * in contracts). Yes when it runs from source, as the runs start it. The bundle the desktop ships
+ * is built with this false (`vite.config.ts`), so such a variable left in a user's environment
+ * changes nothing there. The desktop's launcher also unsets them.
+ */
+declare const __CADSENSE_HOST_E2E_HOOKS__: boolean | undefined;
+const e2eHooks = typeof __CADSENSE_HOST_E2E_HOOKS__ === "undefined" || __CADSENSE_HOST_E2E_HOOKS__;
+/** An end-to-end variable's value, or undefined in the bundle the desktop ships. */
+const e2eVariable = (
+  name: Exclude<keyof typeof BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES, "standaloneHome">,
+) => (e2eHooks ? process.env[BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES[name]] : undefined);
+
+/**
  * For the end-to-end runs only: a file that gets a copy of every message this host sends the
  * browser, so the run can check that the server's own token is in none of them. A real launcher
  * never sets it.
  */
-const e2eWireLog = process.env.CADSENSE_POC_E2E_WIRE_LOG;
+const e2eWireLog = e2eVariable("wireLog");
 
 /** Writes one native message: a 4-byte little-endian length, then UTF-8 JSON. */
 const send = (message: HostMessage) => {
@@ -167,7 +182,7 @@ const relay = makeRelay({ send, log });
  * process's environment, which other processes of the user can read, so a real launcher never
  * sets it.
  */
-const e2eRelaySecret = process.env.CADSENSE_POC_E2E_RELAY_SECRET;
+const e2eRelaySecret = e2eVariable("relaySecret");
 if (e2eRelaySecret) log("the relay secret comes from CADSENSE_POC_E2E_RELAY_SECRET (e2e only)");
 const newRelaySecret = () => e2eRelaySecret || NodeCrypto.randomBytes(32).toString("base64url");
 
@@ -260,7 +275,7 @@ const decodeHelloChange = Schema.decodeUnknownOption(
     }),
   ),
 );
-const e2eHelloChange = process.env.CADSENSE_POC_E2E_HOST_HELLO;
+const e2eHelloChange = e2eVariable("hostHello");
 if (e2eHelloChange) log("the host's hello is changed by CADSENSE_POC_E2E_HOST_HELLO (e2e only)");
 
 /** What this host says in its `hello`. */

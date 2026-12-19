@@ -37,6 +37,7 @@
  */
 import {
   BROWSER_EXTENSION_HOST_BUNDLE,
+  BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES,
   BROWSER_EXTENSION_HOST_FLAGS,
   BROWSER_EXTENSION_ID,
   BROWSER_EXTENSION_NATIVE_HOST_NAME as HOST_NAME,
@@ -118,18 +119,28 @@ const HostManifest = Schema.Struct({
 const encodeManifest = Schema.encodeSync(Schema.fromJsonString(HostManifest));
 
 /**
+ * What the launcher clears from the environment a browser passes on: `NODE_OPTIONS`, which would
+ * change how the host starts, and every variable the host obeys only for development and the
+ * end-to-end runs (`BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES`), which a developer may have
+ * exported once in the shell the browser started from.
+ */
+const CLEARED_VARIABLES = [
+  "NODE_OPTIONS",
+  ...Object.values(BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES),
+];
+
+/**
  * The launcher's text: a POSIX shell script, or on Windows a batch file. It sets
  * `ELECTRON_RUN_AS_NODE=1`, so this app's executable runs the host as Node, and clears
- * `NODE_OPTIONS`, which the browser may pass on from the user's environment and which would
- * change how the host starts. Then it runs `command`, each word quoted for its shell. Throws for
- * a word cmd.exe cannot quote (a double quote or a line break).
+ * `CLEARED_VARIABLES`. Then it runs `command`, each word quoted for its shell. Throws for a word
+ * cmd.exe cannot quote (a double quote or a line break).
  */
 export const nativeHostLauncher = (shell: "sh" | "cmd", command: ReadonlyArray<string>): string =>
   shell === "cmd"
     ? [
         "@echo off",
         batSet("ELECTRON_RUN_AS_NODE", "1"),
-        batSet("NODE_OPTIONS", ""),
+        ...CLEARED_VARIABLES.map((name) => batSet(name, "")),
         command.map(batArgument).join(" "),
         "",
       ].join("\r\n")
@@ -137,7 +148,7 @@ export const nativeHostLauncher = (shell: "sh" | "cmd", command: ReadonlyArray<s
         "#!/bin/sh",
         "ELECTRON_RUN_AS_NODE=1",
         "export ELECTRON_RUN_AS_NODE",
-        "unset NODE_OPTIONS",
+        `unset ${CLEARED_VARIABLES.join(" ")}`,
         `exec ${command.map(shellWord).join(" ")}`,
         "",
       ].join("\n");

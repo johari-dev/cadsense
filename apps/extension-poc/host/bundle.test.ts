@@ -17,6 +17,11 @@
  * 5. It does not exit when the browser closes the port, or exits without taking the relay back
  *    and revoking the credential.
  * 6. The test runs a bundle left from an earlier build, not one of the source it sits beside.
+ * 7. The shipped host obeys a variable meant for development or the end-to-end runs, left in the
+ *    user's environment: `CADSENSE_POC_HOME` makes it start a server of its own (from a path
+ *    beside the copied bundle, which does not exist), `CADSENSE_POC_E2E_WIRE_LOG` writes the
+ *    pages' credentials to a file, `CADSENSE_POC_E2E_HOST_HELLO` changes what it says it can do,
+ *    and `CADSENSE_POC_E2E_RELAY_SECRET` fixes its relay's secret.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -101,6 +106,35 @@ describe("the bundled host", () => {
     expect(server.relayCalls.at(-1)?.method).toBe("DELETE");
     expect(server.revoked).toEqual(["session-1"]);
     // 3: only framed native messages went to standard output, and nothing failed.
+    expect(host.stray()).toBe("");
+    expect(host.errors()).toBe("");
+  }, 30_000);
+
+  it("7: ignores every development and end-to-end variable", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const wireLog = NodePath.join(home, "wire.ndjson");
+    const host = startHost(
+      home,
+      ["--runtime-file", runtimeFile, "--desktop-version", "1.2.3"],
+      {
+        CADSENSE_POC_HOME: NodePath.join(home, "poc"),
+        CADSENSE_POC_E2E_WIRE_LOG: wireLog,
+        CADSENSE_POC_E2E_HOST_HELLO: JSON.stringify({ protocol: 99, version: "made-up" }),
+        CADSENSE_POC_E2E_RELAY_SECRET: "a-secret-from-the-environment",
+      },
+      { script: shipped.script, cwd: shipped.folder },
+    );
+
+    expect(await host.ask()).toMatchObject({ type: "backend", httpUrl: server.httpUrl });
+    expect(await host.hostHello()).toMatchObject({ protocol: 1, version: "1.2.3" });
+    expect(server.relayCalls[0]?.body.secret).not.toBe("a-secret-from-the-environment");
+    expect(await host.end()).toBe(0);
+    expect(NodeFS.existsSync(wireLog)).toBe(false);
+    expect(NodeFS.existsSync(NodePath.join(home, "poc"))).toBe(false);
+    expect(host.stray()).toBe("");
     expect(host.stray()).toBe("");
     expect(host.errors()).toBe("");
   }, 30_000);

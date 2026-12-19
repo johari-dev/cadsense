@@ -48,6 +48,23 @@ export const BROWSER_EXTENSION_HOST_FLAGS = {
   desktopVersion: "--desktop-version",
 } as const;
 
+/**
+ * The environment variables the host obeys for development and the end-to-end runs only. The
+ * desktop's launcher unsets each of them, and the bundled host the desktop ships ignores the
+ * end-to-end ones (it is built with them off), so a variable a developer exported once cannot
+ * change a user's host.
+ *
+ * - `standaloneHome`: the host starts a server of its own on this data folder. A launcher's
+ *   `--runtime-file` wins over it.
+ * - `relaySecret`, `wireLog`, `hostHello`: see `apps/extension-poc/host/host.ts`.
+ */
+export const BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES = {
+  standaloneHome: "CADSENSE_POC_HOME",
+  relaySecret: "CADSENSE_POC_E2E_RELAY_SECRET",
+  wireLog: "CADSENSE_POC_E2E_WIRE_LOG",
+  hostHello: "CADSENSE_POC_E2E_HOST_HELLO",
+} as const;
+
 /** Where the runtime file lives, as path segments under the Cadsense base directory. */
 export const DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS = ["runtime", "server.json"] as const;
 

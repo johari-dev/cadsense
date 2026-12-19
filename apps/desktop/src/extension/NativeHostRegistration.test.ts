@@ -36,6 +36,9 @@
  *     or with `--no-sandbox` before the script, which Node refuses ("bad option").
  * 23. The host is not told which desktop version wrote its launcher.
  * 24. The launcher text quotes a path with a space, `&`, `%` or a quote wrongly for sh or cmd.
+ * 25. A development variable the user exported once (`CADSENSE_POC_HOME` for `install-host.ts`,
+ *     or an end-to-end one) reaches the user's host, which then starts a server of its own, logs
+ *     what it sends the browser, or says it can do what it cannot.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -237,7 +240,7 @@ describe("NativeHostRegistration", () => {
               "#!/bin/sh",
               "ELECTRON_RUN_AS_NODE=1",
               "export ELECTRON_RUN_AS_NODE",
-              "unset NODE_OPTIONS",
+              "unset NODE_OPTIONS CADSENSE_POC_HOME CADSENSE_POC_E2E_RELAY_SECRET CADSENSE_POC_E2E_WIRE_LOG CADSENSE_POC_E2E_HOST_HELLO",
               `exec '${executablePath}' '${script}' '--runtime-file' '${runtimeFile}' '--desktop-version' '1.2.3'`,
               "",
             ].join("\n"),
@@ -320,6 +323,10 @@ describe("NativeHostRegistration", () => {
               "@echo off",
               'set "ELECTRON_RUN_AS_NODE=1"',
               'set "NODE_OPTIONS="',
+              'set "CADSENSE_POC_HOME="',
+              'set "CADSENSE_POC_E2E_RELAY_SECRET="',
+              'set "CADSENSE_POC_E2E_WIRE_LOG="',
+              'set "CADSENSE_POC_E2E_HOST_HELLO="',
               `"${executablePath}" "${hostDir}/extension-host.mjs" "--runtime-file" "${runtimeFile}" "--desktop-version" "1.2.3"`,
               "",
             ].join("\r\n"),
@@ -676,8 +683,16 @@ describe("NativeHostRegistration", () => {
 
 describe("nativeHostLauncher", () => {
   const hostile = String.raw`C:\Users\Jo Smith & Co\100% "real"\it's`;
+  /** What the launcher clears, in order: NODE_OPTIONS, then the host's development variables. */
+  const cleared = [
+    "NODE_OPTIONS",
+    "CADSENSE_POC_HOME",
+    "CADSENSE_POC_E2E_RELAY_SECRET",
+    "CADSENSE_POC_E2E_WIRE_LOG",
+    "CADSENSE_POC_E2E_HOST_HELLO",
+  ];
 
-  it.effect("for sh, runs each word as itself, with the host's environment set (20, 24)", () =>
+  it.effect("for sh, runs each word as itself, with the host's environment set (20, 24, 25)", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cadsense-launcher-" });
@@ -685,7 +700,7 @@ describe("nativeHostLauncher", () => {
       const runtime = `${dir}/run time & 100% "it's"`;
       yield* fileSystem.writeFileString(
         runtime,
-        `#!/bin/sh\nprintf '%s\\n' "$ELECTRON_RUN_AS_NODE" "\${NODE_OPTIONS-unset}" "$@"\n`,
+        `#!/bin/sh\nprintf '%s\\n' "$ELECTRON_RUN_AS_NODE" ${cleared.map((name) => `"\${${name}-unset}"`).join(" ")} "$@"\n`,
       );
       yield* fileSystem.chmod(runtime, 0o755);
       const launcher = `${dir}/run-host.sh`;
@@ -696,17 +711,25 @@ describe("nativeHostLauncher", () => {
       );
       yield* fileSystem.chmod(launcher, 0o755);
 
-      // As a browser starts it: its own argument after, and NODE_OPTIONS from the user's shell.
+      // As a browser starts it: its own argument after, and what the user's shell exported,
+      // such as NODE_OPTIONS, or a development variable set once for `install-host.ts`.
       const started = NodeChildProcess.spawnSync(launcher, ["chrome-extension://x/"], {
         encoding: "utf8",
-        env: { PATH: "/usr/bin:/bin", NODE_OPTIONS: "--require /tmp/evil.js" },
+        env: {
+          PATH: "/usr/bin:/bin",
+          ...Object.fromEntries(cleared.map((name) => [name, `set by the user: ${name}`])),
+        },
       });
       assert.equal(started.status, 0, started.stderr);
-      assert.deepEqual(started.stdout.split("\n").slice(0, -1), ["1", "unset", ...words]);
+      assert.deepEqual(started.stdout.split("\n").slice(0, -1), [
+        "1",
+        ...cleared.map(() => "unset"),
+        ...words,
+      ]);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
-  it("for cmd, quotes each word and doubles each percent sign (24)", () => {
+  it("for cmd, quotes each word, doubles each percent sign, and clears the variables (24, 25)", () => {
     assert.equal(
       NativeHostRegistration.nativeHostLauncher("cmd", [
         String.raw`C:\Program Files\Cadsense & Co\Cadsense.exe`,
@@ -719,7 +742,7 @@ describe("nativeHostLauncher", () => {
       [
         "@echo off",
         'set "ELECTRON_RUN_AS_NODE=1"',
-        'set "NODE_OPTIONS="',
+        ...cleared.map((name) => `set "${name}="`),
         String.raw`"C:\Program Files\Cadsense & Co\Cadsense.exe" "C:\Users\Jo\AppData\100%% here\extension-host.mjs" "--runtime-file" "C:\Users\Jo (x)\.cadsense\runtime\server.json" "--desktop-version" "1.2.3-nightly.20261218.4"`,
         "",
       ].join("\r\n"),

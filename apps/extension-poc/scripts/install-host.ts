@@ -41,6 +41,7 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES } from "@cadsense/contracts/browserExtension";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import { batArgument, batSet, shellWord } from "@cadsense/shared/launcherQuoting";
 import * as Effect from "effect/Effect";
@@ -109,13 +110,14 @@ export type HostLaunch = (
 
 /** The variables a launcher sets for the host, as `host/host.ts` documents them. */
 function hostEnvironment(launch: HostLaunch) {
+  const names = BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES;
   return Object.entries({
-    CADSENSE_POC_HOME: "home" in launch ? launch.home : undefined,
+    [names.standaloneHome]: "home" in launch ? launch.home : undefined,
     // Where Playwright keeps the headless Chromium that draws the agent's pictures.
     PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
-    CADSENSE_POC_E2E_RELAY_SECRET: "home" in launch ? launch.e2eRelaySecret : undefined,
-    CADSENSE_POC_E2E_WIRE_LOG: launch.e2eWireLog,
-    CADSENSE_POC_E2E_HOST_HELLO: launch.e2eHostHello,
+    [names.relaySecret]: "home" in launch ? launch.e2eRelaySecret : undefined,
+    [names.wireLog]: launch.e2eWireLog,
+    [names.hostHello]: launch.e2eHostHello,
   }).flatMap(([name, value]) => (value ? [[name, value] as const] : []));
 }
 

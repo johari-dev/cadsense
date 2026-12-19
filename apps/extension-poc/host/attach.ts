@@ -47,6 +47,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
+  BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES,
   BROWSER_EXTENSION_HOST_FLAGS,
   DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS,
   DesktopServerRuntimeFile,
@@ -72,11 +73,13 @@ export type HostMode =
 /**
  * The host's mode, from its environment and arguments. `homeDirectory` is the user's home.
  *
- * Standalone exactly when `CADSENSE_POC_HOME` is set, which only the development install script
- * and the end-to-end run do. Otherwise attach, with the runtime file the launcher names in
- * `--runtime-file <path>` (the desktop app writes it into the launcher it registers, because a
- * development desktop keeps its data in a folder the host cannot guess), else the desktop's
- * default: `runtime/server.json` under `CADSENSE_HOME`, or under `~/.cadsense`.
+ * Attach, with the runtime file the launcher names in `--runtime-file <path>`, whatever else is
+ * set: the desktop app writes it into the launcher it registers, because a development desktop
+ * keeps its data in a folder the host cannot guess. Else standalone when `CADSENSE_POC_HOME` is
+ * set, which only the development install script and the end-to-end run do, in launchers that
+ * name no runtime file. A user who exported that variable once in a shell the browser starts from
+ * does not turn the desktop's host into a standalone one. Else attach, to the desktop's default:
+ * `runtime/server.json` under `CADSENSE_HOME`, or under `~/.cadsense`.
  *
  * It throws when `--runtime-file` is there with no path after it. Such a launcher was written
  * wrong, and the default would put the extension on another database than the one it was written
@@ -89,8 +92,6 @@ export function hostMode(
   args: ReadonlyArray<string>,
   homeDirectory: string,
 ): HostMode {
-  if (environment.CADSENSE_POC_HOME)
-    return { kind: "standalone", home: environment.CADSENSE_POC_HOME };
   const named = flagValue(args, BROWSER_EXTENSION_HOST_FLAGS.runtimeFile);
   if (named !== undefined) {
     if (named === null)
@@ -99,6 +100,8 @@ export function hostMode(
       );
     return { kind: "attach", runtimeFile: named };
   }
+  const standaloneHome = environment[BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES.standaloneHome];
+  if (standaloneHome) return { kind: "standalone", home: standaloneHome };
   const baseDir = environment.CADSENSE_HOME?.trim() || NodePath.join(homeDirectory, ".cadsense");
   return {
     kind: "attach",

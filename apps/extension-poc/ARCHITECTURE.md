@@ -227,9 +227,11 @@ extension page have closed (see "Background"). It has two modes (`hostMode` in `
   of the one before, so the two hold about 2 MiB at most. The host keeps no database, no
   settings and no lock.
 
-**Standalone, exactly when `CADSENSE_POC_HOME` is set.** For development and the standalone
-end-to-end run. Only `scripts/install-host.ts` and that run set the variable. The host never
-looks for the desktop.
+**Standalone, when `CADSENSE_POC_HOME` is set and the launcher names no runtime file.** For
+development and the standalone end-to-end run. Only `scripts/install-host.ts` and that run set
+the variable, in launchers that name no runtime file. A `--runtime-file` always wins, and the
+desktop's launcher unsets the variable too, so a user who exported it once still gets the
+desktop's host. The host never looks for the desktop.
 
 - On `open_backend` it starts the Cadsense server (`apps/server/src/bin.ts`) on a free loopback
   port with a fresh random token, or attaches to the server another host already runs on the same
@@ -546,7 +548,9 @@ project the desktop app made with an API key is its tab's project in the sidebar
   after the script, where `AppRun` sees it and adds none. A development app runs `host/host.ts`
   from its checkout with the first `node` on the PATH.
 - A browser starts the launcher with arguments of its own and an environment the app does not
-  control. The launcher sets `ELECTRON_RUN_AS_NODE=1`, clears `NODE_OPTIONS`, and passes the
+  control. The launcher sets `ELECTRON_RUN_AS_NODE=1`, clears `NODE_OPTIONS` and every
+  development and end-to-end variable the host knows
+  (`BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES`), and passes the
   host `--runtime-file` with this app's own `runtime/server.json` and `--desktop-version` with
   its version (`BROWSER_EXTENSION_HOST_FLAGS`). A development app keeps its data in a folder of
   its checkout, which the host could not guess. Every word is quoted for sh or for cmd.exe
@@ -665,7 +669,10 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 - **The end-to-end run's secret is not secret.** `scripts/e2e-desktop.ts` sets the host's
   `CADSENSE_POC_E2E_RELAY_SECRET` in the launcher it writes, so it can call the relay as the server
   does. That puts the secret in a file and in the host's environment. A real launcher never sets
-  it.
+  it. The end-to-end variables (this one, `CADSENSE_POC_E2E_WIRE_LOG` and
+  `CADSENSE_POC_E2E_HOST_HELLO`) work only in a host run from source: the bundle the desktop
+  ships is built with them off (`__CADSENSE_HOST_E2E_HOOKS__` in `vite.config.ts`), and the
+  desktop's launcher unsets them.
 - **The host trusts a server only after a token proof.** In attach mode it uses the runtime
   file's server, and gives it the relay's secret, only after `provesToken`. In standalone mode
   it never sends the token to a port until the server it started has reported that port, and it

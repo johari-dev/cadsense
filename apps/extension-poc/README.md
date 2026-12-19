@@ -11,9 +11,11 @@ The server reads Onshape through the user's signed-in tab when it can, with no A
 - **Attach, the default.** The host starts nothing. It finds the running desktop app's server
   through `<base dir>/runtime/server.json`, proves it, and gives it this browser's relay. With no
   desktop running, the extension says "Cadsense desktop isn't running".
-- **Standalone, exactly when the launcher sets `CADSENSE_POC_HOME`.** The host starts a server of
-  its own on that data folder, apart from the desktop app's. This is for development without a
-  desktop app, and for `scripts/e2e-desktop.ts`.
+- **Standalone, when the launcher sets `CADSENSE_POC_HOME` and names no runtime file.** The host
+  starts a server of its own on that data folder, apart from the desktop app's. This is for
+  development without a desktop app, and for `scripts/e2e-desktop.ts`. The desktop's launcher
+  names a runtime file and unsets the variable, so a user who exported it once still gets the
+  desktop's host.
 
 ## Build
 
