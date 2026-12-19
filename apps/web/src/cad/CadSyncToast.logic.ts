@@ -1,6 +1,6 @@
 /**
- * The one sentence a finished Onshape sync's toast says: how it reached Onshape, or why it
- * stopped. Every sentence is filled from the outcome's typed data (`CadOperationApiCalls`,
+ * The sentence a failed Onshape sync's toast says: why it stopped, and what to do. A sync that
+ * finished says only that it completed (`CadSyncButton.tsx`). Every sentence is filled from the outcome's typed data (`CadOperationApiCalls`,
  * `CadOperationOnshapeFailure`), never from the server's reason string, and each switch below is
  * exhaustive, so a new error tag, fallback reason or access mode in the contracts is a type error
  * here until it has a sentence.
@@ -86,25 +86,6 @@ function fallbackOpening(fallback: CadOperationFallback): {
       };
     case "failed":
       return { opening: "Onshape could not read this document through your browser", short: false };
-  }
-}
-
-/**
- * How a sync that finished reached Onshape. Null for an outcome that names no route, which only
- * outcomes recorded before syncs chose one do.
- */
-export function cadSyncRouteSentence(apiCalls: CadOperationApiCalls): string | null {
-  const { route } = apiCalls;
-  if (route === undefined) return null;
-  switch (route) {
-    case "browser-session":
-      return "Synced through your browser. Onshape does not count these calls.";
-    case "api-key": {
-      const passed = browserPassedOver(apiCalls.fallback);
-      if (passed === undefined) return `Synced with ${keySpend(apiCalls)} this year.`;
-      const { opening, short } = fallbackOpening(passed);
-      return `${opening}, so it used ${keySpend(apiCalls)}${short ? "" : " this year"}.`;
-    }
   }
 }
 

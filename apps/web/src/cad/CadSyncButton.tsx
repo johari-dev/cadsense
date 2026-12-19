@@ -325,14 +325,10 @@ export function CadSyncButton({
       return;
     }
     const { name, before } = started;
-    // Every chat's saved view of this root moves to the new snapshot (`rebaseCadView`).
-    const text = "Chats showing it now show the new revision.";
     const finish = (sentences: typeof CadSyncSentences | null) => {
-      // How the sync reached Onshape, in one sentence. None for local CAD.
-      const route =
-        sentences && outcome.apiCalls ? sentences.cadSyncRouteSentence(outcome.apiCalls) : null;
-      // A sync that spent an API key's calls carries the "API" badge; a browser sync none. An
-      // error toast keeps its plain text, which its copy button copies.
+      // A finished sync says only that it worked. One that spent an API key's calls carries the
+      // "API" badge; a browser sync none. An error toast keeps its plain text, which its copy
+      // button copies.
       const metered = (description: string) =>
         outcome.apiCalls?.route === "api-key" ? (
           <span className="flex items-start gap-1.5">
@@ -354,13 +350,15 @@ export function CadSyncButton({
         show({
           type: "info",
           title: `${name} is already up to date`,
-          ...(route ? { description: metered(route) } : {}),
+          ...(outcome.apiCalls?.route === "api-key"
+            ? { description: metered("Nothing changed in Onshape.") }
+            : {}),
         });
       else
         show({
           type: "success",
           title: `${name} synced`,
-          description: route ? metered(`${text} ${route}`) : text,
+          description: metered("Sync completed successfully."),
         });
     };
     // The sentences load with the first finished sync, so they stay out of the app's first chunk.

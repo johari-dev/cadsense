@@ -60,7 +60,7 @@ import {
 } from "@cadsense/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { cadSyncFailureText, cadSyncRouteSentence } from "./CadSyncToast.logic";
+import { cadSyncFailureText } from "./CadSyncToast.logic";
 
 const KEY_ID = OnshapeConnectionId.make("22222222-2222-4222-8222-222222222222");
 const browser: CadOperationApiCalls = {
@@ -76,96 +76,6 @@ const withKey: CadOperationApiCalls = {
   route: "api-key",
   connectionName: "Team CAD key",
 };
-const fellBack = (
-  reason: OnshapeFallbackReason,
-  account?: { id: string; name?: string; email?: string },
-): CadOperationApiCalls => ({
-  ...withKey,
-  fallback: { from: "browser-session", reason, ...(account ? { account } : {}) },
-});
-
-describe("how a sync that finished reached Onshape", () => {
-  it("says a browser sync is not counted, with no numbers (1)", () => {
-    expect(cadSyncRouteSentence(browser)).toBe(
-      "Synced through your browser. Onshape does not count these calls.",
-    );
-  });
-
-  it("names the key, its calls and what is left this year (2, 9)", () => {
-    expect(cadSyncRouteSentence(withKey)).toBe(
-      "Synced with Team CAD key: 38 calls, 2,050 left this year.",
-    );
-    expect(cadSyncRouteSentence({ ...withKey, calls: 1 })).toBe(
-      "Synced with Team CAD key: 1 call, 2,050 left this year.",
-    );
-    // A key count past its limit (counted before the budget existed) leaves none, not less.
-    expect(
-      cadSyncRouteSentence({ ...withKey, usage: { year: 2026, used: 3_000, limit: 2_500 } }),
-    ).toBe("Synced with Team CAD key: 38 calls, 0 left this year.");
-    // A key the outcome does not name.
-    const { connectionName: _name, ...unnamed } = withKey;
-    expect(cadSyncRouteSentence(unnamed)).toBe(
-      "Synced with your API key: 38 calls, 2,050 left this year.",
-    );
-  });
-
-  // Every fallback reason the contracts allow, with its sentence. A new reason is a type error
-  // here and in the code (10).
-  const fallbacks = {
-    "no-browser":
-      "No Onshape tab was open, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    "no-tab": "No Onshape tab was open, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    "signed-out":
-      "Your Onshape tab was signed out, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    "not-answering":
-      "Your Onshape tab did not answer, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    gone: "Your browser closed before the sync started, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    "account-changed":
-      "Your browser switched Onshape accounts before the sync started, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    refused:
-      "Your browser could not open this document, so it used Team CAD key: 38 calls, 2,050 left.",
-    "refused-before":
-      "Onshape refused your browser this document in the last 12 hours, so it used Team CAD key: 38 calls, 2,050 left.",
-    failed:
-      "Onshape could not read this document through your browser, so it used Team CAD key: 38 calls, 2,050 left this year.",
-  } satisfies Record<OnshapeFallbackReason, string>;
-
-  it.each(OnshapeFallbackReason.literals)(
-    "says why it fell back to the key: %s (3, 10)",
-    (reason) => {
-      expect(cadSyncRouteSentence(fellBack(reason))).toBe(fallbacks[reason]);
-    },
-  );
-
-  it("names the refused account by email, else by name, else not at all (4)", () => {
-    expect(
-      cadSyncRouteSentence(
-        fellBack("refused", { id: "u2", name: "Sam", email: "sam@example.com" }),
-      ),
-    ).toBe(
-      "Your browser is signed in as sam@example.com, which can't open this document, so it used Team CAD key: 38 calls, 2,050 left.",
-    );
-    expect(cadSyncRouteSentence(fellBack("refused", { id: "u2", name: "Sam" }))).toBe(
-      "Your browser is signed in as Sam, which can't open this document, so it used Team CAD key: 38 calls, 2,050 left.",
-    );
-    expect(cadSyncRouteSentence(fellBack("refused", { id: "u2" }))).toBe(fallbacks.refused);
-    expect(
-      cadSyncRouteSentence(fellBack("refused-before", { id: "u2", email: "sam@example.com" })),
-    ).toBe(
-      "Onshape refused sam@example.com this document in the last 12 hours, so it used Team CAD key: 38 calls, 2,050 left.",
-    );
-  });
-
-  it("words only the browser as passed over, not another kind (15)", () => {
-    expect(
-      cadSyncRouteSentence({ ...withKey, fallback: { from: "official-app", reason: "no-tab" } }),
-    ).toBe("Synced with Team CAD key: 38 calls, 2,050 left this year.");
-  });
-
-  it("says nothing for an outcome recorded before syncs chose a route (1, 2)", () => {
-    expect(cadSyncRouteSentence({ calls: 9, usage: withKey.usage })).toBeNull();
-  });
-});
 
 const failed = (
   error: CadOperationOnshapeFailure["error"],

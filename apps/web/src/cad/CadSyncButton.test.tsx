@@ -348,7 +348,7 @@ describe("CAD panel Sync button", () => {
       expect(toastUpdate).toHaveBeenCalledExactlyOnceWith("loading-toast", {
         type: "success",
         title: "FullTelescope synced",
-        description: "Chats showing it now show the new revision.",
+        description: "Sync completed successfully.",
       });
     });
     it("explains a linked element it can't sync, and syncs nothing", async () => {
@@ -453,7 +453,7 @@ describe("CAD panel Sync button", () => {
     expect(toastUpdate).toHaveBeenCalledExactlyOnceWith("loading-toast", {
       type: "success",
       title: "Robot synced",
-      description: "Chats showing it now show the new revision.",
+      description: "Sync completed successfully.",
     });
     render(after, roots[0]!.rootId);
     await settle();
@@ -501,7 +501,7 @@ describe("CAD panel Sync button", () => {
     expect(toastUpdate).not.toHaveBeenCalled();
     expect(toastClose).toHaveBeenCalledExactlyOnceWith("loading-toast");
   });
-  it("says in one sentence how the sync reached Onshape, or why it stopped, from its data", async () => {
+  it("says a finished sync completed, with the API badge on a key sync, or why it stopped", async () => {
     const before = onshapeWith(roots, catalog("Robot", "assembly"));
     press(before, roots[0]!.rootId);
     await settle();
@@ -526,11 +526,10 @@ describe("CAD panel Sync button", () => {
       "loading-toast",
       expect.objectContaining({ type: "success", title: "Robot synced" }),
     );
-    // A sync that spent an API key's calls carries the "API" badge beside its sentence.
+    // A finished sync says only that it worked. One that spent an API key's calls keeps the
+    // "API" badge beside that.
     expect(hasApiBadge(lastToastDescription())).toBe(true);
-    expect(text(lastToastDescription())).toBe(
-      "Chats showing it now show the new revision. No Onshape tab was open, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    );
+    expect(text(lastToastDescription())).toBe("Sync completed successfully.");
     hooks.reset();
     press(before, roots[0]!.rootId);
     await settle();
