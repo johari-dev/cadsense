@@ -6,8 +6,42 @@
  * answer (`onshape.projects.findForTab`), and `tabProject` only joins that answer to the app's
  * list of projects.
  */
-import { OnshapeTabNotDocumentError } from "@cadsense/contracts";
+import {
+  type OnshapeConfigurationName,
+  OnshapeTabNotDocumentError,
+  onshapeConfigurationParameters,
+  onshapeSourceKey,
+  onshapeUrlConfiguration,
+} from "@cadsense/contracts";
 import * as Schema from "effect/Schema";
+
+/**
+ * The configuration an Onshape tab was opened in, for the header's "Opened in" line, or null
+ * when its address names none (the header then has no line). Each parameter the address names,
+ * in its order, as "<name> = <value>", joined by ", ". Onshape's names and display values
+ * (`configurationNames`, which the Onshape page reads) stand for a parameter when they have it,
+ * and the address's own text otherwise ("EffectiveLength = 0.762 meter").
+ *
+ * It is the configuration the tab was opened in, not the one it shows now: Onshape keeps a
+ * change in its Configurations panel out of the address.
+ */
+export function openedInConfiguration(tab: {
+  readonly url: string;
+  readonly configurationNames?: ReadonlyArray<OnshapeConfigurationName> | undefined;
+}): string | null {
+  if (onshapeSourceKey(tab.url) === null) return null;
+  const configuration = onshapeUrlConfiguration(new URL(tab.url));
+  if (!configuration) return null;
+  const parameters = onshapeConfigurationParameters(configuration);
+  if (parameters.length === 0) return null;
+  const names = new Map(tab.configurationNames?.map((named) => [named.id, named]));
+  return parameters
+    .map(({ id, value }) => {
+      const named = names.get(id);
+      return named ? `${named.name} = ${named.value}` : `${id} = ${value}`;
+    })
+    .join(", ");
+}
 
 /**
  * The project the sidebar shows for its Onshape tab, from the server's answer for the tab's
