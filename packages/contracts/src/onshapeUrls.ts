@@ -119,8 +119,77 @@ export function onshapeSourceKey(url: string): string | null {
   return configuration === "" ? tab : `${tab}?configuration=${encodeURIComponent(configuration)}`;
 }
 
+/** One parameter of a configuration as an address names it: its id and its value. */
+export interface OnshapeConfigurationParameter {
+  readonly id: string;
+  readonly value: string;
+}
+
+/** A value that is a plain decimal number, as Onshape's encoder writes one. */
+const PLAIN_NUMBER = /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+
+/**
+ * A number Onshape's encoder wrote, without its float noise: "0.7620000000000001" is "0.762".
+ * Twelve significant digits keep every number a person types.
+ */
+const tidyNumber = (text: string) =>
+  PLAIN_NUMBER.test(text) ? String(Number(Number(text).toPrecision(12))) : text;
+
+/** `text` with Onshape's `+` read as a space and its percent-encoding decoded, where it is valid. */
+const decodeConfigurationText = (text: string) => {
+  const spaced = text.replaceAll("+", " ");
+  try {
+    return decodeURIComponent(spaced);
+  } catch {
+    return spaced;
+  }
+};
+
+/**
+ * The parameters of a configuration as an address names it (`onshapeUrlConfiguration`), in its
+ * order: `<id>=<value>` pieces joined by `;`. A quantity's value is its number and its unit, as
+ * Onshape wrote them ("0.762 meter"), with the number's float noise taken off. A list parameter's
+ * value is its option's id. These are the ids Onshape keeps, not the names a person sees, which
+ * only Onshape's read gives (`onshapeConfigurationNamesUrl`). Nothing is converted or guessed.
+ */
+export function onshapeConfigurationParameters(
+  configuration: string,
+): ReadonlyArray<OnshapeConfigurationParameter> {
+  return configuration
+    .split(";")
+    .filter((piece) => piece !== "")
+    .map((piece) => {
+      const at = piece.indexOf("=");
+      const id = decodeConfigurationText(at < 0 ? piece : piece.slice(0, at));
+      const value = at < 0 ? "" : decodeConfigurationText(piece.slice(at + 1));
+      const space = value.indexOf(" ");
+      return {
+        id,
+        value:
+          space < 0
+            ? tidyNumber(value)
+            : `${tidyNumber(value.slice(0, space))}${value.slice(space)}`,
+      };
+    });
+}
+
 /** The version of Onshape's REST API that Cadsense calls. Every call's path starts with it. */
 export const ONSHAPE_API_BASE_PATH = "/api/v17";
+
+/**
+ * Onshape's read of the configuration the tab address `url` names, with the names and values a
+ * person sees for it (`decodeConfiguration` with `includeDisplay`), or null when `url` is not a
+ * tab's address or names no one configuration. The answer lists every parameter of the tab, each
+ * with `parameterId`, `parameterName`, and `parameterAbbreviatedDisplayValue` such as "30 in".
+ * It is a GET, so a browser tab may make it (`allowedOnshapeCall`).
+ */
+export function onshapeConfigurationNamesUrl(url: string): string | null {
+  const ids = parseOnshapeTabUrl(url);
+  if (!ids?.elementId) return null;
+  const configuration = onshapeUrlConfiguration(new URL(url));
+  if (!configuration) return null;
+  return `${ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_BASE_PATH}/elements/d/${ids.documentId}/${ids.workspaceType}/${ids.workspaceId}/e/${ids.elementId}/configurationencodings/${encodeURIComponent(configuration)}?includeDisplay=true`;
+}
 
 const EXPORT_PATH = new RegExp(
   `^${ONSHAPE_API_BASE_PATH}/(?:assemblies|partstudios)/d/[0-9a-f]{24}/[wv]/[0-9a-f]{24}/e/[0-9a-f]{24}/translations$`,
