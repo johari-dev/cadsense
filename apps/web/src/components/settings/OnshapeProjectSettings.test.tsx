@@ -20,6 +20,16 @@
  *     project, or does not show for a project the sidebar made.
  * 11. A key mode whose key was removed shows as fine.
  * 12. While the saved keys load or fail to load, a key mode can be chosen.
+ *
+ * And "Sync before each message", the sidebar's choice before it sends (`syncBeforeSend`):
+ *
+ * 13. A project with no choice saved reads as on, or one saved as "always" reads as off.
+ * 14. Turning it on or off sends nothing, sends the access command instead, or sends the choice
+ *     already saved.
+ * 15. A refused save leaves the switch on the refused value, or hides why.
+ * 16. It is offered on a key-only project, where the sidebar never checks, so it would do
+ *     nothing; or it says nothing of applying in the browser extension's sidebar only.
+ * 17. A CAD operation, which holds back access changes, holds back this choice too.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -36,7 +46,12 @@ import { isValidElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { reactHookHarness as hooks } from "../../test/reactHookHarness";
 
-const state = vi.hoisted(() => ({ catalog: vi.fn(), command: vi.fn() }));
+const state = vi.hoisted(() => ({
+  catalog: vi.fn(),
+  command: vi.fn(),
+  syncCommand: vi.fn(),
+  setSyncBeforeSend: Symbol("setSyncBeforeSend"),
+}));
 vi.mock("react", async (original) => {
   const actual = await original<typeof import("react")>();
   const { reactHookHarness } = await import("../../test/reactHookHarness");
@@ -49,9 +64,15 @@ vi.mock("react/compiler-runtime", async () => {
 vi.mock("./useOnshapeConnectionsController", () => ({
   useOnshapeConnectionsController: state.catalog,
 }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => state.command }));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (command: unknown) =>
+    command === state.setSyncBeforeSend ? state.syncCommand : state.command,
+}));
 vi.mock("../../state/onshapeProjects", () => ({
-  onshapeProjectEnvironment: { setAccess: Symbol("setAccess") },
+  onshapeProjectEnvironment: {
+    setAccess: Symbol("setAccess"),
+    setSyncBeforeSend: state.setSyncBeforeSend,
+  },
 }));
 
 import { OnshapeProjectSettings } from "./OnshapeProjectSettings";
@@ -67,6 +88,8 @@ interface ControlProps {
   "aria-label"?: string;
   onValueChange?: (value: unknown) => void;
   onClick?: () => void;
+  checked?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
 }
 function findAll(tree: ReactNode, predicate: (props: ControlProps) => boolean): ControlProps[] {
   if (Array.isArray(tree)) return tree.flatMap((child) => findAll(child, predicate));
@@ -338,5 +361,85 @@ describe("how a project's syncs reach Onshape", () => {
       modeGroup(tree)?.onValueChange?.("key-only");
     }
     expect(state.command).not.toHaveBeenCalled();
+  });
+});
+
+describe("sync before each message", () => {
+  beforeEach(() => {
+    hooks.reset();
+    state.command.mockReset();
+    state.syncCommand.mockReset();
+    state.catalog.mockReturnValue(catalog);
+  });
+  const SWITCH = "Sync before each message";
+  const toggle = (tree: ReactNode) => findAll(tree, (props) => props["aria-label"] === SWITCH)[0];
+  const savesWith = (value: Promise<unknown>) => state.syncCommand.mockReturnValue(value);
+
+  it("reads off with no choice saved, and on for Always (13)", () => {
+    expect(toggle(render(sidebarSource))?.checked).toBe(false);
+    expect(toggle(render({ ...sidebarSource, syncBeforeSend: "ask" }))?.checked).toBe(false);
+    expect(toggle(render({ ...sidebarSource, syncBeforeSend: "always" }))?.checked).toBe(true);
+  });
+
+  it("saves the new choice alone, and nothing for the saved one (14)", async () => {
+    const result = Promise.resolve(AsyncResult.success({ projectId: project.id }));
+    savesWith(result);
+    toggle(render(sidebarSource))?.onCheckedChange?.(true);
+    await result;
+    expect(state.syncCommand).toHaveBeenCalledExactlyOnceWith({
+      environmentId: project.environmentId,
+      input: { projectId: project.id, syncBeforeSend: "always" },
+    });
+    expect(state.command).not.toHaveBeenCalled();
+    hooks.reset();
+    toggle(render({ ...sidebarSource, syncBeforeSend: "always" }))?.onCheckedChange?.(false);
+    await result;
+    expect(state.syncCommand).toHaveBeenLastCalledWith({
+      environmentId: project.environmentId,
+      input: { projectId: project.id, syncBeforeSend: "ask" },
+    });
+    hooks.reset();
+    state.syncCommand.mockClear();
+    toggle(render({ ...sidebarSource, syncBeforeSend: "always" }))?.onCheckedChange?.(true);
+    expect(state.syncCommand).not.toHaveBeenCalled();
+  });
+
+  it("goes back to the saved value and says why when a save is refused (15)", async () => {
+    const result = Promise.resolve(
+      AsyncResult.failure(Cause.fail(new OnshapeProjectHostMismatchError())),
+    );
+    savesWith(result);
+    toggle(render(sidebarSource))?.onCheckedChange?.(true);
+    await result;
+    const tree = render(sidebarSource);
+    expect(toggle(tree)?.checked).toBe(false);
+    expect(texts(tree)).toContain("This Onshape URL belongs to a different Onshape host.");
+  });
+
+  it("says it is the sidebar's, and is off and fixed on a key-only project (16)", () => {
+    expect(texts(render(sidebarSource))).toContain(
+      "In the Onshape sidebar, Cadsense checks Onshape for changes when you send. On: it syncs them without asking. Off: it asks first. The desktop app does not check.",
+    );
+    const keyOnly = {
+      ...keySource,
+      accessMode: "key-only" as const,
+      syncBeforeSend: "always" as const,
+    };
+    const tree = render(keyOnly);
+    expect(toggle(tree)?.disabled).toBe(true);
+    expect(toggle(tree)?.checked).toBe(false);
+    expect(texts(tree)).toContain(
+      "The sidebar checks through the browser, so a key-only project never asks.",
+    );
+  });
+
+  it("can be changed while CAD runs (17)", async () => {
+    const result = Promise.resolve(AsyncResult.success({ projectId: project.id }));
+    savesWith(result);
+    const tree = render(sidebarSource, true);
+    expect(toggle(tree)?.disabled).toBe(false);
+    toggle(tree)?.onCheckedChange?.(true);
+    await result;
+    expect(state.syncCommand).toHaveBeenCalledOnce();
   });
 });
