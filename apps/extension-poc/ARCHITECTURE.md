@@ -95,13 +95,22 @@ stand-ins for the port, the calls and the timer. `background.ts` gives it Chrome
   senders whose origin is the extension's own, so a content script never gets the credential. A
   page that rechecks its server sends the credential it has (`credential`). The host answers with
   it again, marked `stale` when the server no longer accepts it.
+- Sends the host one `open_backend` at a time. The host's answers name no ask, and a recheck and
+  a fresh ask can finish out of order, so the next page's ask goes out only once the one before
+  it is answered. An answer with no ask on its way is dropped. An error answer fails only its
+  own page, and a host that goes away mid-open fails only the ask on its way: the next one
+  starts a host at once.
 - Says `hello` first to every host it starts, with this extension's protocol, capabilities and
   version, and decides from the host's `hello` what is on (see "The handshake" under
-  "Contracts"). A host that answers a page before any `hello` is from before the handshake: what
-  it sent is dropped, and the page shows "Cadsense desktop needs an update". So does a page whose
-  desktop is too old, and a page whose extension is too old shows "The Cadsense extension needs
-  an update". With a desktop that is older and still works, the page is told what is off. Who is
-  signed in (`onshape_user`) goes only to a host that ties calls to a user.
+  "Contracts"). A host that answers a page, or asks for an Onshape call, before any `hello` is
+  from before the handshake: what it sent is dropped, and the page shows "Cadsense desktop needs
+  an update". So does a page whose desktop is too old, and a page whose extension is too old
+  shows "The Cadsense extension needs an update". The background lets such a host go at once
+  and makes no call it asks for, then starts a host again as after one that exited soon (below),
+  so a desktop updated while the browser stays open is reached on the next start: Try again, an
+  Onshape tab that opens, or the wait. With a desktop that is older and still works, the page is
+  told what is off. Who is signed in (`onshape_user`) goes only to a host that ties calls to a
+  user.
 - Accepts `onshape_tab_opened` only from the `https://cad.onshape.com` origin, and answers it
   with nothing. It opens no port to a page and accepts none.
 - The host's lifetime follows the browser and the desktop, not tabs or pages:
@@ -114,8 +123,8 @@ stand-ins for the port, the calls and the timer. `background.ts` gives it Chrome
     that starts later gets it from the host, which watches the runtime file. So a sync started in
     the desktop app goes through this browser with no Onshape tab, no sidebar and no toolbar
     page open.
-  - The background never lets the host go. A reload of the Onshape tab, or closing the last one,
-    changes nothing for the relay.
+  - The background lets a host go only when the handshake did not find it compatible. A reload
+    of the Onshape tab, or closing the last one, changes nothing for the relay.
   - A host that exits is started again after a wait: 1 second after a host that ran for 30
     seconds or more, and twice the last wait after one that went sooner, up to 5 minutes. A host
     that exits at once is therefore not started again and again. A worker stops 30 seconds after
