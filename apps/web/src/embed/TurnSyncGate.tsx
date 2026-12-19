@@ -19,6 +19,7 @@
  * Steps 1 to 4 show in one frame (`Frame`) of one height: a title row, a detail line cut short
  * with its whole text on hover, and an action row. So the composer grows once when the drawer
  * opens, holds its height while the flow runs, and shrinks once when it ends.
+ * A message sent while a note shows keeps the drawer open into the check.
  *
  * No covers the revision the user said it to (`rememberDeclined`). A steer, a key-only project and
  * a project with no snapshot are not checked (`turnSyncCheck`), and while another chat in the
@@ -93,6 +94,9 @@ type View =
     }
   | { readonly kind: "blocked"; readonly reason: string }
   | { readonly kind: "synced" };
+/** Whether the drawer shows on screen: open, and not a check still unshown. */
+const drawerShows = (view: View) =>
+  view.kind !== "idle" && (view.kind !== "checking" || view.shown);
 
 const holdOf = (view: View): TurnSyncHold =>
   view.kind === "asking"
@@ -221,7 +225,9 @@ export default function TurnSyncGate({
     }
     const mine = ++turn.current;
     pending.current = send;
-    show({ kind: "checking", shown: false });
+    // A drawer already on screen (a note) stays open as the check: closing it for the half
+    // second before "Checking" shows would bounce the composer.
+    show({ kind: "checking", shown: drawerShows(now) });
     setTimeout(() => {
       if (mine === turn.current && viewRef.current.kind === "checking")
         show({ kind: "checking", shown: true });
