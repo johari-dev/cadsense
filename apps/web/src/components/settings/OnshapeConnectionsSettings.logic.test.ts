@@ -1,4 +1,8 @@
-import { BROWSER_SESSION_ONSHAPE_CONNECTION_ID, OnshapeConnectionId } from "@cadsense/contracts";
+import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+  MAX_ONSHAPE_YEARLY_API_LIMIT,
+  OnshapeConnectionId,
+} from "@cadsense/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +10,8 @@ import {
   missingOnshapeProjectConnectionMessage,
   onshapeConnectionRow,
   onshapeHostsDiffer,
+  onshapeKeyBudget,
+  parseOnshapeApiLimit,
   resolveOnshapeEnvironmentSelection,
   safeOnshapeConnectionErrorMessage,
   validateOnshapeConnectionDraft,
@@ -150,5 +156,56 @@ describe("Onshape connection rows", () => {
     expect(missingOnshapeProjectConnectionMessage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).toBe(
       "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. To sync, open the document in Onshape in a browser that has the extension. Without it, a sync uses your saved connection when there is only one.",
     );
+  });
+});
+
+/**
+ * A key's yearly budget in its connection card (`onshapeKeyBudget`, `parseOnshapeApiLimit`).
+ *
+ * Ways this can fail, written before the code:
+ *
+ * 1. The label reads as Onshape's own count, not Cadsense's calls in the key's year.
+ * 2. A count at or past the limit (one counted before the server enforced it) is not "at the
+ *    limit", so the card never says key syncs are stopped.
+ * 3. The meter fills past its track, or shows a negative width.
+ * 4. Numbers lose their thousands separators.
+ * 5. A limit typed as "5,000" is refused, or 0, a fraction, text, or a number past the server's
+ *    maximum is sent and refused by the server.
+ * 6. The card says "stop at" a number other than the limit the server enforces.
+ */
+describe("a key's yearly budget", () => {
+  it("labels Cadsense's own calls in the key's year, with separators (1, 4, 6)", () => {
+    expect(onshapeKeyBudget({ year: 2026, used: 412, limit: 2_500 })).toEqual({
+      label: "Calls Cadsense made in 2026",
+      count: "412 of 2,500",
+      note: "Key syncs stop at 2,500. Other apps' calls are not counted.",
+      atLimit: false,
+      fill: 412 / 2_500,
+    });
+  });
+
+  it("is at the limit when the count reaches it or is past it, and never overfills (2, 3)", () => {
+    expect(onshapeKeyBudget({ year: 2026, used: 2_500, limit: 2_500 })).toMatchObject({
+      count: "2,500 of 2,500",
+      note: "Limit reached. Key syncs are stopped until January 1.",
+      atLimit: true,
+      fill: 1,
+    });
+    expect(onshapeKeyBudget({ year: 2026, used: 3_100, limit: 2_500 })).toMatchObject({
+      atLimit: true,
+      fill: 1,
+    });
+    expect(onshapeKeyBudget({ year: 2026, used: 0, limit: 1 }).fill).toBe(0);
+  });
+
+  it("reads a typed limit with separators and refuses one the server would (5)", () => {
+    expect(parseOnshapeApiLimit(" 5,000 ")).toEqual({ ok: true, value: 5_000 });
+    expect(parseOnshapeApiLimit("10000")).toEqual({ ok: true, value: 10_000 });
+    const refusal = {
+      ok: false,
+      error: `Enter a whole number from 1 to ${MAX_ONSHAPE_YEARLY_API_LIMIT.toLocaleString("en-US")}.`,
+    };
+    for (const typed of ["0", "2.5", "", "lots", "-3", String(MAX_ONSHAPE_YEARLY_API_LIMIT + 1)])
+      expect(parseOnshapeApiLimit(typed)).toEqual(refusal);
   });
 });

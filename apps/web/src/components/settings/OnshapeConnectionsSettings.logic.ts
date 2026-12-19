@@ -1,6 +1,8 @@
 import {
   isBrowserSessionConnectionId,
+  type OnshapeApiUsage,
   type OnshapeConnectionId,
+  MAX_ONSHAPE_YEARLY_API_LIMIT,
   MAX_ONSHAPE_ACCESS_KEY_ID_LENGTH,
   MAX_ONSHAPE_CONNECTION_HOST_LENGTH,
   MAX_ONSHAPE_CONNECTION_NAME_LENGTH,
@@ -150,6 +152,55 @@ export function validateOnshapeConnectionName(
   return nameError
     ? { ok: false, errors: { name: nameError } }
     : { ok: true, value: { name: name.trim() } };
+}
+
+const callCount = new Intl.NumberFormat("en-US");
+
+/**
+ * What a key's connection card says about its yearly budget (`OnshapeApiUsage`): Cadsense's own
+ * count, which the server enforces as the key's limit. Other apps' calls on the same Onshape
+ * account are in Onshape's count, not this one. `fill` is the meter's share, 0 to 1. At the limit
+ * (`used >= limit`, also for a count made before the server enforced it) key syncs stop until the
+ * year turns.
+ */
+export function onshapeKeyBudget(usage: OnshapeApiUsage): {
+  readonly label: string;
+  readonly count: string;
+  readonly note: string;
+  readonly atLimit: boolean;
+  readonly fill: number;
+} {
+  const atLimit = usage.used >= usage.limit;
+  const limit = callCount.format(usage.limit);
+  return {
+    label: `Calls Cadsense made in ${usage.year}`,
+    count: `${callCount.format(usage.used)} of ${limit}`,
+    note: atLimit
+      ? "Limit reached. Key syncs are stopped until January 1."
+      : `Key syncs stop at ${limit}. Other apps' calls are not counted.`,
+    atLimit,
+    fill: Math.min(1, usage.used / usage.limit),
+  };
+}
+
+/**
+ * A yearly limit as the user typed it, with or without separators ("5,000"). Refuses what the
+ * server would: anything but a whole number from 1 to `MAX_ONSHAPE_YEARLY_API_LIMIT`.
+ */
+export function parseOnshapeApiLimit(
+  typed: string,
+): { readonly ok: true; readonly value: number } | { readonly ok: false; readonly error: string } {
+  const trimmed = typed.replaceAll(",", "").trim();
+  const limit = Number(trimmed);
+  return trimmed !== "" &&
+    Number.isInteger(limit) &&
+    limit >= 1 &&
+    limit <= MAX_ONSHAPE_YEARLY_API_LIMIT
+    ? { ok: true, value: limit }
+    : {
+        ok: false,
+        error: `Enter a whole number from 1 to ${callCount.format(MAX_ONSHAPE_YEARLY_API_LIMIT)}.`,
+      };
 }
 
 function formatRetryAfter(seconds: number): string {
