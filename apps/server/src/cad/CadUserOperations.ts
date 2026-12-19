@@ -196,6 +196,7 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
         break;
       case "OnshapeBrowserRefusedError":
       case "OnshapeBrowserUnavailableError":
+      case "OnshapeApiBudgetError":
         // Its message says what to do.
         detail = error.message;
         break;
@@ -224,6 +225,7 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeBrowserUnavailableError: "cad_import_errors_onshape_auth",
   OnshapeInvalidHostError: "cad_import_errors_onshape_auth",
   OnshapeAnnualQuotaExceededError: "cad_import_errors_onshape_limit",
+  OnshapeApiBudgetError: "cad_import_errors_onshape_limit",
   OnshapeRateLimitError: "cad_import_errors_onshape_limit",
   OnshapeVerificationThrottledError: "cad_import_errors_onshape_limit",
   OnshapeNetworkError: "cad_import_errors_onshape_network",

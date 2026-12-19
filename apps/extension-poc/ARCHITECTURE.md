@@ -318,6 +318,17 @@ built-in connection `BROWSER_SESSION_ONSHAPE_CONNECTION_ID` is the row the brows
 on: it is listed only while the server holds a relay, and it cannot be renamed, re-keyed or
 removed. Calls through the browser count on that row, never on a key.
 
+A key's yearly limit (`OnshapeApiUsage.limit`, which the user sets) is a budget the server
+enforces, for every call of an operation on the key. Each call is reserved before it is sent: one
+SQL statement raises the key's count only while that keeps it within the limit, so operations
+running at once cannot spend past it together, and a call Onshape does not bill (an error
+status, no answer) gives its reservation back. `begin` does not choose a key whose count has
+reached its limit, and a call that would go past it fails part way. Either fails with
+`OnshapeApiBudgetError`, which names the connection, its count, its limit and the year, and says
+to raise the limit or sync through the browser. Reading the count is one row
+(`OnshapeConnections.apiUsage`). Checking a key when it is saved or replaced is counted and is
+not held to the limit.
+
 **The route of an operation** (`OnshapeConnections.begin`). A catalog refresh and a CAD sync are
 each one operation. Its first read goes through `begin`, which decides the route once and makes
 that read on it.

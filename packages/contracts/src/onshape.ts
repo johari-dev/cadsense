@@ -540,6 +540,26 @@ export class OnshapeBrowserUnavailableError extends Schema.TaggedErrorClass<Onsh
   }
 }
 
+/**
+ * An API-key connection has spent the calls its yearly limit allows (`OnshapeApiUsage`), and the
+ * server refused to make another on it. Nothing was sent. `used` and `limit` are the
+ * connection's count and limit for `year` when it was refused.
+ */
+export class OnshapeApiBudgetError extends Schema.TaggedErrorClass<OnshapeApiBudgetError>()(
+  "OnshapeApiBudgetError",
+  {
+    connectionId: OnshapeConnectionId,
+    connectionName: OnshapeConnectionName,
+    year: Schema.Int,
+    used: NonNegativeInt,
+    limit: OnshapeApiUsage.fields.limit,
+  },
+) {
+  override get message(): string {
+    return `${this.connectionName} has used ${this.used} of its ${this.limit} Onshape API calls for ${this.year}. Raise its limit in Settings, or sync through your browser.`;
+  }
+}
+
 export const OnshapeConnectionPersistenceOperation = Schema.Literals([
   "list",
   "create",
@@ -577,6 +597,7 @@ export const OnshapeConnectionError = Schema.Union([
   OnshapeBuiltInConnectionError,
   OnshapeBrowserRefusedError,
   OnshapeBrowserUnavailableError,
+  OnshapeApiBudgetError,
   OnshapeConnectionPersistenceError,
 ]);
 export type OnshapeConnectionError = typeof OnshapeConnectionError.Type;

@@ -86,6 +86,17 @@
  * 37. "browser only" spends a key, or fails without saying what to do.
  * 38. A key that fails after the browser was passed over is told as the browser's failure: the
  *     user is told to sign in when the key is what to check.
+ *
+ * And a key's yearly limit, a budget the server enforces:
+ *
+ * 39. The limit is accounting only: an operation starts on a key whose limit is spent, and its
+ *     calls run past it (a reviewer set a limit of 1 and ended at 3 of 1).
+ * 40. An operation that reaches the limit part way makes the call that goes past it.
+ * 41. Operations running at once each see one call left and together spend two.
+ * 42. A call Onshape does not bill (an error status, no answer) still uses up the budget.
+ * 43. A spent key stops the browser route of a "browser then key" project, or fails it without
+ *     naming the connection, the numbers and what to do.
+ * 44. Across a fallback, the tab's calls count on the key, or the key's go uncounted.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -709,6 +720,154 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
       });
     }).pipe(Effect.provide(harness.layer));
   });
+});
+
+it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
+  const keyOnly = (connectionId: OnshapeConnectionId) => ({
+    ...firstRead(connectionId),
+    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode: "key-only" }),
+  });
+
+  it.effect("does not start an operation on a key whose limit is spent (39)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      // The reviewer's case: the key's verification is its first call, and its limit is 1.
+      const saved = yield* connections.create(key);
+      yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 1 });
+
+      const failure = yield* harness
+        .tracked(connections.begin(keyOnly(saved.connectionId)))
+        .pipe(Effect.flip);
+
+      assert.equal(failure._tag, "OnshapeApiBudgetError");
+      if (failure._tag !== "OnshapeApiBudgetError") return;
+      const year = (yield* connections.apiUsage(saved.connectionId)).year;
+      assert.deepInclude(failure, {
+        connectionId: saved.connectionId,
+        connectionName: key.name,
+        year,
+        used: 1,
+        limit: 1,
+      });
+      assert.equal(
+        failure.message,
+        `Team CAD has used 1 of its 1 Onshape API calls for ${year}. Raise its limit in Settings, or sync through your browser.`,
+      );
+      // Nothing was sent, and the count stays at the limit.
+      assert.lengthOf(harness.direct, 1);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+      assert.deepEqual(harness.reported.routes, []);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("stops an operation at the limit, before the call past it (40)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 2 });
+
+      const operation = yield* connections.begin(keyOnly(saved.connectionId));
+      const failure = yield* operation.readJson(documentRead).pipe(Effect.asVoid, Effect.flip);
+
+      assert.equal(failure._tag, "OnshapeApiBudgetError");
+      assert.lengthOf(harness.direct, 2);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("lets operations at once spend no more than the limit together (41)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      // Room for two more calls: one operation's first read, and one read after it.
+      yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 3 });
+      const operation = yield* connections.begin(keyOnly(saved.connectionId));
+
+      // Two reads of that operation at once, and another operation starting, for one call.
+      const results = yield* Effect.all(
+        [
+          operation.readJson(documentRead).pipe(Effect.result),
+          operation.readJson(documentRead).pipe(Effect.result),
+          connections.begin(keyOnly(saved.connectionId)).pipe(Effect.result),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      assert.equal(results.filter(Result.isSuccess).length, 1);
+      for (const result of results.filter(Result.isFailure))
+        assert.equal(result.failure._tag, "OnshapeApiBudgetError");
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 3);
+      // The verification, the first read, and the one read that fit.
+      assert.lengthOf(harness.direct, 3);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("gives back a call Onshape does not bill (42)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 2 });
+
+      harness.state.directStatus = 500;
+      const failed = yield* connections.begin(keyOnly(saved.connectionId)).pipe(Effect.flip);
+      assert.equal(failed._tag, "OnshapeNetworkError");
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+
+      // The call is still there to spend.
+      harness.state.directStatus = 200;
+      yield* connections.begin(keyOnly(saved.connectionId));
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("leaves the browser route open, and without a browser says what to do (43)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections, session } = yield* services;
+      const relay = yield* fakeRelay(signedIn);
+      const saved = yield* connections.create(key);
+      yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 1 });
+      yield* offer(relay);
+
+      const throughTab = yield* connections.begin(firstRead(saved.connectionId));
+      assert.equal(throughTab.fetchProfile, THROUGH_TAB);
+
+      yield* session.remove(relay.socketPath);
+      const failure = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+      assert.equal(failure._tag, "OnshapeApiBudgetError");
+      assert.match(failure.message, /Raise its limit in Settings, or sync through your browser\./);
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect(
+    "counts the key's calls on the key, and the tab's never, across a fallback (44)",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        // Signed in, and refused this document: the operation goes on to the key.
+        const relay = yield* fakeRelay(tab({ session: 200, document: 403 }));
+        const saved = yield* connections.create(key);
+        yield* offer(relay);
+
+        const operation = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+        yield* harness.tracked(operation.readJson(documentRead));
+
+        assert.equal(operation.fetchProfile, ON_KEY);
+        // The verification, the first read and one more, all on the key.
+        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 3);
+        // The tab's sign-in check counts on the browser's own row, and not for the operation.
+        assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 1);
+        assert.equal(harness.reported.apiCalls, 2);
+        assert.lengthOf(relay.calls, 2);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 });
 
 it.layer(NodeServices.layer)("the project's choice of access", (it) => {

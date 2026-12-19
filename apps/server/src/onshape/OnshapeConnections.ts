@@ -1,5 +1,6 @@
 import {
   OnshapeAnnualQuotaExceededError,
+  OnshapeApiBudgetError,
   OnshapeAccessKeyId,
   OnshapeSecretKey,
   OnshapeConnectionConflictError,
@@ -622,6 +623,73 @@ export const make = Effect.gen(function* () {
     `.pipe(Effect.catch(() => Effect.logWarning("Could not count an Onshape API call.")));
   });
 
+  /**
+   * The budget error of a connection whose calls this year have reached its limit, as its row
+   * says now. One read; contacts no one.
+   */
+  const budgetSpent = Effect.fn("OnshapeConnections.budgetSpent")(function* (
+    connectionId: OnshapeConnectionId,
+  ) {
+    const row = yield* getRow(connectionId, "list").pipe(
+      Effect.mapError(() => new OnshapeNetworkError()),
+    );
+    if (Option.isNone(row)) return yield* new OnshapeConnectionNotFoundError({ connectionId });
+    const usage = apiUsageOf(row.value, yield* currentYear);
+    return new OnshapeApiBudgetError({
+      connectionId,
+      connectionName: row.value.name,
+      ...usage,
+    });
+  });
+
+  /**
+   * Fails with `OnshapeApiBudgetError`, and makes no call, when `meter` is a budget its
+   * connection has spent this year. `begin` asks it before it chooses an access.
+   */
+  const checkBudget = Effect.fn("OnshapeConnections.checkBudget")(function* (
+    meter: OnshapeAccess["meter"],
+  ) {
+    if (meter === null || !meter.budget) return;
+    const spent = yield* budgetSpent(meter.connectionId);
+    if (spent.used >= spent.limit) return yield* spent;
+  });
+
+  /**
+   * Reserves one call on a budget: raises the connection's yearly count by one if, and only if,
+   * that keeps it within the limit, in one statement, so operations running at once cannot spend
+   * past the limit together. A call Onshape then does not bill gives its reservation back
+   * (`release`). Fails with `OnshapeApiBudgetError` when there is none left.
+   */
+  const reserveCall = Effect.fn("OnshapeConnections.reserveCall")(function* (
+    connectionId: OnshapeConnectionId,
+  ) {
+    const year = yield* currentYear;
+    const reserved = yield* sql<{ readonly connectionId: string }>`
+      UPDATE onshape_connections
+      SET api_calls_used = CASE WHEN api_calls_year = ${year} THEN api_calls_used + 1 ELSE 1 END,
+          api_calls_year = ${year}
+      WHERE connection_id = ${connectionId}
+        AND CASE WHEN api_calls_year = ${year} THEN api_calls_used ELSE 0 END < api_call_limit
+      RETURNING connection_id AS "connectionId"
+    `.pipe(Effect.mapError(() => new OnshapeNetworkError()));
+    if (reserved.length === 0) {
+      const spent = yield* budgetSpent(connectionId);
+      return yield* spent;
+    }
+    return {
+      release: sql`
+        UPDATE onshape_connections
+        SET api_calls_used = api_calls_used - 1
+        WHERE connection_id = ${connectionId}
+          AND api_calls_year = ${year}
+          AND api_calls_used > 0
+      `.pipe(
+        Effect.asVoid,
+        Effect.catch(() => Effect.logWarning("Could not give back an Onshape API call.")),
+      ),
+    };
+  });
+
   /** Whether `error` is Onshape refusing an access's account a document. */
   const isRefusal = (error: { readonly _tag: string }) =>
     error._tag === "OnshapeInvalidCredentialsError" ||
@@ -686,6 +754,10 @@ export const make = Effect.gen(function* () {
       let guardFailure: Option.Option<E> = Option.none();
       const { responseType, beforeChunk, body, bulkExport } = options;
       yield* checkRemoteCooldown(access.kind);
+      const { meter } = access;
+      // A budget's call is counted when it is reserved, before it is sent.
+      const reservation = meter?.budget ? yield* reserveCall(meter.connectionId) : null;
+      let billed = false;
       const response = yield* access
         .send({
           method: body === undefined ? "GET" : "POST",
@@ -702,10 +774,11 @@ export const make = Effect.gen(function* () {
           ...(bulkExport ? { bulkExport } : {}),
           // Onshape bills every 2xx and 3xx response, including download redirects, even when
           // reading its body fails afterward.
-          onResponse: (status: number) =>
-            status >= 200 && status < 400
-              ? countApiCall(access.meter?.connectionId ?? null)
-              : Effect.void,
+          onResponse: (status: number) => {
+            if (status < 200 || status >= 400) return Effect.void;
+            billed = true;
+            return countApiCall(reservation === null ? (meter?.connectionId ?? null) : null);
+          },
           ...(beforeChunk
             ? {
                 beforeChunk: (receivedBytes: number) =>
@@ -728,6 +801,8 @@ export const make = Effect.gen(function* () {
                   : new OnshapeNetworkError()
                 : error,
           ),
+          // A reserved call Onshape did not bill (no answer, or an error status) is given back.
+          Effect.onExit(() => (reservation === null || billed ? Effect.void : reservation.release)),
         );
       if (responseType !== "binary" || response.status !== 307)
         yield* checkResponse(response, access.kind);
@@ -1023,8 +1098,9 @@ export const make = Effect.gen(function* () {
         });
       const { name, credentials } = yield* loadCredentials(choice.connectionId, host);
       return {
+        // An operation's calls on a key spend its yearly limit, which the server enforces.
         access: makeKeyAccess(
-          { connectionId: choice.connectionId, name, budget: false },
+          { connectionId: choice.connectionId, name, budget: true },
           credentials,
         ),
         doubt: null,
@@ -1045,6 +1121,8 @@ export const make = Effect.gen(function* () {
     switch (error._tag) {
       case "OnshapeRateLimitError":
         return "rate-limited";
+      case "OnshapeApiBudgetError":
+        return "over-budget";
       case "OnshapeInvalidCredentialsError":
       case "OnshapeInsufficientPermissionsError":
       case "OnshapeBrowserRefusedError":
@@ -1123,9 +1201,12 @@ export const make = Effect.gen(function* () {
           if (offer.access === null)
             return { step: "fail", error: offer.doubt.error, chosen: false };
           const access = offer.access;
-          // A wait Onshape asked of this kind fails the operation before the access is chosen:
-          // the next operation may choose it, or another, once the wait is over.
-          const waiting = yield* checkRemoteCooldown(access.kind).pipe(Effect.result);
+          // A wait Onshape asked of this kind, or a spent budget, fails the operation before the
+          // access is chosen: the next operation may choose it, or another, once that changes.
+          const waiting = yield* checkRemoteCooldown(access.kind).pipe(
+            Effect.andThen(checkBudget(access.meter)),
+            Effect.result,
+          );
           if (Result.isFailure(waiting))
             return { step: "fail", error: waiting.failure, chosen: false };
           // Chosen: what fails from here on is this access's, and the outcome says so.
