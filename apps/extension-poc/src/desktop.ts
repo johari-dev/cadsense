@@ -162,8 +162,12 @@ const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }
  * starts again the port is gone, and the next ask starts the host if it must.
  */
 const pagePort = chrome.runtime.connect({ name: PAGE_PORT_NAME });
-// A page the browser keeps for the back button is not open.
-window.addEventListener("pagehide", () => pagePort.disconnect());
+// A page the browser keeps for the back button is not open. After the extension is reloaded or
+// removed this page goes too, and then every `chrome` call throws: the port went with the
+// extension, and there is nothing to close.
+window.addEventListener("pagehide", () => {
+  if (chrome.runtime?.id) pagePort.disconnect();
+});
 
 /** Asks the background, and through it the host, where the server is now. */
 const openBackend = (): Promise<BackendAnswer> =>

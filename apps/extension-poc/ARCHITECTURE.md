@@ -16,8 +16,9 @@ cad.onshape.com tab                               toolbar tab
     button, sidebar frame, resize, tab following      frames the web app
     makes Onshape calls with the page's session       |
     sidebar frame: desktop.html > web app             |
-        |  port "onshape-tab"                         |  runtime.sendMessage
-        +---------------- background.js --------------+
+        |  port "onshape-tab"                         |  runtime.sendMessage,
+        |                                             |  port "cadsense-page"
+        +------- background.js (broker.ts) -----------+
                                |  native messaging (stdin/stdout, JSON)
                           host/host.ts
                                |  reads <base dir>/runtime/server.json, proves the server,
@@ -34,7 +35,8 @@ One database:
   server through the file the desktop publishes, and the extension's pages load the app from that
   address with that token.
 - The host is still the server's way to the browser: it gives the running server a relay, and the
-  server sends Onshape calls through it.
+  server sends Onshape calls through it. The host runs, and the relay is there, from the moment
+  an Onshape document tab is open. No Cadsense page has to be open for it.
 - A second mode, standalone, keeps the earlier design for development and one end-to-end run: the
   host starts a server of its own on its own data folder. See "Native host".
 
