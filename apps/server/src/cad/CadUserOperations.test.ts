@@ -3,6 +3,7 @@ import {
   CadUserOperationError,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   LocalCadError,
+  OnshapeApiKeyRequiredError,
   type OnshapeConnectionError,
   OnshapeConnectionNotFoundError,
   OnshapeInvalidCredentialsError,
@@ -73,8 +74,10 @@ const harness = Effect.fn(function* (options?: {
   rateLimit?: boolean;
   /** Discovery fails with this Onshape error. */
   onshapeFails?: OnshapeConnectionError;
-  /** The project reads Onshape through the built-in browser session connection. */
+  /** The project is saved on the built-in browser session connection. */
   browserSession?: boolean;
+  /** The route discovery reports before it finishes or fails, as `OnshapeConnections.begin` does. */
+  route?: CadOperationProgress.OnshapeOperationRoute;
   /** Use a local CAD project whose import fails with this error. */
   localImportFails?: LocalCadImportError;
 }) {
@@ -168,6 +171,11 @@ const harness = Effect.fn(function* (options?: {
         (beforeRequest ?? Effect.void).pipe(
           Effect.andThen(Ref.update(calls, (values) => [...values, "remote"])),
           Effect.andThen(
+            Effect.flatMap(CadOperationProgress.CadProgressReporter, (reporter) =>
+              options?.route ? reporter.route(options.route) : Effect.void,
+            ),
+          ),
+          Effect.andThen(
             options?.rateLimit
               ? Effect.fail(new OnshapeRateLimitError({ retryAfterSeconds: 60 }))
               : options?.onshapeFails
@@ -179,13 +187,20 @@ const harness = Effect.fn(function* (options?: {
     }),
     Layer.succeed(OnshapeSnapshotAcquisition, { acquire: unused }),
     Layer.succeed(OnshapeConnections, {
+      begin: unused,
       readBinary: unused,
       readJson: unused,
       list: unused,
       create: unused,
       rename: unused,
       setApiLimit: unused,
-      apiUsage: () => Effect.succeed({ year: 2026, used: 3, limit: 2_500 }),
+      // Each connection has its own count: `used` says which one was asked.
+      apiUsage: (connectionId) =>
+        Effect.succeed({
+          year: 2026,
+          used: connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID ? 40 : 3,
+          limit: 2_500,
+        }),
       replaceCredentials: unused,
       remove: unused,
     }),
@@ -304,10 +319,43 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
         yield* reasonOf({ onshapeFails: rejected, browserSession: true }),
         "Sign in to Onshape in this browser tab",
       );
-      // The same project opened by a server that has no browser session relay.
+      // What matters is the route the operation ran on, not the connection the project saved: an
+      // API-key project that read through a tab is told to sign in, not to check its key.
+      const throughTab = {
+        route: "browser-session",
+        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+      } as const;
       assert.include(
-        yield* reasonOf({ onshapeFails: missing, browserSession: true }),
-        "Cadsense browser extension",
+        yield* reasonOf({ onshapeFails: rejected, route: throughTab }),
+        "Sign in to Onshape in this browser tab",
+      );
+      assert.include(
+        yield* reasonOf({
+          onshapeFails: rejected,
+          browserSession: true,
+          route: { route: "api-key", connectionId: source.connectionId },
+        }),
+        "Check this connection's credentials in Settings.",
+      );
+      // A sidebar project in a server no browser is connected to, with no one key to use instead.
+      assert.include(
+        yield* reasonOf({
+          onshapeFails: new OnshapeApiKeyRequiredError({ saved: "none" }),
+          browserSession: true,
+        }),
+        "in a browser that has the extension, or add an Onshape API key in Settings.",
+      );
+      assert.include(
+        yield* reasonOf({
+          onshapeFails: new OnshapeApiKeyRequiredError({ saved: "several" }),
+          browserSession: true,
+        }),
+        "or choose a saved connection in project settings.",
+      );
+      // The browser an operation was reading through went away mid-way.
+      assert.include(
+        yield* reasonOf({ onshapeFails: missing, route: throughTab }),
+        "is no longer connected",
       );
       assert.include(
         yield* reasonOf({ onshapeFails: missing }),
@@ -322,6 +370,37 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       assert.notInclude(noTab, "network");
     }),
   );
+  it.effect("records the route an operation took, with the usage of the connection it ran on", () =>
+    Effect.gen(function* () {
+      const outcomeOf = Effect.fn(function* (options: Parameters<typeof harness>[0]) {
+        const h = yield* harness(options);
+        yield* h.service.start({ projectId, kind: "discover" });
+        const outcome = yield* Deferred.await(h.settled);
+        return "apiCalls" in outcome ? outcome.apiCalls : undefined;
+      });
+      // An API-key project whose document a browser tab could read: nothing is spent on the key,
+      // so the usage shown is not the key's.
+      assert.deepEqual(
+        yield* outcomeOf({
+          route: { route: "browser-session", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+        }),
+        { calls: 0, usage: { year: 2026, used: 40, limit: 2_500 }, route: "browser-session" },
+      );
+      // A sidebar project that ran on the one saved key shows that key's usage.
+      assert.deepEqual(
+        yield* outcomeOf({
+          browserSession: true,
+          route: { route: "api-key", connectionId: source.connectionId },
+        }),
+        { calls: 0, usage: { year: 2026, used: 3, limit: 2_500 }, route: "api-key" },
+      );
+      // An operation that never got a route records none.
+      assert.deepEqual(yield* outcomeOf({ rateLimit: true }), {
+        calls: 0,
+        usage: { year: 2026, used: 3, limit: 2_500 },
+      });
+    }),
+  );
   it.effect("persists a server-provided retry deadline without scheduling another request", () =>
     Effect.gen(function* () {
       const h = yield* harness({ rateLimit: true });
@@ -331,6 +410,29 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       assert.equal(outcome.type, "project.cad.operation.end");
       assert.equal("retryAt" in outcome && outcome.retryAt, expected);
       assert.equal((yield* Ref.get(h.calls)).filter((call) => call === "remote").length, 1);
+    }),
+  );
+  // The deadline stops the project's next start. A limit on the tab's route is no reason to: the
+  // next operation can run on a key, and `OnshapeConnections` keeps the tab's own wait.
+  it.effect("records no retry deadline for a limit Onshape put on the browser's route", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({
+        rateLimit: true,
+        route: { route: "browser-session", connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+      });
+      yield* h.service.start({ projectId, kind: "discover" });
+      const outcome = yield* Deferred.await(h.settled);
+      assert.equal(outcome.type, "project.cad.operation.end");
+      assert.isFalse("retryAt" in outcome);
+      assert.include("reason" in outcome ? outcome.reason : "", "Onshape is limiting requests");
+
+      // On a key the deadline is recorded, as before.
+      const onKey = yield* harness({
+        rateLimit: true,
+        route: { route: "api-key", connectionId: source.connectionId },
+      });
+      yield* onKey.service.start({ projectId, kind: "discover" });
+      assert.isTrue("retryAt" in (yield* Deferred.await(onKey.settled)));
     }),
   );
   it.effect(

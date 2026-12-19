@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  OnshapeConnectionId,
   OnshapeProjectSource,
   ProjectId,
   OnshapeElementId,
@@ -12,7 +13,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { CAD_SCENE_LIMITS } from "@cadsense/shared/cadSceneBudget";
 import { CadSnapshotStore, CadSnapshotStoreError } from "../cad/CadSnapshotStore.ts";
-import { OnshapeConnections, type OnshapeReadRequest } from "./OnshapeConnections.ts";
+import {
+  OnshapeConnections,
+  type OnshapeConnectionsShape,
+  type OnshapeReadRequest,
+} from "./OnshapeConnections.ts";
 import * as Acquisition from "./OnshapeSnapshotAcquisition.ts";
 import { OnshapeSyncState } from "./OnshapeSyncState.ts";
 
@@ -78,6 +83,8 @@ const harness = Effect.fn(function* (options?: {
   linkedPin?: string;
   assembly?: unknown;
   rejectCachedGeometry?: boolean;
+  /** The connection the route decision gives the sync. The project's own unless set. */
+  route?: OnshapeConnectionId;
 }) {
   const requests: OnshapeReadRequest[] = [];
   const published: CadSnapshotManifest[] = [];
@@ -151,6 +158,22 @@ const harness = Effect.fn(function* (options?: {
           }),
       ),
   });
+  const readJson: OnshapeConnectionsShape["readJson"] = (request) =>
+    Effect.sync(() => {
+      assert.strictEqual(events.at(-1), "reserve");
+      events.push("json");
+      requests.push(request);
+      if (request.path.endsWith("currentmicroversion"))
+        return options?.invalidPin
+          ? {}
+          : {
+              microversion: request.path.includes(linked.documentId)
+                ? (options?.linkedPin ?? linked.documentMicroversion)
+                : mid,
+            };
+      if (request.path.includes("/assemblies/")) return options?.assembly;
+      return [{ partId: "part+1", name: "Plate", bodyType: "solid", isHidden: true }];
+    });
   const connections = OnshapeConnections.of({
     list: unused,
     create: unused,
@@ -159,22 +182,13 @@ const harness = Effect.fn(function* (options?: {
     apiUsage: unused,
     remove: unused,
     replaceCredentials: unused,
-    readJson: (request) =>
-      Effect.sync(() => {
-        assert.strictEqual(events.at(-1), "reserve");
-        events.push("json");
-        requests.push(request);
-        if (request.path.endsWith("currentmicroversion"))
-          return options?.invalidPin
-            ? {}
-            : {
-                microversion: request.path.includes(linked.documentId)
-                  ? (options?.linkedPin ?? linked.documentMicroversion)
-                  : mid,
-              };
-        if (request.path.includes("/assemblies/")) return options?.assembly;
-        return [{ partId: "part+1", name: "Plate", bodyType: "solid", isHidden: true }];
-      }),
+    // The sync's first read, and the connection every later read must name.
+    begin: (request) =>
+      Effect.map(readJson(request), (body) => ({
+        connectionId: options?.route ?? request.connectionId,
+        body,
+      })),
+    readJson,
     readBinary: (request) =>
       Effect.gen(function* () {
         if (request.beforeRequest) yield* request.beforeRequest;
@@ -242,6 +256,18 @@ it.layer(NodeServices.layer)("Microversion snapshot acquisition", (it) => {
       assert.lengthOf(h.requests, 3);
       assert.deepEqual(second.assets, first.assets);
       assert.isFalse(h.active());
+    }),
+  );
+  it.effect("reads on the connection its first read was given, not the project's own", () =>
+    Effect.gen(function* () {
+      const route = OnshapeConnectionId.make("22222222-2222-4222-8222-222222222222");
+      const h = yield* harness({ route });
+      yield* h.service.acquire(input);
+      assert.deepEqual(
+        h.requests.map((request) => request.connectionId),
+        // The definition names the project's connection, for the decision. The download follows.
+        [source.connectionId, route],
+      );
     }),
   );
   it.effect("does not resolve an immutable microversion", () =>

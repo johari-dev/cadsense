@@ -36,8 +36,19 @@ const makeHarness = Effect.fn(function* (options?: {
   readonly microversionResponse?: unknown;
   readonly elementsResponse?: unknown;
   readonly failRequest?: number;
+  /** The connection the route decision gives the discovery. The project's own unless set. */
+  readonly route?: OnshapeConnectionId;
 }) {
   const requests = yield* Ref.make<Parameters<OnshapeConnectionsShape["readJson"]>[0][]>([]);
+  const readJson: OnshapeConnectionsShape["readJson"] = (request) =>
+    Effect.gen(function* () {
+      yield* Ref.update(requests, (values) => [...values, request]);
+      const count = (yield* Ref.get(requests)).length;
+      if (count === options?.failRequest) return yield* new OnshapeRateLimitError({});
+      return request.path.endsWith("currentmicroversion")
+        ? (options?.microversionResponse ?? { microversion: microversionId })
+        : (options?.elementsResponse ?? elements);
+    });
   const connections = OnshapeConnections.of({
     list: unused,
     create: unused,
@@ -47,15 +58,13 @@ const makeHarness = Effect.fn(function* (options?: {
     replaceCredentials: unused,
     remove: unused,
     readBinary: unused,
-    readJson: (request) =>
-      Effect.gen(function* () {
-        yield* Ref.update(requests, (values) => [...values, request]);
-        const count = (yield* Ref.get(requests)).length;
-        if (count === options?.failRequest) return yield* new OnshapeRateLimitError({});
-        return request.path.endsWith("currentmicroversion")
-          ? (options?.microversionResponse ?? { microversion: microversionId })
-          : (options?.elementsResponse ?? elements);
-      }),
+    // The first read, and the connection every later read must name.
+    begin: (request) =>
+      Effect.map(readJson(request), (body) => ({
+        connectionId: options?.route ?? request.connectionId,
+        body,
+      })),
+    readJson,
   });
   const service = yield* CadRoots.make.pipe(Effect.provideService(OnshapeConnections, connections));
   return { service, requests };
@@ -110,6 +119,19 @@ describe("Onshape CAD root discovery", () => {
       assert.deepStrictEqual(
         requests.map((request) => request.path.split("/").at(-1)),
         ["elements", "currentmicroversion"],
+      );
+    }),
+  );
+
+  it.effect("reads on the connection its first read was given, not the project's own", () =>
+    Effect.gen(function* () {
+      const route = OnshapeConnectionId.make("00000000-0000-4000-8000-000000000002");
+      const harness = yield* makeHarness({ route });
+      yield* harness.service.discover(source);
+      assert.deepStrictEqual(
+        (yield* Ref.get(harness.requests)).map((request) => request.connectionId),
+        // The first read names the project's connection, for the decision. The rest follow it.
+        [source.connectionId, route],
       );
     }),
   );

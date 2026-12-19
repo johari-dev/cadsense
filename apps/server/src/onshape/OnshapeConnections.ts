@@ -16,7 +16,9 @@ import {
   type OnshapeConnectionReplaceCredentialsInput,
   type OnshapeConnectionSetApiLimitInput,
   type OnshapeApiUsage,
+  OnshapeApiKeyRequiredError,
   OnshapeBuiltInConnectionError,
+  type OnshapeRoute,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   isBrowserSessionConnectionId,
   DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
@@ -41,6 +43,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -66,24 +69,73 @@ const StoredCredentials = Schema.Struct({
 type StoredCredentials = typeof StoredCredentials.Type;
 /**
  * How one connection's calls reach Onshape. An API-key connection signs each call and sends it
- * straight to Onshape. The built-in browser session connection sends it unsigned through the
+ * straight to Onshape. The built-in browser session connection sends it unsigned through a
  * relay, where the tab's cookies authenticate it.
  */
 type OnshapeAccess =
   | { readonly kind: "api-key"; readonly credentials: StoredCredentials }
-  | {
-      readonly kind: "browser-session";
-      readonly transport: OnshapeTransport.OnshapeTransport["Service"];
-    };
+  | { readonly kind: "browser-session" };
 
 /**
  * The kind of access a connection's calls use, from its id alone: the built-in connection reads
  * through a browser tab, every other connection with its API key. Onshape meters API-key calls
  * against a yearly allowance and not a browser session's, so the importer spends calls more
  * freely on "browser-session" (`sourceGeometry` in `OnshapeBulkAcquisition.ts`).
+ *
+ * Ask it of the connection `OnshapeConnections.begin` gave an operation, not of the one a
+ * project saved: `begin` decides which of the two an operation runs on.
  */
-export const onshapeAccessKind = (connectionId: OnshapeConnectionId): OnshapeAccess["kind"] =>
+export const onshapeAccessKind = (connectionId: OnshapeConnectionId): OnshapeRoute =>
   isBrowserSessionConnectionId(connectionId) ? "browser-session" : "api-key";
+/** Onshape's own sign-in check: 200 with the user when signed in, 204 for a visitor. */
+const SESSION_PATH = `${ONSHAPE_API_BASE_PATH}/users/sessioninfo`;
+/**
+ * How long `begin` waits for a tab to answer the sign-in check before the operation runs on the
+ * key. A relayed call has a minute (`RELAYED_READ_DEADLINE`), which a tab that takes a call and
+ * never answers (a frozen background tab) would add to every operation. Five seconds:
+ *
+ * - The check is a GET with a small answer. Through a real tab it took 148 ms, and the relayed
+ *   calls of that run took 52 ms to 1.2 s (the host log of an e2e run), so five seconds is about
+ *   four times the slowest and thirty times the check itself.
+ * - What it costs when it is wrong: a tab busy enough to take longer (one relayed call took 17
+ *   seconds) loses that one operation to the key, 1 to 7 metered calls, and the next operation
+ *   asks the tab again.
+ */
+const SESSION_CHECK_DEADLINE = "5 seconds";
+/**
+ * How long a document stays off the browser route after a tab was refused it part way through an
+ * operation, while a key can read it instead. Twelve hours, about a working day:
+ *
+ * - What refuses a tab part way (the signed-in user may view a shared document and not export
+ *   it, or is another user than the key's owner) does not change by itself in minutes. Each time
+ *   the memory ends, the next sync picks the tab, is refused, and fails once before the one after
+ *   it runs on the key. A short time would make that failure a regular one.
+ * - What a long time costs is metered calls on the key after the user did fix the tab's access:
+ *   1 for a sync that finds nothing changed and 2 to 7 for one that does
+ *   (`OnshapeRequestExperiments.md`, "Changed syncs"). The memory also ends when any browser
+ *   registers its relay, which the extension does each time one of its pages opens, and when the
+ *   server restarts, so a user who goes back to the extension gets the tab back at once.
+ */
+export const BROWSER_REFUSAL_MEMORY_MS = 12 * 60 * 60 * 1_000;
+/**
+ * Whether a read's refusal is remembered for its document (`BROWSER_REFUSAL_MEMORY_MS`). Off
+ * while `begin` tries the tab for an operation's first read: a refusal there sends that one
+ * operation to the key by itself, and the next operation asks the tab again.
+ */
+const RemembersBrowserRefusals = Context.Reference<boolean>(
+  "@cadsense/server/onshape/OnshapeConnections/RemembersBrowserRefusals",
+  { defaultValue: () => true },
+);
+/**
+ * The documents a read is about: the one in its path, and the one a linked part's read names as
+ * the document it is read for (`linkDocumentId`, which the importer sets to the document being
+ * synced). Empty for a read about no document, such as the sign-in check.
+ */
+const documentsOf = (path: string, query: string): ReadonlyArray<string> => {
+  const inPath = /\/d\/([0-9a-f]{24})(?:\/|$)/i.exec(path)?.[1];
+  const linkedFrom = new URLSearchParams(query).get("linkDocumentId");
+  return [inPath, linkedFrom].flatMap((id) => (id ? [id.toLowerCase()] : []));
+};
 /** Reserved for the built-in connection, so a user's connection can never take its row's name. */
 const BROWSER_SESSION_CONNECTION_NAME = "Browser session";
 const isReservedName = (name: string) =>
@@ -144,19 +196,69 @@ export interface OnshapeBinaryReadResult {
   readonly contentType: string | null;
 }
 
+/** What `begin` gives an operation: the connection to name on every later read, and its first. */
+export interface OnshapeOperationStart {
+  /**
+   * The connection this operation runs on, which may not be the one the project saved. Pass it to
+   * every later `readJson` and `readBinary`, and to whatever keys off a connection.
+   */
+  readonly connectionId: OnshapeConnectionId;
+  /** The JSON answer to the operation's first read, made on that connection. */
+  readonly body: unknown;
+}
+
 /**
  * Saved Onshape connections and every read through them. A caller names a connection by id and
  * never chooses how its calls travel: this module signs and sends an API-key connection's calls
- * straight to Onshape, and relays the built-in browser session connection's calls to the signed-in
+ * straight to Onshape, and relays the built-in browser session connection's calls to a signed-in
  * tab (`BROWSER_SESSION_ONSHAPE_CONNECTION_ID`).
  *
- * The built-in connection exists only while the server has a browser session relay. Without one
+ * An operation on a project's document (a catalog refresh, a sync) starts with `begin`, which
+ * decides its route once and makes its first read on it:
+ *
+ *   const { connectionId, body } = yield* connections.begin({ ...firstRead, connectionId: saved });
+ *   yield* connections.readJson({ ...nextRead, connectionId });   // and every later read
+ *
+ * - A browser tab first, when a tab can read the document: its calls are not metered. That means
+ *   the first read answers through a relay, and, when a key could be used instead, that the tab
+ *   is signed in. A signed-out tab lists a public document and is then refused its geometry, so
+ *   the first read alone would send such an operation to a route that cannot finish it.
+ * - Else an API key: the project's saved connection, or for a project saved on the built-in
+ *   connection the one saved connection for its Onshape host. With none or several, `begin` fails
+ *   with the tab's own refusal if it has one to act on, else `OnshapeApiKeyRequiredError`.
+ * - The route is the connection `begin` returns, and it is fixed for the operation: a read through
+ *   the built-in connection never falls back to a key. The fetch profiles differ (see
+ *   `sourceGeometry`), and the browser's would spend hundreds of metered calls on a key. An
+ *   operation whose route fails mid-way fails, and the next one decides again.
+ * - Calls a tab makes count on the built-in connection, never on a key. `begin` tells the running
+ *   operation its route (`CadProgressReporter.route`), and counts for it only calls on that route.
+ * - Onshape limits each route by itself. After a 429 with Retry-After a route makes no call
+ *   until that time has passed, and the other route goes on. A limited tab counts as a tab that
+ *   cannot, so the operation runs on the key.
+ * - A tab has `SESSION_CHECK_DEADLINE` to answer the sign-in check. One that takes the call and
+ *   does not answer in that time cannot, for this operation only.
+ * - A tab that passes those checks can still be refused a later read: its user may view a shared
+ *   document and not export it. Such an operation fails, and without more the next one would
+ *   pick the tab and fail again, for good. So a read through the tab that Onshape refuses for
+ *   its document (401 or 403) is remembered for that document, and `begin` leaves the tab out
+ *   for it while a key can be used instead, for `BROWSER_REFUSAL_MEMORY_MS` or until the set of
+ *   relays changes. With no key the tab is still tried: its refusal is what the user must see.
+ *   Nothing else is remembered. A 404, a 5xx, a timeout and a browser with no tab are not
+ *   refusals of the tab's user: the code cannot tell a 404 from a failed network call once it is
+ *   an `OnshapeNetworkError`, callers carry on after one (the BOM read), and a key gets the same
+ *   404 for a part that is gone.
+ *
+ * The built-in connection exists only while the server holds a browser session relay. Without one
  * it is absent from `list` and every read through it fails with `OnshapeConnectionNotFoundError`.
  * It is never a saved connection, so `rename`, `setApiLimit`, `replaceCredentials` and `remove`
  * fail for it with `OnshapeBuiltInConnectionError`. Its name is reserved: `create` and `rename`
  * answer `OnshapeConnectionConflictError` for it.
  */
 export interface OnshapeConnectionsShape {
+  /** `input` is the operation's first read, a GET, naming the connection the project saved. */
+  readonly begin: (
+    input: OnshapeReadRequest,
+  ) => Effect.Effect<OnshapeOperationStart, OnshapeConnectionError>;
   readonly readBinary: <E = never, R = never>(
     input: OnshapeBinaryReadRequest<E, R>,
   ) => Effect.Effect<OnshapeBinaryReadResult, OnshapeConnectionError | E, R>;
@@ -266,7 +368,7 @@ export const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore;
   const signer = yield* OnshapeRequestSigner.OnshapeRequestSigner;
   const transport = yield* OnshapeTransport.OnshapeTransport;
-  const browserSessionTransport = yield* OnshapeTransport.OnshapeBrowserSessionTransport;
+  const browserSession = yield* OnshapeTransport.OnshapeBrowserSession;
   const crypto = yield* Crypto.Crypto;
   const mutationLock = yield* Semaphore.make(1);
   const verificationAttempts: Array<number> = [];
@@ -277,7 +379,17 @@ export const make = Effect.gen(function* () {
       readonly operation: OnshapeConnectionPersistenceOperation;
     }
   >();
-  let remoteBlockedUntilMs = 0;
+  /**
+   * Until when Onshape asked for no more calls (a 429 with Retry-After), for each route. The two
+   * are apart: Onshape limits a browser session and an API key separately, so a limit on the tab,
+   * which reads 16 studios at a time, must not stop a key, nor a key's limit the tab.
+   */
+  const blockedUntilMs: Record<OnshapeRoute, number> = { "browser-session": 0, "api-key": 0 };
+  /**
+   * Documents a tab was refused part way through an operation, by document id: until when that is
+   * remembered, and the browser session's change count it was learned under.
+   */
+  const browserRefusals = new Map<string, { readonly untilMs: number; readonly changes: number }>();
 
   const cleanupRetryKey = (row: CredentialBlobRow) =>
     `${row.connectionId}:${row.credentialRevision}`;
@@ -460,19 +572,24 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const checkRemoteCooldown = Effect.fn("OnshapeConnections.checkRemoteCooldown")(function* () {
+  /** Fails, without a call, while Onshape's last Retry-After for `route` has not passed. */
+  const checkRemoteCooldown = Effect.fn("OnshapeConnections.checkRemoteCooldown")(function* (
+    route: OnshapeRoute,
+  ) {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
-    if (remoteBlockedUntilMs > nowMs) {
+    if (blockedUntilMs[route] > nowMs) {
       return yield* new OnshapeRateLimitError({
-        retryAfterSeconds: Math.ceil((remoteBlockedUntilMs - nowMs) / 1_000),
+        retryAfterSeconds: Math.ceil((blockedUntilMs[route] - nowMs) / 1_000),
       });
     }
-    remoteBlockedUntilMs = 0;
+    blockedUntilMs[route] = 0;
   });
 
+  /** Turns an answer that is no success into its error. `route` is the one the call went by. */
   const checkResponse = Effect.fn("OnshapeConnections.checkResponse")(function* (
     response: OnshapeTransport.OnshapeTransportResponse,
+    route: OnshapeRoute,
   ) {
     if (response.status >= 200 && response.status < 300) return;
     if (response.status === 401) return yield* new OnshapeInvalidCredentialsError();
@@ -482,8 +599,8 @@ export const make = Effect.gen(function* () {
     if (response.status === 429) {
       const retryAfterSeconds = parseRetryAfterSeconds(response.retryAfter);
       if (retryAfterSeconds !== undefined) {
-        remoteBlockedUntilMs = Math.max(
-          remoteBlockedUntilMs,
+        blockedUntilMs[route] = Math.max(
+          blockedUntilMs[route],
           DateTime.toEpochMillis(yield* DateTime.now) + retryAfterSeconds * 1_000,
         );
       }
@@ -514,6 +631,36 @@ export const make = Effect.gen(function* () {
     `.pipe(Effect.catch(() => Effect.logWarning("Could not count an Onshape API call.")));
   });
 
+  /** Remembers that a tab was refused the documents of a read. See `BROWSER_REFUSAL_MEMORY_MS`. */
+  const rememberBrowserRefusal = Effect.fn("OnshapeConnections.rememberBrowserRefusal")(function* (
+    path: string,
+    query: string,
+  ) {
+    if (!(yield* RemembersBrowserRefusals)) return;
+    const refusal = {
+      untilMs: DateTime.toEpochMillis(yield* DateTime.now) + BROWSER_REFUSAL_MEMORY_MS,
+      changes: yield* browserSession.changes,
+    };
+    for (const documentId of documentsOf(path, query)) browserRefusals.set(documentId, refusal);
+  });
+
+  /** Whether a tab was refused one of a read's documents, and that still counts. */
+  const refusedThroughBrowser = Effect.fn("OnshapeConnections.refusedThroughBrowser")(function* (
+    path: string,
+    query: string,
+  ) {
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    const changes = yield* browserSession.changes;
+    let refused = false;
+    for (const documentId of documentsOf(path, query)) {
+      const refusal = browserRefusals.get(documentId);
+      if (refusal === undefined) continue;
+      if (refusal.untilMs > nowMs && refusal.changes === changes) refused = true;
+      else browserRefusals.delete(documentId);
+    }
+    return refused;
+  });
+
   const request = Effect.fn("OnshapeConnections.request")(function* <E = never, R = never>(
     connectionId: OnshapeConnectionId | null,
     host: string,
@@ -526,7 +673,7 @@ export const make = Effect.gen(function* () {
     bulkExport?: boolean,
   ) {
     let guardFailure: Option.Option<E> = Option.none();
-    yield* checkRemoteCooldown();
+    yield* checkRemoteCooldown(access.kind);
     const headers =
       access.kind === "browser-session"
         ? { "Content-Type": VERIFY_CONTENT_TYPE }
@@ -543,7 +690,7 @@ export const make = Effect.gen(function* () {
             path,
             query,
           });
-    const response = yield* (access.kind === "browser-session" ? access.transport : transport)
+    const response = yield* (access.kind === "browser-session" ? browserSession : transport)
       .execute({
         method: body === undefined ? "GET" : "POST",
         ...(body === undefined ? {} : { body }),
@@ -582,7 +729,11 @@ export const make = Effect.gen(function* () {
               : new OnshapeNetworkError(),
         ),
       );
-    if (responseType !== "binary" || response.status !== 307) yield* checkResponse(response);
+    // Onshape refused the tab's user this document. See `BROWSER_REFUSAL_MEMORY_MS`.
+    if (access.kind === "browser-session" && (response.status === 401 || response.status === 403))
+      yield* rememberBrowserRefusal(path, query);
+    if (responseType !== "binary" || response.status !== 307)
+      yield* checkResponse(response, access.kind);
     return response;
   });
 
@@ -591,7 +742,7 @@ export const make = Effect.gen(function* () {
     host: string,
     credentials: StoredCredentials,
   ) {
-    yield* checkRemoteCooldown();
+    yield* checkRemoteCooldown("api-key");
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     while (
       verificationAttempts.length > 0 &&
@@ -634,13 +785,12 @@ export const make = Effect.gen(function* () {
     });
     if (!validTarget) return yield* new OnshapeNetworkError();
     const host = yield* normalizeHost(input.host);
+    const kind = onshapeAccessKind(input.connectionId);
+    // Outside the lock below, which making the built-in connection's row takes itself.
+    if (kind === "browser-session" && !(yield* browserSessionReady))
+      return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
     const access = yield* mutationLock.withPermits(1)(
       Effect.gen(function* (): Effect.fn.Return<OnshapeAccess, OnshapeConnectionError> {
-        if (
-          onshapeAccessKind(input.connectionId) === "browser-session" &&
-          Option.isNone(browserSessionTransport)
-        )
-          return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
         const existing = yield* getRow(input.connectionId, "list").pipe(
           Effect.mapError(() => new OnshapeNetworkError()),
         );
@@ -648,11 +798,7 @@ export const make = Effect.gen(function* () {
           return yield* new OnshapeConnectionNotFoundError({ connectionId: input.connectionId });
         }
         if (existing.value.host !== host) return yield* new OnshapeInvalidHostError();
-        if (
-          onshapeAccessKind(input.connectionId) === "browser-session" &&
-          Option.isSome(browserSessionTransport)
-        )
-          return { kind: "browser-session", transport: browserSessionTransport.value };
+        if (kind === "browser-session") return { kind };
         const stored = yield* secretStore
           .get(secretName(input.connectionId, existing.value.credentialRevision))
           .pipe(Effect.mapError(() => new OnshapeInvalidCredentialsError()));
@@ -703,7 +849,7 @@ export const make = Effect.gen(function* () {
     let url = new URL(`${host}${input.path}${input.query ? `?${input.query}` : ""}`);
     const visited = new Set([url.href]);
     for (let redirects = 0; ; redirects++) {
-      yield* checkRemoteCooldown();
+      yield* checkRemoteCooldown(access.kind);
       if (input.beforeRequest) yield* input.beforeRequest;
       const response = yield* request(
         input.connectionId,
@@ -805,15 +951,134 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(() => persistenceError("create")));
   });
+
+  /**
+   * Whether the built-in connection can be used now: the server holds a relay, and the
+   * connection has its row. The row is made here, the first time a relay is seen, because relays
+   * register while the server runs. It is never removed, so it is looked for once.
+   */
+  let browserSessionRowExists = false;
+  const browserSessionReady = Effect.gen(function* () {
+    if (!(yield* browserSession.available)) return false;
+    if (browserSessionRowExists) return true;
+    return yield* mutationLock
+      .withPermits(1)(ensureBrowserSessionConnection())
+      .pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            browserSessionRowExists = true;
+          }),
+        ),
+        Effect.as(true),
+        Effect.catch(() =>
+          Effect.logWarning("Failed to create the browser session connection.").pipe(
+            Effect.as(false),
+          ),
+        ),
+      );
+  });
+
+  /**
+   * The API-key connection an operation falls back to: the one the project saved, or for a
+   * project on the built-in connection the only saved connection for `host`. Otherwise how many
+   * there are to choose from.
+   */
+  const fallbackKey = Effect.fn("OnshapeConnections.fallbackKey")(function* (
+    connectionId: OnshapeConnectionId,
+    host: string,
+  ) {
+    if (onshapeAccessKind(connectionId) === "api-key") return Result.succeed(connectionId);
+    const rows = yield* queryRows("list").pipe(Effect.mapError(() => new OnshapeNetworkError()));
+    const saved = rows.flatMap((row) =>
+      row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID && row.host === host
+        ? [OnshapeConnectionId.make(row.connectionId)]
+        : [],
+    );
+    const only = saved.length === 1 ? saved[0] : undefined;
+    return only === undefined
+      ? Result.fail(saved.length === 0 ? ("none" as const) : ("several" as const))
+      : Result.succeed(only);
+  });
+
+  const begin: OnshapeConnectionsShape["begin"] = Effect.fn("OnshapeConnections.begin")(
+    function* (input) {
+      const reporter = yield* CadProgressReporter;
+      const host = yield* normalizeHost(input.host);
+      const key = yield* fallbackKey(input.connectionId, host);
+      const started = (connectionId: OnshapeConnectionId, body: unknown) =>
+        reporter
+          .route({ route: onshapeAccessKind(connectionId), connectionId })
+          .pipe(Effect.as({ connectionId, body }));
+
+      let refusal = Option.none<OnshapeConnectionError>();
+      // A tab that was refused this document part way through an earlier operation is left out
+      // while a key can read it: that operation failed, and this one would fail the same way.
+      const leaveTabOut =
+        Result.isSuccess(key) && (yield* refusedThroughBrowser(input.path, input.query));
+      // A relay serves the public stack only (`allowedOnshapeCall`).
+      if (host === ONSHAPE_PUBLIC_STACK_ORIGIN && !leaveTabOut && (yield* browserSessionReady)) {
+        const viaTab = { ...input, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID };
+        // What the tab is asked counts for the operation only if it then runs through the tab.
+        let asked = 0;
+        const attempt = yield* Effect.gen(function* () {
+          // Asked only when a key could be used instead. With none, the operation's own failure
+          // is what tells the user to sign in.
+          if (Result.isSuccess(key)) {
+            const session = yield* request(
+              viaTab.connectionId,
+              host,
+              { kind: "browser-session" },
+              SESSION_PATH,
+              "",
+            ).pipe(
+              // A tab that does not answer in time cannot, for this operation.
+              Effect.timeoutOrElse({
+                duration: SESSION_CHECK_DEADLINE,
+                orElse: () => Effect.fail(new OnshapeNetworkError()),
+              }),
+            );
+            if (session.status !== 200) return yield* new OnshapeInvalidCredentialsError();
+          }
+          return yield* readJson(viaTab);
+        }).pipe(
+          Effect.provideService(CadProgressReporter, {
+            ...reporter,
+            apiCall: Effect.sync(() => {
+              asked++;
+            }),
+          }),
+          Effect.provideService(RemembersBrowserRefusals, false),
+          Effect.result,
+        );
+        if (Result.isSuccess(attempt)) {
+          for (let counted = 0; counted < asked; counted++) yield* reporter.apiCall;
+          return yield* started(viaTab.connectionId, attempt.success);
+        }
+        refusal = Option.some(attempt.failure);
+      }
+      if (Result.isSuccess(key))
+        return yield* started(
+          key.success,
+          yield* readJson({ ...input, connectionId: key.success }),
+        );
+      // A project saved on the built-in connection, with no one key to use instead. What the
+      // browser side answered says what to do there: sign in, or open the document. An answer
+      // that is no more than "could not reach Onshape" does not.
+      if (Option.isSome(refusal) && refusal.value._tag !== "OnshapeNetworkError")
+        return yield* refusal.value;
+      return yield* new OnshapeApiKeyRequiredError({ saved: key.failure });
+    },
+  );
+
   const list: OnshapeConnectionsShape["list"] = Effect.fn("OnshapeConnections.list")(function* () {
+    // The browser session row outlives the relays it needs: hide it without one.
+    const browserSessionListed = yield* browserSessionReady;
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          // The browser session row outlives the relay it needs: hide it without one.
           const rows = (yield* queryRows("list")).filter(
             (row) =>
-              row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID ||
-              Option.isSome(browserSessionTransport),
+              row.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID || browserSessionListed,
           );
           const connections = yield* Effect.forEach(rows, (row) => decodeSummary(row, "list"));
           const catalogUpdatedAt = yield* getCatalogUpdatedAt("list");
@@ -1137,15 +1402,13 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  // After every helper above exists: this runs while the service is being built.
-  if (Option.isSome(browserSessionTransport))
-    yield* mutationLock
-      .withPermits(1)(ensureBrowserSessionConnection())
-      .pipe(
-        Effect.catch(() => Effect.logWarning("Failed to create the browser session connection.")),
-      );
+  // After every helper above exists: this runs while the service is being built. A server its
+  // host started holds a relay from the first moment, so its built-in connection is there for the
+  // first client.
+  yield* browserSessionReady;
 
   return OnshapeConnections.of({
+    begin,
     list,
     create,
     rename,
@@ -1159,14 +1422,18 @@ export const make = Effect.gen(function* () {
 });
 
 /**
- * Test seam: callers may provide deterministic signer and transport services, and a browser
- * session transport through `OnshapeTransport.OnshapeBrowserSessionTransport`.
+ * Test seam: callers may provide deterministic signer and transport services, and the browser
+ * session through `OnshapeTransport.OnshapeBrowserSession`.
  */
 export const layer = Layer.effect(OnshapeConnections, make);
 
+/**
+ * With the process's transports. `OnshapeBrowserSession` is passed on, because the route that
+ * registers relays (`sessionRelayHttp.ts`) needs the same one this module reads through.
+ */
 export const layerLive = layer.pipe(
   Layer.provide(OnshapeRequestSigner.layer),
-  Layer.provide(
-    OnshapeTransport.layerBrowserSessionFromConfig.pipe(Layer.provideMerge(OnshapeTransport.layer)),
-  ),
+  Layer.provideMerge(OnshapeTransport.layerBrowserSession),
+  // Last, so the browser session relays through the same direct transport.
+  Layer.provide(OnshapeTransport.layer),
 );

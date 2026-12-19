@@ -2,9 +2,10 @@
  * PROTOTYPE. What the extension's parts agree on: the native host's name, the messages on the
  * native messaging port, and the messages on a content script's port to the background.
  *
- * The host starts the real Cadsense server and answers `open_backend` with where it is. The
- * server reads Onshape through the browser: the host sends each call as `onshape_request`, and a
- * tab signed in to Onshape answers it.
+ * The host answers `open_backend` with where the real Cadsense server is: the desktop app's, or
+ * in standalone mode one the host starts (`host/host.ts`). The server reads Onshape through the
+ * browser: the host sends each call as `onshape_request`, and a tab signed in to Onshape answers
+ * it.
  */
 import * as Schema from "effect/Schema";
 
@@ -13,7 +14,10 @@ export const HOST_NAME = "app.cadsense.extension_poc";
 
 /** Background to host. */
 export const ExtensionMessage = Schema.Union([
-  /** Starts the real Cadsense server, once, and answers with `backend` or `backend_failed`. */
+  /**
+   * Asks where the real Cadsense server is. The host answers each one with `backend` or
+   * `backend_failed`, and looks again each time: the server may have gone or moved.
+   */
   Schema.Struct({ type: Schema.Literal("open_backend") }),
   /** The answer to an `onshape_request`. Status 0 means the browser could not make the call. */
   Schema.Struct({
@@ -39,7 +43,16 @@ export type ExtensionMessage = typeof ExtensionMessage.Type;
 export const HostMessage = Schema.Union([
   /** The real Cadsense server: where the desktop's web app loads from, and its bearer token. */
   Schema.Struct({ type: Schema.Literal("backend"), httpUrl: Schema.String, token: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("backend_failed"), message: Schema.String }),
+  /**
+   * There is no server. With `reason`, the Cadsense desktop app is not running, which the user
+   * can fix. Without, the host's own server did not start (standalone mode). `message` is for the
+   * log and the card's detail.
+   */
+  Schema.Struct({
+    type: Schema.Literal("backend_failed"),
+    message: Schema.String,
+    reason: Schema.optionalKey(Schema.Literal("desktop_not_running")),
+  }),
   /** One Onshape API call for a tab to make with the browser's Onshape session. */
   Schema.Struct({
     type: Schema.Literal("onshape_request"),
@@ -59,14 +72,15 @@ export type OnshapeRequest = Extract<HostMessage, { type: "onshape_request" }>;
  * The background's answer to `open_backend` from a page. Why there is no server:
  *
  * - `not_installed`: the browser found no native host, so Cadsense desktop is not installed.
+ * - `desktop_not_running`: the host runs, and found no running Cadsense desktop to attach to.
  * - `host_stopped`: the host started and went away before it answered.
- * - `server_failed`: the host runs, and its server did not start.
+ * - `server_failed`: the host runs, and its own server did not start (standalone mode).
  */
 export type BackendAnswer =
   | { readonly ok: true; readonly httpUrl: string; readonly token: string }
   | {
       readonly ok: false;
-      readonly reason: "not_installed" | "host_stopped" | "server_failed";
+      readonly reason: "not_installed" | "desktop_not_running" | "host_stopped" | "server_failed";
       readonly message: string;
     };
 

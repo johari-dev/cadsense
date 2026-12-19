@@ -1,5 +1,6 @@
 /**
- * PROTOTYPE. Runs inside the Cadsense server that `backend.ts` starts, loaded with `node --import`
+ * PROTOTYPE. For the host's standalone mode. Runs inside the Cadsense server that `backend.ts`
+ * starts, loaded with `node --import`
  * ahead of the server's own code. It changes nothing in the server. It does two things over the
  * pipe the host keeps open on file descriptor 3:
  *

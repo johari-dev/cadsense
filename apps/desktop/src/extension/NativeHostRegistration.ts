@@ -16,6 +16,11 @@
  * - The launcher. A browser starts the manifest's `path` with no arguments and without the
  *   shell's PATH, so the manifest points at a small script that runs the host with a full path
  *   to node. The script and the Windows manifest live in `<stateDir>/native-host`.
+ * - Where this app's server is. The launcher passes the host `--runtime-file` with the path of
+ *   the file this app publishes its server in (`DesktopServerRuntimeFile`), so the host attaches
+ *   to this app. A development app keeps its data in a folder of its checkout, which the host
+ *   could not guess. The path is quoted for the launcher's shell, whatever it holds. A path
+ *   cmd.exe cannot quote registers nothing (`launcher-not-written`).
  * - Ownership. A manifest for this host name that points at another launcher belongs to another
  *   app (another checkout, or the extension's own install script) and is left alone while that
  *   launcher exists. Once it is gone, the manifest is stale and this app takes it over.
@@ -28,7 +33,9 @@
 import {
   BROWSER_EXTENSION_ID,
   BROWSER_EXTENSION_NATIVE_HOST_NAME as HOST_NAME,
+  DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS,
 } from "@cadsense/contracts";
+import { batArgument, shellWord } from "@cadsense/shared/launcherQuoting";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -107,9 +114,6 @@ const encodeManifest = Schema.encodeSync(Schema.fromJsonString(HostManifest));
 const decodeManifestLauncher = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ path: Schema.String })),
 );
-
-/** One word for a POSIX shell, whatever `value` holds. */
-const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 /** `searchPath` is the PATH to find node on, read when `register` runs. */
 export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
@@ -225,9 +229,21 @@ export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
     const hostDirectory = path.join(environment.stateDir, "native-host");
     const onWindows = platform === "win32";
     const launcherPath = path.join(hostDirectory, onWindows ? "host.bat" : "run-host.sh");
-    const launcher = onWindows
-      ? `@echo off\r\n"${node.value}" "${hostPath}"\r\n`
-      : `#!/bin/sh\nexec ${shellQuote(node.value)} ${shellQuote(hostPath)}\n`;
+    // Where this app publishes its server. `DesktopServerRuntimeFile` writes the same path.
+    const runtimeFile = path.join(environment.baseDir, ...DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS);
+    const quote = onWindows ? batArgument : shellWord;
+    const launcher = yield* Effect.try(() => {
+      const command = `${quote(node.value)} ${quote(hostPath)} --runtime-file ${quote(runtimeFile)}`;
+      return onWindows ? `@echo off\r\n${command}\r\n` : `#!/bin/sh\nexec ${command}\n`;
+    }).pipe(
+      // `batArgument` refuses a path with a quote or a line break in it.
+      Effect.catch((error) =>
+        logWarning("a path cannot be quoted for the native host launcher", {
+          error: String(error.cause),
+        }).pipe(Effect.as(null)),
+      ),
+    );
+    if (launcher === null) return { _tag: "Skipped", reason: "launcher-not-written" };
     const manifest = encodeManifest({
       name: HOST_NAME,
       description: "Cadsense browser extension host",

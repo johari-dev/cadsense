@@ -185,29 +185,31 @@ const makeHarness = <E, R>(
         ),
     }),
   );
+  // A browser session that holds one relay for the whole test, or none. Relays that come and go
+  // are in `OnshapeRoute.test.ts`, on real sockets.
   const relayLayer = Layer.succeed(
-    OnshapeTransport.OnshapeBrowserSessionTransport,
-    relay
-      ? Option.some(
-          OnshapeTransport.OnshapeTransport.of({
-            execute: (request) =>
-              Effect.sync(() => {
-                const { beforeChunk: _guard, ...recorded } = request;
-                state.relayRequests.push(recorded);
-              }).pipe(
-                Effect.andThen(request.onResponse?.(state.relayStatus) ?? Effect.void),
-                Effect.as({
-                  status: state.relayStatus,
-                  retryAfter: null,
-                  ...(request.responseType === "json" ? { body: { via: "relay" } } : {}),
-                  ...(request.responseType === "binary"
-                    ? { bytes: new Uint8Array([9]), contentType: "model/gltf-binary" }
-                    : {}),
-                }),
-              ),
+    OnshapeTransport.OnshapeBrowserSession,
+    OnshapeTransport.OnshapeBrowserSession.of({
+      available: Effect.succeed(relay),
+      changes: Effect.succeed(0),
+      register: () => Effect.void,
+      remove: () => Effect.void,
+      execute: (request) =>
+        Effect.sync(() => {
+          const { beforeChunk: _guard, ...recorded } = request;
+          state.relayRequests.push(recorded);
+        }).pipe(
+          Effect.andThen(request.onResponse?.(state.relayStatus) ?? Effect.void),
+          Effect.as({
+            status: state.relayStatus,
+            retryAfter: null,
+            ...(request.responseType === "json" ? { body: { via: "relay" } } : {}),
+            ...(request.responseType === "binary"
+              ? { bytes: new Uint8Array([9]), contentType: "model/gltf-binary" }
+              : {}),
           }),
-        )
-      : Option.none(),
+        ),
+    }),
   );
   const dependencies = Layer.mergeAll(
     persistence,
@@ -905,6 +907,7 @@ it.layer(NodeServices.layer)("OnshapeConnections", (it) => {
           persistence,
           ServerSecretStore.layer.pipe(Layer.provide(configLayer)),
           transportLayer,
+          OnshapeTransport.layerNoBrowserSession,
           OnshapeRequestSigner.layer,
         );
         return Layer.mergeAll(

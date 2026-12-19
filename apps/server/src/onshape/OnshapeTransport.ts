@@ -6,9 +6,10 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
+import type { OnshapeSessionRelayBootstrap } from "@cadsense/contracts";
 import { MAX_ASSEMBLY_EXPORT_BYTES } from "../cad/CadGeometry.ts";
 import { ServerConfig } from "../config.ts";
-import { relayFetch } from "./OnshapeSessionRelay.ts";
+import { relayFetch, type RelayVerdict } from "./OnshapeSessionRelay.ts";
 
 export interface OnshapeTransportRequest<E = never, R = never> {
   readonly method: "GET" | "POST";
@@ -45,7 +46,7 @@ export const OnshapeRequestMetrics = Context.Reference<OnshapeApiMetrics | undef
 );
 /**
  * How long `layer` waits for a GET that is not a binary download. A direct call to Onshape gets 15
- * seconds. `layerBrowserSessionFromConfig` raises it for calls it relays to a browser tab.
+ * seconds. `OnshapeBrowserSession` raises it for calls it relays to a browser tab.
  */
 const ReadDeadline = Context.Reference<Duration.Input>(
   "@cadsense/server/onshape/OnshapeTransport/ReadDeadline",
@@ -69,7 +70,7 @@ const responseContentType = (header: string | undefined): string | null => {
 
 /**
  * Deliberately contains no underlying exception or request data. `no-browser-tab` comes only from
- * the browser session transport, when the browser has no Onshape tab to make the call.
+ * `OnshapeBrowserSession`, when no browser has an Onshape tab to make the call.
  */
 export class OnshapeTransportFailure extends Schema.TaggedErrorClass<OnshapeTransportFailure>()(
   "OnshapeTransportFailure",
@@ -210,51 +211,122 @@ export const layer = Layer.effect(
 );
 
 /**
- * The transport through a browser's signed-in Onshape session, when this server has a relay to
- * one. `OnshapeConnections` sends only its built-in browser session connection through it. Every
- * API-key connection uses `OnshapeTransport`, whether or not a relay exists.
+ * Onshape through a browser's signed-in session, by way of the relays this server holds. A relay
+ * is the browser extension's host: it passes each call to an Onshape tab, whose cookies
+ * authenticate it. Onshape does not count such a call against any API key.
+ *
+ *   yield* session.register({ socket, secret })   // a host offers its browser, or offers it again
+ *   yield* session.remove(socket)                 // that host is closing
+ *   yield* session.available                      // whether any relay is held now
+ *   yield* session.changes                        // a count that grows when the relays change
+ *   yield* session.execute(request)               // one call, as `OnshapeTransport.execute`
+ *
+ * Hidden behind that:
+ *
+ * - Several browsers can each run a host. The relays are kept most recent first, and a call goes
+ *   to the first whose browser has an Onshape tab for it. `register` on a socket already held
+ *   replaces that relay and moves it to the front.
+ * - A relay nothing listens on, or one that refuses this server's secret, is dropped when a call
+ *   finds it so.
+ * - A tab's own answer is the call's answer, whatever its status. Only a relay that could not hand
+ *   the call to a tab passes it to the next relay.
+ * - Relays live in this process's memory only: never on disk, in the environment or in a log.
+ * - `changes` grows with every `register`, `remove` and dropped relay, a new offer of a relay
+ *   the session holds included. What a caller learned about the browsers behind one count, such
+ *   as that their tab may not read a document, may not hold for the next.
+ *
+ * `execute` has the limits and metrics of `OnshapeTransport`, with the longer
+ * `RELAYED_READ_DEADLINE`. It fails with reason `no-browser-tab` when no relay handed the call
+ * to a tab: none is held, none could be reached, or no browser had a tab for it.
  */
-export const OnshapeBrowserSessionTransport = Context.Reference<
-  Option.Option<OnshapeTransport["Service"]>
->("@cadsense/server/onshape/OnshapeBrowserSessionTransport", {
-  defaultValue: () => Option.none(),
+export class OnshapeBrowserSession extends Context.Service<
+  OnshapeBrowserSession,
+  {
+    readonly execute: OnshapeTransport["Service"]["execute"];
+    readonly available: Effect.Effect<boolean>;
+    readonly changes: Effect.Effect<number>;
+    readonly register: (relay: OnshapeSessionRelayBootstrap) => Effect.Effect<void>;
+    readonly remove: (socket: string) => Effect.Effect<void>;
+  }
+>()("@cadsense/server/onshape/OnshapeTransport/OnshapeBrowserSession") {}
+
+/**
+ * `bootstrap` is the relay of the host that started this server, which is its first relay. A
+ * relayed call is `OnshapeTransport`'s own, with its fetch replaced by one that goes to a relay.
+ */
+export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(function* (
+  bootstrap?: OnshapeSessionRelayBootstrap,
+) {
+  const http = yield* OnshapeTransport;
+  let relays: ReadonlyArray<OnshapeSessionRelayBootstrap> = bootstrap ? [bootstrap] : [];
+  let changes = 0;
+  const change = (next: ReadonlyArray<OnshapeSessionRelayBootstrap>) => {
+    relays = next;
+    changes++;
+  };
+  const drop = (relay: OnshapeSessionRelayBootstrap, verdict: RelayVerdict) =>
+    Effect.suspend(() => {
+      // By identity: a host that registered again since this call began keeps its new relay.
+      change(relays.filter((held) => held !== relay));
+      // The log names no relay: a socket's path and secret stay in memory.
+      return Effect.logInfo("Dropped an Onshape browser session relay.", {
+        verdict,
+        remaining: relays.length,
+      });
+    });
+  const execute: OnshapeTransport["Service"]["execute"] = Effect.fn(
+    "OnshapeBrowserSession.execute",
+  )(function* <E = never, R = never>(request: OnshapeTransportRequest<E, R>) {
+    for (const relay of relays) {
+      // Per attempt, so one relay's verdict never decides another's call.
+      const decided: { verdict: RelayVerdict | null } = { verdict: null };
+      const exit = yield* http.execute(request).pipe(
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          relayFetch(relay, (verdict) => {
+            decided.verdict = verdict;
+          }),
+        ),
+        Effect.provideService(ReadDeadline, RELAYED_READ_DEADLINE),
+        Effect.exit,
+      );
+      if (decided.verdict === null) return yield* exit;
+      // A browser with no tab may open one, so its relay stays.
+      if (decided.verdict !== "no-tab") yield* drop(relay, decided.verdict);
+    }
+    return yield* new OnshapeTransportFailure({ reason: "no-browser-tab" });
+  });
+  return OnshapeBrowserSession.of({
+    execute,
+    available: Effect.sync(() => relays.length > 0),
+    changes: Effect.sync(() => changes),
+    register: (relay) =>
+      Effect.sync(() => change([relay, ...relays.filter((held) => held.socket !== relay.socket)])),
+    remove: (socket) => Effect.sync(() => change(relays.filter((held) => held.socket !== socket))),
+  });
 });
 
 /**
- * The browser session transport of this process: the same limits and metrics as `layer`, with each
- * request relayed, with its secret, to the relay `ServerConfig.onshapeSessionRelay` names, and
- * given the longer `RELAYED_READ_DEADLINE`. The browser extension's host puts the relay in the
- * bootstrap envelope. Without it there is no browser session transport.
- *
- * A call the relay had no Onshape tab for fails with reason `no-browser-tab`.
+ * For a process no browser reaches, such as a script: it holds no relay and takes none, so every
+ * operation runs on an API key.
  */
-export const layerBrowserSessionFromConfig = Layer.effect(
-  OnshapeBrowserSessionTransport,
-  Effect.gen(function* () {
-    const { onshapeSessionRelay: relay } = yield* ServerConfig;
-    if (relay === undefined) return Option.none();
-    const direct = yield* OnshapeTransport;
-    return Option.some(
-      OnshapeTransport.of({
-        execute: (request) =>
-          Effect.suspend(() => {
-            // Per call, so one call's missing tab never fails another.
-            let noTab = false;
-            return direct.execute(request).pipe(
-              Effect.provideService(
-                FetchHttpClient.Fetch,
-                relayFetch(relay, () => {
-                  noTab = true;
-                }),
-              ),
-              Effect.provideService(ReadDeadline, RELAYED_READ_DEADLINE),
-              Effect.filterOrFail(
-                () => !noTab,
-                () => new OnshapeTransportFailure({ reason: "no-browser-tab" }),
-              ),
-            );
-          }),
-      }),
-    );
+export const layerNoBrowserSession = Layer.succeed(
+  OnshapeBrowserSession,
+  OnshapeBrowserSession.of({
+    execute: () => Effect.fail(new OnshapeTransportFailure({ reason: "no-browser-tab" })),
+    available: Effect.succeed(false),
+    changes: Effect.succeed(0),
+    register: () => Effect.void,
+    remove: () => Effect.void,
   }),
+);
+
+/**
+ * The browser session of this process. Its first relay is the one in the bootstrap envelope
+ * (`ServerConfig.onshapeSessionRelay`), which the extension's host sets for a server it starts
+ * itself. A server the desktop app started has none until a host registers one.
+ */
+export const layerBrowserSession = Layer.effect(
+  OnshapeBrowserSession,
+  Effect.flatMap(ServerConfig, (config) => makeBrowserSession(config.onshapeSessionRelay)),
 );

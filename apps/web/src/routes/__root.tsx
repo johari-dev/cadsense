@@ -50,6 +50,10 @@ const SettingsOverlay = lazyChunk(() =>
   import("../components/settings/SettingsModal").then((module) => module.SettingsOverlay),
 );
 import { isSidebarEmbed } from "../embed/embedMode";
+// Both are light, and must stay so: they are in the startup code of the desktop too. They tell
+// the browser extension's page, when one frames this app, how the server connection is doing.
+import { framedByExtension } from "../embed/embedHost";
+import { EmbedServerReport } from "../embed/EmbedServerReport";
 // Only the browser extension's sidebar shows this shell. It brings the CAD comments list and
 // with it the 3D renderer, so the desktop must not load it at startup.
 const SidebarEmbedShell = lazyChunk(() =>
@@ -101,6 +105,7 @@ function RootRouteView() {
         <ConfirmDialogHost />
         <SlowRpcRequestToastCoordinator />
         <EventRouter />
+        {framedByExtension ? <EmbedServerReport /> : null}
         {appShell}
       </AnchoredToastProvider>
     </ToastProvider>

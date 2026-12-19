@@ -130,8 +130,37 @@ export const make = Effect.gen(function* () {
   const run = Effect.fn("OnshapeSnapshotAcquisition.acquire")(function* (
     input: OnshapeSnapshotAcquisitionInput,
   ) {
-    const { source } = input;
     const progress = yield* CadProgressReporter;
+    const configuration = input.root.configuration || "default";
+    const invalidResponse = () =>
+      Effect.fail(new OnshapeSnapshotAcquisitionError({ reason: "invalid-response" }));
+    const saved = input.source;
+    const pinned = saved.workspaceType === "m";
+    const element = `${input.root.kind === "assembly" ? "assemblies" : "parts"}/d/${saved.documentId}/${saved.workspaceType}/${saved.workspaceId}/e/${input.root.elementId}`;
+    // The sync's first read. A microversion's is its definition. A workspace or version
+    // assembly's is also its definition, which reports the microversion it evaluated, so that one
+    // read both pins the revision and supplies the definition, even when unchanged. A part
+    // studio's is the document's current microversion.
+    const first =
+      pinned || input.root.kind === "assembly"
+        ? {
+            path: `${ONSHAPE_API_BASE_PATH}/${element}`,
+            query: onshapeDefinitionQuery(input.root.kind, configuration).toString(),
+          }
+        : {
+            path: `${ONSHAPE_API_BASE_PATH}/documents/d/${saved.documentId}/${saved.workspaceType}/${saved.workspaceId}/currentmicroversion`,
+            query: "",
+          };
+    if (pinned) yield* progress.step("reading");
+    yield* store.checkReserve();
+    // `begin` decides whether this sync reads through a browser tab or with an API key. Every
+    // later read, and the fetch profile, follow the connection it gives.
+    const started = yield* connections.begin({
+      connectionId: saved.connectionId,
+      host: saved.host,
+      ...first,
+    });
+    const source: OnshapeProjectSource = { ...saved, connectionId: started.connectionId };
     const read = Effect.fn(function* (path: string, query = "") {
       yield* store.checkReserve();
       return yield* connections.readJson({
@@ -141,31 +170,16 @@ export const make = Effect.gen(function* () {
         query,
       });
     });
-    const configuration = input.root.configuration || "default";
-    const invalidResponse = () =>
-      Effect.fail(new OnshapeSnapshotAcquisitionError({ reason: "invalid-response" }));
-    // A workspace or version assembly definition reports the microversion it evaluated, so
-    // that one read both pins the revision and supplies the definition, even when unchanged.
-    const definition =
-      source.workspaceType !== "m" && input.root.kind === "assembly"
-        ? yield* read(
-            `${ONSHAPE_API_BASE_PATH}/assemblies/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/e/${input.root.elementId}`,
-            onshapeDefinitionQuery("assembly", configuration).toString(),
-          )
-        : undefined;
-    const microversionId =
-      source.workspaceType === "m"
-        ? source.workspaceId
-        : definition !== undefined
-          ? (yield* decodeDefinitionMicroversion(definition).pipe(
-              Effect.catchTag("SchemaError", invalidResponse),
-            )).rootAssembly.documentMicroversion
-          : (yield* read(
-              `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/currentmicroversion`,
-            ).pipe(
-              Effect.flatMap(decodeMicroversion),
-              Effect.catchTag("SchemaError", invalidResponse),
-            )).microversion;
+    const definition = !pinned && input.root.kind === "assembly" ? started.body : undefined;
+    const microversionId = pinned
+      ? source.workspaceId
+      : definition !== undefined
+        ? (yield* decodeDefinitionMicroversion(definition).pipe(
+            Effect.catchTag("SchemaError", invalidResponse),
+          )).rootAssembly.documentMicroversion
+        : (yield* decodeMicroversion(started.body).pipe(
+            Effect.catchTag("SchemaError", invalidResponse),
+          )).microversion;
     const root: CadSnapshotRoot = {
       host: source.host,
       documentId: source.documentId,
@@ -191,13 +205,8 @@ export const make = Effect.gen(function* () {
       ),
       createdAt: DateTime.formatIso(yield* DateTime.now),
     };
-    if (source.workspaceType !== "m") return yield* acquireBulk(context, source, definition);
-    yield* progress.step("reading");
-    const base = `${ONSHAPE_API_BASE_PATH}/${root.kind === "assembly" ? "assemblies" : "parts"}/d/${root.documentId}/m/${microversionId}/e/${root.elementId}`;
-    const response = yield* read(
-      base,
-      onshapeDefinitionQuery(root.kind, root.configuration).toString(),
-    );
+    if (!pinned) return yield* acquireBulk(context, source, definition);
+    const response = started.body;
     let draft = yield* root.kind === "assembly"
       ? parseAssemblySnapshotDraft(context, response)
       : parsePartStudioSnapshotDraft(context, response);

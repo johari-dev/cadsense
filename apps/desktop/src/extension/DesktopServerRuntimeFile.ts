@@ -1,7 +1,9 @@
 /**
  * Publishes where the desktop app's server is, in `<baseDir>/runtime/server.json`, so the browser
  * extension's native host can attach to it. The shared contract is `DesktopServerRuntimeFile` in
- * `@cadsense/contracts`.
+ * `@cadsense/contracts`. The host reads the file each time an extension page asks for the server
+ * (`apps/extension-poc/host/attach.ts`), and learns its path from the launcher that
+ * `NativeHostRegistration` writes.
  *
  *   yield* runtimeFile.publish({ httpUrl, token })   when the primary server is ready
  *   yield* runtimeFile.remove                        when it stops

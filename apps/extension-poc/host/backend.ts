@@ -1,6 +1,8 @@
 /**
- * PROTOTYPE. Starts the real Cadsense server, the same backend the desktop app runs, for the
- * extension's pages to use. They load the desktop's web app from it.
+ * PROTOTYPE. The host's standalone mode (`host.ts`): starts the real Cadsense server, the same
+ * backend the desktop app runs, on a data directory of the host's own, for the
+ * extension's pages to use. They load the desktop's web app from it. In its default mode the host
+ * starts nothing and uses the desktop app's server (`attach.ts`).
  *
  *   const backend = await startBackend({ baseDir, relay: { socket, secret }, log });
  *   backend.httpUrl  // http://127.0.0.1:<port>/

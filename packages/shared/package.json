@@ -143,6 +143,10 @@
       "types": "./src/hostProcess.ts",
       "import": "./src/hostProcess.ts"
     },
+    "./launcherQuoting": {
+      "types": "./src/launcherQuoting.ts",
+      "import": "./src/launcherQuoting.ts"
+    },
     "./httpReadiness": {
       "types": "./src/httpReadiness.ts",
       "import": "./src/httpReadiness.ts"

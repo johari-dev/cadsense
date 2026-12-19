@@ -77,6 +77,7 @@ import * as OnshapeConnections from "./onshape/OnshapeConnections.ts";
 import * as OnshapeProjects from "./onshape/OnshapeProjects.ts";
 import * as OnshapeCadRoots from "./onshape/OnshapeCadRoots.ts";
 import * as OnshapeSnapshotAcquisition from "./onshape/OnshapeSnapshotAcquisition.ts";
+import { routeLayer as onshapeSessionRelayRouteLayer } from "./onshape/sessionRelayHttp.ts";
 import * as CadSnapshotStore from "./cad/CadSnapshotStore.ts";
 import * as CadUserOperations from "./cad/CadUserOperations.ts";
 import * as CadOperationProgress from "./cad/CadOperationProgress.ts";
@@ -384,6 +385,7 @@ export const makeRoutesLayer = Layer.mergeAll(
     attachmentUploadRouteLayer,
     cadRenderRouteLayer,
     cadPanelRouteLayer,
+    onshapeSessionRelayRouteLayer,
     staticAndDevRouteLayer,
     websocketRpcRouteLayer,
   ),

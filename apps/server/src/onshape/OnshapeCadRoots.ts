@@ -59,6 +59,10 @@ export class OnshapeCadRoots extends Context.Service<
 /**
  * Internal building block for an admitted, user-initiated CAD operation. Constructing
  * this layer does not contact Onshape; it is not exposed as a client or agent RPC.
+ *
+ * A discovery is one operation: its first read goes through `OnshapeConnections.begin`, which
+ * decides whether it runs through a browser tab or on an API key, and any later read names the
+ * connection `begin` gave it.
  */
 export const make = Effect.gen(function* () {
   const connections = yield* OnshapeConnections;
@@ -67,25 +71,30 @@ export const make = Effect.gen(function* () {
       source: OnshapeProjectSource,
       beforeRequest?: Effect.Effect<void, E, R>,
     ) {
+      const invalidResponse = () =>
+        Effect.fail(new OnshapeCadRootsError({ reason: "invalid-response" }));
+      // One read of the source revision lists every element with its own revision.
+      yield* beforeRequest ?? Effect.void;
+      const started = yield* connections.begin({
+        connectionId: source.connectionId,
+        host: source.host,
+        path: `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/elements`,
+        query: "withThumbnails=false",
+      });
       const read = (path: string, query = "") =>
         (beforeRequest ?? Effect.void).pipe(
           Effect.andThen(
             connections.readJson({
-              connectionId: source.connectionId,
+              connectionId: started.connectionId,
               host: source.host,
               path,
               query,
             }),
           ),
         );
-
-      const invalidResponse = () =>
-        Effect.fail(new OnshapeCadRootsError({ reason: "invalid-response" }));
-      // One read of the source revision lists every element with its own revision.
-      const elements = yield* read(
-        `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/elements`,
-        "withThumbnails=false",
-      ).pipe(Effect.flatMap(decodeElements), Effect.catchTag("SchemaError", invalidResponse));
+      const elements = yield* decodeElements(started.body).pipe(
+        Effect.catchTag("SchemaError", invalidResponse),
+      );
       const ids = new Set<OnshapeElementId>();
       for (const element of elements) {
         if (ids.has(element.id)) {

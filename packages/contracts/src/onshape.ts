@@ -34,12 +34,11 @@ export const OnshapeConnectionId = TrimmedNonEmptyString.check(
 export type OnshapeConnectionId = typeof OnshapeConnectionId.Type;
 
 /**
- * The built-in connection of a server that reads Onshape through a browser tab's signed-in session
- * (the browser extension starts its server this way). It has no API key: the tab's cookies
- * authenticate each call. The server creates it at startup, so a client finds it by this id.
- * It exists only while the server has a browser session relay, and it is never a saved connection:
- * renaming it, changing its limit or keys, or removing it fails with
- * `OnshapeBuiltInConnectionError`.
+ * The built-in connection of a server that reads Onshape through a browser tab's signed-in
+ * session. It has no API key: the tab's cookies authenticate each call. A client finds it by this
+ * id. It exists only while the server holds a browser session relay, which the browser
+ * extension's host gives it, and it is never a saved connection: renaming it, changing its limit
+ * or keys, or removing it fails with `OnshapeBuiltInConnectionError`.
  */
 export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
   // Fixed, and unlike any id a test fixture uses, so no fixture connection is the built-in one.
@@ -48,12 +47,23 @@ export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
 
 /**
  * Whether a connection reads Onshape through a browser tab's signed-in session, not an API key.
- * Only the server's built-in connection does. The connection decides this, never the process: an
- * API-key connection in the browser extension's server still signs its calls and goes straight to
- * Onshape. The server picks the transport with this, and Settings hides the changes that fail.
+ * Only the server's built-in connection does. Each call travels by its connection: one through
+ * an API-key connection is signed and goes straight to Onshape. The server picks the transport
+ * with this, and Settings hides the changes that fail.
+ *
+ * Which connection a project's CAD operation uses is another matter: the server decides that at
+ * the operation's start (`OnshapeRoute`), whichever connection the project saved.
  */
 export const isBrowserSessionConnectionId = (connectionId: OnshapeConnectionId): boolean =>
   connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
+
+/**
+ * How one CAD operation reached Onshape. The server tries the browser's signed-in tab first,
+ * which Onshape does not meter, and uses an API key when the tab cannot read the document. One
+ * operation stays on one route.
+ */
+export const OnshapeRoute = Schema.Literals(["browser-session", "api-key"]);
+export type OnshapeRoute = typeof OnshapeRoute.Type;
 
 export const OnshapeDocumentId = TrimmedNonEmptyString.check(
   Schema.isPattern(ONSHAPE_ENTITY_ID_PATTERN),
@@ -359,6 +369,24 @@ export class OnshapeBuiltInConnectionError extends Schema.TaggedErrorClass<Onsha
   }
 }
 
+/**
+ * A project saved on the built-in browser session connection needs an API key, because no browser
+ * could read its document, and the server will not pick one: `saved` says whether it has no saved
+ * connection for the project's Onshape host, or several.
+ */
+export class OnshapeApiKeyRequiredError extends Schema.TaggedErrorClass<OnshapeApiKeyRequiredError>()(
+  "OnshapeApiKeyRequiredError",
+  { saved: Schema.Literals(["none", "several"]) },
+) {
+  override get message(): string {
+    return `This project reads Onshape through the Cadsense browser extension. Open the document in Onshape in a browser that has the extension, or ${
+      this.saved === "none"
+        ? "add an Onshape API key in Settings"
+        : "choose a saved connection in project settings"
+    }.`;
+  }
+}
+
 export const OnshapeConnectionPersistenceOperation = Schema.Literals([
   "list",
   "create",
@@ -394,6 +422,7 @@ export const OnshapeConnectionError = Schema.Union([
   OnshapeConnectionNotFoundError,
   OnshapeConnectionConflictError,
   OnshapeBuiltInConnectionError,
+  OnshapeApiKeyRequiredError,
   OnshapeConnectionPersistenceError,
 ]);
 export type OnshapeConnectionError = typeof OnshapeConnectionError.Type;

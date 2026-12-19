@@ -308,7 +308,7 @@ async function record(context: BrowserContext, scene: (page: Page, start: Start)
 let frameCount = 0;
 
 const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-demo-"));
-installForUserDataDir(profile, NodePath.resolve(packageDir, values.home));
+installForUserDataDir(profile, { home: NodePath.resolve(packageDir, values.home) });
 const raw = NodePath.join(profile, "frames");
 NodeFS.mkdirSync(raw, { recursive: true });
 const dist = NodePath.join(packageDir, "dist");

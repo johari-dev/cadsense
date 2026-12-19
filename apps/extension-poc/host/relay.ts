@@ -5,7 +5,7 @@
  *
  *   const relay = makeRelay({ send, log });
  *   relay.server.listen(socketPath);
- *   relay.useSecret(secret);   // the secret of the server this host started
+ *   relay.useSecret(secret);   // the secret this host gives the server it serves
  *   relay.answer(message);     // a tab's `onshape_response` or `onshape_chunk`
  *   relay.close();
  *
@@ -121,8 +121,9 @@ export function makeRelay(options: {
     server,
     answer,
     /**
-     * Accepts calls that carry `value` from now on, and no other secret. The host makes one for
-     * each server it starts and hands it over in the bootstrap envelope.
+     * Accepts calls that carry `value` from now on, and no other secret. The host makes one and
+     * gives it to its server: in the bootstrap envelope of a server it starts, or through the
+     * relay route of the desktop's server it attached to (`host.ts`).
      */
     useSecret: (value: string) => {
       secret = digest(value);

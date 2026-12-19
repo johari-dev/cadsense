@@ -1,9 +1,18 @@
 /**
  * PROTOTYPE. The desktop app in a browser tab: the desktop's own web app, served by the real
- * Cadsense server that the extension's native host starts. This page asks the background for the
- * server, then frames the app with the server's token in the URL fragment, where the app's
- * `desktopAuth.ts` takes it. Until the server answers it shows the desktop's loading mark. With
- * no server it shows a card that says why: Cadsense desktop is not installed, or it did not start.
+ * Cadsense server the desktop app runs, which the extension's native host finds. This page asks
+ * the background for the server, then frames the app with the server's token in the URL fragment,
+ * where the app's `desktopAuth.ts` takes it. Until the server answers it shows the desktop's
+ * loading mark. With no server it shows a card that says why: Cadsense desktop is not installed,
+ * or it is not running.
+ *
+ * A framed app whose server goes away, because the desktop closed or started its server again,
+ * would be a dead frame. The app itself says when that happens (`cadsenseServer: "lost"`): it
+ * holds a connection to the server and knows when it is gone. This page then asks the host where
+ * the server is now, and starts over unless it is the same one (`recheckServer`): it ends on the
+ * new server, or on the card. An app that never says it connected, such as a browser error page
+ * in the frame, gets the same check once, `APP_START_LIMIT_MS` after the frame loaded. This page
+ * sends the server nothing itself, and runs no repeating timer.
  *
  * It is also the Onshape sidebar's page (`?embed=sidebar`), framed by `content.ts`. The app runs
  * in the server's origin and has no extension APIs, so this page carries its messages:
@@ -13,6 +22,7 @@
  *   (`cadsensePanel`).
  * - From the app to the background: open the app in a full tab (`cadsenseOpenTab`). The new tab
  *   is this page again, at `?path=<the app's route>`, so the token is passed again.
+ * - From the app to this page: how its server connection is doing (`cadsenseServer`).
  *
  * `@cadsense/contracts/sidebarEmbed` holds these messages and the addresses.
  */
@@ -123,6 +133,11 @@ function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
       "This extension shows the Cadsense desktop app. Install it, then reload this page.",
       { text: "Get Cadsense desktop", href: DESKTOP_DOWNLOAD_URL },
     );
+  if (failure.reason === "desktop_not_running")
+    return card(
+      "Cadsense desktop isn't running",
+      "Open Cadsense on this computer, then try again.",
+    );
   if (failure.reason === "server_failed")
     return card(
       "Cadsense desktop is installed, but its server did not start",
@@ -139,8 +154,37 @@ const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }
   if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_PUBLIC_STACK_ORIGIN);
 };
 
+/** Asks the background, and through it the host, where the server is now. */
+const openBackend = (): Promise<BackendAnswer> =>
+  chrome.runtime.sendMessage({ type: "open_backend" });
+
+/**
+ * How long the app in a loaded frame gets to say it has connected to its server. A working app
+ * says so within a second or two of loading. A frame that holds a browser error page, because the
+ * server went away between the host's answer and the load, never does.
+ */
+const APP_START_LIMIT_MS = 20_000;
+
+let rechecking = false;
+/**
+ * Asks the host where the server is now, and starts this page over unless the host still proves
+ * the server `framed`. Starting over shows the desktop's new server, or the card that says why
+ * there is none. The host proves a server before it names it, so an app that only lost its
+ * connection for a while, to a server that is still there, is left alone. One check at a time.
+ */
+async function recheckServer(framed: Extract<BackendAnswer, { ok: true }>) {
+  if (rechecking) return;
+  rechecking = true;
+  try {
+    const now = await openBackend();
+    if (!now.ok || now.httpUrl !== framed.httpUrl || now.token !== framed.token) location.reload();
+  } finally {
+    rechecking = false;
+  }
+}
+
 status.replaceChildren(loadingMark());
-const answer = (await chrome.runtime.sendMessage({ type: "open_backend" })) as BackendAnswer;
+const answer = await openBackend();
 if (answer.ok) {
   const server = new URL(answer.httpUrl);
   // This page's own query goes on to the app: `?embed=sidebar` asks for its one-column sidebar
@@ -148,6 +192,8 @@ if (answer.ok) {
   // this page's own: the route to open the app at.
   app.src = embeddedAppUrl({ server: server.href, search: location.search, token: answer.token });
   let loaded = false;
+  /** The one wait for the app in a frame that just loaded to say it has connected. */
+  let startLimit: ReturnType<typeof setTimeout> | undefined;
   app.addEventListener("load", () => {
     loaded = true;
     status.hidden = true;
@@ -156,6 +202,8 @@ if (answer.ok) {
     // The Onshape page shows its own loading mark until the sidebar has drawn, which the app
     // reports. This is for an app that never does: the frame shows anyway, with what it has.
     setTimeout(() => toPage({ cadsensePanel: "ready" }), 10_000);
+    clearTimeout(startLimit);
+    startLimit = setTimeout(() => void recheckServer(answer), APP_START_LIMIT_MS);
   });
 
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -163,6 +211,11 @@ if (answer.ok) {
     if (message === null) return;
     // From the app in the frame, and only from the server this page loaded it from.
     if (event.source === app.contentWindow && event.origin === server.origin) {
+      if ("cadsenseServer" in message) {
+        // The app has started, so the wait for that is over.
+        clearTimeout(startLimit);
+        if (message.cadsenseServer === "lost") void recheckServer(answer);
+      }
       if ("cadsensePanel" in message) toPage(message);
       if ("cadsenseOpenTab" in message)
         void chrome.runtime.sendMessage({
