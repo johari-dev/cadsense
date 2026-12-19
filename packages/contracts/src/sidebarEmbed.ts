@@ -16,6 +16,9 @@
  * - `cadsenseOpenTab`: the app to desktop.html, which asks the background to open the app's route
  *   in a full tab.
  * - `cadsenseTab`: the Onshape page to the app, through desktop.html: the tab the page shows now.
+ *   Its address names the configuration the tab was opened in (`?configuration=`), which the
+ *   page puts back because Onshape takes it out of its own address (`tab-address.ts` in the
+ *   extension). The app sends the address to the server whole, to learn the tab's project.
  *   An empty title means Onshape has not named the tab yet; the name follows in another message.
  *   `opened` says the user pressed the Cadsense button on that tab, so the sidebar reviews it.
  *   `session` is the page's Onshape sign-in once the page has asked Onshape (`sessioninfo`), and
@@ -35,7 +38,10 @@
 import type { OnshapePageSession, SidebarEmbedMessage } from "./browserExtension.ts";
 import { ONSHAPE_PUBLIC_STACK_ORIGIN, onshapeTabKey } from "./onshapeUrls.ts";
 
-/** An Onshape tab as the sidebar knows it: its address and its name. */
+/**
+ * An Onshape tab as the sidebar knows it: its address and its name. The address names a
+ * configuration when the tab was opened in one.
+ */
 export interface SidebarTab {
   readonly url: string;
   readonly title: string;
