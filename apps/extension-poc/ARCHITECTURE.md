@@ -398,8 +398,9 @@ that read on it.
   an access is chosen: an operation that would use a waiting access fails at once, with the time
   left and the route (`OnshapeRateLimitError.route`), and makes no call. The server holds no
   project back: the outcome's `retryAt` is set only when an operation failed that way before it
-  chose an access, and only the web app reads it, to show the time and keep its sync buttons off
-  until then. A key's wait never stops the browser route.
+  chose an access, and only the web app reads it, to show the time in project settings. It keeps
+  no sync button off: the next sync may choose another access. A key's wait never stops the
+  browser route.
 - A sync does not get stuck on the tab. A tab can pass both checks and still be refused a later
   read: its user may view a shared document and not export it. When Onshape answers a read
   through an access with 401 or 403 part way, the server remembers that document for that kind,
@@ -433,8 +434,9 @@ that read on it.
   reason, and the refused account). A failed one also records `onshapeFailure`: the project's
   mode and the typed error (a wait's seconds and route, a spent budget's connection and
   numbers, the browser's refusal with its account, a browser that went away). The sync toast
-  says "Through your browser, not metered" or "With your API key", with that key's remaining
-  calls.
+  words both as one sentence (`apps/web/src/cad/CadSyncToast.logic.ts`), such as "Synced through
+  your browser. Onshape does not count these calls." or "No Onshape tab was open, so it used Team
+  CAD key: 38 calls, 2,050 left this year.", and so does the sidebar's import card.
 - Only `https://cad.onshape.com` goes to a relay. A document on another Onshape host uses its
   key.
 

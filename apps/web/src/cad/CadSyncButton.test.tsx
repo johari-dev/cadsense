@@ -3,6 +3,7 @@ import {
   CadSnapshotId,
   CadUserOperationError,
   EnvironmentId,
+  OnshapeBrowserUnavailableError,
   OrchestrationProjectShell,
 } from "@cadsense/contracts";
 import * as Cause from "effect/Cause";
@@ -51,6 +52,7 @@ vi.mock("../hooks/useSettings", () => ({
 }));
 vi.mock("../state/cadProgress", () => ({ cadProgressEnvironment: { watch: () => null } }));
 import { CadSyncButton } from "./CadSyncButton";
+import { CadSyncApiBadge } from "./CadSyncToast";
 
 const decodeProject = Schema.decodeUnknownSync(OrchestrationProjectShell);
 const decodeCad = Schema.decodeUnknownSync(CadProjectState);
@@ -147,6 +149,19 @@ const text = (tree: ReactNode): string => {
   if (!isValidElement<Props>(tree)) return "";
   return text(tree.props.children) + text(tree.props.render);
 };
+/** Whether the tree has the "API" badge a sync on an API key gets. */
+const hasApiBadge = (tree: ReactNode): boolean => {
+  if (Array.isArray(tree)) return tree.some(hasApiBadge);
+  if (!isValidElement<Props>(tree)) return false;
+  return tree.type === CadSyncApiBadge || hasApiBadge(tree.props.children);
+};
+/** The description of the toast the sync last updated. */
+const lastToastDescription = (): ReactNode => {
+  const options: unknown = toastUpdate.mock.lastCall?.[1];
+  if (typeof options !== "object" || options === null || !("description" in options)) return null;
+  const { description } = options;
+  return typeof description === "string" || isValidElement(description) ? description : null;
+};
 const render = (project: TestProject, rootId: string | null) => {
   hooks.beginRender();
   return CadSyncButton({ project, rootId, disabled: false, prompted: false });
@@ -171,8 +186,14 @@ const loading = (name: string) => ({
   title: `Syncing ${name}`,
   description: "Checking Onshape for changes.",
 });
-/** Lets the click handler's awaited start settle. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+/**
+ * Lets the click handler's awaited start settle, and the toast's sentences load: the button
+ * imports them when a sync finishes, to keep them out of the app's first chunk.
+ */
+const settle = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.dynamicImportSettled();
+};
 
 describe("CAD panel Sync button", () => {
   beforeEach(() => {
@@ -322,6 +343,7 @@ describe("CAD panel Sync button", () => {
         }),
         null,
       );
+      await settle();
       expect(toast).toHaveBeenCalledExactlyOnceWith(loading("FullTelescope"));
       expect(toastUpdate).toHaveBeenCalledExactlyOnceWith("loading-toast", {
         type: "success",
@@ -427,12 +449,14 @@ describe("CAD panel Sync button", () => {
       lastOutcome: outcome("succeeded"),
     });
     render(after, roots[0]!.rootId);
+    await settle();
     expect(toastUpdate).toHaveBeenCalledExactlyOnceWith("loading-toast", {
       type: "success",
       title: "Robot synced",
       description: "Chats showing it now show the new revision.",
     });
     render(after, roots[0]!.rootId);
+    await settle();
     expect(toastUpdate).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledOnce();
   });
@@ -449,6 +473,7 @@ describe("CAD panel Sync button", () => {
         lastOutcome: outcome("succeeded"),
       });
       render(after, roots[0]!.rootId);
+      await settle();
       expect(toastUpdate).toHaveBeenCalledExactlyOnceWith("loading-toast", {
         type: "info",
         title: "Robot is already up to date",
@@ -461,6 +486,7 @@ describe("CAD panel Sync button", () => {
     press(before, roots[0]!.rootId);
     await settle();
     render(withCad(before, { lastOutcome: outcome("failed", reason) }), roots[0]!.rootId);
+    await settle();
     expect(toastUpdate).toHaveBeenCalledExactlyOnceWith("loading-toast", {
       type: "error",
       title: "Could not sync Robot",
@@ -474,6 +500,59 @@ describe("CAD panel Sync button", () => {
     // A cancelled sync only takes its loading toast away.
     expect(toastUpdate).not.toHaveBeenCalled();
     expect(toastClose).toHaveBeenCalledExactlyOnceWith("loading-toast");
+  });
+  it("says in one sentence how the sync reached Onshape, or why it stopped, from its data", async () => {
+    const before = onshapeWith(roots, catalog("Robot", "assembly"));
+    press(before, roots[0]!.rootId);
+    await settle();
+    render(
+      withCad(before, {
+        roots: [{ ...roots[0]!, current: snapshot(3, "e") }, roots[1]!],
+        lastOutcome: {
+          ...outcome("succeeded"),
+          apiCalls: {
+            calls: 38,
+            usage: { year: 2026, used: 450, limit: 2_500 },
+            route: "api-key",
+            connectionName: "Team CAD key",
+            fallback: { from: "browser-session", reason: "no-tab" },
+          },
+        },
+      }),
+      roots[0]!.rootId,
+    );
+    await settle();
+    expect(toastUpdate).toHaveBeenLastCalledWith(
+      "loading-toast",
+      expect.objectContaining({ type: "success", title: "Robot synced" }),
+    );
+    // A sync that spent an API key's calls carries the "API" badge beside its sentence.
+    expect(hasApiBadge(lastToastDescription())).toBe(true);
+    expect(text(lastToastDescription())).toBe(
+      "Chats showing it now show the new revision. No Onshape tab was open, so it used Team CAD key: 38 calls, 2,050 left this year.",
+    );
+    hooks.reset();
+    press(before, roots[0]!.rootId);
+    await settle();
+    render(
+      withCad(before, {
+        lastOutcome: {
+          ...outcome("failed", "The server's own words."),
+          onshapeFailure: {
+            mode: "browser-only",
+            error: new OnshapeBrowserUnavailableError({ reason: "gone" }),
+          },
+        },
+      }),
+      roots[0]!.rootId,
+    );
+    await settle();
+    expect(toastUpdate).toHaveBeenLastCalledWith("loading-toast", {
+      type: "error",
+      title: "Could not sync Robot",
+      description:
+        "The browser running this sync was closed part way. Nothing changed. Sync again from an open Onshape tab.",
+    });
   });
   it("ignores an outcome that belongs to another operation", async () => {
     const before = onshapeWith(roots, catalog("Robot", "assembly"));

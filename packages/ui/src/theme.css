@@ -127,6 +127,8 @@
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
+  --color-metered: var(--metered);
+  --color-metered-foreground: var(--metered-foreground);
   --color-error-foreground: var(--error-foreground);
   --color-error: var(--error);
   --color-error-surface: var(--error-surface);
@@ -422,6 +424,10 @@
   --app-theme-warning: oklch(0.7631 0.149218 44.196);
   --app-theme-warning-foreground: oklch(0.829615 0.104495 49.171);
   --app-theme-warning-surface: oklch(0.257878 0.027095 53.909);
+  /* Calls that count against an Onshape API key's allowance: the warning's lightness and chroma
+     at hue 90, a true yellow. */
+  --app-theme-metered: oklch(0.7631 0.149218 90);
+  --app-theme-metered-foreground: oklch(0.829615 0.104495 90);
   --app-theme-update: oklch(0.689693 0.165682 255.39);
   --app-theme-update-foreground: oklch(0.803634 0.100395 255.224);
   --app-theme-update-surface: oklch(0.244625 0.028819 255.236);
@@ -492,6 +498,8 @@
   --warning: var(--app-theme-warning);
   --warning-foreground: var(--app-theme-warning-foreground);
   --warning-surface: var(--app-theme-warning-surface);
+  --metered: var(--app-theme-metered);
+  --metered-foreground: var(--app-theme-metered-foreground);
   --update: var(--app-theme-update);
   --update-foreground: var(--app-theme-update-foreground);
   --update-surface: var(--app-theme-update-surface);
