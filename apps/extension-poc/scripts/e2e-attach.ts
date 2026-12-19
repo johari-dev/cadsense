@@ -65,9 +65,9 @@
  *    each, and each is the same model again after the page is loaded again and after the sidebar
  *    is closed and opened.
  * 8. The extension and a desktop of another release, each in a browser of its own (the
- *    handshake). A host from before the handshake, the host of `LAST_HOST_WITHOUT_HANDSHAKE`
- *    written out of git, cannot read the extension's hello and answers the page with the
- *    desktop's token: the page ends on "Cadsense desktop needs an update", frames nothing, and
+ *    handshake). A host from before the handshake (`host-without-handshake.ts`, a stand-in that
+ *    says no hello) answers the page with the desktop's token: the token reaches no page, and
+ *    the page ends on "Cadsense desktop needs an update", frames nothing, and
  *    names no desktop version. A host that needs a newer extension ends the page on "The Cadsense
  *    extension needs an update", with both versions. A host that lacks a feature the extension
  *    has runs the sidebar, which says "Update Cadsense desktop for every feature." until that is
@@ -187,33 +187,11 @@ const IDLE_MS = 20_000;
 
 // --- The stand-in desktop -----------------------------------------------------------------------
 
-/** The last commit whose host has no handshake: the host of a desktop from before it. */
-const LAST_HOST_WITHOUT_HANDSHAKE = "929c85281";
-
 /**
- * The host of `LAST_HOST_WITHOUT_HANDSHAKE`, written out of git into this package's `.cadsense`
- * folder, where it finds this checkout's `node_modules`. Gives the path of its `host.ts`.
+ * A host of a desktop from before the handshake: it says no `hello` and answers `open_backend`
+ * with the runtime file's own token (`host-without-handshake.ts`).
  */
-function extractHostWithoutHandshake() {
-  const repoRoot = NodePath.resolve(packageDir, "../..");
-  const git = (...args: ReadonlyArray<string>) =>
-    NodeChildProcess.execFileSync("git", ["-C", repoRoot, ...args], { encoding: "utf8" });
-  const into = NodePath.join(packageDir, ".cadsense", `host-${LAST_HOST_WITHOUT_HANDSHAKE}`);
-  const files = git(
-    "ls-tree",
-    "--name-only",
-    LAST_HOST_WITHOUT_HANDSHAKE,
-    "apps/extension-poc/host/",
-  )
-    .split("\n")
-    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
-  for (const file of [...files, "apps/extension-poc/src/protocol.ts"]) {
-    const target = NodePath.join(into, NodePath.relative("apps/extension-poc", file));
-    NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
-    NodeFS.writeFileSync(target, git("show", `${LAST_HOST_WITHOUT_HANDSHAKE}:${file}`));
-  }
-  return NodePath.join(into, "host", "host.ts");
-}
+const hostWithoutHandshake = NodePath.join(import.meta.dirname, "host-without-handshake.ts");
 
 /** The version the built extension says it is, as its background reads it. */
 function readExtensionVersion() {
@@ -1280,9 +1258,18 @@ try {
   // 8. The extension and the desktop of different releases (the handshake). Each case is a
   // browser of its own, with its host registered as said, on the desktop that runs now.
   const extensionVersion = readExtensionVersion();
-  /** A browser whose host starts as `host` says, on a page at `url`, and what that page shows. */
+  /**
+   * A browser whose host starts as `host` says, on a page at `url`, and what that page shows.
+   * `requests` is each request the browser sent, with its headers and body.
+   */
   const withHost = async (host: HostLaunch, url: string, picture: string) => {
     const other = await launchWithExtension(host);
+    const requests: string[] = [];
+    other.on("request", (request) =>
+      requests.push(
+        `${request.url()} ${JSON.stringify(request.headers())} ${request.postData() ?? ""}`,
+      ),
+    );
     try {
       const page = other.pages()[0] ?? (await other.newPage());
       await page.goto(url);
@@ -1291,6 +1278,7 @@ try {
       return {
         other,
         page,
+        requests,
         shown,
         link: await page.locator("#status .card a").allInnerTexts(),
         framed: await page.locator("#app").getAttribute("src"),
@@ -1301,20 +1289,43 @@ try {
     }
   };
 
-  // A host from before the handshake: the host of the commit before it, run from this checkout.
-  // It cannot read the extension's hello, and answers the page's ask with the desktop's own
-  // token. The background must drop that answer and show the desktop's card, with no timer.
+  // A host from before the handshake (`host-without-handshake.ts`). It says no hello, and
+  // answers the page's ask with the desktop's own token. The background must drop that answer
+  // and show the desktop's card, with no timer, and the token must reach no page: not the
+  // page's document, not a request, not the extension's storage.
   const legacyHost = await withHost(
-    { runtimeFile, e2eScript: extractHostWithoutHandshake() },
+    { runtimeFile, e2eScript: hostWithoutHandshake },
     toolbarUrl,
     "version-old-host.png",
   );
+  const legacyToken = second.token;
+  const legacyDocument = await legacyHost.page.content();
+  const legacyWorker = legacyHost.other.serviceWorkers()[0];
+  const legacyStorage = legacyWorker
+    ? await legacyWorker.evaluate(async () =>
+        JSON.stringify([
+          await chrome.storage.local.get(null),
+          await chrome.storage.session.get(null),
+        ]),
+      )
+    : "";
+  const legacyLeaks = [
+    ...(legacyDocument.includes(legacyToken) ? ["the page's document"] : []),
+    ...(legacyStorage.includes(legacyToken) ? ["the extension's storage"] : []),
+    ...legacyHost.requests
+      .filter((request) => request.includes(legacyToken))
+      .map((request) => request.slice(0, 200)),
+  ];
   await legacyHost.other.close();
   seen.hostWithoutHandshake = {
     shown: legacyHost.shown,
     link: legacyHost.link,
     framed: legacyHost.framed,
+    storageRead: legacyWorker !== undefined,
+    leaks: legacyLeaks,
   };
+  checks["the token a host from before the handshake answered with reaches no page"] =
+    legacyWorker !== undefined && legacyLeaks.length === 0;
   checks["a host from before the handshake ends on the card that says to update the desktop"] =
     legacyHost.shown.reason === "desktop_too_old" &&
     legacyHost.shown.title === "Cadsense desktop needs an update" &&
