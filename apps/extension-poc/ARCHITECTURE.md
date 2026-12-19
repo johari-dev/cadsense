@@ -751,7 +751,10 @@ revision, or "unknown" with why.
   `dist-host/extension-host.mjs`, with no `node_modules` lookup at run time. The desktop build
   depends on that task, and `scripts/build-desktop-artifact.ts` puts the file in the app's
   resources as `native-host/extension-host.mjs` on macOS, Windows and Linux
-  (`BROWSER_EXTENSION_HOST_BUNDLE` in contracts).
+  (`BROWSER_EXTENSION_HOST_BUNDLE` in contracts). The bundle has no standalone mode: the
+  desktop's launcher always names a runtime file, and with `__CADSENSE_HOST_E2E_HOOKS__` off the
+  host ignores `CADSENSE_POC_HOME` and the bundler leaves the server start (`backend.ts`) and
+  `icacls` out. `host/bundle.test.ts` checks that.
 - At registration a packaged app copies that script into `<stateDir>/native-host`, beside the
   launcher, and the launcher runs it with the app's own executable as Node
   (`ELECTRON_RUN_AS_NODE=1`), as the app runs its server. The copy is there because an

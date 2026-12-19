@@ -55,10 +55,6 @@ export interface Backend {
   stop(): void;
 }
 
-const serverBin = NodePath.resolve(import.meta.dirname, "../../server/src/bin.ts");
-const lifelineModule = NodeURL.pathToFileURL(
-  NodePath.join(import.meta.dirname, "server-lifeline.ts"),
-).href;
 /** How long the server may take to answer before the start counts as failed. */
 const START_TIMEOUT_MS = 60_000;
 const POLL_MS = 250;
@@ -145,9 +141,11 @@ export async function startBackend(options: {
     const started = NodeChildProcess.spawn(
       process.execPath,
       [
+        // Found from this file, here and not at the top, so a bundle that never starts a server
+        // (the shipped host) leaves them out.
         "--import",
-        lifelineModule,
-        serverBin,
+        NodeURL.pathToFileURL(NodePath.join(import.meta.dirname, "server-lifeline.ts")).href,
+        NodePath.resolve(import.meta.dirname, "../../server/src/bin.ts"),
         "--port",
         String(port),
         "--base-dir",
