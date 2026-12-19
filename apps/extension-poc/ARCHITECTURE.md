@@ -424,29 +424,29 @@ The server the desktop app runs. In standalone mode the host starts the same ser
 - The server keeps relays in memory only: not on disk, not in its environment, not in a log.
   A PUT on a socket it already holds replaces that relay.
 - Several browsers can each run a host, so the server keeps the relays in order, the most recent
-  first. A call goes to the first. If that host answers `no-tab` (only an older extension does),
-  the call goes to the next. A relay whose socket cannot be reached, or which refuses the
-  secret, is dropped, and the call goes to the next. The browser's own answer, whatever its
-  status, is the call's answer.
-- A call is never sent twice. It moves to another relay only in those cases, where it provably
-  reached no tab. Once a relay took the connection, the call may have been delivered: if the
-  answer then does not come (the host died, the deadline passed), the call fails and no other
-  browser gets it. Each call has a connection of its own (`agent: false` in
+  first. Every call names the relay it goes to (`executeOn`, below): no call picks a relay by
+  itself. A relay whose socket cannot be reached, or which refuses the secret, is dropped. The
+  browser's own answer, whatever its status, is the call's answer.
+- A call is never sent twice. Once a relay took the connection, the call may have been
+  delivered: if the answer then does not come (the host died, the deadline passed), the call
+  fails and is not sent again. Each call has a connection of its own (`agent: false` in
   `OnshapeSessionRelay.ts`), so the HTTP client never sends one again on a kept connection
-  either. This is what keeps a POST from running in two browsers.
-- When no relay hands a call to a tab, the call fails as `OnshapeResponseError` with reason
-  `no-browser-tab`: "Open the document in Onshape in this browser, then try again."
+  either. This is what keeps a POST from running twice.
+- When the named browser has no tab for a call (only an older extension says so), the call
+  fails as `OnshapeResponseError` with reason `no-browser-tab`: "Open the document in Onshape in
+  this browser, then try again."
 - The relay in a standalone server's bootstrap envelope is that server's first registration.
 - A relayed call has the size limits and metrics of a direct call. A relayed read gets 60
   seconds instead of 15, because the answer crosses the host and a busy tab.
 
 **One browser, one account** (`relays` and `executeOn` on `OnshapeBrowserSession`). An operation
-that must stay in the browser it started in, and under the Onshape account it started as, does
-not use `execute`, which lets each call find a browser.
+stays in the browser it started in, and under the Onshape account it started as.
 
-- `relays` lists the browsers the server can reach now, the most recent first: each relay's id,
-  and the Onshape user that browser reports (null when signed out or not known). It asks each
-  relay (`GET /relay`). A relay that has gone is left out and dropped.
+- `relays` lists the browsers the server can reach now, the most recent first, by relay id. It
+  asks each relay (`GET /relay`). A relay that has gone is left out and dropped. The relay also
+  reports the Onshape user its browser last told it; the server does not read that. Who a
+  browser is signed in as is Onshape's `sessioninfo` answer, asked through that browser. The
+  relay keeps its user only to hold a call that names a user (`asUser`).
 - `executeOn({ relayId, userId? }, request)` sends the call to that relay and to no other. With
   `userId`, the browser makes it only while it is signed in as that user.
 - It fails with a typed error, so the caller can tell what happened:
@@ -461,15 +461,25 @@ not use `execute`, which lets each call find a browser.
   - Any other `OnshapeTransportFailure`: the call may have run, and is not sent again.
 - The browser's own answer, an Onshape 401 or 403 included, comes back as a response with its status.
 - This is independent of routes and connections. The browser access uses it for every call of an
-  operation (`OnshapeBrowserAccess.ts`): `begin` asks each browser in turn, most recent first,
-  Onshape's `sessioninfo` through that browser alone, and binds the operation to the first one
-  signed in as a user Onshape names by id, and to that user. A browser that does not answer in
-  time, answers with an error, or says it is signed in without an id is passed over for the next.
-  Only when none is signed in does the operation use a signed-out one, or else fail with the
-  first browser's reason. `OnshapeRelayGone` and `OnshapeRelayWrongUser` end the operation
-  as `OnshapeBrowserUnavailableError` "gone" and "wrong-user". The operation's outcome records
-  the account (`CadOperationApiCalls.account`: id, and name and email when Onshape gave them).
-  Only `relays` and the bound sign-in check go to a browser the operation did not choose.
+  operation (`OnshapeBrowserAccess.ts`), and chooses the browser this way:
+  - **Started from an extension page whose browser is known.** The host that asked for the
+    page's credential gave its relay id, and the server recorded it on the credential once a
+    relay it holds answered with that id (`extensionSessionHttp.ts`). Each request of that
+    page's websocket carries it (`OnshapeInitiatingBrowser`, provided in `ws.ts`), and so does
+    a sync job it starts. `begin` asks that browser alone Onshape's `sessioninfo`, and binds the
+    operation to it and to the account Onshape names. Signed out, no tab, gone, or refused the
+    document: the decision table below says what follows, and no other browser is asked. This
+    covers the sidebar's catalog refresh and syncs, and the turn-sync check.
+  - **Started from the desktop app, or by a page whose browser is not known.** `begin` asks each
+    browser in turn, most recent first, and binds the operation to the first one signed in as a
+    user Onshape names by id. A browser that does not answer in time, answers with an error, or
+    says it is signed in without an id is passed over for the next. Only when none is signed in
+    does the operation use a signed-out one, or else fail with the first browser's reason.
+
+  `OnshapeRelayGone` and `OnshapeRelayWrongUser` end the operation as
+  `OnshapeBrowserUnavailableError` "gone" and "wrong-user". The operation's outcome records the
+  account (`CadOperationApiCalls.account`: id, and name and email when Onshape gave them). Only
+  `relays` and the bound sign-in check go to a browser the operation did not choose.
 
 **Connections and accesses.** An access is one way to reach Onshape for one account
 (`OnshapeAccess.ts`). The browser session goes through a relay, unsigned
@@ -525,15 +535,15 @@ that read on it.
 - What follows when the browser cannot serve is one pure decision, `decideAccess` in
   `OnshapeAccess.ts`, by the reason and by whether the project allows a key after it:
 
-  | the browser                                      | then a key              | nothing after it       |
-  | ------------------------------------------------ | ----------------------- | ---------------------- |
-  | not registered, no tab, did not answer, gone     | the key                 | fails, says what to do |
-  | signed in as another account a moment later      | the key                 | fails, says so         |
-  | first read failed some other way (404, 5xx)      | the key                 | fails with that error  |
-  | signed out                                       | the key                 | used (public reads)    |
-  | refused this document (401, 403) while signed in | the key                 | fails, sign in         |
-  | refused it part way, in the last 12 hours        | the key, without asking | used, refused again    |
-  | limited (429)                                    | fails, with the wait    | fails, with the wait   |
+  | the browser                                      | then a key           | nothing after it       |
+  | ------------------------------------------------ | -------------------- | ---------------------- |
+  | not registered, no tab, did not answer, gone     | the key              | fails, says what to do |
+  | signed in as another account a moment later      | the key              | fails, says so         |
+  | first read failed some other way (404, 5xx)      | the key              | fails with that error  |
+  | signed out                                       | the key              | used (public reads)    |
+  | refused this document (401, 403) while signed in | the key              | fails, sign in         |
+  | refused part way, same browser and account       | the key              | used, refused again    |
+  | limited (429)                                    | fails, with the wait | fails, with the wait   |
 
   A rate limit says nothing about the document, so it never spends a key. A key that has spent
   its budget fails the operation and says what to do. An operation already running on an access
@@ -577,11 +587,14 @@ that read on it.
   browser route.
 - A sync does not get stuck on the tab. A tab can pass both checks and still be refused a later
   read: its user may view a shared document and not export it. When Onshape answers a read
-  through an access with 401 or 403 part way, the server remembers that document for that kind,
-  in memory, for 12 hours or until a browser registers a relay. `begin` leaves the kind out for
-  it while the project allows another, so the next sync runs on the key. With nothing after it
-  the tab is still tried, because its refusal is what the user must see. A 404, a 5xx, a timeout
-  and a missing tab are not remembered.
+  through an access with 401 or 403 part way, the server remembers that document for the one
+  who was refused (`OnshapeAccess.holder`: that browser's relay and the account signed in
+  there, or a key's connection), in memory, for 12 hours or until a browser registers a relay.
+  `begin` still asks the browser who is signed in, and passes over the browser only when it is
+  the same browser and account, while the project allows another, so the next sync runs on the
+  key. Another account, or another browser, is asked again. With nothing after it the tab is
+  still tried, because its refusal is what the user must see. A 404, a 5xx, a timeout and a
+  missing tab are not remembered.
 - The two routes tessellate differently, so the same part has other geometry keys and other
   bytes on each. Three rules keep a change of route from looking like a change of the model.
   - A model that did not change gets no second snapshot. A sync that finds the other route
@@ -1102,17 +1115,24 @@ brings back the Cadsense button.
   document only. A private document needs a signed-in page, which the end-to-end runs do not
   have: they cover a refused and a silent read with a stand-in Onshape, which leave the
   address's own text.
-- With several browsers, an operation runs in the first, by host registration, most recent
-  first, that is signed in to Onshape. It does not compare which of them can read the document:
-  when Onshape refuses that browser's account, the operation does not try the next browser.
+- An operation started from an extension page runs in that page's browser only when its host
+  gave the server its relay id with the page's credential (`pageCredentials({ relayId })` in
+  `host/credential.ts`), and the server held a relay with that id then. `host.ts` does not pass
+  `relayId` to `pageCredentials` yet, so today every page is bound to no browser. A host that attached to
+  another host's standalone server has no relay there, so its pages' operations fall back to
+  the rule for the desktop app. The binding rides on the page's websocket: a request made with
+  the page's credential over plain HTTP is not bound.
+- An operation started from the desktop app, or from a page whose browser is not known, runs in
+  the first browser, by host registration, most recent first, that is signed in to Onshape. It
+  does not compare which of them can read the document: when Onshape refuses that browser's
+  account, the operation does not try the next browser.
 - An operation that starts in a signed-out browser (a public document, and nothing after the
   browser in the project's order) is bound to that browser and no user. A sign-in part way
   through is not noticed, and the rest of the operation runs as the user who signed in.
-- A refusal remembered for a document (12 hours) keeps the browser out for it whoever the tab is
-  signed in as by then. The memory keeps the account it was refused, for the outcome, and does
-  not compare it: knowing the tab's account now means asking the tab, which the memory is there
-  to spare. It ends when a browser registers again, which the extension does each time one of
-  its pages opens.
+- A refusal remembered for a document (12 hours) costs one unmetered `sessioninfo` call per
+  operation: the browser is asked who is signed in, to compare with the account refused. It
+  ends when any browser registers again, which the extension does each time one of its pages
+  opens, so a second browser opening a page also lets the first one be asked again.
 - XSRF. A POST carries `X-XSRF-TOKEN` from the `XSRF-TOKEN` cookie, as Onshape's own client
   does on each POST (its bundle reads the names from `/api/clientinfo/xsrf`, which answers
   `X-XSRF-TOKEN` and `XSRF-TOKEN`). A signed-out browser has no such cookie, and Onshape answers

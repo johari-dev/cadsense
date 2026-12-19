@@ -67,6 +67,11 @@ export interface AuthenticatedSession {
   readonly subject: "desktop-local" | "browser-extension";
   readonly method: "bearer-access-token";
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
+  /**
+   * For an extension credential, the session relay of the host that asked for it, when the
+   * server held it then (`extensionSessionHttp.ts`): the browser its pages' Onshape work runs in.
+   */
+  readonly relayId?: string;
 }
 
 const desktopSession: AuthenticatedSession = {
@@ -171,13 +176,13 @@ export class EnvironmentAuth extends Context.Service<
       session: AuthenticatedSession,
     ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     /**
-     * A new credential for the browser extension's pages. The caller checks that the request
-     * came with `extension:host` (`extensionSessionHttp.ts`).
+     * A new credential for the browser extension's pages, bound to the browser of `relayId` when
+     * given. The caller checks that the request came with `extension:host`, and that the server
+     * holds that relay (`extensionSessionHttp.ts`).
      */
-    readonly issueExtensionSession: Effect.Effect<
-      BrowserExtensionSessionGrant,
-      ServerAuthExtensionSessionIssueError
-    >;
+    readonly issueExtensionSession: (
+      relayId?: string,
+    ) => Effect.Effect<BrowserExtensionSessionGrant, ServerAuthExtensionSessionIssueError>;
     /** Ends an extension credential. False when no such credential lives. */
     readonly revokeExtensionSession: (sessionId: string) => Effect.Effect<boolean>;
   }
@@ -353,8 +358,8 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const issueExtensionSession: EnvironmentAuth["Service"]["issueExtensionSession"] = Effect.gen(
-    function* () {
+  const issueExtensionSession: EnvironmentAuth["Service"]["issueExtensionSession"] = (relayId) =>
+    Effect.gen(function* () {
       const bytes = yield* crypto.randomBytes(32);
       const id = yield* crypto.randomUUIDv4;
       const now = yield* Clock.currentTimeMillis;
@@ -368,6 +373,7 @@ export const make = Effect.gen(function* () {
           subject: "browser-extension",
           method: "bearer-access-token",
           scopes: AuthStandardClientScopes,
+          ...(relayId === undefined ? {} : { relayId }),
         },
         expiresAt: now + EXTENSION_SESSION_IDLE_MS,
         openSockets: 0,
@@ -376,17 +382,18 @@ export const make = Effect.gen(function* () {
       extensionSessions.set(entry.token, entry);
       yield* Effect.logInfo("issued a browser extension credential", {
         sessionId: entry.session.sessionId,
+        boundToBrowser: relayId !== undefined,
       });
       return {
         token: entry.token,
         sessionId: entry.session.sessionId,
         idleTimeoutMs: EXTENSION_SESSION_IDLE_MS,
+        ...(relayId === undefined ? {} : { relayId }),
       } satisfies BrowserExtensionSessionGrant;
-    },
-  ).pipe(
-    Effect.mapError((cause) => new ServerAuthExtensionSessionIssueError({ cause })),
-    Effect.withSpan("EnvironmentAuth.issueExtensionSession"),
-  );
+    }).pipe(
+      Effect.mapError((cause) => new ServerAuthExtensionSessionIssueError({ cause })),
+      Effect.withSpan("EnvironmentAuth.issueExtensionSession"),
+    );
 
   const revokeExtensionSession: EnvironmentAuth["Service"]["revokeExtensionSession"] = Effect.fn(
     "EnvironmentAuth.revokeExtensionSession",
