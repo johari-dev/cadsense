@@ -141,14 +141,16 @@ export type OnshapeSessionRelayStatus = typeof OnshapeSessionRelayStatus.Type;
 
 /**
  * Where the native host gets the extension's pages a credential of their own, and revokes it.
- * The pages never get the desktop's token, which the host reads from `server.json` and keeps.
+ * The host reads the desktop's long-lived token from `server.json` and keeps it out of the
+ * browser.
  *
  *   POST   <path>                    200 with `BrowserExtensionSessionGrant`
  *   DELETE <path>  { sessionId }     204, also for a session that has already ended
  *
  * Both need the desktop's token, with the `extension:host` scope. A credential issued here has
- * the web app's scopes and not that one, so it can neither issue another nor give the server a
- * relay. It lives in the server's memory only, so it ends with the server process. It ends when
+ * the web app's scopes and not that one, so these routes and the relay routes refuse it. That is
+ * no security boundary: the web app's scopes are the user's authority. It lives in the server's
+ * memory only, so it ends with the server process. It ends when
  * it has not been used for `idleTimeoutMs`. A request with it, or a websocket opened with a
  * ticket it got, is a use, and an open websocket keeps it alive.
  */

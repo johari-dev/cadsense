@@ -13,8 +13,9 @@
  * - `kept` is the credential a page already has, which it sends when it checks whether its server
  *   is still there. While the server accepts it, the page keeps it. Otherwise the page is told it
  *   is stale, starts over, and asks for a new one. A check issues nothing.
- * - A credential has the web app's scopes. It cannot give the server a relay or issue another,
- *   and the server ends it after a while unused and when it stops. See `EnvironmentAuth.ts`.
+ * - A credential has the web app's scopes, which are the user's authority. The relay and
+ *   credential routes refuse it, and the server ends it after a while unused and when it stops.
+ *   See `EnvironmentAuth.ts`.
  * - When the host exits it revokes what it issued, also one still on its way then, which goes to
  *   no page. A host that is killed revokes nothing: those credentials end unused, or with the
  *   server.

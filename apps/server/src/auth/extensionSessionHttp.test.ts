@@ -168,7 +168,7 @@ it("1: issues a credential only for the desktop's token", async () => {
   assert.equal(await issue(grant.token), 403);
 });
 
-it("2, 3: runs the web app, and cannot give the server a relay", async () => {
+it("2, 3: runs the web app, and the relay routes refuse it", async () => {
   const grant = await issue(DESKTOP_TOKEN);
   if (typeof grant === "number") throw new Error(`Issue answered ${grant}.`);
 

@@ -324,8 +324,8 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
     seen.serverVersion = answer.serverVersion ?? null;
     NodeAssert.equal(answer.httpUrl, server.httpUrl, "The host names the running server");
     NodeAssert.ok(await session(answer.httpUrl, answer.token), "The server accepts the answer");
-    // A credential of the pages' own, which cannot give the server a relay.
-    NodeAssert.notEqual(answer.token, server.token, "The browser never gets the desktop's token");
+    // A credential of the pages' own, which the relay route refuses.
+    NodeAssert.notEqual(answer.token, server.token, "The host never sends the desktop's token");
     const relay = await fetch(new URL("api/onshape/session-relay", server.httpUrl), {
       method: "PUT",
       headers: { authorization: `Bearer ${answer.token}`, "content-type": "application/json" },
@@ -335,7 +335,7 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
       }),
     });
     seen.relayWithPageCredential = relay.status;
-    NodeAssert.equal(relay.status, 403, "The page's credential cannot register a relay");
+    NodeAssert.equal(relay.status, 403, "The relay route refuses the page's credential");
     if (platform === "darwin") {
       // An app with a dock icon is one LaunchServices knows. The host must not be one.
       const apps = NodeChildProcess.spawnSync("lsappinfo", ["list"], { encoding: "utf8" }).stdout;

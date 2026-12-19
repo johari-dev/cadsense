@@ -8,9 +8,10 @@
  *   DELETE /api/onshape/session-relay  { socketPath }           204
  *
  * Both need the desktop's token, with the `extension:host` scope: they are the native host's act.
- * A credential issued for the extension's pages (`extensionSessionHttp.ts`) gets a 403, so script
- * in a page cannot point the server's Onshape calls at a socket of its own. A body of another
- * shape gets a 400 that says nothing about it.
+ * A credential issued for the extension's pages (`extensionSessionHttp.ts`) gets a 403. That keeps
+ * the pages from this act by mistake. It is no security boundary: such a credential drives the
+ * app, which can read the desktop's token through the file RPCs. A body of another shape gets a
+ * 400 that says nothing about it.
  *
  * These are routes added by hand, not endpoints of `EnvironmentHttpApi`, so that this file owns
  * what happens to a body: it is decoded here, and neither it nor a failure to decode it is

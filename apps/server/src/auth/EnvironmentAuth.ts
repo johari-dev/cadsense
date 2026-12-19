@@ -5,8 +5,9 @@
  *   scope, `extension:host` among them, for the server's whole run. The desktop app's renderer
  *   uses it, and the browser extension's native host reads it from `runtime/server.json`.
  * - A credential for the browser extension's pages, which the host gets with the desktop's token
- *   (`issueExtensionSession`, `extensionSessionHttp.ts`), so the desktop's token never reaches a
- *   browser. It has the web app's scopes and not `extension:host`. It has a session id and
+ *   (`issueExtensionSession`, `extensionSessionHttp.ts`), so the desktop's long-lived token never
+ *   sits in a browser. It has the web app's scopes, which are the user's authority, and not
+ *   `extension:host`. It has a session id and
  *   subject of its own, so the server tells it apart from the desktop. It ends when revoked, when
  *   the server stops (it is kept in memory only), and when it has gone unused for
  *   `EXTENSION_SESSION_IDLE_MS`. A request with it is a use. So is a websocket opened with a

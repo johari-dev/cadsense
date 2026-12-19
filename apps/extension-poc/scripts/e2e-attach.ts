@@ -33,7 +33,7 @@
  * 1. With no desktop running, the toolbar page and the Onshape sidebar show the "Cadsense desktop
  *    isn't running" card. After the stand-in starts, Try again reaches the app.
  *    The page runs on a credential the server issued for it, not the runtime file's token, and
- *    that credential cannot give the server a relay.
+ *    the relay route refuses that credential.
  * 2. A model and a thread made in a plain browser tab on the server's own address (the "desktop")
  *    show in the extension's toolbar page and in the Onshape sidebar's Threads tab. The
  *    extension's API calls go to the runtime file's address.
@@ -712,7 +712,7 @@ try {
     (await appOrigin(toolbar)) === new URL(first.httpUrl).origin;
 
   // The page runs on a credential of its own: what the app keeps for its server is not the
-  // runtime file's token, and it cannot give the server a relay.
+  // runtime file's token, and the relay route refuses it.
   const pageCredential = await pageCredentialOf(toolbar);
   const relayWithPageCredential = await fetch(new URL("api/onshape/session-relay", first.httpUrl), {
     method: "PUT",
@@ -728,8 +728,7 @@ try {
   };
   checks["the toolbar page's credential is its own, not the runtime file's token"] =
     pageCredential.length > 0 && !desktopTokens.has(pageCredential);
-  checks["the page's credential cannot give the server a relay"] =
-    relayWithPageCredential.status === 403;
+  checks["the relay route refuses the page's credential"] = relayWithPageCredential.status === 403;
 
   // 2. The "desktop": a plain tab on the server's own address, as the desktop app's window is.
   // It adds the CAD file as a model through the setup screen, as a person would.

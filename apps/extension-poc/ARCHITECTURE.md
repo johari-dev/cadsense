@@ -324,14 +324,15 @@ The server the desktop app runs. In standalone mode the host starts the same ser
 - `POST /api/auth/extension-session` with the desktop's token issues a credential:
   `{ "token", "sessionId", "idleTimeoutMs" }`. `DELETE` on the same path with `{ "sessionId" }`
   revokes one, and answers 204 also for one that has already ended. Both need `extension:host`,
-  so a page's credential gets 403 on them and on the relay routes. The path and bodies are in
-  `packages/contracts/src/browserExtension.ts`.
+  so a request with a page's credential gets 403 on them and on the relay routes. That is no
+  wall: the credential can drive the app, and the app can read the desktop's token (see the
+  security model). The path and bodies are in `packages/contracts/src/browserExtension.ts`.
 - A credential has `orchestration:read` and `orchestration:operate`, the scopes the web app
   needs. The sidebar and the full tab are the whole web app, so that is every RPC and route of
-  the app. The reduction from the desktop's token is small: a page cannot give the server a relay
-  or issue more credentials, and that is all. A page can still do what the app can, such as
-  write project files, stop a process (`server.signalProcess`), or open the file manager. Taking
-  those away needs scopes finer than read and operate, which the server does not have.
+  the app, and with them the user's authority: `orchestration:operate` starts agent threads that
+  run shell commands, and the file RPCs read any file the user can. Taking that away needs scopes
+  finer than read and operate, and file RPCs that check where they read, which the server does
+  not have.
 - It has a session id of its own (`browser-extension-<uuid>`) and the subject
   `browser-extension`, so the server's view of who is connected (the client leases of
   `BackgroundPolicy`) tells it apart from the desktop (`desktop-local`). A websocket ticket it
@@ -650,11 +651,21 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
   assembly or part studio with `storeInDocument: false` and `notifyUser: false`. It parses the
   address first, so `/api/../signout` and encoded `..` are refused. The server checks exports, the
   host checks every call, and the content script checks again where the call runs.
-- **The browser never gets the desktop's token.** The host reads it from `server.json` and uses
-  it only to prove the server, give it the relay, and issue and revoke the pages' credentials. The
-  pages get a credential of their own, which cannot give the server a relay or issue another,
-  ends when unused, and ends with the server. The end-to-end run checks every message the host
-  sent the browser and every request of its pages for the desktop's token.
+- **Anything that can drive the app can act as the user.** The app runs agent threads that run
+  shell commands, and reads files. So script that holds the pages' credential, in an extension
+  page or in the app's frame, can do what the user can, and the credential's scopes are no wall
+  around the server either: it can read the desktop's `runtime/server.json` through the file
+  RPCs (see "Known limits") and so get the desktop's token. What the design does give is below.
+- **The desktop's long-lived token never sits in the browser.** The host reads it from
+  `server.json` and uses it only to prove the server, give it the relay, and issue and revoke the
+  pages' credentials. No message to the browser and no address of a page holds it. The
+  end-to-end run checks every message the host sent the browser and every request of its pages
+  for it.
+- **The pages' credential can be revoked, ends when idle, and is told apart from the desktop.**
+  The host revokes what it issued when the browser lets it go. The server ends a credential
+  unused for 10 minutes, and every credential when it stops. It has a session of its own in the
+  server's view of who is connected. The relay and credential routes refuse it, which keeps the
+  extension's own pages from those acts by mistake, and is not a security boundary.
 - **Only the extension's pages get their credential.** The background answers `open_backend`
   only to the extension's own origin. The credential reaches the app in the URL fragment, which
   never goes to the server or its logs, and the app removes it from the address. Script in the
@@ -669,9 +680,10 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
   on the server's stdin, a pipe. The secret is never in an environment (any process of the same
   user can read `/proc/<pid>/environ`), on a command line, or in a file, and the server keeps it
   in memory only. A call without it never reaches a tab.
-- **Only the holder of the server's token registers a relay.** The relay routes need the
-  desktop's token, with `extension:host`. Without that, any local program, or script in a page
-  with the pages' credential, could point the server's Onshape calls at a socket of its own.
+- **A relay needs the desktop's token.** The relay routes need it, with `extension:host`.
+  Without that, any local program that knows nothing could point the server's Onshape calls at a
+  socket of its own. Whatever can read the token can register one: a program that runs as the
+  user (next item), or script with the pages' credential, through the file RPCs.
 - **This does not stop a program that runs as the user.** Such a program can still read the
   browser profile, with its Onshape cookies. It can read the server's token in the desktop's
   `runtime/server.json` (or a standalone host's `<home>/app/extension-host.lock`) and ask the
@@ -833,8 +845,11 @@ brings back the Cadsense button.
 - The sidebar's update row keeps its dismissal in the local storage of the server's origin. The
   desktop's server is on port 3773 unless that port is taken. On another port the row shows
   again.
-- The pages' credential has nearly the desktop's authority. It lacks only `extension:host` (see
-  "Extension credentials"), because the server's scopes are read and operate, and the web app
-  needs both.
+- Anything that can drive the app can act as the user, and the pages' credential drives the
+  app. One way: the file RPCs check a path only against the `cwd` the caller sends
+  (`projects.readFile`, a read-scope RPC, through `WorkspacePaths`), so script with the
+  credential can read `<baseDir>/runtime/server.json` and take the desktop's token. Another:
+  `orchestration:operate` starts agent threads that run shell commands. The credential's own
+  limits (revoked, idle, told apart) bound how long a leaked one lasts, not what it can do.
 - Onshape's API terms do not clearly allow automated calls through a browser session. Check them
   before shipping this.

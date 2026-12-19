@@ -170,8 +170,10 @@ which is the wait for the server's deadline.
   closes, the host takes its relay back and exits.
 - With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
   running". After the stand-in starts, Try again reaches the app. The page runs on a credential
-  the server issued for it, not the runtime file's token, and that credential cannot register a
-  relay.
+  the server issued for it, not the runtime file's token, and the relay route refuses that
+  credential. The refusal keeps the pages from that act by mistake and is not a security
+  boundary: anything that can drive the app can act as the user (see "Security model" in
+  ARCHITECTURE.md).
 - A model and a thread made in a plain browser tab on the server's own address show in the
   extension's toolbar page and in the Onshape sidebar's Threads tab. The extension's API calls go
   to the runtime file's address.

@@ -7,8 +7,10 @@
  *
  * Both need the desktop's token, with the `extension:host` scope. The host reads that token from
  * `runtime/server.json` and never gives it to the browser. A credential issued here lacks that
- * scope, so it gets a 403 here and on the relay routes: a page cannot issue itself another, or
- * give the server a relay. What the credential is and how long it lives is `EnvironmentAuth`'s.
+ * scope, so a request with it gets a 403 here and on the relay routes. That keeps the
+ * extension's pages from these acts by mistake. It is no security boundary: the credential drives
+ * the app, which can act as the user, and can read `runtime/server.json` through the file RPCs.
+ * What the credential is and how long it lives is `EnvironmentAuth`'s.
  *
  * Routes added by hand, as the relay routes are, so neither a body nor a token is logged.
  */

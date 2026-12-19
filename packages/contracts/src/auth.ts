@@ -17,7 +17,7 @@ export const AuthOrchestrationOperateScope = "orchestration:operate" as const;
 /**
  * The acts of the browser extension's native host, which holds the desktop's own token: giving
  * the server its Onshape relay and taking it back, and issuing and revoking the credentials the
- * extension's pages use. Those pages never have it.
+ * extension's pages use. The credentials those pages get are issued without it.
  */
 export const AuthExtensionHostScope = "extension:host" as const;
 export const AuthEnvironmentScope = Schema.Literals([
