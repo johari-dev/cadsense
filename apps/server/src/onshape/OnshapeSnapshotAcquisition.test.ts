@@ -2,7 +2,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  OnshapeConnectionId,
   OnshapeProjectSource,
   ProjectId,
   OnshapeElementId,
@@ -13,11 +12,8 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { CAD_SCENE_LIMITS } from "@cadsense/shared/cadSceneBudget";
 import { CadSnapshotStore, CadSnapshotStoreError } from "../cad/CadSnapshotStore.ts";
-import {
-  OnshapeConnections,
-  type OnshapeConnectionsShape,
-  type OnshapeReadRequest,
-} from "./OnshapeConnections.ts";
+import type { OnshapeOperation, OnshapeOperationRead } from "./OnshapeAccess.ts";
+import { OnshapeConnections } from "./OnshapeConnections.ts";
 import * as Acquisition from "./OnshapeSnapshotAcquisition.ts";
 import { OnshapeSyncState } from "./OnshapeSyncState.ts";
 
@@ -83,10 +79,9 @@ const harness = Effect.fn(function* (options?: {
   linkedPin?: string;
   assembly?: unknown;
   rejectCachedGeometry?: boolean;
-  /** The connection the route decision gives the sync. The project's own unless set. */
-  route?: OnshapeConnectionId;
 }) {
-  const requests: OnshapeReadRequest[] = [];
+  /** Each read: `begin`'s first, and then the operation's, through the handle it returned. */
+  const requests: Array<OnshapeOperationRead & { readonly via: "begin" | "operation" }> = [];
   const published: CadSnapshotManifest[] = [];
   const events: string[] = [];
   let reserveChecks = 0;
@@ -158,11 +153,11 @@ const harness = Effect.fn(function* (options?: {
           }),
       ),
   });
-  const readJson: OnshapeConnectionsShape["readJson"] = (request) =>
+  const readJson = (request: OnshapeOperationRead, via: "begin" | "operation") =>
     Effect.sync(() => {
       assert.strictEqual(events.at(-1), "reserve");
       events.push("json");
-      requests.push(request);
+      requests.push({ path: request.path, query: request.query, via });
       if (request.path.endsWith("currentmicroversion"))
         return options?.invalidPin
           ? {}
@@ -182,18 +177,18 @@ const harness = Effect.fn(function* (options?: {
     apiUsage: unused,
     remove: unused,
     replaceCredentials: unused,
-    // The sync's first read, and the connection every later read must name.
-    begin: (request) =>
-      Effect.map(readJson(request), (body) => ({
-        connectionId: options?.route ?? request.connectionId,
-        body,
-      })),
-    readJson,
+    // The sync's first read, and the handle every later read goes through.
+    begin: (request) => Effect.map(readJson(request, "begin"), operation),
+  });
+  const operation = (body: unknown): OnshapeOperation => ({
+    body,
+    fetchProfile: "metered",
+    readJson: (request) => readJson(request, "operation"),
     readBinary: (request) =>
       Effect.gen(function* () {
         if (request.beforeRequest) yield* request.beforeRequest;
         events.push("binary");
-        requests.push(request);
+        requests.push({ path: request.path, query: request.query, via: "operation" });
         // Simulate a redirect: every separately signed hop must check reserve too.
         if (request.beforeRequest) yield* request.beforeRequest;
         if (options?.failBinary) return yield* new OnshapeRateLimitError({});
@@ -258,15 +253,14 @@ it.layer(NodeServices.layer)("Microversion snapshot acquisition", (it) => {
       assert.isFalse(h.active());
     }),
   );
-  it.effect("reads on the connection its first read was given, not the project's own", () =>
+  it.effect("reads through the operation its first read began, not by the project's own", () =>
     Effect.gen(function* () {
-      const route = OnshapeConnectionId.make("22222222-2222-4222-8222-222222222222");
-      const h = yield* harness({ route });
+      const h = yield* harness();
       yield* h.service.acquire(input);
       assert.deepEqual(
-        h.requests.map((request) => request.connectionId),
-        // The definition names the project's connection, for the decision. The download follows.
-        [source.connectionId, route],
+        h.requests.map((request) => request.via),
+        // The definition names the project's accesses, for the decision. The download follows.
+        ["begin", "operation"],
       );
     }),
   );

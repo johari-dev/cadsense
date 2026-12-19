@@ -71,12 +71,13 @@ import { diffCadManifests } from "../cad/CadDiff.ts";
 import { normalizeCadGeometry } from "../cad/CadGeometry.ts";
 import { layerTest, ServerConfig } from "../config.ts";
 import * as Store from "../cad/CadSnapshotStore.ts";
-import {
-  OnshapeConnections,
-  type OnshapeConnectionsShape,
-  type OnshapeJsonRequest,
-  type OnshapeReadRequest,
-} from "./OnshapeConnections.ts";
+import type {
+  OnshapeJsonMethod,
+  OnshapeOperation,
+  OnshapeOperationBinaryRead,
+  OnshapeOperationRead,
+} from "./OnshapeAccess.ts";
+import { OnshapeConnections, type OnshapeConnectionsShape } from "./OnshapeConnections.ts";
 import * as Acquisition from "./OnshapeSnapshotAcquisition.ts";
 import * as SyncState from "./OnshapeSyncState.ts";
 import {
@@ -146,7 +147,10 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       failure: undefined as OnshapeConnectionError | undefined,
       change: (_response: ReturnType<typeof assemblyMetadata>) => {},
     };
-    const requests: Array<OnshapeReadRequest & { method?: string }> = [];
+    /** Each read, and whether it went through an API key's access. */
+    const requests: Array<
+      OnshapeOperationRead & { method?: string; body?: unknown; onKey: boolean }
+    > = [];
     const options = {
       failDownload: false,
       failPublish: false,
@@ -200,16 +204,28 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       apiUsage: unused,
       remove: unused,
       replaceCredentials: unused,
-      // The sync's first read, on the connection its source names: these tests fix the route by
-      // the connection they pass. The decision itself is in `OnshapeRoute.test.ts`.
-      begin: (request) =>
-        Effect.map(connections.readJson(request), (body) => ({
-          connectionId: request.connectionId,
-          body,
-        })),
-      readJson: (request: OnshapeJsonRequest) =>
+      // The sync's first read, on the access its source names: these tests fix the access by the
+      // connection they pass, a key's or the built-in one. The decision itself is in
+      // `OnshapeRoute.test.ts`.
+      begin: (request) => {
+        const operation = operationOn(
+          request.order.some((choice) => choice.connectionId !== undefined),
+        );
+        return Effect.map(operation.readJson(request), (body) => ({ ...operation, body }));
+      },
+    });
+    /** The handle of a sync on a key's access or the browser's. */
+    const operationOn = (onKey: boolean): OnshapeOperation => ({
+      body: undefined,
+      fetchProfile: onKey ? "metered" : "unmetered",
+      readJson: (request: OnshapeOperationRead & OnshapeJsonMethod) =>
         Effect.gen(function* () {
-          requests.push(request);
+          requests.push({
+            path: request.path,
+            query: request.query,
+            ...(request.method === "POST" ? { method: request.method, body: request.body } : {}),
+            onKey,
+          });
           if (request.path.endsWith("currentmicroversion"))
             return {
               microversion:
@@ -254,10 +270,10 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
           }
           return yield* Effect.die("Unexpected API request");
         }),
-      readBinary: (request) =>
+      readBinary: <E, R>(request: OnshapeOperationBinaryRead<E, R>) =>
         Effect.gen(function* () {
           if (request.beforeRequest) yield* request.beforeRequest;
-          requests.push(request);
+          requests.push({ path: request.path, query: request.query, onKey });
           if (options.failDownload) return yield* new OnshapeRateLimitError({});
           if (request.beforeChunk) yield* request.beforeChunk(fixture.bytes.length);
           if (request.path.endsWith("/gltf")) {
@@ -451,7 +467,7 @@ describe("bulk snapshot acquisition", () => {
             assert.isFalse(h.requests.some((r) => r.method === "POST"));
             assert.lengthOf(direct, 5);
             for (const request of direct) {
-              assert.equal(request.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+              assert.isFalse(request.onKey);
               assert.equal(new URLSearchParams(request.query).get("angleTolerance"), "0.2");
               assert.equal(new URLSearchParams(request.query).get("chordTolerance"), "0.001");
             }
@@ -1259,7 +1275,7 @@ const viaBrowser = {
 const callsSince = (h: Harness, from: number) =>
   h.requests.slice(from).map((request) => ({
     read: request.path.split("/").slice(3, 4)[0],
-    onKey: request.connectionId !== BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+    onKey: request.onKey,
   }));
 const KEY_PROFILE = "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5";
 const BROWSER_PROFILE = "onshape-source-angle-0.2-chord-1mm-meters-z-up-opacity-v1";

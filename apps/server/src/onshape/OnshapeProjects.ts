@@ -11,7 +11,11 @@ import {
   OnshapeProjectNotFoundError,
   type OnshapeProjectOperation,
   OnshapeProjectOperationError,
+  type OnshapeProjectSetAccessInput,
   type OnshapeProjectSetConnectionInput,
+  isBrowserSessionConnectionId,
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
+  onshapeAccessModeUsesBrowser,
   OnshapeTabNotDocumentError,
   type OnshapeTabProjectFindInput,
   type OnshapeTabProjectFindResult,
@@ -52,6 +56,16 @@ export interface OnshapeProjectsShape {
   ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
   readonly setConnection: (
     input: OnshapeProjectSetConnectionInput,
+  ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
+  /**
+   * Sets how the project's operations reach Onshape (`OnshapeProjectAccess`). It fails with
+   * `OnshapeConnectionNotFoundError` when a key mode names a connection that is not a saved
+   * API-key connection, and with `OnshapeProjectHostMismatchError` when that connection is for
+   * another Onshape host, or the mode uses the browser and the project is on a host other than
+   * `https://cad.onshape.com`. Contacts no one.
+   */
+  readonly setAccess: (
+    input: OnshapeProjectSetAccessInput,
   ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
   /**
    * The project that reviews the tab's source, whichever connection it was made on, or null.
@@ -166,6 +180,39 @@ export const make = Effect.gen(function* () {
     return { projectId: input.projectId };
   });
 
+  const setAccess: OnshapeProjectsShape["setAccess"] = Effect.fn("OnshapeProjects.setAccess")(
+    function* (input) {
+      const project = yield* snapshots
+        .getProjectShellById(input.projectId)
+        .pipe(Effect.mapError(() => operationError("set-access")));
+      if (Option.isNone(project) || project.value.onshapeSource === undefined) {
+        return yield* new OnshapeProjectNotFoundError({ projectId: input.projectId });
+      }
+      const host = project.value.onshapeSource.host;
+      const { access } = input;
+      // A browser serves `https://cad.onshape.com` only (`allowedOnshapeCall`): elsewhere a
+      // browser mode would pass over a browser that can never serve, on every operation.
+      if (onshapeAccessModeUsesBrowser(access.mode) && host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
+        return yield* new OnshapeProjectHostMismatchError();
+      if ("connectionId" in access) {
+        // The built-in browser session connection is no API key.
+        if (isBrowserSessionConnectionId(access.connectionId))
+          return yield* new OnshapeConnectionNotFoundError({ connectionId: access.connectionId });
+        const connection = yield* findConnection(connections, access.connectionId, "set-access");
+        if (connection.host !== host) return yield* new OnshapeProjectHostMismatchError();
+      }
+      yield* Effect.uninterruptible(
+        orchestration.dispatch({
+          type: "project.onshape.access.set",
+          commandId: yield* nextCommandId("onshape-project-set-access", "set-access"),
+          projectId: input.projectId,
+          access,
+        }),
+      ).pipe(Effect.mapError(() => operationError("set-access")));
+      return { projectId: input.projectId };
+    },
+  );
+
   const findForTab: OnshapeProjectsShape["findForTab"] = Effect.fn("OnshapeProjects.findForTab")(
     function* (input) {
       const source = yield* OnshapeSourceUrl.identify(input.url).pipe(
@@ -208,7 +255,7 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  return OnshapeProjects.of({ create, setConnection, findForTab, openForTab });
+  return OnshapeProjects.of({ create, setConnection, setAccess, findForTab, openForTab });
 });
 
 export const layer = Layer.effect(OnshapeProjects, make);

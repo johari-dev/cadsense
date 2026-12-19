@@ -77,6 +77,7 @@ import {
   OnshapeProjectCreateBaseInput,
   OnshapeProjectError,
   OnshapeProjectMutationResult,
+  OnshapeProjectSetAccessInput,
   OnshapeProjectSetConnectionInput,
   OnshapeTabProjectFindInput,
   OnshapeTabProjectFindResult,
@@ -197,6 +198,7 @@ export const WS_METHODS = {
   onshapeConnectionsRemove: "onshape.connections.remove",
   onshapeProjectsCreate: "onshape.projects.create",
   onshapeProjectsSetConnection: "onshape.projects.setConnection",
+  onshapeProjectsSetAccess: "onshape.projects.setAccess",
   onshapeProjectsFindForTab: "onshape.projects.findForTab",
   onshapeProjectsOpenForTab: "onshape.projects.openForTab",
   localCadFilesList: "localCad.files.list",
@@ -499,6 +501,18 @@ export const WsOnshapeProjectsCreateRpc = Rpc.make(WS_METHODS.onshapeProjectsCre
 
 export const WsOnshapeProjectsSetConnectionRpc = Rpc.make(WS_METHODS.onshapeProjectsSetConnection, {
   payload: OnshapeProjectSetConnectionInput,
+  success: OnshapeProjectMutationResult,
+  error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
+});
+
+/**
+ * Sets how a project's operations reach Onshape: through the browser and then a named API key,
+ * the browser only, or a named key only. The project's current choice is
+ * `onshapeProjectAccess(project.onshapeSource)`, and the keys it may name are the saved
+ * connections for its host (`onshape.connections.list`).
+ */
+export const WsOnshapeProjectsSetAccessRpc = Rpc.make(WS_METHODS.onshapeProjectsSetAccess, {
+  payload: OnshapeProjectSetAccessInput,
   success: OnshapeProjectMutationResult,
   error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
 });
@@ -841,6 +855,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOnshapeConnectionsRemoveRpc,
   WsOnshapeProjectsCreateRpc,
   WsOnshapeProjectsSetConnectionRpc,
+  WsOnshapeProjectsSetAccessRpc,
   WsOnshapeProjectsFindForTabRpc,
   WsOnshapeProjectsOpenForTabRpc,
   WsLocalCadFilesListRpc,

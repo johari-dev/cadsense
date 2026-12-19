@@ -7,7 +7,7 @@ import {
   ProjectId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ONSHAPE_WORKSPACE_TYPES } from "./onshapeUrls.ts";
+import { ONSHAPE_PUBLIC_STACK_ORIGIN, ONSHAPE_WORKSPACE_TYPES } from "./onshapeUrls.ts";
 
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -46,24 +46,35 @@ export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
 );
 
 /**
- * Whether a connection reads Onshape through a browser tab's signed-in session, not an API key.
- * Only the server's built-in connection does. Each call travels by its connection: one through
- * an API-key connection is signed and goes straight to Onshape. The server picks the transport
- * with this, and Settings hides the changes that fail.
+ * Whether a connection is the server's built-in browser session connection, not an API key.
+ * Settings hides the changes that fail for it. A project saved on it reads through the browser
+ * only (`onshapeProjectAccess`).
  *
- * Which connection a project's CAD operation uses is another matter: the server decides that at
- * the operation's start (`OnshapeRoute`), whichever connection the project saved.
+ * Which access a project's CAD operation uses is another matter: the server decides that at the
+ * operation's start (`OnshapeRoute`), among those the project's access mode allows.
  */
 export const isBrowserSessionConnectionId = (connectionId: OnshapeConnectionId): boolean =>
   connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
 
 /**
- * How one CAD operation reached Onshape. The server tries the browser's signed-in tab first,
- * which Onshape does not meter, and uses an API key when the tab cannot read the document. One
- * operation stays on one route.
+ * How one CAD operation reached Onshape: through the browser's signed-in tab, which Onshape does
+ * not meter, or with an API key. The project's access mode (`OnshapeAccessMode`) says which it
+ * may use and in what order. One operation stays on one route.
  */
 export const OnshapeRoute = Schema.Literals(["browser-session", "api-key"]);
 export type OnshapeRoute = typeof OnshapeRoute.Type;
+
+/**
+ * An Onshape account an operation acted as: through a browser, the user its tab is signed in as.
+ * `id` is Onshape's user id, and `name` and `email` the user's, from Onshape's `sessioninfo`
+ * answer. Either is absent when Onshape did not say.
+ */
+export const OnshapeAccount = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  name: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  email: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(320))),
+});
+export type OnshapeAccount = typeof OnshapeAccount.Type;
 
 export const OnshapeDocumentId = TrimmedNonEmptyString.check(
   Schema.isPattern(ONSHAPE_ENTITY_ID_PATTERN),
@@ -99,6 +110,68 @@ export const OnshapeConnectionHost = TrimmedNonEmptyString.check(
 );
 export type OnshapeConnectionHost = typeof OnshapeConnectionHost.Type;
 
+/**
+ * Why an operation ran on another route than the first its project prefers:
+ *
+ * - "no-browser": no browser with the Cadsense extension was there.
+ * - "no-tab": the browser had no Onshape tab that could make the call.
+ * - "signed-out": the browser's Onshape tab was signed out.
+ * - "not-answering": the browser's Onshape tab did not answer in time.
+ * - "gone": the browser went away while it was asked.
+ * - "account-changed": the browser signed in as another account while it was asked.
+ * - "refused": Onshape refused the route's account this document.
+ * - "refused-before": Onshape refused it this document part way through an earlier operation, in
+ *   the last 12 hours.
+ * - "failed": the first read failed some other way (a 404, a 5xx, a timeout).
+ */
+export const OnshapeFallbackReason = Schema.Literals([
+  "no-browser",
+  "no-tab",
+  "signed-out",
+  "not-answering",
+  "gone",
+  "account-changed",
+  "refused",
+  "refused-before",
+  "failed",
+]);
+export type OnshapeFallbackReason = typeof OnshapeFallbackReason.Type;
+
+/**
+ * How a project's Onshape operations reach Onshape, which the user decides:
+ *
+ * - "browser-then-key": through the browser's signed-in tab when it can serve the operation, and
+ *   else with the project's API-key connection.
+ * - "browser-only": through the browser only. No key call is ever spent. When the browser cannot
+ *   serve an operation, it fails and says what to do.
+ * - "key-only": with the project's API-key connection only, never the browser.
+ */
+export const OnshapeAccessMode = Schema.Literals(["browser-then-key", "browser-only", "key-only"]);
+export type OnshapeAccessMode = typeof OnshapeAccessMode.Type;
+
+/**
+ * The kinds of access each mode allows, in the order an operation tries them. The browser
+ * session reads through a browser; every other kind reads with the project's saved connection
+ * (`OnshapeProjectAccess.connectionId`). The server orders an operation's accesses by this
+ * (`onshapeAccessOrder`), and checks a choice by it (`OnshapeProjects.setAccess`).
+ */
+export const ONSHAPE_ACCESS_MODE_KINDS = {
+  "browser-then-key": ["browser-session", "api-key"],
+  "browser-only": ["browser-session"],
+  "key-only": ["api-key"],
+} as const satisfies Record<OnshapeAccessMode, ReadonlyArray<OnshapeRoute>>;
+
+/** Whether a mode reads through a browser, which reads `https://cad.onshape.com` only. */
+export const onshapeAccessModeUsesBrowser = (mode: OnshapeAccessMode): boolean =>
+  ONSHAPE_ACCESS_MODE_KINDS[mode].some((kind) => kind === "browser-session");
+
+/**
+ * The name of a kind of access, as the server's adapters name theirs (`OnshapeAccessKind.kind`):
+ * one of `OnshapeRoute` for the kinds the product has.
+ */
+export const OnshapeAccessKindName = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export type OnshapeAccessKindName = typeof OnshapeAccessKindName.Type;
+
 /** Non-secret Onshape document binding and managed-workspace state for a project. */
 export const OnshapeProjectSource = Schema.Struct({
   connectionId: OnshapeConnectionId,
@@ -111,8 +184,44 @@ export const OnshapeProjectSource = Schema.Struct({
   configuration: Schema.String.check(Schema.isMaxLength(MAX_ONSHAPE_CONFIGURATION_LENGTH)),
   // Optional for events written before managed workspace provisioning became reactor-owned.
   managedWorkspaceReady: Schema.optionalKey(Schema.Boolean),
+  // How operations reach Onshape (`onshapeProjectAccess`). Absent on sources saved before the
+  // user could choose, and on new ones until the user does: then it follows the connection.
+  accessMode: Schema.optionalKey(OnshapeAccessMode),
 });
 export type OnshapeProjectSource = typeof OnshapeProjectSource.Type;
+
+/**
+ * A project's choice of how its operations reach Onshape: a mode, and for a mode that reads with
+ * a saved connection (any kind but the browser session in `ONSHAPE_ACCESS_MODE_KINDS`), the
+ * connection it names.
+ */
+export const OnshapeProjectAccess = Schema.Union([
+  Schema.Struct({ mode: Schema.Literal("browser-only") }),
+  Schema.Struct({
+    mode: Schema.Literals(["browser-then-key", "key-only"]),
+    connectionId: OnshapeConnectionId,
+  }),
+]);
+export type OnshapeProjectAccess = typeof OnshapeProjectAccess.Type;
+
+/**
+ * A project's access, from its source. A source with no `accessMode` follows its connection, as
+ * before the user could choose: on the built-in browser session connection (a project made in the
+ * sidebar) it reads through the browser only, and on an API-key connection it tries the browser
+ * first and then that key. A key mode with the built-in connection, which no command writes, is
+ * read as the browser only. A browser reads `https://cad.onshape.com` only, so a project with a
+ * key on another Onshape host reads with that key only, whatever it saved.
+ */
+export const onshapeProjectAccess = (
+  source: Pick<OnshapeProjectSource, "connectionId" | "accessMode" | "host">,
+): OnshapeProjectAccess => {
+  const builtIn = isBrowserSessionConnectionId(source.connectionId);
+  if (builtIn) return { mode: "browser-only" };
+  const mode = source.accessMode ?? "browser-then-key";
+  if (source.host !== ONSHAPE_PUBLIC_STACK_ORIGIN && onshapeAccessModeUsesBrowser(mode))
+    return { mode: "key-only", connectionId: source.connectionId };
+  return mode === "browser-only" ? { mode } : { mode, connectionId: source.connectionId };
+};
 
 /** Stable identity for duplicate detection; the saved connection is intentionally excluded. */
 export function onshapeProjectSourceIdentity(source: {
@@ -146,6 +255,17 @@ export const OnshapeProjectSetConnectionInput = Schema.Struct({
   connectionId: OnshapeConnectionId,
 });
 export type OnshapeProjectSetConnectionInput = typeof OnshapeProjectSetConnectionInput.Type;
+
+/**
+ * Sets how a project's operations reach Onshape. A key mode's connection must be a saved API-key
+ * connection for the project's Onshape host, and only `https://cad.onshape.com` can be read
+ * through the browser. Local; contacts no one.
+ */
+export const OnshapeProjectSetAccessInput = Schema.Struct({
+  projectId: ProjectId,
+  access: OnshapeProjectAccess,
+});
+export type OnshapeProjectSetAccessInput = typeof OnshapeProjectSetAccessInput.Type;
 
 export const OnshapeProjectMutationResult = Schema.Struct({
   projectId: ProjectId,
@@ -285,10 +405,15 @@ export class OnshapeAnnualQuotaExceededError extends Schema.TaggedErrorClass<Ons
   }
 }
 
+/**
+ * Onshape asked for no more calls for a while (429), or the server still waits out its last ask.
+ * `route` is the route it limits, when the call went by one: Onshape limits each by itself.
+ */
 export class OnshapeRateLimitError extends Schema.TaggedErrorClass<OnshapeRateLimitError>()(
   "OnshapeRateLimitError",
   {
     retryAfterSeconds: Schema.optionalKey(OnshapeRetryAfterSeconds),
+    route: Schema.optionalKey(OnshapeRoute),
   },
 ) {
   override get message(): string {
@@ -398,19 +523,69 @@ export class OnshapeBuiltInConnectionError extends Schema.TaggedErrorClass<Onsha
 }
 
 /**
- * A project saved on the built-in browser session connection needs an API key, because no browser
- * could read its document, and the server will not pick one: `saved` says whether it has no saved
- * connection for the project's Onshape host, or several.
+ * Onshape refused the account of the browser an operation read through this document (401 or
+ * 403). There is no key to check: the tab is signed out, or signed in as someone who may not open
+ * the document. `account` is that someone, when known.
  */
-export class OnshapeApiKeyRequiredError extends Schema.TaggedErrorClass<OnshapeApiKeyRequiredError>()(
-  "OnshapeApiKeyRequiredError",
-  { saved: Schema.Literals(["none", "several"]) },
+export class OnshapeBrowserRefusedError extends Schema.TaggedErrorClass<OnshapeBrowserRefusedError>()(
+  "OnshapeBrowserRefusedError",
+  { account: Schema.optionalKey(OnshapeAccount) },
 ) {
   override get message(): string {
-    return `This project reads Onshape through the Cadsense browser extension. Open the document in Onshape in a browser that has the extension, or ${
-      this.saved === "none"
-        ? "add an Onshape API key in Settings"
-        : "choose a saved connection in project settings"
+    const advice =
+      "Sign in to Onshape in this browser tab, with an account that can open this document.";
+    return this.account?.name === undefined ? advice : `${advice} ${this.account.name} cannot.`;
+  }
+}
+
+/**
+ * The browser an operation reads through cannot serve it, and the project allows nothing else,
+ * or the operation was already running there:
+ *
+ * - "no-browser": no browser with the Cadsense extension has the server's relay.
+ * - "not-answering": the browser's Onshape tab did not answer.
+ * - "gone": the browser the operation was reading through went away.
+ * - "wrong-user": that browser is now signed in to Onshape as another account.
+ */
+export class OnshapeBrowserUnavailableError extends Schema.TaggedErrorClass<OnshapeBrowserUnavailableError>()(
+  "OnshapeBrowserUnavailableError",
+  { reason: Schema.Literals(["no-browser", "not-answering", "gone", "wrong-user"]) },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "no-browser":
+        return "This project reads Onshape through the Cadsense browser extension. Open the document in Onshape in a browser that has the extension, then try again.";
+      case "not-answering":
+        return "The Onshape tab in your browser did not answer. Reload it, then try again.";
+      case "gone":
+        return "The browser that was reading Onshape for this project is no longer connected. Open the document in Onshape in that browser, then try again.";
+      case "wrong-user":
+        return "The browser signed in to Onshape as another account while this ran. Try again.";
+    }
+  }
+}
+
+/**
+ * An API-key connection has spent the calls its yearly limit allows (`OnshapeApiUsage`), and the
+ * server refused to make another on it. Nothing was sent. `used` and `limit` are the
+ * connection's count and limit for `year` when it was refused. `host` is its Onshape host: a
+ * browser can read `https://cad.onshape.com` only, so only there is syncing through the browser
+ * a way on (for a "key only" project, after the user chooses a browser mode).
+ */
+export class OnshapeApiBudgetError extends Schema.TaggedErrorClass<OnshapeApiBudgetError>()(
+  "OnshapeApiBudgetError",
+  {
+    connectionId: OnshapeConnectionId,
+    connectionName: OnshapeConnectionName,
+    host: OnshapeConnectionHost,
+    year: Schema.Int,
+    used: NonNegativeInt,
+    limit: OnshapeApiUsage.fields.limit,
+  },
+) {
+  override get message(): string {
+    return `${this.connectionName} has used ${this.used} of its ${this.limit} Onshape API calls for ${this.year}. Raise its limit in Settings${
+      this.host === ONSHAPE_PUBLIC_STACK_ORIGIN ? ", or sync through your browser" : ""
     }.`;
   }
 }
@@ -450,7 +625,9 @@ export const OnshapeConnectionError = Schema.Union([
   OnshapeConnectionNotFoundError,
   OnshapeConnectionConflictError,
   OnshapeBuiltInConnectionError,
-  OnshapeApiKeyRequiredError,
+  OnshapeBrowserRefusedError,
+  OnshapeBrowserUnavailableError,
+  OnshapeApiBudgetError,
   OnshapeConnectionPersistenceError,
 ]);
 export type OnshapeConnectionError = typeof OnshapeConnectionError.Type;
@@ -506,7 +683,12 @@ export class OnshapeProjectConflictError extends Schema.TaggedErrorClass<Onshape
   }
 }
 
-export const OnshapeProjectOperation = Schema.Literals(["create", "set-connection", "find"]);
+export const OnshapeProjectOperation = Schema.Literals([
+  "create",
+  "set-connection",
+  "set-access",
+  "find",
+]);
 export type OnshapeProjectOperation = typeof OnshapeProjectOperation.Type;
 
 export class OnshapeProjectOperationError extends Schema.TaggedErrorClass<OnshapeProjectOperationError>()(

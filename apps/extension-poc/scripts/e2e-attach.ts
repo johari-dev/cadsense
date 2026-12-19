@@ -37,7 +37,9 @@
  *    extension's API calls go to the runtime file's address.
  * 3. The attached server reads the Onshape document through the tab. The host's log names the
  *    relayed call, so the relay it registered with the server works. The model the sidebar makes
- *    for the document shows in the "desktop" tab, too.
+ *    for the document shows in the "desktop" tab, too. That model reads Onshape through the
+ *    browser only (`onshapeProjectAccess`), and its operations ran through the browser, on no
+ *    key.
  * 4. The desktop's server stops and starts again on the same port with the same token, as the
  *    desktop restarts a server process that crashed. No page asks the host anything, the host
  *    gives the new server its relay because the desktop wrote its file, and the new server's
@@ -99,6 +101,7 @@ import {
   DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS,
   type DesktopServerRuntimeFile,
 } from "@cadsense/contracts/browserExtension";
+import { onshapeProjectAccess } from "@cadsense/contracts";
 import { onshapeSourceKey, parseOnshapeTabUrl } from "@cadsense/contracts/onshapeUrls";
 import { embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
 import type { BrowserContext, FrameLocator, Page, Route } from "playwright-core";
@@ -278,11 +281,13 @@ const shell = async (desktop: Desktop) =>
     readonly projects: ReadonlyArray<{
       readonly id: string;
       readonly title: string;
-      readonly onshapeSource?: {
+      readonly onshapeSource?: Parameters<typeof onshapeProjectAccess>[0] & {
         readonly documentId: string;
-        readonly connectionId: string;
         readonly elementId?: string;
         readonly configuration: string;
+      };
+      readonly cad?: {
+        readonly lastOutcome?: { readonly apiCalls?: { readonly route?: string } } | null;
       };
     }>;
     readonly threads: ReadonlyArray<{ readonly id: string; readonly projectId: string }>;
@@ -706,6 +711,15 @@ try {
   seen.documentModel = documentModel ?? null;
   checks["the sidebar's model for the document is in the desktop's database"] =
     documentModel !== undefined;
+  // Made in the sidebar, it reads through the browser only, and its last operation (the import,
+  // which ends asking to sign in) ran through the browser: on no key, which it names none of.
+  const sidebarAccess = documentModel?.onshapeSource
+    ? onshapeProjectAccess(documentModel.onshapeSource)
+    : null;
+  seen.sidebarAccess = { access: sidebarAccess, lastOutcome: documentModel?.cad?.lastOutcome };
+  checks["the sidebar's model reads Onshape through the browser only, and ran on no key"] =
+    sidebarAccess?.mode === "browser-only" &&
+    documentModel?.cad?.lastOutcome?.apiCalls?.route === "browser-session";
 
   // The sidebar's Threads tab lists the desktop's model, under this document's, with its thread.
   await inTab.locator('[data-embed-tab="threads"]').click();

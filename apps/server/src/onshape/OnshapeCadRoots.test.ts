@@ -10,7 +10,8 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 
-import { OnshapeConnections, type OnshapeConnectionsShape } from "./OnshapeConnections.ts";
+import type { OnshapeAccessChoice } from "./OnshapeAccess.ts";
+import { OnshapeConnections, onshapeAccessOrder } from "./OnshapeConnections.ts";
 import * as CadRoots from "./OnshapeCadRoots.ts";
 
 const source = OnshapeProjectSource.make({
@@ -31,16 +32,25 @@ const elements = [
   { id: drawingId, name: "Drawing", elementType: "DRAWING" },
 ];
 const unused = () => Effect.die("Unexpected connection operation");
+/**
+ * One read: `begin`'s first, with the host and the accesses it was given, or one of the
+ * operation's later ones, which go through the handle `begin` returned.
+ */
+interface RecordedRead {
+  readonly via: "begin" | "operation";
+  readonly host?: string;
+  readonly order?: ReadonlyArray<OnshapeAccessChoice>;
+  readonly path: string;
+  readonly query: string;
+}
 
 const makeHarness = Effect.fn(function* (options?: {
   readonly microversionResponse?: unknown;
   readonly elementsResponse?: unknown;
   readonly failRequest?: number;
-  /** The connection the route decision gives the discovery. The project's own unless set. */
-  readonly route?: OnshapeConnectionId;
 }) {
-  const requests = yield* Ref.make<Parameters<OnshapeConnectionsShape["readJson"]>[0][]>([]);
-  const readJson: OnshapeConnectionsShape["readJson"] = (request) =>
+  const requests = yield* Ref.make<Array<RecordedRead>>([]);
+  const readJson = (request: RecordedRead) =>
     Effect.gen(function* () {
       yield* Ref.update(requests, (values) => [...values, request]);
       const count = (yield* Ref.get(requests)).length;
@@ -57,14 +67,14 @@ const makeHarness = Effect.fn(function* (options?: {
     apiUsage: unused,
     replaceCredentials: unused,
     remove: unused,
-    readBinary: unused,
-    // The first read, and the connection every later read must name.
+    // The first read, and the handle every later read goes through.
     begin: (request) =>
-      Effect.map(readJson(request), (body) => ({
-        connectionId: options?.route ?? request.connectionId,
+      Effect.map(readJson({ via: "begin", ...request }), (body) => ({
         body,
+        fetchProfile: "metered",
+        readJson: (read) => readJson({ via: "operation", path: read.path, query: read.query }),
+        readBinary: unused,
       })),
-    readJson,
   });
   const service = yield* CadRoots.make.pipe(Effect.provideService(OnshapeConnections, connections));
   return { service, requests };
@@ -96,8 +106,9 @@ describe("Onshape CAD root discovery", () => {
         assert.match(result.microversionId, /^[a-f0-9]{24}$/);
         assert.deepStrictEqual(yield* Ref.get(harness.requests), [
           {
-            connectionId: source.connectionId,
+            via: "begin",
             host: source.host,
+            order: onshapeAccessOrder(source),
             path: `/api/v17/documents/d/${source.documentId}/${workspaceType}/${source.workspaceId}/elements`,
             query: "withThumbnails=false",
           },
@@ -123,15 +134,14 @@ describe("Onshape CAD root discovery", () => {
     }),
   );
 
-  it.effect("reads on the connection its first read was given, not the project's own", () =>
+  it.effect("reads through the operation its first read began, not by the project's own", () =>
     Effect.gen(function* () {
-      const route = OnshapeConnectionId.make("00000000-0000-4000-8000-000000000002");
-      const harness = yield* makeHarness({ route });
+      const harness = yield* makeHarness();
       yield* harness.service.discover(source);
       assert.deepStrictEqual(
-        (yield* Ref.get(harness.requests)).map((request) => request.connectionId),
-        // The first read names the project's connection, for the decision. The rest follow it.
-        [source.connectionId, route],
+        (yield* Ref.get(harness.requests)).map((request) => request.via),
+        // The first read names the project's accesses, for the decision. The rest follow it.
+        ["begin", "operation"],
       );
     }),
   );

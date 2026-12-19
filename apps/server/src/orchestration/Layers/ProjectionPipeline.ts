@@ -422,6 +422,7 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               ? { localCadSource: event.payload.localCadSource }
               : {}),
             ...((event.payload.onshapeConnectionId !== undefined ||
+              event.payload.onshapeAccessMode !== undefined ||
               event.payload.onshapeManagedWorkspaceReady !== undefined) &&
             existingRow.value.onshapeSource !== null
               ? {
@@ -429,6 +430,9 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
                     ...existingRow.value.onshapeSource,
                     ...(event.payload.onshapeConnectionId !== undefined
                       ? { connectionId: event.payload.onshapeConnectionId }
+                      : {}),
+                    ...(event.payload.onshapeAccessMode !== undefined
+                      ? { accessMode: event.payload.onshapeAccessMode }
                       : {}),
                     ...(event.payload.onshapeManagedWorkspaceReady !== undefined
                       ? {
