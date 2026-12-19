@@ -563,11 +563,12 @@ const rowThreadId = async (row: ReturnType<FrameLocator["locator"]>) =>
 const SIDEBAR_WIDTHS = [360, 420, 640, 900] as const;
 /**
  * The most layout shift the sidebar layout and the Onshape sidebar may add up together, outside
- * the phases that resize them. Measured about 0.35 before this check, and the same after.
+ * the phases that resize them. Two runs measured 0.35 and 0.49: the agent's drawing and the
+ * comments it writes differ from run to run, and the Model tab moves with them.
  */
-const SIDEBAR_SHIFT_LIMIT = 0.5;
+const SIDEBAR_SHIFT_LIMIT = 0.7;
 /**
- * The same for the desktop layout. Measured about 1.24, most of it the composer leaving the
+ * The same for the desktop layout. Two runs measured 1.23 and 1.27, most of it the composer leaving the
  * centre for the bottom on the first message, and the model panel opening beside the chat.
  */
 const DESKTOP_SHIFT_LIMIT = 1.6;
