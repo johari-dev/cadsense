@@ -1669,21 +1669,29 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
   it("orders a project's accesses by its mode, and uses only a key it names", () => {
     const key = OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111");
     const builtIn = BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
+    const host = "https://cad.onshape.com";
+    const order = OnshapeConnections.onshapeAccessOrder;
     // Saved before modes: by the connection.
-    assert.deepEqual(OnshapeConnections.onshapeAccessOrder({ connectionId: builtIn }), [
-      { kind: "browser-session" },
-    ]);
-    assert.deepEqual(OnshapeConnections.onshapeAccessOrder({ connectionId: key }), [
+    assert.deepEqual(order({ connectionId: builtIn, host }), [{ kind: "browser-session" }]);
+    assert.deepEqual(order({ connectionId: key, host }), [
       { kind: "browser-session" },
       { kind: "api-key", connectionId: key },
     ]);
-    assert.deepEqual(
-      OnshapeConnections.onshapeAccessOrder({ connectionId: key, accessMode: "key-only" }),
-      [{ kind: "api-key", connectionId: key }],
-    );
-    assert.deepEqual(
-      OnshapeConnections.onshapeAccessOrder({ connectionId: key, accessMode: "browser-only" }),
-      [{ kind: "browser-session" }],
-    );
+    assert.deepEqual(order({ connectionId: key, host, accessMode: "key-only" }), [
+      { kind: "api-key", connectionId: key },
+    ]);
+    assert.deepEqual(order({ connectionId: key, host, accessMode: "browser-only" }), [
+      { kind: "browser-session" },
+    ]);
+    // No browser reads another Onshape host: the key only, whatever was saved.
+    for (const accessMode of [undefined, "browser-then-key", "browser-only"] as const)
+      assert.deepEqual(
+        order({
+          connectionId: key,
+          host: "https://acme.onshape.com",
+          ...(accessMode === undefined ? {} : { accessMode }),
+        }),
+        [{ kind: "api-key", connectionId: key }],
+      );
   });
 });

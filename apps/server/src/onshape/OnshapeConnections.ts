@@ -185,7 +185,7 @@ export interface OnshapeOperationStartInput extends OnshapeOperationRead {
  * user chose (`onshapeProjectAccess`). A key is used only when the project names it.
  */
 export const onshapeAccessOrder = (
-  source: Pick<OnshapeProjectSource, "connectionId" | "accessMode">,
+  source: Pick<OnshapeProjectSource, "connectionId" | "accessMode" | "host">,
 ): ReadonlyArray<OnshapeAccessChoice> => {
   const access = onshapeProjectAccess(source);
   switch (access.mode) {
@@ -638,6 +638,7 @@ export const make = Effect.gen(function* () {
     return new OnshapeApiBudgetError({
       connectionId,
       connectionName: row.value.name,
+      host: row.value.host,
       ...usage,
     });
   });

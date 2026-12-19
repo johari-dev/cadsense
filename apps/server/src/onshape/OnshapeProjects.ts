@@ -60,7 +60,8 @@ export interface OnshapeProjectsShape {
    * Sets how the project's operations reach Onshape (`OnshapeProjectAccess`). It fails with
    * `OnshapeConnectionNotFoundError` when a key mode names a connection that is not a saved
    * API-key connection, and with `OnshapeProjectHostMismatchError` when that connection is for
-   * another Onshape host, or the browser cannot read the project's host. Contacts no one.
+   * another Onshape host, or the mode uses the browser and the project is on a host other than
+   * `https://cad.onshape.com`. Contacts no one.
    */
   readonly setAccess: (
     input: OnshapeProjectSetAccessInput,
@@ -188,8 +189,9 @@ export const make = Effect.gen(function* () {
       }
       const host = project.value.onshapeSource.host;
       const { access } = input;
-      // A browser serves `https://cad.onshape.com` only (`allowedOnshapeCall`).
-      if (access.mode === "browser-only" && host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
+      // A browser serves `https://cad.onshape.com` only (`allowedOnshapeCall`): elsewhere a
+      // browser mode would pass over a browser that can never serve, on every operation.
+      if (access.mode !== "key-only" && host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
         return yield* new OnshapeProjectHostMismatchError();
       if (access.mode !== "browser-only") {
         // The built-in browser session connection is no API key.

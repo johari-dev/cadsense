@@ -28,7 +28,8 @@
  * 12. The built-in connection is listed with no relay, hidden with one, or stays listed after the
  *     last relay went.
  * 13. A document on an enterprise Onshape host is sent to a relay, which only serves
- *     cad.onshape.com.
+ *     cad.onshape.com; or its operations record that they passed a browser over, which can
+ *     never serve them; or a spent key there says to sync through the browser.
  * 14. The operation is not told its route, so its outcome cannot say which it was.
  * 15. A relay's secret reaches a log line or an error.
  * 16. A caller picks its own route: catalog discovery reads with the project's saved connection
@@ -113,6 +114,7 @@ import {
   OnshapeConnectionHost,
   OnshapeDocumentId,
   OnshapeWorkspaceId,
+  onshapeProjectAccess,
   type OnshapeAccessMode,
   type OnshapeFallbackReason,
   type OnshapeConnectionError,
@@ -157,7 +159,7 @@ const documentRead = { path: ELEMENTS_PATH, query: "withThumbnails=false" };
 /** An operation's first read, for a project saved on `connectionId`. */
 const firstRead = (connectionId: OnshapeConnectionId) => ({
   host: HOST,
-  order: OnshapeConnections.onshapeAccessOrder({ connectionId }),
+  order: OnshapeConnections.onshapeAccessOrder({ connectionId, host: HOST }),
   ...documentRead,
 });
 /** What an operation's handle says of the access it runs on: a tab's, or a key's. */
@@ -484,6 +486,48 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
+  it.effect("on an enterprise Onshape host is key only, with no browser to pass over (13)", () => {
+    const harness = makeHarness();
+    const enterprise = OnshapeConnectionHost.make("https://acme.onshape.com");
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create({ ...key, host: enterprise });
+      // Saved with a key before modes existed: no mode of its own.
+      const source = { connectionId: saved.connectionId, host: enterprise };
+      assert.deepEqual(onshapeProjectAccess(source), {
+        mode: "key-only",
+        connectionId: saved.connectionId,
+      });
+
+      yield* harness.tracked(
+        connections.begin({
+          ...documentRead,
+          host: enterprise,
+          order: OnshapeConnections.onshapeAccessOrder(source),
+        }),
+      );
+      assert.deepEqual(harness.reported.routes.at(-1), {
+        chosen: true,
+        route: "api-key",
+        connectionId: saved.connectionId,
+        connectionName: key.name,
+      });
+
+      // Its spent key says what can be done there: raise the limit, and not the browser.
+      yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 2 });
+      const failure = yield* connections
+        .begin({
+          ...documentRead,
+          host: enterprise,
+          order: OnshapeConnections.onshapeAccessOrder(source),
+        })
+        .pipe(Effect.flip);
+      assert.equal(failure._tag === "OnshapeApiBudgetError" && failure.host, enterprise);
+      assert.notInclude(failure.message, "browser");
+      assert.match(failure.message, /Raise its limit in Settings\.$/);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
   it.effect("has its catalog read by the route that was decided (16)", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -664,7 +708,7 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
     });
   const inMode = (accessMode: OnshapeAccessMode, connectionId: OnshapeConnectionId) => ({
     ...firstRead(connectionId),
-    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode }),
+    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode, host: HOST }),
   });
 
   for (const { name, browser, thenKey, browserOnly } of rows) {
@@ -768,7 +812,11 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
 it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
   const keyOnly = (connectionId: OnshapeConnectionId) => ({
     ...firstRead(connectionId),
-    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode: "key-only" }),
+    order: OnshapeConnections.onshapeAccessOrder({
+      connectionId,
+      accessMode: "key-only",
+      host: HOST,
+    }),
   });
 
   it.effect("does not start an operation on a key whose limit is spent (39)", () => {
@@ -1011,7 +1059,7 @@ it.layer(NodeServices.layer)("a key that fails before it is chosen", (it) => {
 it.layer(NodeServices.layer)("the project's choice of access", (it) => {
   const project = (accessMode: OnshapeAccessMode, connectionId: OnshapeConnectionId) => ({
     ...firstRead(connectionId),
-    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode }),
+    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode, host: HOST }),
   });
 
   it.effect("key only: never asks a browser that could serve it (34)", () => {

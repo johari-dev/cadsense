@@ -7,7 +7,7 @@ import {
   ProjectId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { ONSHAPE_WORKSPACE_TYPES } from "./onshapeUrls.ts";
+import { ONSHAPE_PUBLIC_STACK_ORIGIN, ONSHAPE_WORKSPACE_TYPES } from "./onshapeUrls.ts";
 
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -185,16 +185,18 @@ export type OnshapeProjectAccess = typeof OnshapeProjectAccess.Type;
  * before the user could choose: on the built-in browser session connection (a project made in the
  * sidebar) it reads through the browser only, and on an API-key connection it tries the browser
  * first and then that key. A key mode with the built-in connection, which no command writes, is
- * read as the browser only.
+ * read as the browser only. A browser reads `https://cad.onshape.com` only, so a project with a
+ * key on another Onshape host reads with that key only, whatever it saved.
  */
 export const onshapeProjectAccess = (
-  source: Pick<OnshapeProjectSource, "connectionId" | "accessMode">,
+  source: Pick<OnshapeProjectSource, "connectionId" | "accessMode" | "host">,
 ): OnshapeProjectAccess => {
   const builtIn = isBrowserSessionConnectionId(source.connectionId);
-  const mode = source.accessMode ?? (builtIn ? "browser-only" : "browser-then-key");
-  return mode === "browser-only" || builtIn
-    ? { mode: "browser-only" }
-    : { mode, connectionId: source.connectionId };
+  if (builtIn) return { mode: "browser-only" };
+  if (source.host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
+    return { mode: "key-only", connectionId: source.connectionId };
+  const mode = source.accessMode ?? "browser-then-key";
+  return mode === "browser-only" ? { mode } : { mode, connectionId: source.connectionId };
 };
 
 /** Stable identity for duplicate detection; the saved connection is intentionally excluded. */
@@ -542,20 +544,25 @@ export class OnshapeBrowserUnavailableError extends Schema.TaggedErrorClass<Onsh
 /**
  * An API-key connection has spent the calls its yearly limit allows (`OnshapeApiUsage`), and the
  * server refused to make another on it. Nothing was sent. `used` and `limit` are the
- * connection's count and limit for `year` when it was refused.
+ * connection's count and limit for `year` when it was refused. `host` is its Onshape host: a
+ * browser can read `https://cad.onshape.com` only, so only there is syncing through the browser
+ * a way on (for a "key only" project, after the user chooses a browser mode).
  */
 export class OnshapeApiBudgetError extends Schema.TaggedErrorClass<OnshapeApiBudgetError>()(
   "OnshapeApiBudgetError",
   {
     connectionId: OnshapeConnectionId,
     connectionName: OnshapeConnectionName,
+    host: OnshapeConnectionHost,
     year: Schema.Int,
     used: NonNegativeInt,
     limit: OnshapeApiUsage.fields.limit,
   },
 ) {
   override get message(): string {
-    return `${this.connectionName} has used ${this.used} of its ${this.limit} Onshape API calls for ${this.year}. Raise its limit in Settings, or sync through your browser.`;
+    return `${this.connectionName} has used ${this.used} of its ${this.limit} Onshape API calls for ${this.year}. Raise its limit in Settings${
+      this.host === ONSHAPE_PUBLIC_STACK_ORIGIN ? ", or sync through your browser" : ""
+    }.`;
   }
 }
 

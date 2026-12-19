@@ -345,7 +345,19 @@ it.layer(NodeServices.layer)("OnshapeProjects", (it) => {
         enterprise.projects.setAccess({ projectId, access: { mode: "browser-only" } }),
       );
       assert.strictEqual(browserOnly._tag, "OnshapeProjectHostMismatchError");
-      assert.lengthOf(yield* Ref.get(enterprise.commands), 0);
+      // Nor tries one first: every operation would pass over a browser that cannot serve it.
+      const browserFirst = yield* Effect.flip(
+        enterprise.projects.setAccess({
+          projectId,
+          access: { mode: "browser-then-key", connectionId: otherConnectionId },
+        }),
+      );
+      assert.strictEqual(browserFirst._tag, "OnshapeProjectHostMismatchError");
+      yield* enterprise.projects.setAccess({
+        projectId,
+        access: { mode: "key-only", connectionId: otherConnectionId },
+      });
+      assert.lengthOf(yield* Ref.get(enterprise.commands), 1);
     }),
   );
 });

@@ -350,9 +350,13 @@ that read on it.
   serve fails and says what to do; "key-only", the named connection and never the browser. A key
   is used only when the project names it. The user sets it with `onshape.projects.setAccess`
   (`OnshapeProjects.setAccess`), which checks that a named key is a saved API-key connection for
-  the project's Onshape host, and that a browser can read that host. A source saved before modes
-  has none, and follows its connection: a project made in the sidebar (the built-in connection)
-  is "browser-only", and one saved with a key is "browser-then-key" with that key. Choosing a
+  the project's Onshape host, and refuses both browser modes for a host other than
+  `https://cad.onshape.com`, which no browser reads. A source saved before modes has none, and
+  follows its connection: a project made in the sidebar (the built-in connection) is
+  "browser-only", and one saved with a key is "browser-then-key" with that key, or "key-only" on
+  another Onshape host, so its operations never pass over a browser that cannot serve them. A
+  spent key's error (`OnshapeApiBudgetError`) carries its host, and suggests the browser only on
+  `https://cad.onshape.com`. Choosing a
   connection alone (`onshape.projects.setConnection`) writes the mode it means with it: the
   built-in connection means "browser-only", and a key keeps "key-only" or else means
   "browser-then-key".
