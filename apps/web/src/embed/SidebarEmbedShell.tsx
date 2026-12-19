@@ -62,13 +62,13 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import { EmbedComments } from "./EmbedComments";
 import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
 import { EmbedPanelSlot, EmbedPanelTitleSlot } from "./EmbedPanelSlot";
+import { openedInConfiguration } from "./openedInConfiguration";
 import { nextBoundTab, onshapeTabName, shownOnshapeTab, tabKey } from "./onshapeTabStore";
 import { OnshapeTabBinding, useOnshapeTabProject } from "./OnshapeTabBinding";
 import {
   fullTabTarget,
   isThreadRunning,
   nextFoundThread,
-  openedInConfiguration,
   projectThreadsNewestFirst,
   showsOtherProjectThread,
 } from "./sidebarEmbed.logic";

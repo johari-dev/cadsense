@@ -20,7 +20,7 @@
  * header never waits for it; a refused, failed or slow read leaves the address's text) runs in a
  * real Onshape page, and is checked end to end in `scripts/e2e-attach.ts`, step 7.
  */
-import { onshapeConfigurationParameters } from "@cadsense/contracts/onshapeUrls";
+import { onshapeConfigurationParameters } from "@cadsense/contracts/onshapeConfiguration";
 import { describe, expect, it } from "vite-plus/test";
 
 import { configurationNames } from "./tab-configuration.ts";

@@ -14,9 +14,11 @@
  */
 import type { OnshapeConfigurationName } from "@cadsense/contracts";
 import {
-  allowedOnshapeCall,
   onshapeConfigurationNamesUrl,
   onshapeConfigurationParameters,
+} from "@cadsense/contracts/onshapeConfiguration";
+import {
+  allowedOnshapeCall,
   onshapeSourceKey,
   onshapeUrlConfiguration,
 } from "@cadsense/contracts/onshapeUrls";
