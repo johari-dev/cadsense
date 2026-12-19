@@ -9,9 +9,9 @@
  * shows a document, and again when the user comes back to the page, so a session that ended or
  * a sign-in made in another tab shows.
  *
- * It makes no Onshape call for the server: the background does (`onshape-calls.ts`). On a
- * document tab it keeps a port to the background, which runs the native host while a document
- * tab is open.
+ * It makes no Onshape call for the server: the background does (`onshape-calls.ts`), with or
+ * without an Onshape tab. Once the page shows a document it tells the background so
+ * (`ONSHAPE_TAB_OPENED`), which wakes it and connects the native host if it does not run.
  *
  * While the sidebar is open, the Onshape page is squeezed into the space beside it rather than
  * covered: see `SQUEEZE_CSS`. The sidebar and the button sit on `<html>`, outside that space.
@@ -33,8 +33,8 @@ import {
 } from "@cadsense/contracts/sidebarEmbed";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
+import { ONSHAPE_TAB_OPENED } from "./content-messages.ts";
 import { makeOnshapeSession } from "./onshape-session.ts";
-import { TAB_PORT_NAME } from "./ports.ts";
 import { tabAddress } from "./tab-address.ts";
 import { followStep, type FollowState } from "./tab-follow.ts";
 
@@ -128,7 +128,6 @@ const panelUrl = (tab: SidebarTab) =>
 /** The sidebar: its drag handle, the loading shell, and the frame with the sidebar's page. */
 let panel: { readonly box: HTMLDivElement; readonly frame: HTMLIFrameElement } | null = null;
 let open = false;
-let background: chrome.runtime.Port | null = null;
 /** The user pressed the Cadsense button: the next tab sent to the sidebar says so (`opened`). */
 let pressed = false;
 /** The tab the sidebar was last told about, sent again when the sign-in changes. */
@@ -197,25 +196,24 @@ const session = makeOnshapeSession({
     if (told) tellSidebar(told, false);
   },
 });
-/** Whether this page has asked Onshape who is signed in. It asks once it shows a document. */
-let askedSession = false;
-const askSessionOnce = () => {
-  if (askedSession || boundTo() === "") return;
-  askedSession = true;
+/** Whether this page has shown a document yet. */
+let shownDocument = false;
+/**
+ * The first time this page shows a document: it asks Onshape who is signed in, and tells the
+ * background a document tab opened. Called at load and at each poll, because Onshape moves from
+ * its document list to a document with no page load.
+ */
+const onFirstDocument = () => {
+  if (shownDocument || boundTo() === "") return;
+  shownDocument = true;
   void session.check();
+  // No answer comes. A background that cannot be reached has nothing to start.
+  chrome.runtime.sendMessage(ONSHAPE_TAB_OPENED).catch(() => {});
 };
-
-/** The port that keeps the native host running while this document tab is open. */
-function connect() {
-  background = chrome.runtime.connect({ name: TAB_PORT_NAME });
-  background.onDisconnect.addListener(() => {
-    background = null;
-  });
-}
 
 // Back from another tab, perhaps the one where the user signed in to Onshape.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible" && askedSession && !extensionGone())
+  if (document.visibilityState === "visible" && shownDocument && !extensionGone())
     void session.check();
 });
 
@@ -430,10 +428,8 @@ const poll = setInterval(() => {
     pageStyles.remove();
     return;
   }
-  // Also after the page moved from Onshape's document list to a document, and after the
-  // background's worker stopped and dropped the port.
-  if (!background && boundTo() !== "") connect();
-  askSessionOnce();
+  // Also after the page moved from Onshape's document list to a document.
+  onFirstDocument();
   // First what the page knows of its tab's name, which `follow` reads.
   page = followStep(page, { tab: boundTo(), title: document.title }, false).state;
   follow(false);
@@ -442,6 +438,5 @@ const poll = setInterval(() => {
   shown = current;
   showButton();
 }, 1000);
-if (boundTo() !== "") connect();
-askSessionOnce();
+onFirstDocument();
 showButton();

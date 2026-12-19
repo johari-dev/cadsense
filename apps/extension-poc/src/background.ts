@@ -11,23 +11,21 @@
  *   the desktop may have closed or restarted its server since the last one.
  * - Each Onshape call the host asks for is made here, with this browser's Onshape cookies
  *   (`onshape-calls.ts`). No Onshape tab takes part, so a tab that is frozen, reloading or
- *   closed changes nothing. The extension may reach cad.onshape.com because its content script
- *   runs there, and it reads the XSRF cookie through `chrome.cookies`.
+ *   closed changes nothing. The extension may reach cad.onshape.com (`host_permissions`), and
+ *   reads the XSRF cookie there through `chrome.cookies` (`cookies`).
  * - Who is signed in to Onshape comes from Onshape's `sessioninfo`, asked from here
  *   (`onshape-session.ts`): when the worker starts, when a call names its user, and when Onshape
  *   refuses a call's session. The host is told each change.
  *
  * What goes where is decided in `broker.ts`, which knows nothing of Chrome. This file gives it
- * Chrome's ports and decides who may connect: the server's token goes only to the extension's own
- * pages, and only a content script in a cad.onshape.com page counts as an Onshape tab. Both
- * listeners check the sender's origin.
+ * Chrome's port and checks who may ask: the server's token goes only to the extension's own
+ * pages, and only a content script in a cad.onshape.com page reports an Onshape tab.
  *
- * The host runs from the first Onshape document tab on, with no page open: the server can then
- * read Onshape through this browser for a sync started in the desktop app. It is let go when the
- * last tab and the last extension page have closed (`broker.ts`).
- *
- * An open port keeps a service worker alive, so the host connection lasts as long as an Onshape
- * tab or the host stays connected.
+ * The host runs as long as the browser: the worker connects it when it starts (here, and on
+ * `onStartup` and `onInstalled`), and a connected native port keeps the worker alive. A host that
+ * exits is started again after a wait (`broker.ts`). When the browser closes, the port closes and
+ * the host exits. An Onshape document tab that opens wakes the worker and asks for the host too,
+ * so a host installed while the browser ran is found then.
  *
  * Clicking the toolbar button opens `desktop.html` in a tab.
  */
@@ -36,9 +34,9 @@ import { fullTabSearch, isAppPath } from "@cadsense/contracts/sidebarEmbed";
 import * as Schema from "effect/Schema";
 
 import { makeBroker } from "./broker.ts";
+import { ONSHAPE_TAB_OPENED } from "./content-messages.ts";
 import { makeOnshapeCalls } from "./onshape-calls.ts";
 import { makeOnshapeSession } from "./onshape-session.ts";
-import { PAGE_PORT_NAME, TAB_PORT_NAME } from "./ports.ts";
 import {
   HOST_NAME,
   HostMessage,
@@ -97,27 +95,20 @@ const broker = makeBroker({
       refused: () => void session.check(),
     },
   }),
+  wait: (ms, run) => {
+    const timer = setTimeout(run, ms);
+    return () => clearTimeout(timer);
+  },
+  now: Date.now,
 });
 
+// The worker started: with the browser, after an install or an update, or for an event after it
+// had stopped. Each connects the host, once.
+broker.start();
+chrome.runtime.onStartup.addListener(broker.start);
+chrome.runtime.onInstalled.addListener(broker.start);
 // The host is told who is signed in from the start, not only once a call asks.
 void session.check();
-
-// A content script in a cad.onshape.com document tab holds a port for as long as its tab shows a
-// document, and an extension page (`desktop.html`) for as long as it is open. Neither carries
-// messages: the host runs while one is open. A port's name is whatever its opener wrote, so the
-// sender's origin decides.
-chrome.runtime.onConnect.addListener((port) => {
-  if (port.name === PAGE_PORT_NAME && port.sender?.origin === location.origin)
-    return port.onDisconnect.addListener(broker.pageConnected().disconnected);
-  const tabId = port.sender?.tab?.id;
-  if (
-    port.name !== TAB_PORT_NAME ||
-    port.sender?.origin !== ONSHAPE_PUBLIC_STACK_ORIGIN ||
-    tabId === undefined
-  )
-    return port.disconnect();
-  port.onDisconnect.addListener(broker.tabConnected(tabId).disconnected);
-});
 
 /** From `desktop.html`: open the desktop app in a tab of its own, at the route `path`. */
 export interface OpenTabRequest {
@@ -127,7 +118,12 @@ export interface OpenTabRequest {
 
 // From `desktop.html`. One request, one answer: it asks where the real Cadsense server is. Or,
 // for the app it frames as a sidebar: open the app in a tab of its own, at the same route.
+// From a content script in a cad.onshape.com document tab: the tab opened. It gets no answer.
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
+  if (sender.origin === ONSHAPE_PUBLIC_STACK_ORIGIN && message === ONSHAPE_TAB_OPENED) {
+    broker.onshapeTabOpened();
+    return false;
+  }
   // Only the extension's own pages may ask, not a content script in a web page: the answer to
   // `open_backend` holds the pages' credential for the server.
   if (sender.origin !== location.origin) return false;

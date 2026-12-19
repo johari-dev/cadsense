@@ -10,10 +10,11 @@
  *   await desktop.open()    // { httpUrl, token }, or it throws DesktopNotRunning
  *   await desktop.close()   // when the host exits
  *
- * The server gets the relay with no page asking. The browser starts the host for an Onshape
- * document tab alone, and a sync started in the desktop app must find this browser then. So
- * `start` gives the relay to a desktop that already runs, and between `start` and `close` the
- * host gives it to each server the desktop starts (see "The watch" below).
+ * The server gets the relay with no page asking. The browser starts the host when it starts,
+ * with no tab and no page open, and a sync started in the desktop app must find this browser
+ * then. So `start` gives the relay to a desktop that already runs, and between `start` and
+ * `close` the host gives it to each server the desktop starts (see "The watch" below), also a
+ * desktop that was not running when the host started.
  *
  * Hidden behind `open`, which runs for every `open_backend`:
  *
@@ -40,7 +41,7 @@
  * relay.
  *
  * `close` ends the watch and takes the relay back from the server it was last given to. It first
- * waits for an offer that is still on its way, so a host that is let go just after it started
+ * waits for an offer that is still on its way, so a host that exits just after it started
  * leaves no relay behind. That is best effort: the server drops a relay whose socket is gone
  * anyway.
  */

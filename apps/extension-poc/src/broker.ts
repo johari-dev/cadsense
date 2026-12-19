@@ -5,24 +5,28 @@
  * `background.ts` gives it Chrome's port, the calls (`onshape-calls.ts`) and who is signed in
  * (`onshape-session.ts`). Tests give it stand-ins.
  *
- *   const broker = makeBroker({ connectHost, extension, calls });
- *   const tab = broker.tabConnected(tabId);             // an Onshape document tab is open
- *   tab.disconnected();
- *   const page = broker.pageConnected();                // an extension page is open
- *   page.disconnected();
- *   broker.openBackend(respond);                        // a page asks where the server is
- *   broker.reportUser(userId);                          // who is signed in to Onshape now
+ *   const broker = makeBroker({ connectHost, extension, calls, wait, now });
+ *   broker.start();                    // the worker started: connect the host
+ *   broker.onshapeTabOpened();         // an Onshape document tab opened: connect it if it is not
+ *   broker.openBackend(respond);       // a page asks where the server is
+ *   broker.reportUser(userId);         // who is signed in to Onshape now
  *
  * Hidden behind that:
  *
- * - When the host runs. It starts when the first Onshape document tab connects, so the server
- *   can read Onshape through this browser before any extension page was opened: a host in
- *   attach mode gives the desktop's server its relay when it starts. It also starts for a page
- *   that asks for the server. It is let go, by closing its port, once no tab is connected, no
- *   page is open and no page waits for an answer.
- * - A host that goes away while a tab is connected is started again, once. If that one goes too
- *   without having said anything, the broker waits for a tab to connect, or for a page to ask.
- *   A host the browser did not find is started again only for a page that asks.
+ * - When the host runs. It follows the browser and the desktop, not tabs or pages. The host
+ *   starts with the worker (`start`), so a host in attach mode gives the desktop's server its
+ *   relay with no tab and no page open, and a desktop that starts later gets it from the host,
+ *   which watches the desktop's runtime file. The broker never lets the host go: it runs until
+ *   the browser closes, which closes its port.
+ * - A host that goes away is started again after a wait (`wait`). The wait is `FIRST_RETRY_MS`
+ *   after a host that ran `STEADY_MS` or more, and doubles after each one that went sooner, up
+ *   to `MAX_RETRY_MS`, so a host that cannot run is not started again and again. A wait longer
+ *   than the worker lives ends with the worker, and the next start of the worker tries again.
+ * - A host the browser did not find is not started again on a timer. A page that asks, an
+ *   Onshape tab that opens, and the next start of the worker try again: the person may have
+ *   installed Cadsense since.
+ * - Only one host runs. A start while one runs, or while a wait for one is on, does nothing. A
+ *   page that asks while a wait is on starts the host now, and the wait is called off.
  * - Each `open_backend` goes to the host. When the browser finds no host, or the host goes away,
  *   every page still waiting gets that as its answer.
  * - Each Onshape call the host asks for is made here (`calls`), whole, with the Onshape user it
@@ -56,11 +60,19 @@ import {
   type Verdict,
 } from "./protocol.ts";
 
-/** The native messaging port, as far as the broker uses it. `chrome.runtime.Port` is one. */
+/** The wait before a host that went away is started again, after one that ran for a while. */
+const FIRST_RETRY_MS = 1_000;
+/** The longest wait. A host that exits at once is started again at most this often. */
+const MAX_RETRY_MS = 5 * 60_000;
+/** A host that ran this long worked: the next wait is the first again. */
+const STEADY_MS = 30_000;
+
+/**
+ * The native messaging port, as far as the broker uses it. `chrome.runtime.Port` is one. The
+ * broker never closes it: the host runs until the browser closes, or until it exits.
+ */
 export interface HostPort {
   readonly postMessage: (message: ExtensionMessage) => void;
-  /** Closes the port, which ends the host. The port's own end is not reported after this. */
-  readonly disconnect: () => void;
 }
 
 /** What a host connection tells the broker. `disconnected` gets Chrome's own text for why. */
@@ -86,30 +98,29 @@ export function makeBroker(options: {
   /** What this extension says it is in `hello`. */
   readonly extension: Hello;
   readonly calls: OnshapeCalls;
+  /** Runs `run` after `ms`, and gives what calls it off. `setTimeout` in the worker. */
+  readonly wait: (ms: number, run: () => void) => () => void;
+  /** The time in milliseconds. `Date.now` in the worker. */
+  readonly now: () => number;
 }) {
   /** One connection to a host process. A host that starts again is another one. */
   interface Host {
     readonly port: HostPort;
-    /** Started in place of a host that went away, not for a tab or a page. */
-    readonly replacement: boolean;
-    /**
-     * Whether it has sent anything but its `hello`. One that has not may be a host that cannot
-     * run.
-     */
-    spoke: boolean;
+    /** When it started, as `now` gives it. */
+    readonly startedAt: number;
     /** What it said in its `hello`, and what the handshake decided. Null until it says it. */
     hello: { readonly said: Hello; readonly verdict: Verdict } | null;
   }
-  /** Onshape document tabs that are open, by tab id. A tab that connects again is a new entry. */
-  const tabs = new Map<number, object>();
   /** The Onshape calls running now, by call id, with the host connection that asked for each. */
   const calls = new Map<string, Host>();
   /** Pages waiting for the real Cadsense server, answered when the host reports it. */
   const waiters: Array<(answer: BackendAnswer) => void> = [];
-  /** How many extension pages are open. */
-  let pages = 0;
   let host: Host | null = null;
-  /** The browser found no host to start. Only a page that asks tries again. */
+  /** The wait for the next start, while one is on: what calls it off. */
+  let retry: (() => void) | null = null;
+  /** The wait after the next host that goes away soon after it started. */
+  let nextRetryMs = FIRST_RETRY_MS;
+  /** The browser found no host to start. Only a page, a tab or a new worker tries again. */
   let notInstalled = false;
   /** The Onshape user the browser is signed in as, or null: signed out, or not known. */
   let user: string | null = null;
@@ -129,38 +140,24 @@ export function makeBroker(options: {
     for (const [id, owner] of calls) if (owner === gone) stop(id);
   };
 
-  /** Starts a host. Chrome starts the process when the port opens. */
-  const startHost = (replacement: boolean) => {
+  /** Starts a host now, and calls off a wait for one. Chrome starts the process. */
+  const startHost = () => {
+    retry?.();
+    retry = null;
     // A port's events come later, never while it is being opened.
     const port = options.connectHost({
       message: (message) => onHostMessage(started, message),
       disconnected: (why) => onHostDisconnected(started, why),
     });
-    const started: Host = { port, replacement, spoke: false, hello: null };
+    const started: Host = { port, startedAt: options.now(), hello: null };
     host = started;
     // The first message, so the host knows what this extension can do before anything else.
     port.postMessage({ type: "hello", ...options.extension });
     return started;
   };
 
-  /** Starts the host for the open tabs, if it does not run. After a tab connected. */
-  const startForTabs = () => {
-    if (host === null && tabs.size > 0 && !notInstalled) startHost(false);
-  };
-
-  /** Lets the host go when nothing needs it. After a tab, a page or a waiting page has gone. */
-  const letGoIfIdle = () => {
-    if (host === null || tabs.size > 0 || pages > 0 || waiters.length > 0) return;
-    const idle = host;
-    host = null;
-    stopCallsOf(idle);
-    idle.port.disconnect();
-  };
-
   const answerWaiters = (answer: BackendAnswer) => {
     for (const respond of waiters.splice(0)) respond(answer);
-    // A page that asked and then closed held the host only for its answer.
-    letGoIfIdle();
   };
 
   /**
@@ -222,9 +219,6 @@ export function makeBroker(options: {
   const onHostMessage = (from: Host, message: HostMessage) => {
     // A connection that has ended asks for nothing.
     if (from !== host) return;
-    // Not for its `hello`, which it sends at once: one that then dies is still one that cannot
-    // run, and is not started again without end.
-    if (message.type !== "hello") from.spoke = true;
     switch (message.type) {
       case "hello": {
         const { type: _type, ...said } = message;
@@ -247,7 +241,6 @@ export function makeBroker(options: {
   };
 
   const onHostDisconnected = (gone: Host, why: string) => {
-    // A host this broker let go has no say any more.
     if (host !== gone) return;
     host = null;
     notInstalled = /not found/i.test(why);
@@ -258,13 +251,40 @@ export function makeBroker(options: {
       reason: notInstalled ? "not_installed" : "host_stopped",
       message: why,
     });
-    // A tab is open, so the server should still reach this browser: start the host again. Not a
-    // second time for one that went without a word, which may be a host that cannot run.
-    if (host === null && tabs.size > 0 && !notInstalled && !(gone.replacement && !gone.spoke))
-      startHost(true);
+    if (notInstalled) return;
+    // The server should still reach this browser: start a host again, after a wait that grows
+    // while hosts go soon after they start.
+    if (options.now() - gone.startedAt >= STEADY_MS) nextRetryMs = FIRST_RETRY_MS;
+    const ms = nextRetryMs;
+    nextRetryMs = Math.min(MAX_RETRY_MS, nextRetryMs * 2);
+    retry = options.wait(ms, () => {
+      retry = null;
+      // A host that started for a page in the meantime is the one.
+      if (host === null) startHost();
+    });
+  };
+
+  /** Starts the host unless one runs, or a wait for one is on. */
+  const startUnlessRunning = () => {
+    if (host === null && retry === null) startHost();
   };
 
   return {
+    /**
+     * The worker started: connect the host. Call it at the worker's top level and from
+     * `chrome.runtime.onStartup` and `onInstalled`: they report the one start, and only one
+     * host starts. After the browser found no host in this worker, it does nothing.
+     */
+    start: () => {
+      if (!notInstalled) startUnlessRunning();
+    },
+
+    /**
+     * An Onshape document tab opened. A host that runs, or waits to start again, stays as it
+     * is. One the browser did not find is looked for again.
+     */
+    onshapeTabOpened: startUnlessRunning,
+
     /**
      * A page asks where the real Cadsense server is. `respond` gets the host's answer, or why
      * there is none. Each ask goes to the host again, because the desktop may have closed or
@@ -274,45 +294,10 @@ export function makeBroker(options: {
     openBackend: (respond: (answer: BackendAnswer) => void, credential?: string) => {
       waiters.push(respond);
       // Also after the browser found no host: the person may have installed Cadsense since.
-      (host ?? startHost(false)).port.postMessage({
+      (host ?? startHost()).port.postMessage({
         type: "open_backend",
         ...(credential === undefined ? {} : { credential }),
       });
-    },
-
-    /**
-     * An extension page (`desktop.html`) is open. The host stays while one is: in its standalone
-     * mode the page's server lives and dies with the host. Call `disconnected` when the page
-     * goes.
-     */
-    pageConnected: () => {
-      pages++;
-      let open = true;
-      return {
-        disconnected: () => {
-          if (!open) return;
-          open = false;
-          pages--;
-          letGoIfIdle();
-        },
-      };
-    },
-
-    /**
-     * The Onshape document tab `tabId` is open (its content script connected). The host runs
-     * while one is. Call `disconnected` when it goes.
-     */
-    tabConnected: (tabId: number) => {
-      const tab = {};
-      tabs.set(tabId, tab);
-      startForTabs();
-      return {
-        disconnected: () => {
-          // A tab that connected again has a new entry, which stays.
-          if (tabs.get(tabId) === tab) tabs.delete(tabId);
-          letGoIfIdle();
-        },
-      };
     },
 
     /** Who is signed in to Onshape now, or null. The host is told when it changes. */
