@@ -5,6 +5,7 @@
 import { CAD_SYNC_STEPS, type CadOperationProgress } from "@cadsense/contracts";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { Badge } from "@cadsense/ui/badge";
 import { cn } from "@cadsense/ui/cn";
 
 const count = new Intl.NumberFormat();
@@ -40,6 +41,18 @@ export function cadSyncStepText(progress: CadOperationProgress, elapsedSeconds: 
   }
 }
 
+/**
+ * Marks a sync whose calls count against an Onshape API key. A browser sync gets none: Onshape does
+ * not count its calls.
+ */
+export function CadSyncApiBadge() {
+  return (
+    <Badge variant="metered" size="sm" data-api-badge="true" className="shrink-0">
+      API
+    </Badge>
+  );
+}
+
 function ToastFooter({ start, end }: { start: ReactNode; end: ReactNode }) {
   return (
     <span className="mt-1.5 flex flex-wrap justify-between gap-x-3 text-xs text-muted-foreground tabular-nums">
@@ -62,8 +75,9 @@ function useElapsedSeconds(since: string, ticking: boolean): number {
 }
 
 /**
- * The running sync's toast description: the step, one bar per step, and with `showApiCalls` the
- * Onshape API calls it used so far.
+ * The running sync's toast description: the step and one bar per step. A sync that chose an API
+ * key also gets the "API" badge and, with `showApiCalls`, the calls it used so far. A browser sync,
+ * or one that has not chosen yet, shows neither.
  */
 export function CadSyncProgressDescription({
   progress,
@@ -94,7 +108,14 @@ export function CadSyncProgressDescription({
       </span>
       <ToastFooter
         start={`Step ${index + 1} of ${CAD_SYNC_STEPS.length}`}
-        end={showApiCalls ? calls(progress.apiCalls) : null}
+        end={
+          progress.route === "api-key" ? (
+            <span className="flex items-center gap-1.5">
+              <CadSyncApiBadge />
+              {showApiCalls ? calls(progress.apiCalls) : null}
+            </span>
+          ) : null
+        }
       />
     </span>
   );

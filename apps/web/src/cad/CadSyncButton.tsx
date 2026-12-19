@@ -28,7 +28,7 @@ import { onshapeProjectEnvironment } from "../state/onshapeProjects";
 import { useAtomCommand } from "../state/use-atom-command";
 import type { Project } from "../types";
 import { cadSyncBlocker } from "./CadProjectState";
-import { CadSyncProgressDescription } from "./CadSyncToast";
+import { CadSyncApiBadge, CadSyncProgressDescription } from "./CadSyncToast";
 import type * as CadSyncSentences from "./CadSyncToast.logic";
 
 type CadSyncRoot = Extract<CadUserStartInput, { kind: "sync" }>["root"];
@@ -323,6 +323,17 @@ export function CadSyncButton({
       // How the sync reached Onshape, in one sentence. None for local CAD.
       const route =
         sentences && outcome.apiCalls ? sentences.cadSyncRouteSentence(outcome.apiCalls) : null;
+      // A sync that spent an API key's calls carries the "API" badge; a browser sync none. An
+      // error toast keeps its plain text, which its copy button copies.
+      const metered = (description: string) =>
+        outcome.apiCalls?.route === "api-key" ? (
+          <span className="flex items-start gap-1.5">
+            <CadSyncApiBadge />
+            <span>{description}</span>
+          </span>
+        ) : (
+          description
+        );
       if (outcome.status === "failed")
         show({
           type: "error",
@@ -335,13 +346,13 @@ export function CadSyncButton({
         show({
           type: "info",
           title: `${name} is already up to date`,
-          ...(route ? { description: route } : {}),
+          ...(route ? { description: metered(route) } : {}),
         });
       else
         show({
           type: "success",
           title: `${name} synced`,
-          description: route ? `${text} ${route}` : text,
+          description: route ? metered(`${text} ${route}`) : text,
         });
     };
     // The sentences load with the first finished sync, so they stay out of the app's first chunk.

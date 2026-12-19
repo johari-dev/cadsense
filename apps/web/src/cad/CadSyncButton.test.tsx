@@ -52,6 +52,7 @@ vi.mock("../hooks/useSettings", () => ({
 }));
 vi.mock("../state/cadProgress", () => ({ cadProgressEnvironment: { watch: () => null } }));
 import { CadSyncButton } from "./CadSyncButton";
+import { CadSyncApiBadge } from "./CadSyncToast";
 
 const decodeProject = Schema.decodeUnknownSync(OrchestrationProjectShell);
 const decodeCad = Schema.decodeUnknownSync(CadProjectState);
@@ -147,6 +148,19 @@ const text = (tree: ReactNode): string => {
   if (Array.isArray(tree)) return tree.map(text).join("");
   if (!isValidElement<Props>(tree)) return "";
   return text(tree.props.children) + text(tree.props.render);
+};
+/** Whether the tree has the "API" badge a sync on an API key gets. */
+const hasApiBadge = (tree: ReactNode): boolean => {
+  if (Array.isArray(tree)) return tree.some(hasApiBadge);
+  if (!isValidElement<Props>(tree)) return false;
+  return tree.type === CadSyncApiBadge || hasApiBadge(tree.props.children);
+};
+/** The description of the toast the sync last updated. */
+const lastToastDescription = (): ReactNode => {
+  const options: unknown = toastUpdate.mock.lastCall?.[1];
+  if (typeof options !== "object" || options === null || !("description" in options)) return null;
+  const { description } = options;
+  return typeof description === "string" || isValidElement(description) ? description : null;
 };
 const render = (project: TestProject, rootId: string | null) => {
   hooks.beginRender();
@@ -508,12 +522,15 @@ describe("CAD panel Sync button", () => {
       roots[0]!.rootId,
     );
     await settle();
-    expect(toastUpdate).toHaveBeenLastCalledWith("loading-toast", {
-      type: "success",
-      title: "Robot synced",
-      description:
-        "Chats showing it now show the new revision. No Onshape tab was open, so it used Team CAD key: 38 calls, 2,050 left this year.",
-    });
+    expect(toastUpdate).toHaveBeenLastCalledWith(
+      "loading-toast",
+      expect.objectContaining({ type: "success", title: "Robot synced" }),
+    );
+    // A sync that spent an API key's calls carries the "API" badge beside its sentence.
+    expect(hasApiBadge(lastToastDescription())).toBe(true);
+    expect(text(lastToastDescription())).toBe(
+      "Chats showing it now show the new revision. No Onshape tab was open, so it used Team CAD key: 38 calls, 2,050 left this year.",
+    );
     hooks.reset();
     press(before, roots[0]!.rootId);
     await settle();
