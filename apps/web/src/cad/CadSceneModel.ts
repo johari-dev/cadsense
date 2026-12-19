@@ -219,12 +219,41 @@ export const buildCadSceneModel = (
         : visibleBounds
       : fitBounds;
   };
+  const extents = new Map<string, readonly [number, number, number] | null>();
+  /**
+   * The size of an occurrence's geometry along its own part frame's axes, in meters, so a part
+   * placed at an angle still reports its length. Null for an occurrence without geometry.
+   */
+  const partExtents = (id: string) => {
+    const cached = extents.get(id);
+    if (cached !== undefined) return cached;
+    const entry = objects.get(id);
+    const box = new THREE.Box3();
+    if (entry) {
+      // Relative to the occurrence's own group, which cancels its placement and any explosion.
+      const toPart = entry.object.matrixWorld.clone().invert();
+      entry.object.traverse((object) => {
+        if (!(object instanceof THREE.Mesh)) return;
+        const geometry: THREE.BufferGeometry = object.geometry;
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        if (geometry.boundingBox)
+          box.union(
+            geometry.boundingBox.clone().applyMatrix4(toPart.clone().multiply(object.matrixWorld)),
+          );
+      });
+    }
+    const size = box.isEmpty() ? null : box.getSize(new THREE.Vector3());
+    const result = size ? ([size.x, size.y, size.z] as const) : null;
+    extents.set(id, result);
+    return result;
+  };
   return {
     group,
     bounds,
     objects,
     index,
     apply,
+    partExtents,
     isClipped,
     clippingPlanes: () => planes,
     visibleBounds: () => shownBounds.clone(),

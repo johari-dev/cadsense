@@ -9,6 +9,7 @@ import {
   EyeSlashIcon,
   BoundingBoxIcon as Focus,
   HighlighterIcon as Highlighter,
+  InfoIcon,
   IntersectIcon as Blend,
   MagnifyingGlassIcon,
   PartDrawingIcon,
@@ -62,6 +63,7 @@ export function CadHierarchyTree({
   onChange,
   fullHeight = false,
   onOpenDrawing,
+  onInspect,
 }: {
   manifest: CadSnapshotManifest;
   view: CadViewState;
@@ -70,6 +72,8 @@ export function CadHierarchyTree({
   fullHeight?: boolean;
   /** Right-clicking a row offers a part drawing, or a packet of drawings for an assembly. */
   onOpenDrawing?: (occurrenceIds: string[], title: string) => void;
+  /** The same menu shows a part's details in the part inspector. */
+  onInspect?: (occurrenceId: string) => void;
 }) {
   const index = useMemo(() => indexCadSnapshot(manifest), [manifest]);
   const highlighted = useMemo(
@@ -488,6 +492,20 @@ export function CadHierarchyTree({
                 <Focus size={14} />
                 Isolate
               </button>
+              {single && onInspect && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent"
+                  onClick={() => {
+                    setMenu(null);
+                    onInspect(menu.id);
+                  }}
+                >
+                  <InfoIcon size={14} />
+                  Show details
+                </button>
+              )}
             </div>
           );
         })()}
