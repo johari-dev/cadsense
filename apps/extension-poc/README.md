@@ -210,6 +210,9 @@ The host starts its own server here. There are no fakes.
 - The sidebar in the Onshape page: relay through the tab, binding to the document, resize, tab
   following, close and reopen, full tab, and an extension reload. The profile is signed out of
   Onshape, so the import ends at "Sign in to Onshape".
+- Calls tied to one browser and one account, sent to the relay as the server would send them:
+  the relay says who it is, a call that names it goes through the tab, a call that names
+  another relay goes nowhere, and the signed-out tab refuses a call that names an Onshape user.
 
 Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-desktop/<timestamp>/`, with
 `home/`, the host's data with the server's under `app/`.

@@ -28,6 +28,20 @@
  * 11. The page's port to the background closes, and its fetches run on for nobody.
  * 12. A finished call stays in the table for good.
  * 13. The same call arrives twice, and is made twice.
+ *
+ * Who a call runs as:
+ *
+ * 14. A call that names an Onshape user runs though the page is signed in as another user, as
+ *     none, or has not learned who.
+ * 15. That refusal is sent as a plain failure, and the server cannot tell it from a call the
+ *     tab could not make.
+ * 16. The page knows an old user: the person signed in as another one in another tab. A read
+ *     that names the new user is refused, though one look at Onshape would let it run.
+ * 17. A call that changes something (a POST) runs on what the page knew, without a new look at
+ *     who is signed in, and so as a user the server did not name.
+ * 18. A call that names no user asks who is signed in, which is one more request for each
+ *     call, or is refused for who is.
+ * 19. The call is stopped while the page asks who is signed in, and is made anyway.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -52,8 +66,17 @@ const settle = async () => {
  * waits for `answer`, and its body for `body.send` and `body.end`. `obeysAbort` false makes a
  * fetch that ignores its signal, as a stand-in for one that answers just as it is stopped.
  */
-function start(options: { readonly obeysAbort?: boolean; readonly pieceBytes?: number } = {}) {
+function start(
+  options: {
+    readonly obeysAbort?: boolean;
+    readonly pieceBytes?: number;
+    /** Who the page is signed in as: what it knew (`fresh` false), and what Onshape says now. */
+    readonly user?: (fresh: boolean) => string | null | Promise<string | null>;
+  } = {},
+) {
   const sent: TabMessage[] = [];
+  /** Each time the page was asked who is signed in: whether Onshape had to be asked anew. */
+  const looks: boolean[] = [];
   const fetches: Array<{
     readonly url: string;
     readonly init: RequestInit;
@@ -95,6 +118,10 @@ function start(options: { readonly obeysAbort?: boolean; readonly pieceBytes?: n
     send: (message) => sent.push(message),
     xsrfToken: () => "xsrf-token",
     sessionRefused: () => void refusals++,
+    signedInUser: async (fresh) => {
+      looks.push(fresh);
+      return (await options.user?.(fresh)) ?? null;
+    },
     ...(options.pieceBytes === undefined ? {} : { pieceBytes: options.pieceBytes }),
   });
   const ask = (
@@ -106,7 +133,7 @@ function start(options: { readonly obeysAbort?: boolean; readonly pieceBytes?: n
       request: { id, method: "GET", url: READ, accept: "application/json", ...request },
     });
   const cancel = (id: string) => calls.handle({ type: "cancel", id });
-  return { calls, sent, fetches, ask, cancel, refusals: () => refusals };
+  return { calls, sent, fetches, looks, ask, cancel, refusals: () => refusals };
 }
 
 const text = (data: string) => atob(data);
@@ -302,5 +329,83 @@ describe("cancelling", () => {
     // A call that ended can be stopped no more: its signal stays as it was.
     cancel("whole");
     expect(fetches[0]!.init.signal?.aborted).toBe(false);
+  });
+});
+
+describe("who a call runs as", () => {
+  const wrongUser = (id: string) => ({
+    type: "fetched",
+    id,
+    status: 0,
+    contentType: null,
+    retryAfter: null,
+    refused: "wrong-user",
+  });
+
+  it("makes a call that names the page's user, and none that names another (14, 15)", async () => {
+    for (const signedInAs of ["user-b", null]) {
+      const { sent, fetches, ask } = start({ user: () => signedInAs });
+      ask("call-1", { asUser: "user-a" });
+      await settle();
+      expect(fetches).toEqual([]);
+      expect(sent).toEqual([wrongUser("call-1")]);
+    }
+    const { sent, fetches, ask } = start({ user: () => "user-a" });
+    ask("call-1", { asUser: "user-a" });
+    await settle();
+    expect(fetches).toHaveLength(1);
+    expect(sent).toEqual([]);
+  });
+
+  it("looks at Onshape once more before it refuses a read for the user it knew (16)", async () => {
+    // The page knew user-a. The person has since signed in as user-b in another tab.
+    const { sent, fetches, looks, ask } = start({ user: (fresh) => (fresh ? "user-b" : "user-a") });
+    ask("for-b", { asUser: "user-b" });
+    await settle();
+    expect(looks).toEqual([false, true]);
+    expect(fetches).toHaveLength(1);
+    // A read for the user it knew runs on what it knew: one look, and no request to Onshape.
+    ask("for-a", { asUser: "user-a" });
+    await settle();
+    expect(looks).toEqual([false, true, false]);
+    expect(fetches).toHaveLength(2);
+    expect(sent).toEqual([]);
+  });
+
+  it("asks Onshape who is signed in before each call that changes something (17)", async () => {
+    // What the page knew says user-a. Onshape now says user-b.
+    const { sent, fetches, looks, ask } = start({ user: (fresh) => (fresh ? "user-b" : "user-a") });
+    ask("write-as-a", { method: "POST", url: EXPORT, body: EXPORT_BODY, asUser: "user-a" });
+    await settle();
+    expect(looks).toEqual([true]);
+    expect(fetches).toEqual([]);
+    expect(sent).toEqual([wrongUser("write-as-a")]);
+
+    ask("write-as-b", { method: "POST", url: EXPORT, body: EXPORT_BODY, asUser: "user-b" });
+    await settle();
+    expect(looks).toEqual([true, true]);
+    expect(fetches).toHaveLength(1);
+  });
+
+  it("asks nobody who is signed in for a call that names no user (18)", async () => {
+    const { fetches, looks, ask } = start({ user: () => null });
+    ask("read");
+    ask("export", { method: "POST", url: EXPORT, body: EXPORT_BODY });
+    await settle();
+    expect(looks).toEqual([]);
+    expect(fetches).toHaveLength(2);
+  });
+
+  it("makes no call that was stopped while the page asked who is signed in (19)", async () => {
+    const asked = Promise.withResolvers<string | null>();
+    const { sent, fetches, ask, cancel, calls } = start({ user: () => asked.promise });
+    ask("call-1", { asUser: "user-a" });
+    await settle();
+    cancel("call-1");
+    asked.resolve("user-a");
+    await settle();
+    expect(fetches).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(calls.running()).toBe(0);
   });
 });

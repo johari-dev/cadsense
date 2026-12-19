@@ -29,8 +29,16 @@ export const ExtensionMessage = Schema.Union([
     status: Schema.Number,
     contentType: Schema.NullOr(Schema.String),
     retryAfter: Schema.NullOr(Schema.String),
-    /** With status 0: the browser had no Onshape tab to take the call. */
-    noTab: Schema.optionalKey(Schema.Literal(true)),
+    /**
+     * With status 0, when the call was refused before any tab made it:
+     *
+     * - `no-tab`: the browser had no Onshape tab to take the call.
+     * - `wrong-user`: the call named an Onshape user (`asUser`), and the tab is signed in as
+     *   another, as none, or does not know who.
+     *
+     * Without it, a tab took the call and could not make it.
+     */
+    refused: Schema.optionalKey(Schema.Literals(["no-tab", "wrong-user"])),
   }),
   /** One base64 piece of that answer's body. Every answer with a status ends with a `last` piece. */
   Schema.Struct({
@@ -39,6 +47,12 @@ export const ExtensionMessage = Schema.Union([
     data: Schema.String,
     last: Schema.Boolean,
   }),
+  /**
+   * The Onshape user the browser's tabs report now, or null: signed out, not known yet, or no
+   * Onshape tab is open. Sent when it changes, and to a host that starts while one is known.
+   * The host tells a server that asks who its relay is.
+   */
+  Schema.Struct({ type: Schema.Literal("onshape_user"), userId: Schema.NullOr(Schema.String) }),
 ]);
 export type ExtensionMessage = typeof ExtensionMessage.Type;
 
@@ -66,6 +80,11 @@ export const HostMessage = Schema.Union([
     accept: Schema.String,
     /** JSON text. Present on a POST. */
     body: Schema.optionalKey(Schema.String),
+    /**
+     * The Onshape user the call must run as (the `id` of Onshape's `sessioninfo`). The tab
+     * refuses the call unless it is signed in as that user. Without it, whoever is signed in.
+     */
+    asUser: Schema.optionalKey(Schema.String),
   }),
   /**
    * The server stopped waiting for the `onshape_request` with this id: its deadline passed, its
@@ -100,6 +119,11 @@ export interface TabInfo {
   readonly title: string;
   /** Null until Onshape has answered the sign-in check. */
   readonly signedIn: boolean | null;
+  /**
+   * The signed-in Onshape user: the `id` in Onshape's `sessioninfo` answer. Null when signed
+   * out, not answered yet, or the answer had no id.
+   */
+  readonly userId: string | null;
 }
 
 /** A content script to the background: its page, and the answer to an Onshape call in pieces. */
@@ -112,6 +136,8 @@ export type TabMessage =
       readonly status: number;
       readonly contentType: string | null;
       readonly retryAfter: string | null;
+      /** With status 0: the call named a user the page is not signed in as, so it was not made. */
+      readonly refused?: "wrong-user";
     }
   | { readonly type: "chunk"; readonly id: string; readonly data: string; readonly last: boolean };
 
@@ -122,6 +148,9 @@ export type TabMessage =
 export type TabRequest =
   | {
       readonly type: "fetch";
-      readonly request: Pick<OnshapeRequest, "id" | "method" | "url" | "accept" | "body">;
+      readonly request: Pick<
+        OnshapeRequest,
+        "id" | "method" | "url" | "accept" | "body" | "asUser"
+      >;
     }
   | { readonly type: "cancel"; readonly id: string };

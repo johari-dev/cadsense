@@ -42,6 +42,11 @@
  * 19. The host sends the browser an answer nobody asked for when the file changes.
  * 20. The watch keeps the host from exiting when the browser goes (covered by 11).
  *
+ * And a server that ties an operation to one browser and one Onshape account:
+ *
+ * 29. The host drops what the browser reports about its Onshape user, or its relay answers
+ *     under an id its calls do not carry. A server that asks who the relay is cannot use it.
+ *
  * And a host the browser starts for an Onshape tab, with no page that asks:
  *
  * 25. The desktop already runs, and its server gets no relay until a page asks. A sync started
@@ -432,7 +437,7 @@ describe("the host in attach mode", () => {
     expect(await host.ask()).toMatchObject(notRunning);
   });
 
-  it("6, 7: answers with the file's server, and gives it a relay that takes its calls", async () => {
+  it("6, 7, 29: answers with the file's server, and gives it a relay that takes its calls", async () => {
     const home = makeHome();
     const server = await startDesktopServer("desktop-token");
     const runtimeFile = NodePath.join(home, "base dir & %x%", "runtime", "server.json");
@@ -489,9 +494,34 @@ describe("the host in attach mode", () => {
       status: 0,
       contentType: null,
       retryAfter: null,
-      noTab: true,
+      refused: "no-tab",
     });
     expect(await relayed).toEqual({ status: 503, verdict: "no-tab" });
+
+    // 29: the server asks who the relay is. The call above carried the relay's id, and the
+    // relay names the Onshape user the browser reported, once the host has read that message.
+    const whoIs = () =>
+      new Promise<unknown>((resolve, reject) => {
+        NodeHttp.request(
+          { socketPath, path: "/relay", headers: { "x-cadsense-relay-secret": secret } },
+          (response) => {
+            const chunks: Buffer[] = [];
+            response.on("data", (chunk: Buffer) => chunks.push(chunk));
+            response.on("end", () => resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))));
+          },
+        )
+          .on("error", reject)
+          .end();
+      });
+    const relayId = request.id.split(":")[0];
+    expect(await whoIs()).toEqual({ id: relayId, userId: null });
+    host.send({ type: "onshape_user", userId: "onshape-user-a" });
+    let said = await whoIs();
+    for (let tries = 0; tries < 200 && JSON.stringify(said).includes("null"); tries++) {
+      await sleep(25);
+      said = await whoIs();
+    }
+    expect(said).toEqual({ id: relayId, userId: "onshape-user-a" });
 
     // 13: the log beside the runtime file names the server, and neither of its secrets.
     const log = NodeFS.readFileSync(

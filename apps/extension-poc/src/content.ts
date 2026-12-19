@@ -11,7 +11,9 @@
  * - It reports which Onshape tab is open and whether the user is signed in, to the background and
  *   to the open sidebar. It asks Onshape (`sessioninfo`) at load, again when a relayed call is
  *   refused with 401 or 403, and again when the user comes back to the page, so a session that
- *   ended or a sign-in made in another tab shows.
+ *   ended or a sign-in made in another tab shows. The background also gets the signed-in user's
+ *   id, which the server can tie a call to: such a call runs here only while that user is
+ *   signed in.
  * - It makes Onshape API calls for the review. A fetch from here is same-origin, so it carries the
  *   user's Onshape session, and no API key is needed. `tab-calls.ts` makes them:
  *   `allowedOnshapeCall` decides which calls, and a call the server stopped waiting for is
@@ -129,8 +131,19 @@ const panelUrl = (tab: SidebarTab) =>
 let panel: { readonly box: HTMLDivElement; readonly frame: HTMLIFrameElement } | null = null;
 let open = false;
 let background: chrome.runtime.Port | null = null;
-/** The page's Onshape sign-in, from `sessioninfo`. Null until Onshape has answered. */
-let session: OnshapePageSession | null = null;
+/**
+ * The page's Onshape sign-in, from `sessioninfo`. Null until Onshape has answered. `userId` is
+ * the signed-in user's id in that answer, which the server can tie a call to. The sidebar gets
+ * the sign-in and the name, not the id.
+ */
+let session: (OnshapePageSession & { readonly userId: string | null }) | null = null;
+/** When Onshape last answered `sessioninfo`, as `Date.now()` gives it. */
+let sessionAnsweredAt = 0;
+/**
+ * How long that answer stands for who is signed in, for a read that names its user. After it,
+ * such a read asks Onshape again first. The page runs no timer for this.
+ */
+const SESSION_FRESH_MS = 30_000;
 /** The user pressed the Cadsense button: the next tab sent to the sidebar says so (`opened`). */
 let pressed = false;
 /** The tab the sidebar was last told about, sent again when the sign-in changes. */
@@ -195,6 +208,7 @@ const report = () => {
       url: onTab ? location.href : null,
       title: document.title,
       signedIn: session?.signedIn ?? null,
+      userId: session?.userId ?? null,
     },
   });
 };
@@ -211,6 +225,12 @@ const calls = makeTabCalls({
     return cookie === undefined ? undefined : decodeURIComponent(cookie);
   },
   sessionRefused: () => void checkSession(),
+  signedInUser: async (fresh) => {
+    const ask = fresh || session === null || Date.now() - sessionAnsweredAt > SESSION_FRESH_MS;
+    // An answer Onshape did not give leaves the user not known, whatever the page knew before.
+    if (ask && !(await checkSession())) return null;
+    return session?.userId ?? null;
+  },
 });
 
 function connect() {
@@ -237,27 +257,46 @@ function sessionName(info: unknown): string | null {
   return text("name") || [text("firstName"), text("lastName")].join(" ").trim() || null;
 }
 
-let checking: Promise<void> | null = null;
 /**
- * Asks Onshape whether this page is signed in. A signed-in session gets its user, with a name. A
- * visitor on a public link gets 204 and no body. Any other answer leaves what is known as it was.
- * One question at a time: a burst of refused calls asks once. Tells the background and the
- * sidebar when the answer changed.
+ * The user's id in a `sessioninfo` answer, if it has one. Onshape's API description gives the
+ * answer (`BTUserOAuth2SummaryInfo`) an `id`, "Id of the resource", beside the `name` above.
  */
-function checkSession(): Promise<void> {
+function sessionUserId(info: unknown): string | null {
+  if (typeof info !== "object" || info === null) return null;
+  const id: unknown = Reflect.get(info, "id");
+  return typeof id === "string" && id.trim() !== "" ? id.trim() : null;
+}
+
+let checking: Promise<boolean> | null = null;
+/**
+ * Asks Onshape whether this page is signed in, and gives whether Onshape answered. A signed-in
+ * session gets its user, with a name and an id. A visitor on a public link gets 204 and no body.
+ * Any other answer leaves what is known as it was. One question at a time: a burst of refused
+ * calls asks once. Tells the background and the sidebar when the answer changed.
+ */
+function checkSession(): Promise<boolean> {
   checking ??= fetch(`${ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_BASE_PATH}/users/sessioninfo`)
     .then(async (response) => {
-      if (response.status !== 200 && response.status !== 204) return;
-      const next: OnshapePageSession =
+      if (response.status !== 200 && response.status !== 204) return false;
+      const info: unknown =
+        response.status === 200 ? await response.json().catch(() => null) : null;
+      const next: NonNullable<typeof session> =
         response.status === 200
-          ? { signedIn: true, name: sessionName(await response.json().catch(() => null)) }
-          : { signedIn: false, name: null };
-      if (session?.signedIn === next.signedIn && session.name === next.name) return;
+          ? { signedIn: true, name: sessionName(info), userId: sessionUserId(info) }
+          : { signedIn: false, name: null, userId: null };
+      sessionAnsweredAt = Date.now();
+      if (
+        session?.signedIn === next.signedIn &&
+        session.name === next.name &&
+        session.userId === next.userId
+      )
+        return true;
       session = next;
       report();
       if (told) tellSidebar(told, false);
+      return true;
     })
-    .catch(() => undefined)
+    .catch(() => false)
     .finally(() => {
       checking = null;
     });
@@ -402,7 +441,10 @@ function tellSidebar(tab: SidebarTab, opened: boolean) {
       cadsenseTab: {
         ...tab,
         ...(opened ? { opened: true } : {}),
-        ...(session === null ? {} : { session }),
+        // The sidebar shows who is signed in by name. The id is for the server's calls only.
+        ...(session === null
+          ? {}
+          : { session: { signedIn: session.signedIn, name: session.name } }),
       },
     } satisfies SidebarEmbedMessage,
     extensionOrigin,

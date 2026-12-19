@@ -5,6 +5,7 @@
  *
  *   const relay = yield* fakeRelay(200);   // scoped: closes with the test
  *   relay.socketPath, relay.secret         // what a host registers
+ *   relay.id                               // the id it answers under
  *   relay.calls                            // each call it accepted
  *   relay.abandoned                        // each call the server stopped waiting for
  *   relay.refused                          // the secret of each call it refused
@@ -15,6 +16,12 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import {
+  ONSHAPE_RELAY_ID_HEADER,
+  ONSHAPE_RELAY_STATUS_PATH,
+  ONSHAPE_RELAY_USER_HEADER,
+  type OnshapeSessionRelayStatus,
+} from "@cadsense/contracts";
 import { HostProcessPlatform } from "@cadsense/shared/hostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -42,6 +49,11 @@ export interface FakeRelayCall {
  * A call whose connection closes before its answer ended is one the server stopped waiting for:
  * the real host then tells the tab to stop it. Such calls are in `abandoned`, and the first one
  * completes `stopped`.
+ *
+ * Like the host, it has an id of its own, and says it and the browser's Onshape user (`user()`)
+ * when asked (`ONSHAPE_RELAY_STATUS_PATH`). A call that names another relay is refused and kept
+ * in `misdirected`. A call that must run as a user the browser is not signed in as is refused
+ * and kept in `wrongUser`. Neither is in `calls`: no tab made them.
  */
 export const fakeRelay = (
   status: number | ((call: FakeRelayCall) => number),
@@ -54,6 +66,10 @@ export const fakeRelay = (
     readonly stopped?: Deferred.Deferred<void>;
     readonly noTab?: () => boolean;
     readonly loseReply?: () => boolean;
+    /** The Onshape user the browser's tab is signed in as. Null, the default, is none known. */
+    readonly user?: () => string | null;
+    /** The id the relay answers under, when it gives one: another host on this socket. */
+    readonly id?: () => string | undefined;
   },
 ) =>
   Effect.acquireRelease(
@@ -68,15 +84,38 @@ export const fakeRelay = (
         const calls: Array<FakeRelayCall> = [];
         const abandoned: Array<FakeRelayCall> = [];
         const refused: Array<string | string[] | undefined> = [];
+        const misdirected: Array<string | string[]> = [];
+        const wrongUser: Array<string | string[]> = [];
+        const ownId = `fake-${NodePath.basename(directory)}`;
+        const id = () => options?.id?.() ?? ownId;
         const server = NodeHttp.createServer((incoming, outgoing) => {
           const sent = incoming.headers["x-cadsense-relay-secret"];
           if (sent !== secret) {
             refused.push(sent);
             return outgoing.writeHead(502, { "x-cadsense-relay": "unauthorized" }).end();
           }
+          const asked = new URL(incoming.url ?? "", "http://relay");
+          if (incoming.method === "GET" && asked.pathname === ONSHAPE_RELAY_STATUS_PATH) {
+            const said: OnshapeSessionRelayStatus = { id: id(), userId: options?.user?.() ?? null };
+            return outgoing
+              .writeHead(200, { "content-type": "application/json" })
+              .end(JSON.stringify(said));
+          }
+          // A call for one relay only: this one must be it.
+          const named = incoming.headers[ONSHAPE_RELAY_ID_HEADER];
+          if (named !== undefined && named !== id()) {
+            misdirected.push(named);
+            return outgoing.writeHead(421, { "x-cadsense-relay": "wrong-relay" }).end();
+          }
+          // A call that must run as one Onshape user: the browser's tab must be signed in as it.
+          const asUser = incoming.headers[ONSHAPE_RELAY_USER_HEADER];
+          if (asUser !== undefined && asUser !== (options?.user?.() ?? null)) {
+            wrongUser.push(asUser);
+            return outgoing.writeHead(409, { "x-cadsense-relay": "wrong-user" }).end();
+          }
           const call: FakeRelayCall = {
             method: incoming.method ?? "",
-            url: new URL(incoming.url ?? "", "http://relay").searchParams.get("url") ?? "",
+            url: asked.searchParams.get("url") ?? "",
             headers: incoming.headers,
           };
           calls.push(call);
@@ -114,7 +153,17 @@ export const fakeRelay = (
               resolve();
             });
           }));
-        return { socketPath, secret, calls, abandoned, refused, close: Effect.promise(close) };
+        return {
+          id: ownId,
+          socketPath,
+          secret,
+          calls,
+          abandoned,
+          refused,
+          misdirected,
+          wrongUser,
+          close: Effect.promise(close),
+        };
       }),
     ),
     ({ close }) => close,

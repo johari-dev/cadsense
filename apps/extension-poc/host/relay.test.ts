@@ -43,6 +43,18 @@
  * 16. The server stops waiting while the body is on its way: the status and some pieces went
  *     out already. The browser is not told, or a later piece is written to a closed response.
  * 17. The browser is told to stop a call that ended as it should, or is told twice.
+ *
+ * One browser, one account. The server ties an operation to one relay and one Onshape user:
+ *
+ * 18. Asked who it is, the relay gives no id, one that changes, or the id of another host. Or
+ *     it answers a caller without the secret.
+ * 19. It names a user the browser did not report, or keeps the old one after the browser
+ *     reported another, or none.
+ * 20. A call that names another relay is passed to a tab.
+ * 21. A call that names a user reaches the browser without the name, so no tab can check it.
+ *     Or a call that names none arrives with one.
+ * 22. A tab's refusal for the wrong user comes back as a bare 502 or as no-tab. The server
+ *     cannot tell it from a tab that failed, or from a browser with no tab.
  */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -93,24 +105,26 @@ async function startRelay(secret: string | null = SECRET) {
  * Sends one call as the server does. `answer` resolves with the status, the relay's verdict
  * header, and the body. `request` is the request, to abort it.
  */
-function call(socketPath: string, headers: Record<string, string>, url = READ) {
+function call(
+  socketPath: string,
+  headers: Record<string, string>,
+  url = READ,
+  path = `/?url=${encodeURIComponent(url)}`,
+) {
   let request!: NodeHttp.ClientRequest;
   const answer = new Promise<{ status: number; verdict: unknown; body: string }>(
     (resolve, reject) => {
-      request = NodeHttp.request(
-        { socketPath, method: "GET", path: `/?url=${encodeURIComponent(url)}`, headers },
-        (response) => {
-          const chunks: Buffer[] = [];
-          response.on("data", (chunk: Buffer) => chunks.push(chunk));
-          response.on("end", () =>
-            resolve({
-              status: response.statusCode ?? 0,
-              verdict: response.headers["x-cadsense-relay"],
-              body: Buffer.concat(chunks).toString("utf8"),
-            }),
-          );
-        },
-      );
+      request = NodeHttp.request({ socketPath, method: "GET", path, headers }, (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () =>
+          resolve({
+            status: response.statusCode ?? 0,
+            verdict: response.headers["x-cadsense-relay"],
+            body: Buffer.concat(chunks).toString("utf8"),
+          }),
+        );
+      });
       request.on("error", reject);
       request.end();
     },
@@ -293,6 +307,83 @@ describe("cancelling", () => {
   });
 });
 
+describe("one browser, one account", () => {
+  const headers = { "x-cadsense-relay-secret": SECRET };
+  /** Asks a relay who it is, as the server does. */
+  const whoIs = (socketPath: string, sent: Record<string, string> = headers) =>
+    call(socketPath, sent, READ, "/relay").answer;
+
+  it("says who it is to a caller with the secret: one id for its life, and the browser's user (18, 19)", async () => {
+    const { relay, socketPath, sent } = await startRelay();
+    const other = await startRelay();
+    const first = await whoIs(socketPath);
+    expect(first.status).toBe(200);
+    expect(JSON.parse(first.body)).toEqual({ id: relay.id, userId: null });
+    expect(relay.id.length).toBeGreaterThan(8);
+    expect(other.relay.id).not.toBe(relay.id);
+
+    // The browser reports who is signed in, then someone else, then nobody.
+    for (const userId of ["user-a", "user-b", null]) {
+      relay.setUser(userId);
+      expect(JSON.parse((await whoIs(socketPath)).body)).toEqual({ id: relay.id, userId });
+    }
+    // Nothing of this went to a tab, and a caller without the secret learns nothing.
+    expect(sent).toEqual([]);
+    const refused = await whoIs(socketPath, {});
+    expect({ status: refused.status, verdict: refused.verdict, body: refused.body }).toEqual({
+      status: 502,
+      verdict: "unauthorized",
+      body: "",
+    });
+    // Its calls carry its id.
+    const asked = call(socketPath, headers);
+    asked.answer.catch(() => {});
+    await waitFor(() => sent.length === 1);
+    expect(sent[0]!.id.startsWith(`${relay.id}:`)).toBe(true);
+    asked.request.destroy();
+  });
+
+  it("passes on a call that names it, and none that names another relay (20)", async () => {
+    const { relay, socketPath, sent, logged } = await startRelay();
+    const wrong = await call(socketPath, { ...headers, "x-cadsense-relay-id": "another-relay" })
+      .answer;
+    expect({ status: wrong.status, verdict: wrong.verdict }).toEqual({
+      status: 421,
+      verdict: "wrong-relay",
+    });
+    expect(sent).toEqual([]);
+    expect(logged.some((line) => line.includes("another relay"))).toBe(true);
+
+    const right = call(socketPath, { ...headers, "x-cadsense-relay-id": relay.id });
+    right.answer.catch(() => {});
+    await waitFor(() => sent.length === 1);
+    right.request.destroy();
+  });
+
+  it("gives the tab the user a call must run as, and says so when the tab refuses (21, 22)", async () => {
+    const { relay, socketPath, sent } = await startRelay();
+    const bound = call(socketPath, { ...headers, "x-cadsense-onshape-user": "user-a" });
+    await waitFor(() => sent.length === 1);
+    expect(sent[0]!.asUser).toBe("user-a");
+    relay.answer({
+      type: "onshape_response",
+      id: sent[0]!.id,
+      status: 0,
+      contentType: null,
+      retryAfter: null,
+      refused: "wrong-user",
+    });
+    expect(await bound.answer).toMatchObject({ status: 409, verdict: "wrong-user" });
+
+    // A call that names no user goes to the tab with none.
+    const unbound = call(socketPath, headers);
+    unbound.answer.catch(() => {});
+    await waitFor(() => sent.length === 2);
+    expect("asUser" in sent[1]!).toBe(false);
+    unbound.request.destroy();
+  });
+});
+
 describe("a host that started again", () => {
   it("gives its calls ids the old host never used, and drops the old call's late answer (13, 14)", async () => {
     const headers = { "x-cadsense-relay-secret": SECRET };
@@ -341,7 +432,7 @@ describe("no Onshape tab", () => {
       contentType: null,
       retryAfter: null,
     } as const;
-    relay.answer({ ...answer, id: sent[0]!.id, noTab: true });
+    relay.answer({ ...answer, id: sent[0]!.id, refused: "no-tab" });
     relay.answer({ ...answer, id: sent[1]!.id });
     expect(await noTab.answer).toMatchObject({ status: 503, verdict: "no-tab" });
     expect(await failed.answer).toMatchObject({ status: 502, verdict: undefined });

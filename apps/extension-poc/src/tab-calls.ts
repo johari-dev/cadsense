@@ -2,7 +2,7 @@
  * PROTOTYPE. The Onshape calls a tab makes for the server. The content script (`content.ts`)
  * gives this the page's `fetch` and its port to the background. Tests give it stand-ins.
  *
- *   const calls = makeTabCalls({ fetch, send, xsrfToken, sessionRefused });
+ *   const calls = makeTabCalls({ fetch, send, xsrfToken, sessionRefused, signedInUser });
  *   calls.handle(message);   // a `fetch` or a `cancel` from the background
  *   calls.stopAll();         // the port to the background closed
  *
@@ -16,6 +16,12 @@
  *   not read to its end. After it, nothing is sent for that call: no status, no piece, and no
  *   failure. The same when the port to the background closes (`stopAll`).
  * - A call is made once. A `fetch` whose id is already running is ignored.
+ * - A call that names the Onshape user it must run as (`asUser`) is made only while the page is
+ *   signed in as that user. Otherwise it is answered with status 0 and `refused: "wrong-user"`,
+ *   which the server can tell from a call that failed. A read trusts what the page knew, and
+ *   asks Onshape once more before a refusal. A call that changes something asks Onshape first,
+ *   every time. One limit stays: the person can sign in as someone else between that answer
+ *   and the call.
  *
  * This file imports nothing with a runtime but `@cadsense/contracts/onshapeUrls`, so the content
  * script can bundle it into the Onshape page.
@@ -44,6 +50,12 @@ export function makeTabCalls(options: {
   readonly xsrfToken: () => string | undefined;
   /** Onshape refused the page's session (401 or 403): it may have ended, or never been. */
   readonly sessionRefused: () => void;
+  /**
+   * The id of the Onshape user the page is signed in as, or null: signed out, or not known.
+   * With `fresh`, Onshape is asked now, and an answer it did not give counts as not known.
+   * Without, what the page already knows will do if it is recent.
+   */
+  readonly signedInUser: (fresh: boolean) => Promise<string | null>;
   readonly pieceBytes?: number;
 }) {
   const pieceBytes = options.pieceBytes ?? PIECE_BYTES;
@@ -60,13 +72,34 @@ export function makeTabCalls(options: {
     const send = (message: TabMessage) => {
       if (!signal.aborted) options.send(message);
     };
-    const failed = () =>
-      send({ type: "fetched", id: request.id, status: 0, contentType: null, retryAfter: null });
+    const failed = (refused?: "wrong-user") =>
+      send({
+        type: "fetched",
+        id: request.id,
+        status: 0,
+        contentType: null,
+        retryAfter: null,
+        ...(refused ? { refused } : {}),
+      });
     try {
       // The call runs with the user's Onshape session, so this is the check that counts. The
       // address and body it returns are the ones it judged, and the ones sent.
       const call = allowedOnshapeCall(request.method, request.url, request.body);
       if (!call) return failed();
+      const { asUser } = request;
+      if (asUser !== undefined) {
+        const signedInAs = async (fresh: boolean) => (await options.signedInUser(fresh)) === asUser;
+        // A call that changes something runs only on what Onshape says now. A read runs on
+        // what the page knew, and looks again before it is refused: the person may have signed
+        // in as that user in another tab.
+        const runs =
+          call.method === "GET"
+            ? (await signedInAs(false)) || (await signedInAs(true))
+            : await signedInAs(true);
+        if (!runs) return failed("wrong-user");
+        // Stopped while the page asked: nothing is made.
+        if (signal.aborted) return;
+      }
       const xsrf = options.xsrfToken();
       const response = await options.fetch(call.url, {
         method: call.method,

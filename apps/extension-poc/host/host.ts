@@ -229,6 +229,8 @@ const report = (what: string, cause: unknown) =>
   log(`${what}: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
 
 const onExtensionMessage = (message: ExtensionMessage) => {
+  // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
+  if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
   servers.open().then(
     ({ httpUrl, token }) => {

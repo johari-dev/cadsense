@@ -54,7 +54,8 @@ Runs in every `https://cad.onshape.com/*` page.
   reviews it.
 - Asks Onshape's `sessioninfo` whether the page is signed in, and as whom: at load, after a relayed
   call answered 401 or 403, and when the user comes back to the page. It sends the answer to the
-  background and, in `cadsenseTab`, to the sidebar.
+  background and, in `cadsenseTab`, to the sidebar. The background also gets the signed-in
+  user's id (the `id` of the `sessioninfo` answer). The sidebar gets the name only.
 - Keeps a port to the background while the page shows a document tab, also with no sidebar open.
   Over it, it reports the tab's address, title and Onshape sign-in, and makes the Onshape calls the
   server asks for. Each call runs as a same-origin `fetch` from the page, so it carries the user's
@@ -64,6 +65,12 @@ Runs in every `https://cad.onshape.com/*` page.
 - Stops a call when the background says nobody waits for it any more (`cancel`): it aborts the
   `fetch` and sends nothing more for that call. It stops every call when its port to the
   background closes.
+- Makes a call that names the Onshape user it must run as (`asUser`) only while the page is
+  signed in as that user. Otherwise it answers status 0 with `refused: "wrong-user"`, and makes
+  no request. A read goes by what the page last learned, if that is under 30 seconds old, and
+  asks Onshape once more before it refuses. A call that changes something asks Onshape first,
+  every time. The person can still sign in as someone else between that answer and the call:
+  nothing in a page can close that gap.
 - Removes its button and sidebar when the extension is reloaded or removed.
 
 ### Background (`src/background.ts`)
@@ -92,8 +99,12 @@ The service worker. It holds the one native messaging port. What it decides is i
   not find is tried again only for a page that asks. Nothing here runs on a timer.
 - Sends each `onshape_request` from the host to one tab, chosen by `relayTab` in
   `src/onshape-relay.ts`. It picks a tab that shows the called document, else a signed-in tab. With
-  neither it answers status 0 with `noTab`. A call that
+  neither it answers status 0, refused as `no-tab`. A call that
   names no document goes to any tab, a signed-in one first.
+- Tells the host which Onshape user the tabs report (`onshape_user`): the last report of a tab
+  that knows its sign-in, each time it changes, and none once no tab is left. A browser's tabs
+  share one Onshape session, so one user stands for them all. A host that starts later is told
+  what is known by then.
 - Ties each call to the host connection that asked for it and the tab that took it. The answer
   goes to that connection only, and only from that tab. A tab's late answer for a call whose
   host has gone is dropped, also when another host has connected since: that host never made
@@ -219,6 +230,14 @@ looks for the desktop.
   `<relay id>:<count>`, and it names the call on every hop to the tab and back. A host that
   starts again has another relay id, and so does another browser's host, so a tab's late answer
   to an old call never has the id of a new one.
+- The relay says who it is: `GET /relay`, with the secret, answers `{ "id", "userId" }`, the
+  relay's id and the Onshape user the background last reported, or null. No tab is asked.
+- A call can be tied to one relay and one Onshape user, with two request headers.
+  `x-cadsense-relay-id` names the relay: a relay with another id answers 421 with
+  `x-cadsense-relay: wrong-relay` and passes the call to no tab. `x-cadsense-onshape-user` names
+  the user: it goes to the tab as `asUser`, and when the tab refuses, the answer is 409 with
+  `x-cadsense-relay: wrong-user`. The path, the headers and the status shape are in
+  `packages/contracts/src/browserExtension.ts`.
 - A call the server stops waiting for (its 60 second deadline, an operation that was stopped,
   or the server went away) is forgotten when its request closes, and the host tells the
   background to stop it (`onshape_cancel`). The background passes that to the tab that holds
@@ -256,6 +275,29 @@ The server the desktop app runs. In standalone mode the host starts the same ser
 - The relay in a standalone server's bootstrap envelope is that server's first registration.
 - A relayed call has the size limits and metrics of a direct call. A relayed read gets 60
   seconds instead of 15, because the answer crosses the host and a busy tab.
+
+**One browser, one account** (`relays` and `executeOn` on `OnshapeBrowserSession`). An operation
+that must stay in the browser it started in, and under the Onshape account it started as, does
+not use `execute`, which lets each call find a browser.
+
+- `relays` lists the browsers the server can reach now, the most recent first: each relay's id,
+  and the Onshape user that browser reports (null when signed out or not known). It asks each
+  relay (`GET /relay`). A relay that has gone is left out and dropped.
+- `executeOn({ relayId, userId? }, request)` sends the call to that relay and to no other. With
+  `userId`, the tab makes it only while it is signed in as that user.
+- It fails with a typed error, so the caller can tell what happened:
+  - `OnshapeRelayGone`, "The browser that started this went away.": the relay is not held,
+    cannot be reached, refuses the server, or its socket now belongs to another host. The call
+    ran nowhere. Every later call with that relay id fails the same way, so the operation ends
+    and never goes on in another browser.
+  - `OnshapeRelayWrongUser`: the browser is there and is signed in as another user, as none, or
+    does not know. The call ran nowhere.
+  - `OnshapeTransportFailure` with reason `no-browser-tab`: the browser is there and has no tab
+    for the call. No other browser is asked.
+  - Any other `OnshapeTransportFailure`: the call may have run, and is not sent again.
+- A tab's own answer, an Onshape 401 or 403 included, comes back as a response with its status.
+- This is independent of routes and connections. Nothing calls it yet:
+  `OnshapeConnections.begin` still sends each call with `execute`.
 
 **Connections.** Each call travels by the connection it names. The built-in connection
 `BROWSER_SESSION_ONSHAPE_CONNECTION_ID` goes through a relay, unsigned. Every API-key connection
@@ -388,10 +430,14 @@ Each channel has one file that owns its shapes. A message is decoded once, where
 except on the content script's port.
 
 - **Native messaging (background and host).** `src/protocol.ts` (`ExtensionMessage`,
-  `HostMessage`). The host and the background decode with Effect schemas.
+  `HostMessage`). The host and the background decode with Effect schemas. A call's `id` is a
+  string, `<relay id>:<count>`, the same on every hop. Beside a call and its answer in pieces
+  there are `onshape_cancel` (host to background: stop this call) and `onshape_user`
+  (background to host: who the tabs are signed in as). An answer with status 0 says in
+  `refused` when no tab made the call: `no-tab` or `wrong-user`.
 - **Content script port (tab and background).** `src/protocol.ts` (`TabMessage`, `TabRequest`).
   These are typed, not decoded. The background accepts the port only from the Onshape origin, and
-  the host decodes each answer as `ExtensionMessage`.
+  the host decodes each answer as `ExtensionMessage`. The port's names are in `src/ports.ts`.
 - **Sidebar messages (Onshape page, `desktop.html`, app).** `SidebarEmbedMessage` in
   `packages/contracts/src/browserExtension.ts`. The app decodes with the Schema. `content.ts` and
   `desktop.ts` use `decodeSidebarEmbedMessage` from `sidebarEmbed.ts`, which tests hold to the
@@ -405,7 +451,11 @@ except on the content script's port.
   name, extension ID). The desktop writes `server.json` and the host reads it.
 - **Host and server.** The same file: `ONSHAPE_SESSION_RELAY_PATH` and the bodies of its PUT and
   DELETE (`OnshapeSessionRelayRegistration`, `OnshapeSessionRelayRemoval`). In standalone mode
-  the relay goes in the bootstrap envelope instead (`desktopBootstrap.ts`).
+  the relay goes in the bootstrap envelope instead (`desktopBootstrap.ts`). On the relay's own
+  socket: `ONSHAPE_RELAY_STATUS_PATH` with `OnshapeSessionRelayStatus`, and the two headers
+  that tie a call to a relay and a user (`ONSHAPE_RELAY_ID_HEADER`,
+  `ONSHAPE_RELAY_USER_HEADER`). The secret and verdict headers are spelled out on each side,
+  in `OnshapeSessionRelay.ts` and `host/relay.ts`.
 
 `onshapeUrls.ts` has no runtime imports, and `sidebarEmbed.ts` imports only it, so the content
 script can bundle both into the Onshape page without Effect. `HOST_NAME` in `src/protocol.ts` must
@@ -560,6 +610,22 @@ brings back the Cadsense button.
 - With several browsers, a call goes to the one whose host registered last. Only a browser with
   no Onshape tab for the call passes it on. When a tab takes the call and Onshape refuses it,
   such as a signed-out tab, that is the answer, and no other browser is asked.
+- No operation is tied to one browser and one account yet. The server can do it (`relays`,
+  `executeOn`), and `OnshapeConnections.begin` does not use it: each call of a sync still finds
+  a browser by itself. Until it does, a sync that starts in one browser can go on in another.
+- The signed-in user's id has only been seen in Onshape's API description (the `id` of
+  `BTUserOAuth2SummaryInfo`), not in a live answer: the end-to-end runs are signed out. They
+  show that a signed-out tab refuses a call that names a user, not that a signed-in tab makes
+  one.
+- A call that names its user can still run as another: the tab asks Onshape who is signed in
+  and then makes the call, and the person can change accounts in between. For a read, what the
+  tab learned up to 30 seconds ago also counts.
+- A call the server gave up on may still have run. The server stops waiting and the tab's
+  `fetch` is aborted, and Onshape may have done the work by then. The server never sends such a
+  call again, so a caller that must know has to ask Onshape what happened.
+- A host that is killed leaves its relay at the server until a call finds its socket gone. The
+  browser starts a new host at once while an Onshape tab is open, and that host's relay is
+  tried first.
 - A page whose server went away starts over, and loses its place in the app.
 - Onshape's API terms do not clearly allow automated calls through a browser session. Check them
   before shipping this.

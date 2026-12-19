@@ -27,7 +27,13 @@
  * - Each `open_backend` goes to the host. When the browser finds no host, or the host goes away,
  *   every page still waiting gets that as its answer.
  * - Each Onshape call the host asks for goes to one tab, chosen by `relayTab`. With none, the
- *   host is told so (status 0, `noTab`).
+ *   host is told so (status 0, refused as `no-tab`). The call goes to the tab whole, with the
+ *   Onshape user it must run as (`asUser`) when it names one: the tab checks that, and its
+ *   refusal (`wrong-user`) goes back to the host as it is.
+ * - The host is told which Onshape user the tabs report (`onshape_user`): the last report of a
+ *   tab that knows its sign-in, each time it changes, and null once no tab is left. A host that
+ *   starts later is told what is known by then. The server asks the host for it when it ties
+ *   an operation to one browser and one account.
  * - A call belongs to the host connection that asked for it and the tab that took it. The
  *   answer goes to that connection only, and only from that tab. An answer for a call whose host
  *   connection has gone is dropped, also when another host has connected since: that host never
@@ -97,6 +103,18 @@ export function makeBroker(options: {
   let host: Host | null = null;
   /** The browser found no host to start. Only a page that asks tries again. */
   let notInstalled = false;
+  /**
+   * The Onshape user the tabs last reported, or null: signed out, not known, or no tab is
+   * open. A browser's tabs share one Onshape session, so the last report stands for them all.
+   */
+  let user: string | null = null;
+
+  /** Takes a new report of who is signed in, and tells the host when it differs. */
+  const reportUser = (reported: string | null) => {
+    if (reported === user) return;
+    user = reported;
+    host?.port.postMessage({ type: "onshape_user", userId: user });
+  };
 
   /**
    * Forgets the call `id` and tells the tab that holds it to stop: nobody waits for its answer.
@@ -121,6 +139,8 @@ export function makeBroker(options: {
     });
     const started: Host = { port, replacement, spoke: false };
     host = started;
+    // A host knows of no user until it is told.
+    if (user !== null) port.postMessage({ type: "onshape_user", userId: user });
     return started;
   };
 
@@ -158,7 +178,7 @@ export function makeBroker(options: {
             status: 0,
             contentType: null,
             retryAfter: null,
-            noTab: true,
+            refused: "no-tab",
           });
         if (chosen.fallback)
           console.warn(
@@ -238,7 +258,7 @@ export function makeBroker(options: {
      * receives to `received`, and call `disconnected` when it ends.
      */
     tabConnected: (tabId: number, port: TabPort) => {
-      const tab: Tab = { port, info: { url: null, title: "", signedIn: null } };
+      const tab: Tab = { port, info: { url: null, title: "", signedIn: null, userId: null } };
       tabs.set(tabId, tab);
       startForTabs();
       /** The call `id`, if this tab holds it. A tab answers only calls it was given. */
@@ -251,7 +271,10 @@ export function makeBroker(options: {
           if (message.type === "tab") {
             tab.info = message.tab;
             // Something happened in a tab: a host that went away twice gets another start.
-            return startForTabs();
+            startForTabs();
+            // A tab that has not heard from Onshape yet says nothing about who is signed in.
+            if (tab.info.signedIn !== null) reportUser(tab.info.signedIn ? tab.info.userId : null);
+            return;
           }
           const call = held(message.id);
           if (!call) return;
@@ -280,6 +303,8 @@ export function makeBroker(options: {
               retryAfter: null,
             });
           }
+          // With no tab left, no call can run as anyone.
+          if (tabs.size === 0) reportUser(null);
           letGoIfIdle();
         },
       };

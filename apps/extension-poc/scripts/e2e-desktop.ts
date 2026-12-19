@@ -15,6 +15,10 @@
  * sends its calls. Only the server learns a real host's secret, so this run fixes it with the
  * host's e2e-only `CADSENSE_POC_E2E_RELAY_SECRET` in the launcher it writes.
  *
+ * With --onshape-url it sends more calls the same way once an Onshape tab is open: it asks the
+ * relay who it is, sends one call that names this relay and one that names another, and sends
+ * one that must run as an Onshape user. The profile is signed out, so the tab refuses that one.
+ *
  * With --onshape-url it first runs the sidebar as a new user would: a second browser and server
  * with no AI provider ready (Codex on an empty home, Claude turned off). The import card must
  * offer the reviewer sign-in, up to its link, and drop it once a provider is ready. It never
@@ -70,7 +74,14 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import {
+  ONSHAPE_RELAY_ID_HEADER,
+  ONSHAPE_RELAY_STATUS_PATH,
+  ONSHAPE_RELAY_USER_HEADER,
+  OnshapeSessionRelayStatus,
+} from "@cadsense/contracts/browserExtension";
 import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
+import * as Schema from "effect/Schema";
 import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 
 import { launchWithExtension } from "./chromium.ts";
@@ -383,12 +394,15 @@ const context = await launch(home, relaySecret);
  * does: with `secret` in `x-cadsense-relay-secret`, if given. `status` is what the relay answers
  * with. `verdict` is the relay's own `x-cadsense-relay` header, when the host answered itself:
  * `unauthorized` (no or wrong secret) and `refused` (a call it must not pass on) went nowhere,
- * and `no-tab` went to the browser, which had no Onshape tab for it.
+ * and `no-tab` went to the browser, which had no Onshape tab for it. `bound` ties the call to
+ * one relay and one Onshape user, as the server does for an operation that must stay in one
+ * browser: `wrong-relay` then went nowhere, and `wrong-user` was refused by the tab.
  */
 const relayCall = (
   socketPath: string,
   call: { readonly method: string; readonly url: string; readonly body?: string },
   secret: string | null = relaySecret,
+  bound: { readonly relayId?: string; readonly userId?: string } = {},
 ) =>
   new Promise<{ readonly status: number; readonly verdict: string | null }>((resolve) => {
     const request = NodeHttp.request(
@@ -396,7 +410,11 @@ const relayCall = (
         socketPath,
         method: call.method,
         path: `/?url=${encodeURIComponent(call.url)}`,
-        headers: secret === null ? {} : { "x-cadsense-relay-secret": secret },
+        headers: {
+          ...(secret === null ? {} : { "x-cadsense-relay-secret": secret }),
+          ...(bound.relayId === undefined ? {} : { [ONSHAPE_RELAY_ID_HEADER]: bound.relayId }),
+          ...(bound.userId === undefined ? {} : { [ONSHAPE_RELAY_USER_HEADER]: bound.userId }),
+        },
         timeout: 30_000,
       },
       (response) => {
@@ -411,6 +429,33 @@ const relayCall = (
     request.on("error", () => resolve({ status: 0, verdict: null }));
     request.on("timeout", () => request.destroy());
     request.end(call.body);
+  });
+
+const decodeRelayStatus = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OnshapeSessionRelayStatus),
+);
+/** Asks a host's relay who it is, as the server does: its id and its browser's Onshape user. */
+const relayStatus = (socketPath: string) =>
+  new Promise<OnshapeSessionRelayStatus | null>((resolve) => {
+    const request = NodeHttp.request(
+      {
+        socketPath,
+        path: ONSHAPE_RELAY_STATUS_PATH,
+        headers: { "x-cadsense-relay-secret": relaySecret },
+        timeout: 30_000,
+      },
+      (response) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () => {
+          const status = decodeRelayStatus(Buffer.concat(chunks).toString("utf8"));
+          resolve(status._tag === "Some" ? status.value : null);
+        });
+      },
+    );
+    request.on("error", () => resolve(null));
+    request.on("timeout", () => request.destroy());
+    request.end();
   });
 
 /**
@@ -1476,6 +1521,39 @@ try {
       read.status >= 200 &&
       read.status < 300 &&
       tabRequests.some((request) => request.includes(mark));
+    // One browser, one account. The server can ask who a relay is, send a call to that relay
+    // and no other, and name the Onshape user the call must run as. This profile is signed
+    // out: the relay names no user, and the tab refuses a call that must run as one.
+    const who = await relayStatus(socket);
+    const markedRead = (suffix: string) => ({
+      method: "GET",
+      url: `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}-${suffix}`,
+    });
+    const reached = (suffix: string) =>
+      tabRequests.some((request) => request.includes(`${mark}-${suffix}`));
+    const toThisRelay = await relayCall(socket, markedRead("this"), relaySecret, {
+      relayId: who?.id ?? "",
+    });
+    const toAnotherRelay = await relayCall(socket, markedRead("another"), relaySecret, {
+      relayId: "another-relay",
+    });
+    const asSomeUser = await relayCall(socket, markedRead("user"), relaySecret, {
+      relayId: who?.id ?? "",
+      userId: "0".repeat(24),
+    });
+    checks["the relay says who it is: an id, and no Onshape user in a signed-out browser"] =
+      who !== null && who.id.length > 8 && who.userId === null;
+    checks[
+      "a call for this relay goes through the tab, and a call for another relay goes nowhere"
+    ] =
+      toThisRelay.status >= 200 &&
+      toThisRelay.status < 300 &&
+      reached("this") &&
+      toAnotherRelay.status === 421 &&
+      toAnotherRelay.verdict === "wrong-relay" &&
+      !reached("another");
+    checks["a tab that is not signed in as the user a call names refuses to make the call"] =
+      asSomeUser.status === 409 && asSomeUser.verdict === "wrong-user" && !reached("user");
     await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
     // The page shows its own loading mark until the sidebar has drawn, then the frame.
     await tab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });

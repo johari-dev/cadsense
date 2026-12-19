@@ -48,6 +48,15 @@
  *     did not make.
  * 19. A host goes away with calls in tabs (it was killed), and their fetches run on.
  * 20. A cancel for a call that has ended, or that never was, does something.
+ *
+ * Who is signed in. The server ties an operation to one browser and one Onshape user:
+ *
+ * 21. The host is never told which Onshape user the tabs report. Or it is told once, and not
+ *     when the person signs in as someone else, signs out, or closes the last tab.
+ * 22. A tab that has not heard from Onshape yet reports, and the user the host knew is wiped.
+ * 23. A host that starts later is not told the user known by then.
+ * 24. A call that names the user it must run as reaches the tab without the name.
+ * 25. The tab refuses a call for the wrong user, and the host hears a plain failure or "no tab".
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -85,11 +94,20 @@ function start() {
   const openTab = (tabId: number, info: Partial<TabInfo> = {}) => {
     const given: TabRequest[] = [];
     const link = broker.tabConnected(tabId, { postMessage: (message) => given.push(message) });
-    link.received({
-      type: "tab",
-      tab: { url: tabUrl(DOCUMENT_A), title: "Document | Tab", signedIn: true, ...info },
-    });
-    return { given, ...link };
+    /** The page reports itself: signed in, with no user id, unless `next` says otherwise. */
+    const report = (next: Partial<TabInfo> = {}) =>
+      link.received({
+        type: "tab",
+        tab: {
+          url: tabUrl(DOCUMENT_A),
+          title: "Document | Tab",
+          signedIn: true,
+          userId: null,
+          ...next,
+        },
+      });
+    report(info);
+    return { given, report, ...link };
   };
   /** A page's `open_backend`, with the answers it got. */
   const ask = () => {
@@ -235,7 +253,7 @@ describe("whose call an answer is", () => {
         status: 0,
         contentType: null,
         retryAfter: null,
-        noTab: true,
+        refused: "no-tab",
       },
     ]);
   });
@@ -335,6 +353,72 @@ describe("cancelling", () => {
   });
 });
 
+describe("who is signed in", () => {
+  const users = (sent: ReadonlyArray<ExtensionMessage>) =>
+    sent.flatMap((message) => (message.type === "onshape_user" ? [message.userId] : []));
+
+  it("tells the host the Onshape user the tabs report, each time it changes (21, 22)", () => {
+    const { host, openTab, ask } = start();
+    // A page waits for the server, so the host stays when the tabs go.
+    ask();
+    const tab = openTab(1, { userId: "user-a" });
+    expect(users(host().sent)).toEqual(["user-a"]);
+    // The same again says nothing new.
+    tab.report({ userId: "user-a", title: "Document | Another tab" });
+    expect(users(host().sent)).toEqual(["user-a"]);
+    // A second tab that has not heard from Onshape yet wipes nothing.
+    const unknown = openTab(2, { signedIn: null });
+    expect(users(host().sent)).toEqual(["user-a"]);
+
+    // The person signs in as someone else, then out, then in again.
+    tab.report({ userId: "user-b" });
+    tab.report({ signedIn: false });
+    tab.report({ userId: "user-a" });
+    expect(users(host().sent)).toEqual(["user-a", "user-b", null, "user-a"]);
+
+    // The tab that reported closes: the browser's session is the same. The last one closes:
+    // there is no tab to make a call as anyone.
+    tab.disconnected();
+    expect(users(host().sent)).toHaveLength(4);
+    unknown.disconnected();
+    expect(users(host().sent)).toEqual(["user-a", "user-b", null, "user-a", null]);
+  });
+
+  it("tells a host that starts later the user known by then (23)", () => {
+    const { hosts, host, openTab } = start();
+    // The tab starts the host, and reports its user to it.
+    openTab(1, { userId: "user-a" });
+    expect(users(host().sent)).toEqual(["user-a"]);
+    host().on.disconnected("Native host has exited.");
+    expect(hosts).toHaveLength(2);
+    expect(users(host().sent)).toEqual(["user-a"]);
+  });
+
+  it("gives the tab the user a call must run as, and passes its refusal on (24, 25)", () => {
+    const { host, openTab, ask } = start();
+    ask();
+    const tab = openTab(1);
+    host().on.message({ ...request("bound"), asUser: "user-a" });
+    host().on.message(request("unbound"));
+    expect(tab.given).toEqual([
+      { type: "fetch", request: expect.objectContaining({ id: "bound", asUser: "user-a" }) },
+      { type: "fetch", request: expect.not.objectContaining({ asUser: expect.anything() }) },
+    ]);
+
+    tab.received({ ...fetched("bound", 0), contentType: null, refused: "wrong-user" });
+    expect(relayed(host().sent)).toEqual([
+      {
+        type: "onshape_response",
+        id: "bound",
+        status: 0,
+        contentType: null,
+        retryAfter: null,
+        refused: "wrong-user",
+      },
+    ]);
+  });
+});
+
 describe("when the host runs", () => {
   const exited = "Native host has exited.";
 
@@ -399,10 +483,7 @@ describe("when the host runs", () => {
     host().on.disconnected(exited);
     expect(hosts).toHaveLength(2);
     // Until something happens in a tab.
-    tab.received({
-      type: "tab",
-      tab: { url: tabUrl(DOCUMENT_B), title: "Document | Other tab", signedIn: true },
-    });
+    tab.report({ url: tabUrl(DOCUMENT_B), title: "Document | Other tab" });
     expect(hosts).toHaveLength(3);
 
     // A host that worked and then went away is replaced, each time.
@@ -419,10 +500,7 @@ describe("when the host runs", () => {
     host().on.disconnected("Specified native messaging host not found.");
     expect(hosts).toHaveLength(1);
     // Nor for each thing that happens in a tab, or each new tab.
-    tab.received({
-      type: "tab",
-      tab: { url: tabUrl(DOCUMENT_B), title: "Document | Other tab", signedIn: true },
-    });
+    tab.report({ url: tabUrl(DOCUMENT_B), title: "Document | Other tab" });
     openTab(2).disconnected();
     expect(hosts).toHaveLength(1);
 

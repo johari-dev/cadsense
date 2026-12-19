@@ -28,6 +28,7 @@ describe("relayTab", () => {
       url: document && `https://cad.onshape.com/documents/${document}/w/${W}/e/${E}`,
       title: name,
       signedIn,
+      userId: null,
     },
   });
   const other = "d".repeat(24);
@@ -83,6 +84,7 @@ describe("relayTab", () => {
         url: `https://cad.onshape.com/documents/${other}/w/${W}/e/${E}?x=/documents/${D}/`,
         title: "",
         signedIn: false,
+        userId: null,
       },
     };
     expect(relayTab([queried], about(D))).toBeNull();
