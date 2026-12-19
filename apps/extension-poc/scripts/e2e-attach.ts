@@ -717,6 +717,15 @@ async function turnSyncInSidebar(onshapeUrl: string) {
         db.close();
       }
       const restartFrom = logged().length;
+      // Where pages run on a credential of their own, it dies with the server, and the sidebar
+      // then asks for a new one and loads again, dropping what was typed. The wait starts
+      // before the restart so a quick reload is not missed; with no reload it ends at its limit.
+      const reloaded = tab
+        .waitForEvent("framenavigated", {
+          predicate: (frame) => frame.url().startsWith(`http://127.0.0.1:${port}`),
+          timeout: 20_000,
+        })
+        .catch(() => undefined);
       turnDesktop = await startDesktop(base, { port, token });
       // The check reads through the tab, so the new server needs this browser's relay first.
       await waitForText(
@@ -724,6 +733,7 @@ async function turnSyncInSidebar(onshapeUrl: string) {
         new RegExp(`${turnDesktop.httpUrl} started, and took this browser's relay`),
         60_000,
       );
+      await reloaded;
       return turnDesktop;
     };
     const composer = sidebar.locator(
