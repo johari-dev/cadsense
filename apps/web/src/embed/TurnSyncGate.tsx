@@ -18,7 +18,7 @@
  *
  * Steps 1 to 4 show in one frame (`Frame`) of one height: a title row, a detail line cut short
  * with its whole text on hover, and an action row. So the composer grows once when the drawer
- * opens, holds its height while the flow runs, and shrinks once when it ends.
+ * opens, holds its height while the flow runs, and shrinks once, in a short glide, when it ends.
  * A message sent while a note shows keeps the drawer open into the check.
  *
  * No covers the revision the user said it to (`rememberDeclined`). A steer, a key-only project and
@@ -56,6 +56,11 @@ import { declinedRevision, rememberDeclined, turnSyncCheck, turnSyncStep } from 
 const CHECKING_SHOWN_AFTER_MS = 500;
 /** How long a sync before a message runs before "Send now" is offered. */
 const SEND_NOW_AFTER_MS = 10_000;
+/**
+ * When the drawer goes after it starts to glide shut: past the glide's 160 ms
+ * (`turn-sync-drawer-close` in index.css), so it is gone only once it is flat.
+ */
+const CLOSE_MS = 200;
 
 /** What `ChatView` asks of the gate: hold a message's send until the check settles. */
 export interface TurnSyncGateHandle {
@@ -71,8 +76,8 @@ export interface TurnSyncGateHandle {
 export type TurnSyncHold = "none" | "checking" | "asking" | "syncing";
 
 type CadOperationId = CadOperationOutcome["operationId"];
-type View =
-  | { readonly kind: "idle" }
+/** What the drawer shows while it is open. */
+type OpenView =
   | { readonly kind: "checking"; readonly shown: boolean }
   | { readonly kind: "asking"; readonly root: CadSyncRoot; readonly revision: string }
   | {
@@ -94,9 +99,22 @@ type View =
     }
   | { readonly kind: "blocked"; readonly reason: string }
   | { readonly kind: "synced" };
-/** Whether the drawer shows on screen: open, and not a check still unshown. */
-const drawerShows = (view: View) =>
-  view.kind !== "idle" && (view.kind !== "checking" || view.shown);
+/** Closed, open, or gliding shut with what it showed last. */
+type View =
+  | { readonly kind: "idle" }
+  | OpenView
+  | { readonly kind: "closing"; readonly last: OpenView };
+
+/** The drawer's view when it shows on screen, or null: closed, closing, or a check still unshown. */
+const openOf = (view: View): OpenView | null =>
+  view.kind === "idle" || view.kind === "closing" || (view.kind === "checking" && !view.shown)
+    ? null
+    : view;
+
+/** Whether the person asked for less motion: then the drawer closes at once. */
+const reducedMotion = () =>
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const holdOf = (view: View): TurnSyncHold =>
   view.kind === "asking"
@@ -150,9 +168,24 @@ export default function TurnSyncGate({
   const latest = useRef({ project, threads });
   latest.current = { project, threads };
 
-  const show = (next: View) => {
+  const set = (next: View) => {
     viewRef.current = next;
     setView(next);
+  };
+  /**
+   * Shows `next`. A drawer on screen that `next` closes glides shut first, keeping what it
+   * showed, so the composer shrinks once and the chat follows it down.
+   */
+  const show = (next: View) => {
+    const now = viewRef.current;
+    if (next.kind === "idle" && now.kind === "closing") return;
+    const open = openOf(now);
+    if (next.kind !== "idle" || open === null || reducedMotion()) return set(next);
+    const closing: View = { kind: "closing", last: open };
+    set(closing);
+    setTimeout(() => {
+      if (viewRef.current === closing) set({ kind: "idle" });
+    }, CLOSE_MS);
   };
   /** Sends the held message, once. */
   const release = () => {
@@ -225,9 +258,9 @@ export default function TurnSyncGate({
     }
     const mine = ++turn.current;
     pending.current = send;
-    // A drawer already on screen (a note) stays open as the check: closing it for the half
-    // second before "Checking" shows would bounce the composer.
-    show({ kind: "checking", shown: drawerShows(now) });
+    // A drawer already on screen (a note, or one gliding shut) stays open as the check: closing
+    // it for the half second before "Checking" shows would bounce the composer.
+    show({ kind: "checking", shown: openOf(now) !== null || now.kind === "closing" });
     setTimeout(() => {
       if (mine === turn.current && viewRef.current.kind === "checking")
         show({ kind: "checking", shown: true });
@@ -335,19 +368,20 @@ export default function TurnSyncGate({
     turn.current++;
     show({ kind: "idle" });
   };
-  const operationId = view.kind === "syncing" ? view.operationId : null;
+  // A closing drawer keeps showing what it showed while it glides shut.
+  const shownView = view.kind === "closing" ? view.last : view;
+  const operationId = shownView.kind === "syncing" ? shownView.operationId : null;
   const progress =
     operationId !== null && AsyncResult.isSuccess(progressState)
       ? progressState.value.find((entry) => entry.operationId === operationId)
       : undefined;
 
-  switch (view.kind) {
-    case "idle":
-      return null;
+  if (shownView.kind === "idle" || (shownView.kind === "checking" && !shownView.shown)) return null;
+  const closing = view.kind === "closing";
+  switch (shownView.kind) {
     case "checking":
-      if (!view.shown) return null;
       return (
-        <Drawer state="checking">
+        <Drawer state={closing ? "closing" : "checking"}>
           <Frame
             icon={<ArrowsClockwiseIcon className="size-3.5 text-muted-foreground" aria-hidden />}
           >
@@ -361,7 +395,7 @@ export default function TurnSyncGate({
       );
     case "asking":
       return (
-        <Drawer state="asking">
+        <Drawer state={closing ? "closing" : "asking"}>
           <Frame
             icon={<ArrowsClockwiseIcon className="size-3.5 text-(--accent-text)" aria-hidden />}
           >
@@ -384,7 +418,7 @@ export default function TurnSyncGate({
     case "syncing": {
       const step = progress ? CAD_SYNC_STEPS.indexOf(progress.step) : -1;
       return (
-        <Drawer state="syncing">
+        <Drawer state={closing ? "closing" : "syncing"}>
           <Frame
             icon={<ArrowsClockwiseIcon className="size-3.5 text-muted-foreground" aria-hidden />}
           >
@@ -396,7 +430,7 @@ export default function TurnSyncGate({
                 </ClampedLine>
               ) : null}
             </Title>
-            <Detail>{view.holding ? "Your message sends when it is done." : ""}</Detail>
+            <Detail>{shownView.holding ? "Your message sends when it is done." : ""}</Detail>
             <Actions>
               <span className="flex flex-1 gap-[3px]" aria-hidden>
                 {CAD_SYNC_STEPS.map((name, position) => (
@@ -413,12 +447,12 @@ export default function TurnSyncGate({
                   />
                 ))}
               </span>
-              {view.slow && view.holding ? (
+              {shownView.slow && shownView.holding ? (
                 <Button
                   size="xs"
                   variant="outline"
                   className="ms-1"
-                  disabled={view.cancelling}
+                  disabled={shownView.cancelling}
                   onClick={sendNow}
                 >
                   Send now
@@ -431,17 +465,19 @@ export default function TurnSyncGate({
     }
     case "failed":
       return (
-        <Drawer state="failed" data-variant="error">
+        <Drawer state={closing ? "closing" : "failed"} data-variant="error">
           <Frame
             icon={<WarningCircleIcon className="size-3.5 text-error-foreground" aria-hidden />}
             onDismiss={dismiss}
           >
             <Title className="text-error-foreground">Could not sync.</Title>
             <Detail>
-              {view.sent ? `Sent with the last synced model. ${view.reason}` : view.reason}
+              {shownView.sent
+                ? `Sent with the last synced model. ${shownView.reason}`
+                : shownView.reason}
             </Detail>
             <Actions>
-              {view.retryWaiting ? (
+              {shownView.retryWaiting ? (
                 <span className="text-muted-foreground">Syncs when this reply finishes.</span>
               ) : (
                 <Button size="xs" variant="outline" onClick={retry}>
@@ -454,10 +490,10 @@ export default function TurnSyncGate({
       );
     case "blocked":
       return (
-        <Drawer state="blocked">
+        <Drawer state={closing ? "closing" : "blocked"}>
           <Frame onDismiss={dismiss}>
             <Title className="font-normal text-muted-foreground">
-              <ClampedLine>{view.reason}</ClampedLine>
+              <ClampedLine>{shownView.reason}</ClampedLine>
             </Title>
             <Detail>Sent with the last synced model.</Detail>
             <Actions />
@@ -467,7 +503,7 @@ export default function TurnSyncGate({
     case "synced":
       // The note that stays after a flow: one line, outside the frame.
       return (
-        <Drawer state="synced">
+        <Drawer state={closing ? "closing" : "synced"}>
           <div className="pb-2">
             <Menu>
               <MenuTrigger
@@ -506,7 +542,9 @@ export default function TurnSyncGate({
 
 /**
  * The composer's top drawer (`.chat-composer-top-drawer` in index.css), where approvals and
- * questions also ask: neutral, or tinted for an error.
+ * questions also ask: neutral, or tinted for an error. `closing` glides it shut
+ * (`[data-turn-sync="closing"]` in index.css), so the composer shrinks once, smoothly, and the
+ * chat over it follows instead of jumping.
  */
 function Drawer({
   state,
@@ -519,12 +557,14 @@ function Drawer({
 }) {
   return (
     <div
-      className="chat-composer-top-drawer px-3 pt-2 text-xs sm:px-4"
+      className="chat-composer-top-drawer turn-sync-drawer px-3 pt-2 text-xs sm:px-4"
       data-chat-composer-top-drawer="true"
       data-turn-sync={state}
       data-variant={variant}
     >
-      {children}
+      <div className="turn-sync-drawer-body">
+        <div className="min-h-0 overflow-hidden">{children}</div>
+      </div>
     </div>
   );
 }
