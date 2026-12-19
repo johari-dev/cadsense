@@ -4,6 +4,7 @@ import {
   CommandId,
   EventId,
   onshapeProjectAccess,
+  onshapeSyncBeforeSend,
   OnshapeConnectionId,
   type OnshapeProjectAccess,
   OnshapeDocumentId,
@@ -324,6 +325,100 @@ it.layer(NodeServices.layer)("Onshape project decider", (it) => {
         5,
       );
       assert.deepStrictEqual(accessOf(keyAgain), { mode: "browser-then-key", connectionId });
+    }),
+  );
+
+  /**
+   * What the sidebar does before a message when the document changed: ask, or sync without
+   * asking. Ways it can fail:
+   *
+   * 1. A source saved before the choice existed reads as anything but "ask".
+   * 2. "Always" is not kept on the source, or is lost when the access or connection changes, or
+   *    changing it takes the access mode or connection with it.
+   * 3. Turning it back off leaves it on.
+   * 4. A project that is not an Onshape project takes the choice.
+   */
+  const syncBeforeSendSet = Effect.fn(function* (
+    readModel: Effect.Success<ReturnType<typeof created>>,
+    syncBeforeSend: "ask" | "always",
+    sequence: number,
+  ) {
+    const event = eventOfType(
+      yield* decideOrchestrationCommand({
+        command: {
+          type: "project.onshape.sync-before-send.set",
+          commandId: CommandId.make(`server:onshape-project-sync-before-send:${sequence}`),
+          projectId,
+          syncBeforeSend,
+        },
+        readModel,
+      }),
+      "project.meta-updated",
+    );
+    return yield* projectEvent(readModel, { ...event, sequence });
+  });
+  const syncBeforeSendOf = (readModel: Effect.Success<ReturnType<typeof created>>) =>
+    onshapeSyncBeforeSend(readModel.projects[0]!.onshapeSource!);
+
+  it.effect("asks before a message on a source saved before the choice (sync before send 1)", () =>
+    Effect.gen(function* () {
+      const project = yield* created(source);
+      assert.isUndefined(project.projects[0]?.onshapeSource?.syncBeforeSend);
+      assert.strictEqual(syncBeforeSendOf(project), "ask");
+    }),
+  );
+
+  it.effect("keeps Always apart from the access, both ways (sync before send 2, 3)", () =>
+    Effect.gen(function* () {
+      const keyOnly = yield* decided(
+        yield* created(source),
+        { type: "project.onshape.access.set", access: { mode: "key-only", connectionId } },
+        2,
+      );
+      const always = yield* syncBeforeSendSet(keyOnly, "always", 3);
+      assert.strictEqual(syncBeforeSendOf(always), "always");
+      assert.deepStrictEqual(accessOf(always), { mode: "key-only", connectionId });
+      const browserOnly = yield* decided(
+        always,
+        { type: "project.onshape.access.set", access: { mode: "browser-only" } },
+        4,
+      );
+      const rebound = yield* decided(
+        browserOnly,
+        { type: "project.onshape.connection.set", connectionId: replacementConnectionId },
+        5,
+      );
+      assert.strictEqual(syncBeforeSendOf(rebound), "always");
+      const asking = yield* syncBeforeSendSet(rebound, "ask", 6);
+      assert.strictEqual(syncBeforeSendOf(asking), "ask");
+      assert.deepStrictEqual(accessOf(asking), accessOf(rebound));
+    }),
+  );
+
+  it.effect("refuses the choice for a project with no Onshape source (sync before send 4)", () =>
+    Effect.gen(function* () {
+      const plain = yield* projectEvent(createEmptyReadModel(now), {
+        sequence: 1,
+        eventId: EventId.make("event-plain-project-created"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        type: "project.created",
+        occurredAt: now,
+        commandId: CommandId.make("server:project-create:plain"),
+        causationEventId: null,
+        correlationId: CommandId.make("server:project-create:plain"),
+        metadata: {},
+        payload: {
+          projectId,
+          title: "Notes",
+          workspaceRoot: "/notes",
+          defaultModelSelection: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+      const error = yield* Effect.flip(syncBeforeSendSet(plain, "always", 2));
+      assert.include(error.message, "is not an Onshape project");
     }),
   );
 

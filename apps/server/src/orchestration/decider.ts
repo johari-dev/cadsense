@@ -570,6 +570,37 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       };
     }
 
+    case "project.onshape.sync-before-send.set": {
+      // A choice about the sidebar's messages: no CAD operation reads it, so a running one does
+      // not hold it back.
+      const project = yield* requireActiveProject({
+        readModel,
+        command,
+        projectId: command.projectId,
+      });
+      if (project.onshapeSource === undefined) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `Project '${command.projectId}' is not an Onshape project.`,
+        });
+      }
+      const occurredAt = yield* nowIso;
+      return {
+        ...(yield* withEventBase({
+          aggregateKind: "project",
+          aggregateId: command.projectId,
+          occurredAt,
+          commandId: command.commandId,
+        })),
+        type: "project.meta-updated",
+        payload: {
+          projectId: command.projectId,
+          onshapeSyncBeforeSend: command.syncBeforeSend,
+          updatedAt: occurredAt,
+        },
+      };
+    }
+
     case "project.local-cad.set": {
       const project = yield* requireActiveProject({
         readModel,
