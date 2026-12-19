@@ -1349,11 +1349,13 @@ try {
     for (const route of held) await route.abort().catch(() => undefined);
     return { atOnce, later, errors };
   };
-  const refused = await standIn("refuse");
+  const refusedRead = await standIn("refuse");
   const hung = await standIn("hang");
   const decoded = "Opened in EffectiveLength = 0.762 meter";
   checks["a refused read leaves the address's text, with no error"] =
-    refused.atOnce.line === decoded && refused.later.line === decoded && refused.errors === 0;
+    refusedRead.atOnce.line === decoded &&
+    refusedRead.later.line === decoded &&
+    refusedRead.errors === 0;
   checks["a read that never answers does not hold the header, and leaves the address's text"] =
     hung.atOnce.line === decoded && hung.later.line === decoded && hung.errors === 0;
 
@@ -1423,7 +1425,7 @@ try {
     namesReads,
     readsAfterAgain,
     reopenedLine,
-    refused,
+    refused: refusedRead,
     hung,
     one,
     four,
