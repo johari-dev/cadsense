@@ -58,7 +58,8 @@ Runs in every `https://cad.onshape.com/*` page.
   call answered 401 or 403, and when the user comes back to the page. It sends the answer to the
   background and, in `cadsenseTab`, to the sidebar. The background also gets the signed-in
   user's id (the `id` of the `sessioninfo` answer). The sidebar gets the name only.
-- Keeps a port to the background while the page shows a document tab, also with no sidebar open.
+- Opens a port to the background when the page first shows a document tab, also with no sidebar
+  open, and keeps it until the page unloads, also after the page moves to the Documents list.
   Over it, it reports the tab's address, title and Onshape sign-in, and makes the Onshape calls the
   server asks for. Each call runs as a same-origin `fetch` from the page, so it carries the user's
   Onshape cookies. The script checks each call with `allowedOnshapeCall` before it runs it, and
