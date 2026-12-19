@@ -72,8 +72,20 @@ The service worker. It holds the one native messaging port. What it decides is i
   there is none (`not_installed`, `desktop_not_running`, `host_stopped`, `server_failed`). It asks
   the host each time, because the desktop may have closed or restarted its server. It answers only
   senders whose origin is the extension's own, so a content script never gets the token.
-- Accepts a port named `onshape-tab` only from the `https://cad.onshape.com` origin. It
-  disconnects every other port.
+- Accepts a port named `onshape-tab` only from the `https://cad.onshape.com` origin, and a port
+  named `cadsense-page` only from the extension's own pages. It disconnects every other port.
+- Starts the host when the first Onshape document tab connects, with no page open. A host in
+  attach mode gives the desktop's server its relay when it starts, so a sync started in the
+  desktop app goes through the tab though nobody opened the sidebar or the toolbar page. A page
+  that asks for the server starts the host too.
+- Lets the host go, by closing the port, once no tab is connected, no extension page is open and
+  no page waits for an answer. The host then takes its relay back and exits, so a browser with
+  no Onshape tab and no Cadsense page costs no process and no relay at the server. The next tab
+  or page starts it again. In standalone mode the host's server stops with it.
+- Starts the host again, once, when it went away while a tab is connected. If the new one goes
+  too without having sent anything, the background waits for something to happen in a tab (a
+  new tab, a move to another document, a sign-in) or for a page to ask. A host the browser did
+  not find is tried again only for a page that asks. Nothing here runs on a timer.
 - Sends each `onshape_request` from the host to one tab, chosen by `relayTab` in
   `src/onshape-relay.ts`. It picks a tab that shows the called document, else a signed-in tab. With
   neither it answers status 0 with `noTab`. A call that
@@ -92,6 +104,8 @@ The page the toolbar button opens, and the page the sidebar frames.
 
 - Shows the desktop's loading mark, asks the background for the server, then frames the web app
   from it with the token in the URL fragment (`embeddedAppUrl`).
+- Holds a port named `cadsense-page` to the background while it is open. The port carries no
+  messages. It is how the background knows a page is open, and keeps the host for it.
 - With no server it shows a card instead:
   - "Cadsense desktop isn't installed", with a "Get Cadsense desktop" link to the site's download
     page.
@@ -121,8 +135,9 @@ The page the toolbar button opens, and the page the sidebar frames.
 `host.ts`, `attach.ts`, `relay.ts`, and for standalone mode `backend.ts`, `server-lock.ts` and
 `server-lifeline.ts`.
 
-Chrome starts the host when the background calls `connectNative`. It lives as long as that port.
-It has two modes (`hostMode` in `attach.ts`).
+Chrome starts the host when the background calls `connectNative`. It lives as long as that port:
+from the first Onshape document tab or the first page that asks, until the last tab and the last
+extension page have closed (see "Background"). It has two modes (`hostMode` in `attach.ts`).
 
 **Attach, the default.** The server is the desktop app's.
 
@@ -138,6 +153,9 @@ It has two modes (`hostMode` in `attach.ts`).
   socket path and secret. It does this on every `open_backend`, which also makes this browser
   the first the server tries. A server that will not take the relay still serves the app, so
   that failure is only logged.
+- The host does the same once when it starts, as soon as its relay listens, with no page
+  asking. The browser starts the host for an Onshape tab alone, and a desktop that already runs
+  must have this browser's relay then.
 - A server keeps its relays in memory, so one that starts has none, and not every start has a
   page that asks. The desktop's server process can stop and start again on the same port with
   the same token: the app in an open page reconnects by itself and asks nothing. So the host
@@ -149,8 +167,9 @@ It has two modes (`hostMode` in `attach.ts`).
 - No file, a `pid` that is gone, a token the server refuses, or a server that does not answer:
   the host answers `backend_failed` with reason `desktop_not_running`. It starts nothing.
 - When the browser closes the port, the host takes its relay back (`DELETE` on the same route,
-  with a 2 second limit) and exits. A host that is killed leaves the relay. The server drops it
-  when a call next finds its socket gone.
+  with a 2 second limit) and exits. It first waits for a registration that is still on its way,
+  so a host let go just after it started leaves none behind. A host that is killed leaves the
+  relay. The server drops it when a call next finds its socket gone.
 - It writes one thing, its log: `extension-host.log` beside the runtime file, in the
   desktop's `runtime` folder, which the host makes (mode 0700) when the desktop has not yet. The
   log names servers and Onshape documents, and never a token or a secret. When it has passed
@@ -458,6 +477,9 @@ shows in the other, because there is one database.
   its key, as before.
 - The desktop closing, or restarting its server, sends an open extension page to the card or to
   the new server.
+- The browser is that route from the moment an Onshape document tab is open. The user does not
+  have to press the Cadsense button or open the toolbar page first: the tab alone starts the
+  host, and the host gives the desktop's server its relay.
 
 On the first open of an Onshape document:
 

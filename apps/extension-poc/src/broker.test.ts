@@ -23,6 +23,21 @@
  *
  *  8. A page asks and no host can start: the page waits for good, or is told the wrong reason.
  *  9. The host goes away before it answered, and the page waits for good.
+ *
+ * When the host runs:
+ *
+ * 10. An Onshape document tab opens and no page asks for the server. The host never starts, so
+ *     the server has no relay, and a sync started in the desktop app runs on the API key though
+ *     the document is open in the browser.
+ * 11. A second tab, or an ask while the host runs, starts a second host.
+ * 12. The last tab closes with no extension page open, and the host stays: an idle process, and
+ *     an idle relay at the server, for as long as the browser runs.
+ * 13. The host is let go while a tab is connected, a page is open, or a page still waits for its
+ *     answer.
+ * 14. A host that went away while a tab is open is not started again, and the relay is gone
+ *     until a page asks.
+ * 15. A host that cannot start is started again without end: none is installed, or it dies at
+ *     once.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -38,12 +53,22 @@ const readOf = (document: string) =>
 
 /** A broker, the host connections it opened, and tabs that connect to it. */
 function start() {
-  const hosts: Array<{ readonly sent: ExtensionMessage[]; readonly on: HostEvents }> = [];
+  const hosts: Array<{
+    readonly sent: ExtensionMessage[];
+    readonly on: HostEvents;
+    /** Whether the broker closed the port, which ends the host. */
+    closed: boolean;
+  }> = [];
   const broker = makeBroker({
     connectHost: (on) => {
-      const sent: ExtensionMessage[] = [];
-      hosts.push({ sent, on });
-      return { postMessage: (message) => sent.push(message) };
+      const started = { sent: new Array<ExtensionMessage>(), on, closed: false };
+      hosts.push(started);
+      return {
+        postMessage: (message) => started.sent.push(message),
+        disconnect: () => {
+          started.closed = true;
+        },
+      };
     },
   });
   /** A content script that connected and reported its page. */
@@ -242,5 +267,104 @@ describe("pages that ask for the server", () => {
     expect(stopped).toEqual([
       { ok: false, reason: "host_stopped", message: "Native host has exited." },
     ]);
+  });
+});
+
+describe("when the host runs", () => {
+  const exited = "Native host has exited.";
+
+  it("starts the host when the first document tab connects, with no page asking, and only one (10, 11)", () => {
+    const { hosts, host, openTab, ask } = start();
+    openTab(1);
+    expect(hosts).toHaveLength(1);
+    // Nobody asked where the server is. The host registers its relay by itself.
+    expect(host().sent).toEqual([]);
+    openTab(2);
+    ask();
+    expect(hosts).toHaveLength(1);
+  });
+
+  it("lets the host go when the last tab closed and no page is open, and starts it for the next tab (12)", () => {
+    const { hosts, host, openTab } = start();
+    const first = openTab(1);
+    const second = openTab(2);
+    first.disconnected();
+    expect(host().closed).toBe(false);
+    second.disconnected();
+    expect(host().closed).toBe(true);
+
+    openTab(3);
+    expect(hosts).toHaveLength(2);
+    expect(host().closed).toBe(false);
+  });
+
+  it("keeps the host while a page is open or waits for its answer (13)", () => {
+    const { broker, hosts, host, openTab, ask } = start();
+    // A page that is open, and has its answer.
+    const page = broker.pageConnected();
+    const answers = ask();
+    host().on.message({ type: "backend", httpUrl: "http://127.0.0.1:1/", token: "t" });
+    expect(answers).toHaveLength(1);
+    const tab = openTab(1);
+    tab.disconnected();
+    expect(host().closed).toBe(false);
+    page.disconnected();
+    expect(host().closed).toBe(true);
+
+    // A page that asked and closed: the host stays until it has answered.
+    const waiting = ask();
+    expect(hosts).toHaveLength(2);
+    expect(host().closed).toBe(false);
+    host().on.message({
+      type: "backend_failed",
+      message: "no file",
+      reason: "desktop_not_running",
+    });
+    expect(waiting).toHaveLength(1);
+    expect(host().closed).toBe(true);
+  });
+
+  it("starts a host again once when it went away with a tab open (14, 15)", () => {
+    const { hosts, host, openTab } = start();
+    const tab = openTab(1);
+    host().on.disconnected(exited);
+    expect(hosts).toHaveLength(2);
+
+    // The one started in its place goes too, having said nothing: no third is started for it.
+    host().on.disconnected(exited);
+    expect(hosts).toHaveLength(2);
+    // Until something happens in a tab.
+    tab.received({
+      type: "tab",
+      tab: { url: tabUrl(DOCUMENT_B), title: "Document | Other tab", signedIn: true },
+    });
+    expect(hosts).toHaveLength(3);
+
+    // A host that worked and then went away is replaced, each time.
+    host().on.disconnected(exited);
+    expect(hosts).toHaveLength(4);
+    host().on.message(request("call-1"));
+    host().on.disconnected(exited);
+    expect(hosts).toHaveLength(5);
+  });
+
+  it("does not start a host again that the browser did not find, or with no tab open (15)", () => {
+    const { hosts, host, openTab, ask } = start();
+    const tab = openTab(1);
+    host().on.disconnected("Specified native messaging host not found.");
+    expect(hosts).toHaveLength(1);
+    // Nor for each thing that happens in a tab, or each new tab.
+    tab.received({
+      type: "tab",
+      tab: { url: tabUrl(DOCUMENT_B), title: "Document | Other tab", signedIn: true },
+    });
+    openTab(2).disconnected();
+    expect(hosts).toHaveLength(1);
+
+    tab.disconnected();
+    ask();
+    expect(hosts).toHaveLength(2);
+    host().on.disconnected(exited);
+    expect(hosts).toHaveLength(2);
   });
 });

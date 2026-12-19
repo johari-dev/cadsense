@@ -7,13 +7,25 @@
  *   const broker = makeBroker({ connectHost });         // connectHost starts the native host
  *   const tab = broker.tabConnected(tabId, port);       // a content script's port
  *   tab.received(message); tab.disconnected();
+ *   const page = broker.pageConnected();                // an extension page is open
+ *   page.disconnected();
  *   broker.openBackend(respond);                        // a page asks where the server is
  *
  * Hidden behind that:
  *
- * - Each `open_backend` goes to the host, which the broker starts if it is not running. When the
- *   browser finds no host, or the host goes away, every page still waiting gets that as its
- *   answer.
+ * - When the host runs. It starts when the first Onshape document tab connects, so the server
+ *   can read Onshape through this browser before any extension page was opened: a host in
+ *   attach mode gives the desktop's server its relay when it starts. It also starts for a page
+ *   that asks for the server. It is let go, by closing its port, once no tab is connected, no
+ *   page is open and no page waits for an answer. The host then takes its relay back and exits,
+ *   so an idle browser costs no process and no registration. The next tab or ask starts it
+ *   again.
+ * - A host that goes away while a tab is connected is started again, once. If that one goes too
+ *   without having said anything, the broker waits for something to happen in a tab, or for a
+ *   page to ask. A host the browser did not find is started again only for a page that asks.
+ *   The broker runs no timer.
+ * - Each `open_backend` goes to the host. When the browser finds no host, or the host goes away,
+ *   every page still waiting gets that as its answer.
  * - Each Onshape call the host asks for goes to one tab, chosen by `relayTab`. With none, the
  *   host is told so (status 0, `noTab`).
  * - A call belongs to the host connection that asked for it and the tab that took it. The
@@ -36,6 +48,8 @@ import type {
 /** The native messaging port, as far as the broker uses it. `chrome.runtime.Port` is one. */
 export interface HostPort {
   readonly postMessage: (message: ExtensionMessage) => void;
+  /** Closes the port, which ends the host. The port's own end is not reported after this. */
+  readonly disconnect: () => void;
 }
 
 /** A content script's port, as far as the broker uses it. */
@@ -63,6 +77,10 @@ export function makeBroker(options: {
   /** One connection to a host process. A host that starts again is another one. */
   interface Host {
     readonly port: HostPort;
+    /** Started in place of a host that went away, not for a tab or a page. */
+    readonly replacement: boolean;
+    /** Whether it has sent anything. One that has not may be a host that cannot run. */
+    spoke: boolean;
   }
   /** Onshape tabs whose content script has connected, by tab id. */
   const tabs = new Map<number, Tab>();
@@ -70,15 +88,53 @@ export function makeBroker(options: {
   const calls = new Map<string, { readonly host: Host; readonly tab: Tab }>();
   /** Pages waiting for the real Cadsense server, answered when the host reports it. */
   const waiters: Array<(answer: BackendAnswer) => void> = [];
+  /** How many extension pages are open. */
+  let pages = 0;
   let host: Host | null = null;
+  /** The browser found no host to start. Only a page that asks tries again. */
+  let notInstalled = false;
+
+  /** Forgets the calls `gone` asked for. A tab's late answer to one then finds no call. */
+  const forgetCallsOf = (gone: Host) => {
+    for (const [id, call] of calls) if (call.host === gone) calls.delete(id);
+  };
+
+  /** Starts a host. Chrome starts the process when the port opens. */
+  const startHost = (replacement: boolean) => {
+    // A port's events come later, never while it is being opened.
+    const port = options.connectHost({
+      message: (message) => onHostMessage(started, message),
+      disconnected: (why) => onHostDisconnected(started, why),
+    });
+    const started: Host = { port, replacement, spoke: false };
+    host = started;
+    return started;
+  };
+
+  /** Starts the host for the connected tabs, if it does not run. After something in a tab. */
+  const startForTabs = () => {
+    if (host === null && tabs.size > 0 && !notInstalled) startHost(false);
+  };
+
+  /** Lets the host go when nothing needs it. After a tab, a page or a waiting page has gone. */
+  const letGoIfIdle = () => {
+    if (host === null || tabs.size > 0 || pages > 0 || waiters.length > 0) return;
+    const idle = host;
+    host = null;
+    forgetCallsOf(idle);
+    idle.port.disconnect();
+  };
 
   const answerWaiters = (answer: BackendAnswer) => {
     for (const respond of waiters.splice(0)) respond(answer);
+    // A page that asked and then closed held the host only for its answer.
+    letGoIfIdle();
   };
 
   const onHostMessage = (from: Host, message: HostMessage) => {
     // A connection that has ended asks for nothing.
     if (from !== host) return;
+    from.spoke = true;
     switch (message.type) {
       case "onshape_request": {
         const chosen = relayTab(tabs.values(), message.url);
@@ -111,28 +167,21 @@ export function makeBroker(options: {
   };
 
   const onHostDisconnected = (gone: Host, why: string) => {
-    if (host === gone) host = null;
-    // Its calls have nobody to answer to. A tab's late answer to one finds no call, and is
-    // dropped.
-    for (const [id, call] of calls) if (call.host === gone) calls.delete(id);
+    // A host this broker let go has no say any more.
+    if (host !== gone) return;
+    host = null;
+    notInstalled = /not found/i.test(why);
+    // Its calls have nobody to answer to.
+    forgetCallsOf(gone);
     answerWaiters({
       ok: false,
-      reason: /not found/i.test(why) ? "not_installed" : "host_stopped",
+      reason: notInstalled ? "not_installed" : "host_stopped",
       message: why,
     });
-  };
-
-  /** Starts the native host if it is not running. Chrome starts it when the port opens. */
-  const connectHost = () => {
-    if (host) return host;
-    // A port's events come later, never while it is being opened.
-    const port = options.connectHost({
-      message: (message) => onHostMessage(started, message),
-      disconnected: (why) => onHostDisconnected(started, why),
-    });
-    const started: Host = { port };
-    host = started;
-    return started;
+    // A tab is open, so the server should still reach this browser: start the host again. Not a
+    // second time for one that went without a word, which may be a host that cannot run.
+    if (host === null && tabs.size > 0 && !notInstalled && !(gone.replacement && !gone.spoke))
+      startHost(true);
   };
 
   return {
@@ -143,7 +192,26 @@ export function makeBroker(options: {
      */
     openBackend: (respond: (answer: BackendAnswer) => void) => {
       waiters.push(respond);
-      connectHost().port.postMessage({ type: "open_backend" });
+      // Also after the browser found no host: the person may have installed Cadsense since.
+      (host ?? startHost(false)).port.postMessage({ type: "open_backend" });
+    },
+
+    /**
+     * An extension page (`desktop.html`) is open. The host stays while one is: in its standalone
+     * mode the page's server lives and dies with the host. Call `disconnected` when the page
+     * goes.
+     */
+    pageConnected: () => {
+      pages++;
+      let open = true;
+      return {
+        disconnected: () => {
+          if (!open) return;
+          open = false;
+          pages--;
+          letGoIfIdle();
+        },
+      };
     },
 
     /**
@@ -153,6 +221,7 @@ export function makeBroker(options: {
     tabConnected: (tabId: number, port: TabPort) => {
       const tab: Tab = { port, info: { url: null, title: "", signedIn: null } };
       tabs.set(tabId, tab);
+      startForTabs();
       /** The call `id`, if this tab holds it. A tab answers only calls it was given. */
       const held = (id: string) => {
         const call = calls.get(id);
@@ -162,7 +231,8 @@ export function makeBroker(options: {
         received: (message: TabMessage) => {
           if (message.type === "tab") {
             tab.info = message.tab;
-            return;
+            // Something happened in a tab: a host that went away twice gets another start.
+            return startForTabs();
           }
           const call = held(message.id);
           if (!call) return;
@@ -191,6 +261,7 @@ export function makeBroker(options: {
               retryAfter: null,
             });
           }
+          letGoIfIdle();
         },
       };
     },

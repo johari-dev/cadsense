@@ -43,6 +43,7 @@ import {
 } from "@cadsense/contracts/sidebarEmbed";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
+import { TAB_PORT_NAME } from "./ports.ts";
 import type { TabMessage, TabRequest } from "./protocol.ts";
 import { followStep, type FollowState } from "./tab-follow.ts";
 
@@ -254,7 +255,7 @@ async function relay({ request }: TabRequest) {
 }
 
 function connect() {
-  background = chrome.runtime.connect({ name: "onshape-tab" });
+  background = chrome.runtime.connect({ name: TAB_PORT_NAME });
   background.onMessage.addListener((message: TabRequest) => void relay(message));
   background.onDisconnect.addListener(() => {
     background = null;

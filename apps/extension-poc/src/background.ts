@@ -17,6 +17,10 @@
  * pages, and Onshape calls only to a content script in a cad.onshape.com page. Both listeners
  * check the sender's origin.
  *
+ * The host runs from the first Onshape document tab on, with no page open: the server can then
+ * read Onshape through this browser for a sync started in the desktop app. It is let go when the
+ * last tab and the last extension page have closed (`broker.ts`).
+ *
  * An open port keeps a service worker alive, so the host connection lasts as long as an Onshape
  * tab or the host stays connected.
  *
@@ -27,6 +31,7 @@ import { fullTabSearch, isAppPath } from "@cadsense/contracts/sidebarEmbed";
 import * as Schema from "effect/Schema";
 
 import { makeBroker } from "./broker.ts";
+import { PAGE_PORT_NAME, TAB_PORT_NAME } from "./ports.ts";
 import { HOST_NAME, HostMessage, type TabMessage } from "./protocol.ts";
 
 const decodeHostMessage = Schema.decodeUnknownSync(HostMessage);
@@ -46,11 +51,15 @@ const broker = makeBroker({
 });
 
 // Only the content script in a cad.onshape.com page gets Onshape calls to make. A port's name is
-// whatever its opener wrote, so the sender's origin decides.
+// whatever its opener wrote, so the sender's origin decides. An extension page (`desktop.html`)
+// holds a port for as long as it is open, which is all that port is for: the host stays while a
+// page is open.
 chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === PAGE_PORT_NAME && port.sender?.origin === location.origin)
+    return port.onDisconnect.addListener(broker.pageConnected().disconnected);
   const tabId = port.sender?.tab?.id;
   if (
-    port.name !== "onshape-tab" ||
+    port.name !== TAB_PORT_NAME ||
     port.sender?.origin !== ONSHAPE_PUBLIC_STACK_ORIGIN ||
     tabId === undefined
   )

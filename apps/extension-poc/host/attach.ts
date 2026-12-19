@@ -6,11 +6,14 @@
  *
  *   const mode = hostMode(process.env, process.argv.slice(2), homedir);   // attach or standalone
  *   const desktop = attachToDesktop({ runtimeFile, relay: { socketPath, secret }, log });
+ *   desktop.start()         // once the relay listens: a desktop that runs gets the relay now
  *   await desktop.open()    // { httpUrl, token }, or it throws DesktopNotRunning
  *   await desktop.close()   // when the host exits
  *
- * Between the two it also gives its relay to each server the desktop starts, unasked (see "The
- * watch" below).
+ * The server gets the relay with no page asking. The browser starts the host for an Onshape
+ * document tab alone, and a sync started in the desktop app must find this browser then. So
+ * `start` gives the relay to a desktop that already runs, and between `start` and `close` the
+ * host gives it to each server the desktop starts (see "The watch" below).
  *
  * Hidden behind `open`, which runs for every `open_backend`:
  *
@@ -36,8 +39,10 @@
  * watched, the host logs that and goes on, and `open` is then the only way a server gets the
  * relay.
  *
- * `close` ends the watch and takes the relay back from the server it was last given to. That is
- * best effort: the server drops a relay whose socket is gone anyway.
+ * `close` ends the watch and takes the relay back from the server it was last given to. It first
+ * waits for an offer that is still on its way, so a host that is let go just after it started
+ * leaves no relay behind. That is best effort: the server drops a relay whose socket is gone
+ * anyway.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -158,37 +163,49 @@ export function attachToDesktop(options: {
     return server;
   };
 
+  /** Set by `close`. From then on no server is given the relay. */
+  let closed = false;
+  /** The offers on their way to a server now. `close` waits for them, to take the relay back. */
+  const offers = new Set<Promise<boolean>>();
+
   /** Gives `server` this host's relay. True when it took it. */
-  const give = async (server: Server) => {
-    const registered = await relayCall(server, "PUT", relay);
-    if (registered === true) holder = server;
-    else log(`${server.httpUrl} did not take this browser's relay: ${registered}`);
-    return registered === true;
+  const give = (server: Server) => {
+    if (closed) return Promise.resolve(false);
+    const offer = relayCall(server, "PUT", relay).then((registered) => {
+      if (registered === true) holder = server;
+      else log(`${server.httpUrl} did not take this browser's relay: ${registered}`);
+      return registered === true;
+    });
+    offers.add(offer);
+    void offer.finally(() => offers.delete(offer));
+    return offer;
   };
 
   let giving = false;
-  let writtenAgain = false;
+  let lookAgain = false;
   /**
-   * The runtime file was written: gives the relay to the server it names, if that server can be
-   * proven. One at a time. A write that comes in the meantime is looked at once this one is done,
-   * so the last write always is.
+   * Gives the relay to the server the runtime file names, if that server can be proven, with no
+   * page asking: when the host starts, and each time the file is written. One at a time. A
+   * write that comes in the meantime is looked at once this one is done, so the last write
+   * always is. `found` ends the log line for the first look.
    */
-  const onFileWritten = async () => {
-    writtenAgain = true;
+  const giveUnasked = async (found: string) => {
+    lookAgain = true;
     if (giving) return;
     giving = true;
     try {
-      while (writtenAgain) {
-        writtenAgain = false;
-        // No server to prove is the usual case here: the desktop took its file away.
+      for (let said = found; lookAgain; said = "started, and took this browser's relay") {
+        lookAgain = false;
+        // No server to prove is the usual case here: the desktop took its file away, or is not
+        // running.
         const server = await provenServer().catch(() => null);
-        if (server !== null && (await give(server)))
-          log(`${server.httpUrl} started, and took this browser's relay`);
+        if (server !== null && (await give(server))) log(`${server.httpUrl} ${said}`);
       }
     } finally {
       giving = false;
     }
   };
+  const onFileWritten = () => giveUnasked("started, and took this browser's relay");
 
   const fileName = NodePath.basename(runtimeFile);
   let watch: NodeFS.FSWatcher | null = null;
@@ -209,16 +226,29 @@ export function attachToDesktop(options: {
   }
 
   return {
+    /**
+     * Call once the relay listens. A desktop that already runs gets the relay now, so its server
+     * reaches this browser though no page has asked. A server that heard of a relay before it
+     * listened would drop it at its first call.
+     */
+    start: () => void giveUnasked("runs, and took this browser's relay as the host started"),
     open: async (): Promise<Server> => {
       const server = await provenServer();
       await give(server);
       return server;
     },
     close: async () => {
+      closed = true;
       watch?.close();
+      // An offer on its way may still be taken. It is on this machine, with a short limit.
+      await Promise.allSettled(offers);
       if (holder === null) return;
       const removed = await relayCall(holder, "DELETE", { socketPath: relay.socketPath });
-      if (removed !== true) log(`${holder.httpUrl} did not give the relay back: ${removed}`);
+      log(
+        removed === true
+          ? `took this browser's relay back from ${holder.httpUrl}`
+          : `${holder.httpUrl} did not give the relay back: ${removed}`,
+      );
       holder = null;
     },
   };

@@ -15,7 +15,6 @@ import * as Schema from "effect/Schema";
 
 /** Native messaging host name. Chrome looks up the host manifest by it. */
 export const HOST_NAME = "app.cadsense.extension_poc";
-
 /** Background to host. */
 export const ExtensionMessage = Schema.Union([
   /**
