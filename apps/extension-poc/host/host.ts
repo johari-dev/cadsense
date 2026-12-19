@@ -291,7 +291,8 @@ const serve = () => {
 };
 
 /** The credentials the extension's pages get, in place of the server's token. */
-const pages = pageCredentials({ log });
+// With this relay's id, so the server binds each page to this browser.
+const pages = pageCredentials({ log, relayId: relay.id });
 
 // --- The handshake (see `src/protocol.ts`) -----------------------------------------------------
 

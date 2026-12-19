@@ -1078,9 +1078,8 @@ brings back the Cadsense button.
   address's own text.
 - An operation started from an extension page runs in that page's browser only when its host
   gave the server its relay id with the page's credential (`pageCredentials({ relayId })` in
-  `host/credential.ts`), and the server held a relay with that id then. `host.ts` does not pass
-  `relayId` to `pageCredentials` yet, so today every page is bound to no browser. A host that attached to
-  another host's standalone server has no relay there, so its pages' operations fall back to
+  `host/credential.ts`, which `host.ts` passes its relay's id), and the server held a relay with
+  that id then. A host that attached to another host's standalone server has no relay there, so its pages' operations fall back to
   the rule for the desktop app. The binding rides on the page's websocket: a request made with
   the page's credential over plain HTTP is not bound.
 - An operation started from the desktop app, or from a page whose browser is not known, runs in
