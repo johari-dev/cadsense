@@ -27,7 +27,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["desktop.html", "assets/*", "icons/*", "onshape.svg"],
+      "resources": ["desktop.html", "assets/*", "icons/*"],
       "matches": ["https://cad.onshape.com/*"]
     }
   ],
