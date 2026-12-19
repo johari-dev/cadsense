@@ -15,6 +15,7 @@ import {
   type OnshapeProjectSetConnectionInput,
   isBrowserSessionConnectionId,
   ONSHAPE_PUBLIC_STACK_ORIGIN,
+  onshapeAccessModeUsesBrowser,
   OnshapeTabNotDocumentError,
   type OnshapeTabProjectFindInput,
   type OnshapeTabProjectFindResult,
@@ -191,9 +192,9 @@ export const make = Effect.gen(function* () {
       const { access } = input;
       // A browser serves `https://cad.onshape.com` only (`allowedOnshapeCall`): elsewhere a
       // browser mode would pass over a browser that can never serve, on every operation.
-      if (access.mode !== "key-only" && host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
+      if (onshapeAccessModeUsesBrowser(access.mode) && host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
         return yield* new OnshapeProjectHostMismatchError();
-      if (access.mode !== "browser-only") {
+      if ("connectionId" in access) {
         // The built-in browser session connection is no API key.
         if (isBrowserSessionConnectionId(access.connectionId))
           return yield* new OnshapeConnectionNotFoundError({ connectionId: access.connectionId });

@@ -18,6 +18,8 @@
  *  6. A later read of the operation goes another way than its first.
  *  7. The outcome names a route the record cannot (a kind it has no word for), or names one it
  *     did not take.
+ * 13. The third kind is passed over, and the outcome does not say so, because the record has no
+ *     word for it.
  *
  * And the decision itself (`decideAccess`), one row per reason an access cannot serve:
  *
@@ -34,6 +36,7 @@ import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   CadSnapshotId,
   type CadSnapshotRoot,
+  OnshapeNetworkError,
   OnshapeWorkspaceId,
   ProjectId,
 } from "@cadsense/contracts";
@@ -79,23 +82,34 @@ const firstRead = {
  * The third kind: one access for every operation, acting as the app's user, counted nowhere,
  * each call sent straight to Onshape with the app's token. This is all a new kind implements.
  */
-const appKind = (transport: OnshapeTransport.OnshapeTransport["Service"]): OnshapeAccessKind => ({
+const appKind = (
+  transport: OnshapeTransport.OnshapeTransport["Service"],
+  /** While false, the app cannot serve: its call to Onshape failed. */
+  app: { up: boolean },
+): OnshapeAccessKind => ({
   kind: APP_KIND,
   open: () =>
-    Effect.succeed({
-      access: {
-        kind: APP_KIND,
-        account: { id: "app-user", name: "App User" },
-        meter: null,
-        fetchProfile: "unmetered",
-        send: (request) =>
-          transport.execute({
-            ...request,
-            headers: { ...request.headers, Authorization: `Bearer ${APP_TOKEN}` },
-          }),
-      },
-      doubt: null,
-    }),
+    Effect.succeed(
+      app.up
+        ? {
+            access: {
+              kind: APP_KIND,
+              account: { id: "app-user", name: "App User" },
+              meter: null,
+              fetchProfile: "unmetered",
+              send: (request) =>
+                transport.execute({
+                  ...request,
+                  headers: { ...request.headers, Authorization: `Bearer ${APP_TOKEN}` },
+                }),
+            },
+            doubt: null,
+          }
+        : {
+            access: null,
+            doubt: { reason: "failed" as const, error: new OnshapeNetworkError() },
+          },
+    ),
 });
 
 const makeHarness = () => {
@@ -103,6 +117,7 @@ const makeHarness = () => {
   /** Every call that went straight to Onshape, with its authorization. */
   const direct: Array<{ readonly url: URL; readonly authorization: string | null }> = [];
   const reported: Array<OnshapeOperationRoute> = [];
+  const app = { up: true };
   /**
    * Onshape: the definition, the part's metadata from its studio, and its geometry. A key's
    * verification too.
@@ -140,10 +155,11 @@ const makeHarness = () => {
     // The third kind is registered here, and nowhere else.
     Layer.effect(
       OnshapeConnections.OnshapeExtraAccessKinds,
-      Effect.map(OnshapeTransport.OnshapeTransport, (service) => [appKind(service)]),
+      Effect.map(OnshapeTransport.OnshapeTransport, (service) => [appKind(service, app)]),
     ).pipe(Layer.provide(transport)),
   );
   return {
+    app,
     direct,
     reported,
     fixture,
@@ -228,6 +244,25 @@ it.layer(NodeServices.layer)("a third kind of access, registered only here", (it
 
       assert.equal(operation.fetchProfile, "metered");
       assert.match(harness.direct[1]!.authorization ?? "", /^On access:HmacSHA256:/);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("is recorded when it is passed over for a key (13)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const saved = yield* connections.create(key);
+      harness.app.up = false;
+
+      const operation = yield* harness.tracked(
+        connections.begin({
+          ...firstRead,
+          order: [{ kind: APP_KIND }, { kind: "api-key", connectionId: saved.connectionId }],
+        }),
+      );
+
+      assert.equal(operation.fetchProfile, "metered");
+      assert.deepEqual(harness.reported.at(-1)?.fallback, { from: APP_KIND, reason: "failed" });
     }).pipe(Effect.provide(harness.layer));
   });
 

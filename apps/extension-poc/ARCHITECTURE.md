@@ -436,26 +436,35 @@ that read on it.
   key.
 
 **Adding an access kind.** A kind is an adapter at the seam in `OnshapeAccess.ts`. A new one,
-such as an official Onshape app, implements:
+such as an official Onshape app, adds exactly these:
 
-- An `OnshapeAccessKind`: its `kind` name, and `open(choice, { host, ask })`, which offers the
-  access it has for one operation on `host`, bound to one account. It may `ask` Onshape through
-  that access first (the browser asks who is signed in). It answers with a doubt when the access
-  may not serve (`OnshapeAccessUnavailable`), and fails only for what no other access would
-  change.
-- The `OnshapeAccess` it offers: `kind`; `account`, who it acts as, when known; `meter`, the
-  saved connection its billed calls count on and whether that count is a budget the server
-  enforces (null: counted nowhere); `fetchProfile`, "metered" or "unmetered", which sets the
-  importer's tolerances, concurrency, geometry key and checkpoint; and `send`, one request as
-  `OnshapeTransport.execute` takes it, with what the access adds (a signature, a token, a relay).
-  An error only the access can tell (its browser went away) is an `OnshapeConnectionError` that
-  `doubtOf` in `OnshapeConnections.ts` classifies.
+1. The adapter, an `OnshapeAccessKind`: its `kind` name, and `open(choice, { host, ask })`,
+   which offers the access it has for one operation on `host`, bound to one account. It may
+   `ask` Onshape through that access first (the browser asks who is signed in). It answers with
+   a doubt when the access may not serve (`OnshapeAccessUnavailable`), and fails only for what
+   no other access would change. The `OnshapeAccess` it offers has `kind`; `account`, who it
+   acts as, when known; `meter`, the saved connection its billed calls count on and whether that
+   count is a budget the server enforces (null: counted nowhere); `fetchProfile`, "metered" or
+   "unmetered", which sets the importer's tolerances, concurrency, geometry key and checkpoint;
+   and `send`, one request as `OnshapeTransport.execute` takes it, with what the access adds (a
+   signature, a token, a relay).
+2. Its registration in the `kinds` of `OnshapeConnections.make` (a test registers one through
+   `OnshapeExtraAccessKinds`, as `OnshapeAccess.test.ts` does).
+3. Its name in `OnshapeRoute` in contracts, so an operation's outcome can name the route it ran
+   on (`CadOperationApiCalls.route`). Without it, an outcome records the kind's account, calls
+   and fallbacks (`fallback.from` is any kind's name), and no route.
+4. A mode that uses it: a literal in `OnshapeAccessMode`, a row in `ONSHAPE_ACCESS_MODE_KINDS`
+   with the kinds it tries in order (the table takes `OnshapeRoute` names, so 3 comes first),
+   and the mode in the branch of `OnshapeProjectAccess` that names a connection (any kind but
+   the browser session reads with the project's connection).
+5. Only if it fails with an error no kind has yet: a case for it in `doubtOf`
+   (`OnshapeConnections.ts`), so `decideAccess` knows what it means. An unknown error reads as
+   "failed".
 
-It is registered in two places, both inside the seam: the `kinds` of `OnshapeConnections.make`
-(or `OnshapeExtraAccessKinds`, as `OnshapeAccess.test.ts` does for a test-only kind), and the
-order `onshapeAccessOrder` makes from a project's choice. For an operation's outcome to name it,
-its `kind` is added to `OnshapeRoute` in contracts; until then the outcome records its account
-and calls and no route. Nothing outside the seam changes: callers read what the handle says.
+Everything else follows from the table: `onshapeAccessOrder` orders an operation's accesses by
+it, `onshapeProjectAccess` and `OnshapeProjects.setAccess` check a mode by whether it uses the
+browser and whether it names a connection, and the decider writes the connection a mode names.
+Callers outside the seam change nothing: they read what the handle says.
 
 **The project of an Onshape tab** (`OnshapeProjects.findForTab` and `openForTab`). Only the
 server says which project an Onshape tab belongs to. A client sends the tab's address, and the

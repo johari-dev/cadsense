@@ -561,10 +561,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         type: "project.meta-updated",
         payload: {
           projectId: command.projectId,
+          // A mode that reads with no saved connection keeps the built-in browser one.
           onshapeConnectionId:
-            access.mode === "browser-only"
-              ? BROWSER_SESSION_ONSHAPE_CONNECTION_ID
-              : access.connectionId,
+            "connectionId" in access ? access.connectionId : BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
           onshapeAccessMode: access.mode,
           updatedAt: occurredAt,
         },

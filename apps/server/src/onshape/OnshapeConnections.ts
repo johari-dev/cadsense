@@ -24,6 +24,7 @@ import {
   type OnshapeProjectSource,
   isOnshapeConnectionError,
   onshapeProjectAccess,
+  ONSHAPE_ACCESS_MODE_KINDS,
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   isBrowserSessionConnectionId,
   DEFAULT_ONSHAPE_YEARLY_API_LIMIT,
@@ -188,17 +189,12 @@ export const onshapeAccessOrder = (
   source: Pick<OnshapeProjectSource, "connectionId" | "accessMode" | "host">,
 ): ReadonlyArray<OnshapeAccessChoice> => {
   const access = onshapeProjectAccess(source);
-  switch (access.mode) {
-    case "browser-only":
-      return [{ kind: BROWSER_SESSION_ACCESS_KIND }];
-    case "browser-then-key":
-      return [
-        { kind: BROWSER_SESSION_ACCESS_KIND },
-        { kind: API_KEY_ACCESS_KIND, connectionId: access.connectionId },
-      ];
-    case "key-only":
-      return [{ kind: API_KEY_ACCESS_KIND, connectionId: access.connectionId }];
-  }
+  // Every kind but the browser reads with the connection the project names.
+  return ONSHAPE_ACCESS_MODE_KINDS[access.mode].map((kind) =>
+    kind === BROWSER_SESSION_ACCESS_KIND || !("connectionId" in access)
+      ? { kind }
+      : { kind, connectionId: access.connectionId },
+  );
 };
 
 /**
@@ -1158,9 +1154,9 @@ export const make = Effect.gen(function* () {
         const kind = kinds.get(choice.kind);
         if (kind === undefined)
           return yield* Effect.die(new Error(`No Onshape access kind "${choice.kind}".`));
-        /** Records that the operation passed over this access, for `reason`. */
+        /** Records that the operation passed over this access, of any kind, for `reason`. */
         const passOver = (reason: OnshapeAccessUnavailable, account: OnshapeAccount | null) => {
-          if (isRoute(choice.kind) && isFallbackReason(reason))
+          if (isFallbackReason(reason))
             fallback = {
               from: choice.kind,
               reason,

@@ -10,6 +10,7 @@ import {
 import type { OrchestrationProjectShell, OrchestrationThread } from "./orchestration.ts";
 import { CadCaptureId, CadHash, CadRootKind, CadSnapshotId, CadUuid } from "./cad.ts";
 import {
+  OnshapeAccessKindName,
   OnshapeAccessMode,
   OnshapeAccount,
   OnshapeApiUsage,
@@ -58,11 +59,12 @@ export const CadSnapshotMetadata = Schema.Struct({
 });
 export type CadSnapshotMetadata = typeof CadSnapshotMetadata.Type;
 /**
- * An access the project prefers was passed over, for `reason`. `account` is the one Onshape
- * refused, when that is the reason and it is known.
+ * An access the project prefers was passed over, for `reason`. `from` is its kind: one of
+ * `OnshapeRoute` for the kinds the product has. `account` is the one Onshape refused, when that
+ * is the reason and it is known.
  */
 export const CadOperationFallback = Schema.Struct({
-  from: OnshapeRoute,
+  from: OnshapeAccessKindName,
   reason: OnshapeFallbackReason,
   account: Schema.optionalKey(OnshapeAccount),
 });

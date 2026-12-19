@@ -149,6 +149,29 @@ export type OnshapeFallbackReason = typeof OnshapeFallbackReason.Type;
 export const OnshapeAccessMode = Schema.Literals(["browser-then-key", "browser-only", "key-only"]);
 export type OnshapeAccessMode = typeof OnshapeAccessMode.Type;
 
+/**
+ * The kinds of access each mode allows, in the order an operation tries them. The browser
+ * session reads through a browser; every other kind reads with the project's saved connection
+ * (`OnshapeProjectAccess.connectionId`). The server orders an operation's accesses by this
+ * (`onshapeAccessOrder`), and checks a choice by it (`OnshapeProjects.setAccess`).
+ */
+export const ONSHAPE_ACCESS_MODE_KINDS = {
+  "browser-then-key": ["browser-session", "api-key"],
+  "browser-only": ["browser-session"],
+  "key-only": ["api-key"],
+} as const satisfies Record<OnshapeAccessMode, ReadonlyArray<OnshapeRoute>>;
+
+/** Whether a mode reads through a browser, which reads `https://cad.onshape.com` only. */
+export const onshapeAccessModeUsesBrowser = (mode: OnshapeAccessMode): boolean =>
+  ONSHAPE_ACCESS_MODE_KINDS[mode].some((kind) => kind === "browser-session");
+
+/**
+ * The name of a kind of access, as the server's adapters name theirs (`OnshapeAccessKind.kind`):
+ * one of `OnshapeRoute` for the kinds the product has.
+ */
+export const OnshapeAccessKindName = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export type OnshapeAccessKindName = typeof OnshapeAccessKindName.Type;
+
 /** Non-secret Onshape document binding and managed-workspace state for a project. */
 export const OnshapeProjectSource = Schema.Struct({
   connectionId: OnshapeConnectionId,
@@ -168,8 +191,9 @@ export const OnshapeProjectSource = Schema.Struct({
 export type OnshapeProjectSource = typeof OnshapeProjectSource.Type;
 
 /**
- * A project's choice of how its operations reach Onshape: a mode, and for a mode that uses a key,
- * the saved API-key connection it names.
+ * A project's choice of how its operations reach Onshape: a mode, and for a mode that reads with
+ * a saved connection (any kind but the browser session in `ONSHAPE_ACCESS_MODE_KINDS`), the
+ * connection it names.
  */
 export const OnshapeProjectAccess = Schema.Union([
   Schema.Struct({ mode: Schema.Literal("browser-only") }),
@@ -193,9 +217,9 @@ export const onshapeProjectAccess = (
 ): OnshapeProjectAccess => {
   const builtIn = isBrowserSessionConnectionId(source.connectionId);
   if (builtIn) return { mode: "browser-only" };
-  if (source.host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
-    return { mode: "key-only", connectionId: source.connectionId };
   const mode = source.accessMode ?? "browser-then-key";
+  if (source.host !== ONSHAPE_PUBLIC_STACK_ORIGIN && onshapeAccessModeUsesBrowser(mode))
+    return { mode: "key-only", connectionId: source.connectionId };
   return mode === "browser-only" ? { mode } : { mode, connectionId: source.connectionId };
 };
 
