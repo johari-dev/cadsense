@@ -10,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 
@@ -126,9 +127,12 @@ const desktopLocalEnvironmentAuthLayer = DesktopLocalEnvironmentAuth.layer.pipe(
   Layer.provideMerge(desktopBackendLayer),
 );
 
-// Read at registration time, after startup has loaded the login shell's PATH into this process.
+// PATH is read at registration time, after startup has loaded the login shell's PATH into this
+// process. The packaged host runs with this executable, or the AppImage it runs from.
 const nativeHostRegistrationLayer = NativeHostRegistration.layer({
   searchPath: Effect.sync(() => process.env.PATH ?? ""),
+  executablePath: process.execPath,
+  appImagePath: Option.fromNullishOr(process.env.APPIMAGE?.trim() || undefined),
 }).pipe(Layer.provide(WindowsRegistry.layer));
 
 const desktopApplicationLayer = Layer.mergeAll(

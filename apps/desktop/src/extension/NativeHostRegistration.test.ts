@@ -3,6 +3,7 @@
  * How registering the native messaging host can fail, written before the code:
  *
  *  1. A packaged app registers a host that does not ship with it, so the browser starts nothing.
+ *     Or it registers the repo's host, or needs a node on the PATH, which users do not have.
  *  2. The manifest has the wrong name, type, launcher path or allowed extension, so the browser
  *     refuses the host, or lets another extension start it.
  *  3. The launcher is not executable, or does not start the repo's host with a full path to node
@@ -27,6 +28,17 @@
  * 18. That path has a space, `&`, `%`, `$` or a quote in it, and the launcher splits it, expands
  *     it or runs part of it.
  * 19. Windows: a path cmd.exe cannot quote is written into `host.bat` anyway.
+ * 20. A packaged launcher runs the app's executable without `ELECTRON_RUN_AS_NODE=1`, which opens
+ *     the app instead of the host, or the browser's `NODE_OPTIONS` reaches the host.
+ * 21. A packaged launcher points into the app's resources, which an AppImage mounts only while it
+ *     runs, so the next browser start finds nothing. Or the copy there goes stale after an update.
+ * 22. An AppImage is started through its mounted executable, which is gone when the app closes,
+ *     or with `--no-sandbox` before the script, which Node refuses ("bad option").
+ * 23. The host is not told which desktop version wrote its launcher.
+ * 24. The launcher text quotes a path with a space, `&`, `%` or a quote wrongly for sh or cmd.
+ * 25. A development variable the user exported once (`CADSENSE_POC_HOME` for `install-host.ts`,
+ *     or an end-to-end one) reaches the user's host, which then starts a server of its own, logs
+ *     what it sends the browser, or says it can do what it cannot.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -63,7 +75,13 @@ interface Machine {
   readonly baseDirName?: string;
   /** What the stand-in for node is: a file that is there, or a script that prints its arguments. */
   readonly node?: "file" | "prints-arguments";
+  /** The bundle a packaged app ships in its resources, or none. */
+  readonly bundle?: string | null;
+  /** The AppImage a packaged Linux app runs from. */
+  readonly appImage?: string;
 }
+
+const BUNDLE = "// the bundled host\n";
 
 /**
  * A home folder in a temporary directory, laid out like a real machine: a repo checkout with the
@@ -81,6 +99,8 @@ const withMachine = <A, E>(
     readonly runtimeFile: string;
     readonly nodePath: string;
     readonly hostPath: string;
+    /** The packaged app's own executable. */
+    readonly executablePath: string;
     readonly registry: Map<string, string>;
     readonly registryWrites: Array<string>;
     readonly registration: NativeHostRegistration.NativeHostRegistration["Service"];
@@ -104,6 +124,12 @@ const withMachine = <A, E>(
       yield* fileSystem.chmod(nodePath, 0o755);
     }
     const baseDir = `${home}/${machine.baseDirName ?? "cadsense-home"}`;
+    const bundle = machine.bundle === undefined ? BUNDLE : machine.bundle;
+    if (bundle !== null) {
+      yield* fileSystem.makeDirectory(`${home}/resources/native-host`, { recursive: true });
+      yield* fileSystem.writeFileString(`${home}/resources/native-host/extension-host.mjs`, bundle);
+    }
+    const executablePath = `${home}/app/Cadsense`;
 
     const registry = machine.registry ?? new Map<string, string>();
     const registryWrites: Array<string> = [];
@@ -139,6 +165,8 @@ const withMachine = <A, E>(
           searchPath: Effect.succeed(
             [`${home}/empty`, `${home}/bin`].join(machine.platform === "win32" ? ";" : ":"),
           ),
+          executablePath,
+          appImagePath: Option.fromUndefinedOr(machine.appImage),
         }).pipe(Layer.provide(Layer.mergeAll(environmentLayer, registryLayer, NodeServices.layer))),
       ),
     );
@@ -154,6 +182,7 @@ const withMachine = <A, E>(
       runtimeFile: `${baseDir}/runtime/server.json`,
       nodePath,
       hostPath,
+      executablePath,
       registry,
       registryWrites,
       registration,
@@ -190,21 +219,119 @@ describe("NativeHostRegistration", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("registers nothing in a packaged app, which has no host to start", () =>
-    withMachine({ platform: "linux", isPackaged: true }, ({ browserData, hostDir, registration }) =>
+  it.effect("in a packaged app, runs the shipped host with the app's own executable (1, 20)", () =>
+    withMachine(
+      { platform: "darwin", isPackaged: true, withoutNode: true },
+      ({ browserData, hostDir, runtimeFile, executablePath, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.makeDirectory(`${browserData}/Google/Chrome`, { recursive: true });
+
+          assert.deepEqual(yield* registration.register, {
+            _tag: "Completed",
+            browsers: { chrome: "written", edge: "not-installed", chromium: "not-installed" },
+          });
+          // A copy beside the launcher, not the repo's host, and no node needed (1, 21).
+          const script = `${hostDir}/extension-host.mjs`;
+          assert.equal(yield* fileSystem.readFileString(script), BUNDLE);
+          assert.equal(
+            yield* fileSystem.readFileString(`${hostDir}/run-host.sh`),
+            [
+              "#!/bin/sh",
+              "ELECTRON_RUN_AS_NODE=1",
+              "export ELECTRON_RUN_AS_NODE",
+              "unset NODE_OPTIONS CADSENSE_POC_HOME CADSENSE_POC_E2E_RELAY_SECRET CADSENSE_POC_E2E_WIRE_LOG CADSENSE_POC_E2E_HOST_HELLO",
+              `exec '${executablePath}' '${script}' '--runtime-file' '${runtimeFile}' '--desktop-version' '1.2.3'`,
+              "",
+            ].join("\n"),
+          );
+        }),
+    ),
+  );
+
+  it.effect("in a packaged app, refreshes the copy of the host after an update (21)", () =>
+    withMachine({ platform: "linux", isPackaged: true }, ({ home, hostDir, registration }) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
-        yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
-
-        const result = yield* registration.register;
-
-        assert.deepEqual(result, { _tag: "Skipped", reason: "host-not-packaged" });
-        assert.isFalse(yield* registration.registered);
-        assert.isFalse(
-          yield* fileSystem.exists(`${browserData}/google-chrome/NativeMessagingHosts`),
+        yield* registration.register;
+        yield* fileSystem.writeFileString(
+          `${home}/resources/native-host/extension-host.mjs`,
+          "// the next version\n",
         );
-        assert.isFalse(yield* fileSystem.exists(hostDir));
+
+        yield* registration.register;
+
+        assert.equal(
+          yield* fileSystem.readFileString(`${hostDir}/extension-host.mjs`),
+          "// the next version\n",
+        );
       }),
+    ),
+  );
+
+  it.effect("in a packaged app without the host in its resources, registers nothing (1)", () =>
+    withMachine(
+      { platform: "linux", isPackaged: true, bundle: null },
+      ({ browserData, hostDir, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
+
+          assert.deepEqual(yield* registration.register, {
+            _tag: "Skipped",
+            reason: "host-not-found",
+          });
+          assert.isFalse(yield* registration.registered);
+          assert.isFalse(
+            yield* fileSystem.exists(`${browserData}/google-chrome/NativeMessagingHosts`),
+          );
+          assert.isFalse(yield* fileSystem.exists(hostDir));
+        }),
+    ),
+  );
+
+  it.effect(
+    "in an AppImage, starts the AppImage file, with --no-sandbox after the script (22)",
+    () =>
+      withMachine(
+        { platform: "linux", isPackaged: true, appImage: "/opt/apps/Cadsense 1.2.3.AppImage" },
+        ({ browserData, hostDir, runtimeFile, registration }) =>
+          Effect.gen(function* () {
+            const fileSystem = yield* FileSystem.FileSystem;
+            yield* fileSystem.makeDirectory(`${browserData}/chromium`, { recursive: true });
+            yield* registration.register;
+
+            assert.equal(
+              (yield* fileSystem.readFileString(`${hostDir}/run-host.sh`)).split("\n")[4],
+              `exec '/opt/apps/Cadsense 1.2.3.AppImage' '${hostDir}/extension-host.mjs' '--runtime-file' '${runtimeFile}' '--desktop-version' '1.2.3' '--no-sandbox'`,
+            );
+          }),
+      ),
+  );
+
+  it.effect("on Windows, a packaged app's host.bat runs the app's executable as Node (20)", () =>
+    withMachine(
+      { platform: "win32", isPackaged: true, withoutNode: true },
+      ({ hostDir, runtimeFile, executablePath, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* registration.register;
+
+          assert.equal(
+            yield* fileSystem.readFileString(`${hostDir}/host.bat`),
+            [
+              "@echo off",
+              'set "ELECTRON_RUN_AS_NODE=1"',
+              'set "NODE_OPTIONS="',
+              'set "CADSENSE_POC_HOME="',
+              'set "CADSENSE_POC_E2E_RELAY_SECRET="',
+              'set "CADSENSE_POC_E2E_WIRE_LOG="',
+              'set "CADSENSE_POC_E2E_HOST_HELLO="',
+              `"${executablePath}" "${hostDir}/extension-host.mjs" "--runtime-file" "${runtimeFile}" "--desktop-version" "1.2.3"`,
+              "",
+            ].join("\r\n"),
+          );
+        }),
     ),
   );
 
@@ -270,8 +397,8 @@ describe("NativeHostRegistration", () => {
           assert.isFalse(yield* fileSystem.exists(`${browserData}/chromium`));
           // The host is told where this app publishes its server (17).
           assert.equal(
-            yield* fileSystem.readFileString(launcher),
-            `#!/bin/sh\nexec '${nodePath}' '${hostPath}' --runtime-file '${runtimeFile}'\n`,
+            (yield* fileSystem.readFileString(launcher)).split("\n").at(-2),
+            `exec '${nodePath}' '${hostPath}' '--runtime-file' '${runtimeFile}' '--desktop-version' '1.2.3'`,
           );
           assert.equal((yield* fileSystem.stat(launcher)).mode & 0o777, 0o755);
         }),
@@ -300,6 +427,8 @@ describe("NativeHostRegistration", () => {
             hostPath,
             "--runtime-file",
             runtimeFile,
+            "--desktop-version",
+            "1.2.3",
           ]);
         }),
     ),
@@ -466,8 +595,8 @@ describe("NativeHostRegistration", () => {
           );
           assert.propertyVal(yield* readJson(manifest), "path", `${hostDir}/host.bat`);
           assert.equal(
-            yield* fileSystem.readFileString(`${hostDir}/host.bat`),
-            `@echo off\r\n"${nodePath}" "${hostPath}" --runtime-file "${runtimeFile}"\r\n`,
+            (yield* fileSystem.readFileString(`${hostDir}/host.bat`)).split("\r\n").at(-2),
+            `"${nodePath}" "${hostPath}" "--runtime-file" "${runtimeFile}" "--desktop-version" "1.2.3"`,
           );
 
           // A second launch reads the registry and writes nothing.
@@ -492,8 +621,8 @@ describe("NativeHostRegistration", () => {
           // Inside double quotes cmd.exe reads the space, `&` and the brackets as text, and `%%`
           // as one percent sign (18).
           assert.equal(
-            yield* fileSystem.readFileString(`${hostDir}/host.bat`),
-            `@echo off\r\n"${nodePath}" "${hostPath}" --runtime-file "${home}/data & more %%USERNAME%% (x)/runtime/server.json"\r\n`,
+            (yield* fileSystem.readFileString(`${hostDir}/host.bat`)).split("\r\n").at(-2),
+            `"${nodePath}" "${hostPath}" "--runtime-file" "${home}/data & more %%USERNAME%% (x)/runtime/server.json" "--desktop-version" "1.2.3"`,
           );
         }),
     ),
@@ -550,6 +679,79 @@ describe("NativeHostRegistration", () => {
         );
       }),
   );
+});
+
+describe("nativeHostLauncher", () => {
+  const hostile = String.raw`C:\Users\Jo Smith & Co\100% "real"\it's`;
+  /** What the launcher clears, in order: NODE_OPTIONS, then the host's development variables. */
+  const cleared = [
+    "NODE_OPTIONS",
+    "CADSENSE_POC_HOME",
+    "CADSENSE_POC_E2E_RELAY_SECRET",
+    "CADSENSE_POC_E2E_WIRE_LOG",
+    "CADSENSE_POC_E2E_HOST_HELLO",
+  ];
+
+  it.effect("for sh, runs each word as itself, with the host's environment set (20, 24, 25)", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const dir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cadsense-launcher-" });
+      // A stand-in runtime that prints what it got: its environment, then each argument.
+      const runtime = `${dir}/run time & 100% "it's"`;
+      yield* fileSystem.writeFileString(
+        runtime,
+        `#!/bin/sh\nprintf '%s\\n' "$ELECTRON_RUN_AS_NODE" ${cleared.map((name) => `"\${${name}-unset}"`).join(" ")} "$@"\n`,
+      );
+      yield* fileSystem.chmod(runtime, 0o755);
+      const launcher = `${dir}/run-host.sh`;
+      const words = [hostile, "--runtime-file", `${dir}/$HOME \`id\` $(id)`, "--x", "%PATH%"];
+      yield* fileSystem.writeFileString(
+        launcher,
+        NativeHostRegistration.nativeHostLauncher("sh", [runtime, ...words]),
+      );
+      yield* fileSystem.chmod(launcher, 0o755);
+
+      // As a browser starts it: its own argument after, and what the user's shell exported,
+      // such as NODE_OPTIONS, or a development variable set once for `install-host.ts`.
+      const started = NodeChildProcess.spawnSync(launcher, ["chrome-extension://x/"], {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          ...Object.fromEntries(cleared.map((name) => [name, `set by the user: ${name}`])),
+        },
+      });
+      assert.equal(started.status, 0, started.stderr);
+      assert.deepEqual(started.stdout.split("\n").slice(0, -1), [
+        "1",
+        ...cleared.map(() => "unset"),
+        ...words,
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it("for cmd, quotes each word, doubles each percent sign, and clears the variables (24, 25)", () => {
+    assert.equal(
+      NativeHostRegistration.nativeHostLauncher("cmd", [
+        String.raw`C:\Program Files\Cadsense & Co\Cadsense.exe`,
+        String.raw`C:\Users\Jo\AppData\100% here\extension-host.mjs`,
+        "--runtime-file",
+        String.raw`C:\Users\Jo (x)\.cadsense\runtime\server.json`,
+        "--desktop-version",
+        "1.2.3-nightly.20261218.4",
+      ]),
+      [
+        "@echo off",
+        'set "ELECTRON_RUN_AS_NODE=1"',
+        ...cleared.map((name) => `set "${name}="`),
+        String.raw`"C:\Program Files\Cadsense & Co\Cadsense.exe" "C:\Users\Jo\AppData\100%% here\extension-host.mjs" "--runtime-file" "C:\Users\Jo (x)\.cadsense\runtime\server.json" "--desktop-version" "1.2.3-nightly.20261218.4"`,
+        "",
+      ].join("\r\n"),
+    );
+  });
+
+  it("for cmd, refuses a word with a double quote, which cmd.exe cannot hold (19, 24)", () => {
+    assert.throws(() => NativeHostRegistration.nativeHostLauncher("cmd", ["node", hostile]));
+  });
 });
 
 describe("WindowsRegistry.parseRegQueryDefaultValue", () => {

@@ -35,6 +35,10 @@
  * because it went away, is forgotten, and the background is told to stop it (`onshape_cancel`),
  * so the tab's fetch does not run on. What a tab still sends for it is dropped.
  *
+ * What the relay does depends on what the extension can do (`useExtension`, from the handshake).
+ * Without `onshape-call-binding` a call that names its user gets 409 `wrong-user` and goes to no
+ * tab, and `GET /relay` names no user. Without `onshape-cancel` no cancel is sent.
+ *
  * Each call's id is `<this relay's random id>:<count>`. It is the call's name on the whole way to
  * the tab and back, and no other host process ever makes the same one: not the host a browser
  * starts after this one went away, and not another browser's. An answer that names a call this
@@ -50,7 +54,12 @@ import {
 } from "@cadsense/contracts/browserExtension";
 import { allowedOnshapeCall } from "@cadsense/contracts/onshapeUrls";
 
-import type { ExtensionMessage, OnshapeCancel, OnshapeRequest } from "../src/protocol.ts";
+import type {
+  Capability,
+  ExtensionMessage,
+  OnshapeCancel,
+  OnshapeRequest,
+} from "../src/protocol.ts";
 
 const SECRET_HEADER = "x-cadsense-relay-secret";
 const VERDICT_HEADER = "x-cadsense-relay";
@@ -68,6 +77,11 @@ export function makeRelay(options: {
 }) {
   const { send, log } = options;
   let secret: Buffer | null = null;
+  /**
+   * What the extension can do, from the handshake (`useExtension`). Nothing until it says: an
+   * extension from before the handshake gets no call bound to a user and no cancel.
+   */
+  let extension: ReadonlyArray<Capability> = [];
   /**
    * Names this relay, and so this host process, apart from every other: one a browser started
    * before or starts later, and another browser's. Random, so no two are alike.
@@ -92,7 +106,11 @@ export function makeRelay(options: {
     const asked = new URL(request.url ?? "/", "http://host");
     // Who this relay is. Nothing goes to a tab.
     if (request.method === "GET" && asked.pathname === ONSHAPE_RELAY_STATUS_PATH) {
-      const status: OnshapeSessionRelayStatus = { id, userId };
+      // An extension that cannot check the user has no user to tell.
+      const status: OnshapeSessionRelayStatus = {
+        id,
+        userId: extension.includes("onshape-call-binding") ? userId : null,
+      };
       return response
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify(status));
@@ -105,6 +123,12 @@ export function makeRelay(options: {
       return response.writeHead(421, { [VERDICT_HEADER]: "wrong-relay" }).end();
     }
     const asUser = request.headers[ONSHAPE_RELAY_USER_HEADER];
+    // A call that must run as one user, and an extension whose tabs would not check that: no
+    // tab gets it, as when a tab refuses it.
+    if (asUser !== undefined && !extension.includes("onshape-call-binding")) {
+      log(`refused a call bound to a user: this extension cannot check the user`);
+      return response.writeHead(409, { [VERDICT_HEADER]: "wrong-user" }).end();
+    }
     const url = asked.searchParams.get("url") ?? "";
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -126,7 +150,8 @@ export function makeRelay(options: {
       response.once("close", () => {
         if (!calls.delete(callId)) return;
         log(`onshape call ${callId} dropped: the server stopped waiting`);
-        send({ type: "onshape_cancel", id: callId });
+        // An extension that cannot read a cancel is not sent one.
+        if (extension.includes("onshape-cancel")) send({ type: "onshape_cancel", id: callId });
       });
       log(`onshape call ${callId}: ${call.method} ${new URL(call.url).pathname}`);
       send({
@@ -192,6 +217,10 @@ export function makeRelay(options: {
      */
     useSecret: (value: string) => {
       secret = digest(value);
+    },
+    /** What the extension can do, as the handshake decided (`Verdict`'s `on`). */
+    useExtension: (capabilities: ReadonlyArray<Capability>) => {
+      extension = capabilities;
     },
     close: () => {
       server.close();

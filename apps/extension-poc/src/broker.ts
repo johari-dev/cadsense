@@ -44,15 +44,25 @@
  *   on: when the host says the server stopped waiting (`onshape_cancel`), and when the host
  *   that asked has gone. The broker forgets the call first, so what the tab still sends for it
  *   is dropped.
+ * - The handshake. The first message to each host is `hello` with what this extension is
+ *   (`extension`), and the host's `hello` decides with `negotiate` what is on and what is off.
+ *   A host that answers a page before any `hello` is from before the handshake: what it sent is
+ *   dropped, and the page gets the card that says to update the desktop. So does a page whose
+ *   host is too old, and a page whose extension is too old gets that card. A page that works
+ *   with an older desktop is told what is off (`desktop.lacks`). Who is signed in goes only to a
+ *   host that ties calls to a user (`onshape-call-binding`).
  */
 import { relayTab } from "./onshape-relay.ts";
-import type {
-  BackendAnswer,
-  ExtensionMessage,
-  HostMessage,
-  TabInfo,
-  TabMessage,
-  TabRequest,
+import {
+  type BackendAnswer,
+  type ExtensionMessage,
+  type Hello,
+  type HostMessage,
+  negotiate,
+  type TabInfo,
+  type TabMessage,
+  type TabRequest,
+  type Verdict,
 } from "./protocol.ts";
 
 /** The native messaging port, as far as the broker uses it. `chrome.runtime.Port` is one. */
@@ -79,6 +89,8 @@ export function makeBroker(options: {
    * messages and its end go to `on`.
    */
   readonly connectHost: (on: HostEvents) => HostPort;
+  /** What this extension says it is in `hello`. */
+  readonly extension: Hello;
 }) {
   interface Tab {
     readonly port: TabPort;
@@ -89,8 +101,13 @@ export function makeBroker(options: {
     readonly port: HostPort;
     /** Started in place of a host that went away, not for a tab or a page. */
     readonly replacement: boolean;
-    /** Whether it has sent anything. One that has not may be a host that cannot run. */
+    /**
+     * Whether it has sent anything but its `hello`. One that has not may be a host that cannot
+     * run.
+     */
     spoke: boolean;
+    /** What it said in its `hello`, and what the handshake decided. Null until it says it. */
+    hello: { readonly said: Hello; readonly verdict: Verdict } | null;
   }
   /** Onshape tabs whose content script has connected, by tab id. */
   const tabs = new Map<number, Tab>();
@@ -109,11 +126,15 @@ export function makeBroker(options: {
    */
   let user: string | null = null;
 
+  /** Whether `to` ties calls to an Onshape user, so it may be told who is signed in. */
+  const takesUser = (to: Host) =>
+    to.hello?.verdict.kind === "compatible" && to.hello.verdict.on.includes("onshape-call-binding");
+
   /** Takes a new report of who is signed in, and tells the host when it differs. */
   const reportUser = (reported: string | null) => {
     if (reported === user) return;
     user = reported;
-    host?.port.postMessage({ type: "onshape_user", userId: user });
+    if (host && takesUser(host)) host.port.postMessage({ type: "onshape_user", userId: user });
   };
 
   /**
@@ -137,10 +158,10 @@ export function makeBroker(options: {
       message: (message) => onHostMessage(started, message),
       disconnected: (why) => onHostDisconnected(started, why),
     });
-    const started: Host = { port, replacement, spoke: false };
+    const started: Host = { port, replacement, spoke: false, hello: null };
     host = started;
-    // A host knows of no user until it is told.
-    if (user !== null) port.postMessage({ type: "onshape_user", userId: user });
+    // The first message, so the host knows what this extension can do before anything else.
+    port.postMessage({ type: "hello", ...options.extension });
     return started;
   };
 
@@ -164,11 +185,62 @@ export function makeBroker(options: {
     letGoIfIdle();
   };
 
+  /**
+   * A page's answer for `message` from `from`, as the handshake allows. A host that said no
+   * `hello` is from before it: nothing it sent reaches a page.
+   */
+  const answerFor = (
+    from: Host,
+    message: Extract<HostMessage, { type: "backend" | "backend_failed" }>,
+  ): BackendAnswer => {
+    const verdict = from.hello?.verdict ?? negotiate(options.extension, null);
+    if (verdict.kind === "update-desktop")
+      return {
+        ok: false,
+        reason: "desktop_too_old",
+        needs: verdict.needs,
+        found: verdict.found,
+        message: "Cadsense desktop is too old for this extension.",
+      };
+    if (verdict.kind === "update-extension")
+      return {
+        ok: false,
+        reason: "extension_too_old",
+        needs: verdict.needs,
+        desktop: verdict.desktop,
+        found: verdict.found,
+        message: "This extension is too old for Cadsense desktop.",
+      };
+    if (message.type === "backend_failed")
+      return { ok: false, reason: message.reason ?? "server_failed", message: message.message };
+    return {
+      ok: true,
+      httpUrl: message.httpUrl,
+      token: message.token,
+      ...(message.stale ? { stale: true } : {}),
+      desktop: {
+        version: from.hello?.said.version ?? null,
+        serverVersion: message.serverVersion ?? null,
+        lacks: verdict.desktopLacks,
+      },
+    };
+  };
+
   const onHostMessage = (from: Host, message: HostMessage) => {
     // A connection that has ended asks for nothing.
     if (from !== host) return;
-    from.spoke = true;
+    // Not for its `hello`, which it sends at once: one that then dies is still one that cannot
+    // run, and is not started again without end.
+    if (message.type !== "hello") from.spoke = true;
     switch (message.type) {
+      case "hello": {
+        const { type: _type, ...said } = message;
+        from.hello = { said, verdict: negotiate(options.extension, said) };
+        // A host knows of no user until it is told.
+        if (user !== null && takesUser(from))
+          from.port.postMessage({ type: "onshape_user", userId: user });
+        return;
+      }
       case "onshape_request": {
         const chosen = relayTab(tabs.values(), message.url);
         if (!chosen)
@@ -195,13 +267,8 @@ export function makeBroker(options: {
         return;
       }
       case "backend":
-        return answerWaiters({ ok: true, httpUrl: message.httpUrl, token: message.token });
       case "backend_failed":
-        return answerWaiters({
-          ok: false,
-          reason: message.reason ?? "server_failed",
-          message: message.message,
-        });
+        return answerWaiters(answerFor(from, message));
     }
   };
 
@@ -227,12 +294,16 @@ export function makeBroker(options: {
     /**
      * A page asks where the real Cadsense server is. `respond` gets the host's answer, or why
      * there is none. Each ask goes to the host again, because the desktop may have closed or
-     * restarted its server since the last one.
+     * restarted its server since the last one. `credential` is the one the page has, which the
+     * host answers with again, marked `stale` when the server no longer accepts it.
      */
-    openBackend: (respond: (answer: BackendAnswer) => void) => {
+    openBackend: (respond: (answer: BackendAnswer) => void, credential?: string) => {
       waiters.push(respond);
       // Also after the browser found no host: the person may have installed Cadsense since.
-      (host ?? startHost(false)).port.postMessage({ type: "open_backend" });
+      (host ?? startHost(false)).port.postMessage({
+        type: "open_backend",
+        ...(credential === undefined ? {} : { credential }),
+      });
     },
 
     /**

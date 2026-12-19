@@ -6,7 +6,8 @@ extension and the desktop app show one database: the same projects, threads and 
 That server reads Onshape through the user's signed-in browser tab when it can, so the extension
 needs no Onshape API key.
 
-This is a prototype. The native host runs from this repo, and no packaged build ships it.
+This is a prototype. A packaged desktop app ships the native host and registers it, but only
+with `CADSENSE_REGISTER_EXTENSION_HOST=1` (see "Desktop app").
 
 ## Pieces
 
@@ -32,8 +33,8 @@ cad.onshape.com tab                               toolbar tab
 One database:
 
 - The desktop app owns the server and its data folder. The host starts nothing. It finds the
-  server through the file the desktop publishes, and the extension's pages load the app from that
-  address with that token.
+  server through the file the desktop publishes. The extension's pages load the app from that
+  address, with a credential the server issued for them. The file's token stays with the host.
 - The host is still the server's way to the browser: it gives the running server a relay, and the
   server sends Onshape calls through it. The host runs, and the relay is there, from the moment
   an Onshape document tab is open. No Cadsense page has to be open for it.
@@ -96,10 +97,20 @@ The service worker. It holds the one native messaging port. What it decides is i
 `src/broker.ts`, which knows nothing of Chrome and is tested with stand-ins for the ports.
 `background.ts` gives it Chrome's ports and checks each sender's origin.
 
-- Answers `open_backend` from extension pages with the server's address and token, or with why
+- Answers `open_backend` from extension pages with the server's address and the pages' credential
+  (see "The pages' credential" under "Native host"), or with why
   there is none (`not_installed`, `desktop_not_running`, `host_stopped`, `server_failed`). It asks
   the host each time, because the desktop may have closed or restarted its server. It answers only
-  senders whose origin is the extension's own, so a content script never gets the token.
+  senders whose origin is the extension's own, so a content script never gets the credential. A
+  page that rechecks its server sends the credential it has (`credential`). The host answers with
+  it again, marked `stale` when the server no longer accepts it.
+- Says `hello` first to every host it starts, with this extension's protocol, capabilities and
+  version, and decides from the host's `hello` what is on (see "The handshake" under
+  "Contracts"). A host that answers a page before any `hello` is from before the handshake: what
+  it sent is dropped, and the page shows "Cadsense desktop needs an update". So does a page whose
+  desktop is too old, and a page whose extension is too old shows "The Cadsense extension needs
+  an update". With a desktop that is older and still works, the page is told what is off. Who is
+  signed in (`onshape_user`) goes only to a host that ties calls to a user.
 - Accepts a port named `onshape-tab` only from the `https://cad.onshape.com` origin, and a port
   named `cadsense-page` only from the extension's own pages. It disconnects every other port.
 - Starts the host when the first Onshape document tab connects, with no page open. A host in
@@ -130,7 +141,7 @@ The service worker. It holds the one native messaging port. What it decides is i
   (`onshape_cancel`), and when the host that asked for it has gone. It forgets the call first,
   so what the tab still sends for it goes nowhere.
 - Opens a full tab of the app when the sidebar asks (`open_desktop_tab`). The new tab is
-  `desktop.html?embed=off&path=<route>`, so it gets the token again.
+  `desktop.html?embed=off&path=<route>`, so it gets a credential again.
 - Opens `desktop.html` when the user clicks the toolbar button.
 
 ### `desktop.html` (`src/desktop.ts`)
@@ -138,7 +149,7 @@ The service worker. It holds the one native messaging port. What it decides is i
 The page the toolbar button opens, and the page the sidebar frames.
 
 - Shows the desktop's loading mark, asks the background for the server, then frames the web app
-  from it with the token in the URL fragment (`embeddedAppUrl`).
+  from it with the pages' credential in the URL fragment (`embeddedAppUrl`).
 - Holds a port named `cadsense-page` to the background while it is open. The port carries no
   messages. It is how the background knows a page is open, and keeps the host for it.
 - With no server it shows a card instead:
@@ -149,14 +160,27 @@ The page the toolbar button opens, and the page the sidebar frames.
   - "Cadsense desktop is installed, but its server did not start", with the host's reason. Only a
     standalone host starts a server.
   - "Cadsense desktop stopped before it answered".
+  - "Cadsense desktop needs an update": "This extension needs Cadsense desktop <min> or later.
+    This computer has <found>. Update it, then try again.", with the "Get Cadsense desktop" link.
+    A desktop version that is not known (a host from before the handshake says none) drops the
+    "This computer has" sentence.
+  - "The Cadsense extension needs an update": "Cadsense desktop <found> needs extension <min> or
+    later. This browser has <version>. Update it on your browser's extensions page, then try
+    again."
+  - The words of those two are in `update-card.ts`.
   - Each card has Try again, and in the Onshape sidebar also Close, so a card never traps the page.
+- With a desktop older than the extension that still works, the app's address gets
+  `desktopUpdate=<the desktop's version>` (`withDesktopUpdate` in contracts' `desktopUpdate.ts`), and the
+  sidebar says to update it (see "Web app in embed mode").
 - A page that shows the app learns from the app when its server is gone. The app holds a
   connection to the server, and tells this page `cadsenseServer: "connected"` once it has it, and
   `"lost"` when it has been gone for 10 seconds. That is past the app's own first two reconnects,
   3 and 7 seconds after a drop, so a blip sends nothing. On "lost" the page asks the host again
-  (`recheckServer`), and unless the host still proves the same server, the page starts over. It
-  then shows the desktop's new server, or the card. So a desktop that closes or restarts leaves
-  no dead frame. The reload loses the page's place in the app.
+  (`recheckServer`) with the credential it has. Unless the host still proves the same server, and
+  that server still accepts the credential, the page starts over. It then shows the desktop's
+  new server, or the card. So a desktop that closes or restarts leaves no dead frame. A server
+  process that the desktop starts again in the same place has forgotten every credential, so the
+  page starts over then too. The reload loses the page's place in the app.
 - A frame whose app never says "connected" within 20 seconds of loading gets that check once.
   That is a browser error page in the frame, when the server went away between the host's answer
   and the load.
@@ -198,7 +222,8 @@ extension page have closed (see "Background"). It has two modes (`hostMode` in `
   timer and no request). The desktop removes its file when its server stops and writes it each
   time a server is ready (`DesktopBackendPool.ts`). At each write the host proves that server
   the same way and gives it the relay, and tells the browser nothing.
-- It answers with the file's `httpUrl` and `token`.
+- It answers with the file's `httpUrl` and a credential for the pages (below), never the file's
+  `token`.
 - No file, a `pid` that is gone, a token the server refuses, or a server that does not answer:
   the host answers `backend_failed` with reason `desktop_not_running`. It starts nothing.
 - When the browser closes the port, the host takes its relay back (`DELETE` on the same route,
@@ -212,9 +237,11 @@ extension page have closed (see "Background"). It has two modes (`hostMode` in `
   of the one before, so the two hold about 2 MiB at most. The host keeps no database, no
   settings and no lock.
 
-**Standalone, exactly when `CADSENSE_POC_HOME` is set.** For development and the standalone
-end-to-end run. Only `scripts/install-host.ts` and that run set the variable. The host never
-looks for the desktop.
+**Standalone, when `CADSENSE_POC_HOME` is set and the launcher names no runtime file.** For
+development and the standalone end-to-end run. Only `scripts/install-host.ts` and that run set
+the variable, in launchers that name no runtime file. A `--runtime-file` always wins, and the
+desktop's launcher unsets the variable too, so a user who exported it once still gets the
+desktop's host. The host never looks for the desktop.
 
 - On `open_backend` it starts the Cadsense server (`apps/server/src/bin.ts`) on a free loopback
   port with a fresh random token, or attaches to the server another host already runs on the same
@@ -229,6 +256,37 @@ looks for the desktop.
 - The data folder (`<home>`) is `CADSENSE_POC_HOME`. The server's data is in `<home>/app`, apart
   from the desktop app's, so this mode is two databases. The host logs to `<home>/host.log`, with
   the server's stdout and stderr in it.
+
+**The pages' credential, in both modes** (`credential.ts`). The host holds the server's own
+token: the runtime file's in attach mode, the one it started its server with in standalone mode.
+That token never goes to the browser.
+
+- For each `open_backend` the host asks the server for a credential for the extension's pages
+  (`POST /api/auth/extension-session` with its token) and answers with that. A page that rechecks
+  its server sends the credential it has. The host answers with it again, marked `stale` when
+  the server no longer accepts it, and issues nothing for the check. A page with a stale one
+  starts over and asks for a new one.
+- A server that issues none makes the host answer `backend_failed`. It never falls back to its
+  own token.
+- When the browser closes the port, the host closes its relay, then at the same time revokes
+  every credential it issued (`DELETE` on the same route) and takes its relay back. Each request
+  has 2 seconds, so a server that answers nothing holds the exit for 2 seconds. A credential the
+  server issues once the host has started to exit goes to no page, and is revoked with the rest.
+  A host that is killed revokes
+  nothing: those credentials end when they go unused, or with the server. What a credential may
+  do and how long it lives is the server's (see "Extension credentials" under "Server").
+
+**The handshake, in both modes.** The host answers the extension's `hello` with its own: this
+build's protocol and capabilities, and the version of the desktop that wrote its launcher
+(`--desktop-version`, null for a development install). Its `backend` answers carry the server's
+version (`serverVersion`, from `/.well-known/cadsense/environment`).
+
+- It decides with the same `negotiate` as the background. An extension from before the
+  handshake, or one too old for it, gets `backend_failed` with text that says to update the
+  extension, and no server and no credential.
+- The relay does only what the extension can do (`relay.useExtension`). Without
+  `onshape-call-binding` a call that names its user gets 409 `wrong-user` and goes to no tab,
+  and `GET /relay` names no user. Without `onshape-cancel` it sends no `onshape_cancel`.
 
 **In both modes**, the host runs the Onshape relay (`relay.ts`).
 
@@ -268,12 +326,41 @@ looks for the desktop.
 The server the desktop app runs. In standalone mode the host starts the same server, with
 `CADSENSE_TELEMETRY_ENABLED=false` and a bootstrap envelope on stdin.
 
+**Extension credentials** (`EnvironmentAuth.ts`, routes in `auth/extensionSessionHttp.ts`).
+
+- The desktop's token (the bootstrap envelope's) has every scope, the new `extension:host` among
+  them. `extension:host` is the native host's acts: giving the server a relay and taking it back,
+  and issuing and revoking credentials for the extension's pages.
+- `POST /api/auth/extension-session` with the desktop's token issues a credential:
+  `{ "token", "sessionId", "idleTimeoutMs" }`. `DELETE` on the same path with `{ "sessionId" }`
+  revokes one, and answers 204 also for one that has already ended. Both need `extension:host`,
+  so a request with a page's credential gets 403 on them and on the relay routes. That is no
+  wall: the credential can drive the app, and the app can read the desktop's token (see the
+  security model). The path and bodies are in `packages/contracts/src/browserExtension.ts`.
+- A credential has `orchestration:read` and `orchestration:operate`, the scopes the web app
+  needs. The sidebar and the full tab are the whole web app, so that is every RPC and route of
+  the app, and with them the user's authority: `orchestration:operate` starts agent threads that
+  run shell commands, and the file RPCs read any file the user can. Taking that away needs scopes
+  finer than read and operate, and file RPCs that check where they read, which the server does
+  not have.
+- It has a session id of its own (`browser-extension-<uuid>`) and the subject
+  `browser-extension`, so the server's view of who is connected (the client leases of
+  `BackgroundPolicy`) tells it apart from the desktop (`desktop-local`). A websocket ticket it
+  gets opens a socket for that session, not the desktop's.
+- It lives in the server's memory only, so it ends with the server process: a desktop that stops
+  or starts its server again leaves every credential dead. It ends when revoked, and when nothing
+  used it for 10 minutes (`EXTENSION_SESSION_IDLE_MS`). A request with it is a use, and a
+  websocket open with a ticket it got keeps it alive for as long as the socket is open. So an
+  open sidebar keeps its credential, and one that closed loses it 10 minutes later.
+- Revoking it ends its requests, its unused websocket tickets, and its open websockets, which the
+  server closes.
+- `/oauth/token` exchanges only the desktop's own token.
+
 **Relays** (`OnshapeBrowserSession` in `OnshapeTransport.ts`, routes in `sessionRelayHttp.ts`).
 
 - A host registers its relay with `PUT /api/onshape/session-relay` and the JSON body
   `{ "socketPath", "secret" }`, and removes it with `DELETE` on the same path and
-  `{ "socketPath" }`. Both need the server's bearer token with the `orchestration:operate`
-  scope, and answer 204. A body of another shape gets 400. The path and the two body schemas are
+  `{ "socketPath" }`. Both need the desktop's token, with the `extension:host` scope, and answer 204. A body of another shape gets 400. The path and the two body schemas are
   in `packages/contracts/src/browserExtension.ts`.
 - The server keeps relays in memory only: not on disk, not in its environment, not in a log.
   A PUT on a socket it already holds replaces that relay.
@@ -512,8 +599,18 @@ project the desktop app made with an API key is its tab's project in the sidebar
 
 - `embedMode.ts`: `?embed=sidebar` switches the app to the sidebar layout for the frame's session.
   `?embed=off` clears it, for a full tab.
-- `desktopAuth.ts` (in `environments/primary`) takes the token from the fragment, keeps it in the
-  frame's session storage, and removes it from the address.
+- `desktopAuth.ts` (in `environments/primary`) takes the pages' credential from the fragment,
+  keeps it in the frame's session storage, and removes it from the address. The app uses it as it
+  would the desktop's token. It needs no change for a credential it did not have before.
+- `EmbedDesktopUpdate.tsx`, under the sidebar's tabs: "Update Cadsense desktop for every
+  feature.", with "Get update" (the desktop's download page) and a dismiss, while the extension
+  says the desktop lacks something. It reads `desktopUpdate` from the frame's first address when
+  the sidebar's code loads, as `onshapeTabStore.ts` reads the tab, and the frame's session keeps
+  it for the app's own reloads. A dismissal is kept in local storage for that desktop version
+  (`desktopUpdate.logic.ts`): a newer desktop shows nothing, and another older one shows the row
+  again. Only the sidebar's lazily loaded shell imports it, and the contract it reads
+  (`@cadsense/contracts/desktopUpdate`) is outside the package's index, so the app's startup
+  code did not grow for it.
 - `SidebarEmbedShell.tsx`: a header (document name, the open thread's title, which opens the
   thread's menu, New thread, a gear for settings, Open in a full tab, Close), then tabs: Chat,
   Model, Comments, Threads. While the Model tab shows a drawing or file, the header drops the
@@ -559,13 +656,35 @@ project the desktop app made with an API key is its tab's project in the sidebar
   registration, it runs only with `CADSENSE_REGISTER_EXTENSION_HOST=1` (`extensionCompanion.ts`),
   so a desktop user without the extension never has the token on disk. The host reads it.
 - `NativeHostRegistration.ts` writes a launcher and host manifest for Chrome, Edge and Chromium. It
-  runs only when `CADSENSE_REGISTER_EXTENSION_HOST=1` is set, and it skips packaged builds
-  (`host-not-packaged`), because no build bundles the host. It leaves a manifest alone when that
+  runs only when `CADSENSE_REGISTER_EXTENSION_HOST=1` is set. It leaves a manifest alone when that
   manifest names another launcher that still exists.
-- The launcher passes the host `--runtime-file` with this app's own `runtime/server.json`. A
-  development app keeps its data in a folder of its checkout, which the host could not guess.
-  The path is quoted for sh or for cmd.exe (`@cadsense/shared/launcherQuoting`). A path cmd.exe
-  cannot quote registers nothing.
+- A packaged app ships the host as one self-contained script. `vp pack` in this package
+  (`pnpm build:host`) bundles `host/host.ts` and everything it imports into
+  `dist-host/extension-host.mjs`, with no `node_modules` lookup at run time. The desktop build
+  depends on that task, and `scripts/build-desktop-artifact.ts` puts the file in the app's
+  resources as `native-host/extension-host.mjs` on macOS, Windows and Linux
+  (`BROWSER_EXTENSION_HOST_BUNDLE` in contracts).
+- At registration a packaged app copies that script into `<stateDir>/native-host`, beside the
+  launcher, and the launcher runs it with the app's own executable as Node
+  (`ELECTRON_RUN_AS_NODE=1`), as the app runs its server. The copy is there because an
+  AppImage's resources exist only while it is mounted. An AppImage's launcher starts the
+  AppImage file (`APPIMAGE`). Its `AppRun` puts `--no-sandbox` before the arguments on a system
+  without user namespaces, and Node refuses that flag, so the launcher passes `--no-sandbox`
+  after the script, where `AppRun` sees it and adds none. A development app runs `host/host.ts`
+  from its checkout with the first `node` on the PATH.
+- A browser starts the launcher with arguments of its own and an environment the app does not
+  control. The launcher sets `ELECTRON_RUN_AS_NODE=1`, clears `NODE_OPTIONS` and every
+  development and end-to-end variable the host knows
+  (`BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES`), and passes the
+  host `--runtime-file` with this app's own `runtime/server.json` and `--desktop-version` with
+  its version (`BROWSER_EXTENSION_HOST_FLAGS`). A development app keeps its data in a folder of
+  its checkout, which the host could not guess. Every word is quoted for sh or for cmd.exe
+  (`@cadsense/shared/launcherQuoting`). A path cmd.exe cannot quote registers nothing. No window
+  or dock icon opens: Electron as Node starts no app.
+- `apps/desktop/scripts/cad-packaged-smoke.mjs` checks the packaged host on each system in CI
+  (`extension-host-smoke.mjs`): a launch with the switch on, `server.json` and the manifest
+  written, and the launcher started as a browser starts it, which must answer `open_backend`
+  with the running server.
 - The web app hides its extension entries in settings and onboarding while
   `BROWSER_EXTENSION_OFFERED` (`apps/web/src/browserExtension.ts`) is false. It is false until a
   store listing exists.
@@ -581,6 +700,37 @@ except on the content script's port.
   there are `onshape_cancel` (host to background: stop this call) and `onshape_user`
   (background to host: who the tabs are signed in as). An answer with status 0 says in
   `refused` when no tab made the call: `no-tab` or `wrong-user`.
+- **The handshake.** The same file. The extension comes from the Chrome Web Store and the host
+  from the desktop's updater, so they are often of different releases. The background's first
+  message on each port is `hello`, and the host answers with its own before anything else. Each
+  says `protocol` (`PROTOCOL_VERSION`, 1 is the first with the handshake), `oldestPeerProtocol`
+  (the oldest of the other side it works with), `minPeerVersion` (the release of the other side
+  with that protocol, for a card), `capabilities`, and its `version`. The capabilities are
+  `onshape-call-binding`, `onshape-cancel` and `page-credential`. A name a side does not know is
+  ignored.
+- **`negotiate(extension, host)`** decides, on both sides, from what each said, null for one
+  that said none. The desktop's card comes first, because without the desktop nothing runs:
+  - "update the desktop": the host said no `hello`, or its protocol is older than the
+    extension's `oldestPeerProtocol`, or it lacks `page-credential`.
+  - "update the extension": the extension said no `hello`, or its protocol is older than the
+    host's `oldestPeerProtocol`, or it lacks `page-credential`.
+  - Otherwise compatible: `on` is what both can do, `desktopLacks` what only the extension can
+    do (the sidebar's update row), `extensionLacks` what only the host can do.
+  - A side newer than the other (a higher protocol) is judged by its protocol only: it is not
+    found lacking `page-credential`, and nothing is reported as what it lacks, because its
+    capabilities may have names or a shape the older side cannot read. What is on is still only
+    what both list.
+    `src/protocol.test.ts` holds it to a table.
+- **Each side reads the other's `hello` leniently first** (`readHello`): the protocol number,
+  which every release keeps, and of the rest what it can read. A newer side that changed a
+  field's type is then judged by its protocol, not taken for one from before the handshake.
+- **The versions the cards name.** `MIN_DESKTOP_VERSION` and `MIN_EXTENSION_VERSION` in
+  `src/protocol.ts`. Null means the side's own release, because the desktop and the extension
+  ship from one release at one version, and protocol 1 first ships in this release. They must be
+  set to that release's version once it is out, or a later release names itself as the minimum.
+- **An old host is found without a timer.** A host from before the handshake cannot read
+  `hello`, logs it, and answers `open_backend` as it always did. An answer before any `hello` is
+  how the background knows it.
 - **Content script port (tab and background).** `src/protocol.ts` (`TabMessage`, `TabRequest`).
   These are typed, not decoded. The background accepts the port only from the Onshape origin, and
   the host decodes each answer as `ExtensionMessage`. The port's names are in `src/ports.ts`.
@@ -590,13 +740,20 @@ except on the content script's port.
   same answers.
 - **Sidebar and full-tab addresses, and the token fragment.**
   `packages/contracts/src/sidebarEmbed.ts` (`sidebarEmbedSearch`, `fullTabSearch`,
-  `embeddedAppUrl`, `readEmbedSearch`, `takeEmbedToken`).
+  `embeddedAppUrl`, `readEmbedSearch`, `takeEmbedToken`). A desktop older than the extension, and
+  where to get Cadsense desktop: `packages/contracts/src/desktopUpdate.ts` (`withDesktopUpdate`,
+  `readDesktopUpdate`, `CADSENSE_DESKTOP_DOWNLOAD_URL`).
 - **Onshape addresses and the allowed-call rule.** `packages/contracts/src/onshapeUrls.ts`. The
   server, the host, the content script and the web app all read Onshape addresses through it.
 - **Desktop and host.** `packages/contracts/src/browserExtension.ts` (`server.json` shape, host
-  name, extension ID). The desktop writes `server.json` and the host reads it.
-- **Host and server.** The same file: `ONSHAPE_SESSION_RELAY_PATH` and the bodies of its PUT and
-  DELETE (`OnshapeSessionRelayRegistration`, `OnshapeSessionRelayRemoval`). In standalone mode
+  name, extension ID, the launcher's flags `BROWSER_EXTENSION_HOST_FLAGS`, and where the bundled
+  host ships, `BROWSER_EXTENSION_HOST_BUNDLE`). The desktop writes `server.json` and the launcher,
+  and the host reads them.
+- **Host and server.** The same file: `BROWSER_EXTENSION_SESSION_PATH` with the pages'
+  credential (`BrowserExtensionSessionGrant`, `BrowserExtensionSessionRevocation`), the scope it
+  needs (`AuthExtensionHostScope` in `auth.ts`), and `ONSHAPE_SESSION_RELAY_PATH` and the bodies
+  of its PUT and DELETE (`OnshapeSessionRelayRegistration`, `OnshapeSessionRelayRemoval`). In
+  standalone mode
   the relay goes in the bootstrap envelope instead (`desktopBootstrap.ts`). On the relay's own
   socket: `ONSHAPE_RELAY_STATUS_PATH` with `OnshapeSessionRelayStatus`, and the two headers
   that tie a call to a relay and a user (`ONSHAPE_RELAY_ID_HEADER`,
@@ -617,10 +774,25 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
   assembly or part studio with `storeInDocument: false` and `notifyUser: false`. It parses the
   address first, so `/api/../signout` and encoded `..` are refused. The server checks exports, the
   host checks every call, and the content script checks again where the call runs.
-- **Only the extension's pages get the token.** The background answers `open_backend` only to the
-  extension's own origin. The token reaches the app in the URL fragment, which never goes to the
-  server or its logs, and the app removes it from the address. Script in the Onshape page never
-  sees it.
+- **Anything that can drive the app can act as the user.** The app runs agent threads that run
+  shell commands, and reads files. So script that holds the pages' credential, in an extension
+  page or in the app's frame, can do what the user can, and the credential's scopes are no wall
+  around the server either: it can read the desktop's `runtime/server.json` through the file
+  RPCs (see "Known limits") and so get the desktop's token. What the design does give is below.
+- **The desktop's long-lived token never sits in the browser.** The host reads it from
+  `server.json` and uses it only to prove the server, give it the relay, and issue and revoke the
+  pages' credentials. No message to the browser and no address of a page holds it. The
+  end-to-end run checks every message the host sent the browser and every request of its pages
+  for it.
+- **The pages' credential can be revoked, ends when idle, and is told apart from the desktop.**
+  The host revokes what it issued when the browser lets it go. The server ends a credential
+  unused for 10 minutes, and every credential when it stops. It has a session of its own in the
+  server's view of who is connected. The relay and credential routes refuse it, which keeps the
+  extension's own pages from those acts by mistake, and is not a security boundary.
+- **Only the extension's pages get their credential.** The background answers `open_backend`
+  only to the extension's own origin. The credential reaches the app in the URL fragment, which
+  never goes to the server or its logs, and the app removes it from the address. Script in the
+  Onshape page never sees it.
 - **Only Onshape pages make Onshape calls.** The background accepts tab ports only from
   `https://cad.onshape.com`.
 - **A loopback server answers only loopback names.** The Host check stops a DNS-rebinding page.
@@ -631,9 +803,10 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
   on the server's stdin, a pipe. The secret is never in an environment (any process of the same
   user can read `/proc/<pid>/environ`), on a command line, or in a file, and the server keeps it
   in memory only. A call without it never reaches a tab.
-- **Only the holder of the server's token registers a relay.** The relay routes need the bearer
-  token. Without that, any local program could point the server's Onshape calls at a socket of
-  its own.
+- **A relay needs the desktop's token.** The relay routes need it, with `extension:host`.
+  Without that, any local program that knows nothing could point the server's Onshape calls at a
+  socket of its own. Whatever can read the token can register one: a program that runs as the
+  user (next item), or script with the pages' credential, through the file RPCs.
 - **This does not stop a program that runs as the user.** Such a program can still read the
   browser profile, with its Onshape cookies. It can read the server's token in the desktop's
   `runtime/server.json` (or a standalone host's `<home>/app/extension-host.lock`) and ask the
@@ -642,7 +815,10 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 - **The end-to-end run's secret is not secret.** `scripts/e2e-desktop.ts` sets the host's
   `CADSENSE_POC_E2E_RELAY_SECRET` in the launcher it writes, so it can call the relay as the server
   does. That puts the secret in a file and in the host's environment. A real launcher never sets
-  it.
+  it. The end-to-end variables (this one, `CADSENSE_POC_E2E_WIRE_LOG` and
+  `CADSENSE_POC_E2E_HOST_HELLO`) work only in a host run from source: the bundle the desktop
+  ships is built with them off (`__CADSENSE_HOST_E2E_HOOKS__` in `vite.config.ts`), and the
+  desktop's launcher unsets them.
 - **The host trusts a server only after a token proof.** In attach mode it uses the runtime
   file's server, and gives it the relay's secret, only after `provesToken`. In standalone mode
   it never sends the token to a port until the server it started has reported that port, and it
@@ -727,8 +903,6 @@ brings back the Cadsense button.
 
 ### Not built yet
 
-- Shipping the host in packaged desktop builds. `NativeHostRegistration` skips packaged apps
-  (`host-not-packaged`), so today only a desktop app run from this repo registers a host.
 - Turning the desktop's side on by default. The runtime file and host registration still need
   `CADSENSE_REGISTER_EXTENSION_HOST=1`.
 - Starting the desktop app from the extension. With the desktop closed, the card asks the user
@@ -794,6 +968,21 @@ brings back the Cadsense button.
 - A host that is killed leaves its relay at the server until a call finds its socket gone. The
   browser starts a new host at once while an Onshape tab is open, and that host's relay is
   tried first.
-- A page whose server went away starts over, and loses its place in the app.
+- A page whose server went away starts over, and loses its place in the app. So does a page whose
+  server the desktop started again in the same place: the new server process knows none of the
+  pages' credentials. The app's first reconnect is refused (401), it tells the page the server is
+  lost 10 seconds after the drop, and the page gets a new credential.
+- A host from before the handshake still sends the desktop's token to the background, which
+  drops it and shows the update card. Such a host shipped in no packaged build, so only a
+  development install can have one.
+- The sidebar's update row keeps its dismissal in the local storage of the server's origin. The
+  desktop's server is on port 3773 unless that port is taken. On another port the row shows
+  again.
+- Anything that can drive the app can act as the user, and the pages' credential drives the
+  app. One way: the file RPCs check a path only against the `cwd` the caller sends
+  (`projects.readFile`, a read-scope RPC, through `WorkspacePaths`), so script with the
+  credential can read `<baseDir>/runtime/server.json` and take the desktop's token. Another:
+  `orchestration:operate` starts agent threads that run shell commands. The credential's own
+  limits (revoked, idle, told apart) bound how long a leaked one lasts, not what it can do.
 - Onshape's API terms do not clearly allow automated calls through a browser session. Check them
   before shipping this.

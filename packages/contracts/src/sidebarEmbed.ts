@@ -5,9 +5,10 @@
  *   the Onshape page (content.ts) > desktop.html (desktop.ts) > the web app (apps/web/src/embed)
  *
  * Addresses. The content script opens `desktop.html?<sidebarEmbedSearch>`. desktop.html passes its
- * query on to the app and adds the server's token in the fragment (`embeddedAppUrl`). The app reads
- * them with `readEmbedSearch` and `takeEmbedToken`. A full tab opened from the sidebar is
- * `desktop.html?<fullTabSearch(path)>`.
+ * query on to the app and adds the pages' credential for the server in the fragment
+ * (`embeddedAppUrl`). The app reads them with `readEmbedSearch` and `takeEmbedToken`. When the
+ * desktop is older than the extension, desktop.html also says so in the query (`desktopUpdate.ts`).
+ * A full tab opened from the sidebar is `desktop.html?<fullTabSearch(path)>`.
  *
  * Messages (`SidebarEmbedMessage` in `browserExtension.ts`), each decoded once where it arrives:
  *

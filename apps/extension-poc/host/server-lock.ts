@@ -47,7 +47,7 @@ const decodeSession = Schema.decodeUnknownOption(Schema.Struct({ authenticated: 
  * null when it gives no such answer. Each call gets two seconds, because a server still starting
  * can accept the connection and not answer.
  */
-const sessionFor = (httpUrl: string, token: string) =>
+export const sessionFor = (httpUrl: string, token: string) =>
   fetch(new URL("api/auth/session", httpUrl), {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(2_000),
@@ -56,6 +56,27 @@ const sessionFor = (httpUrl: string, token: string) =>
       if (!response.ok) return null;
       const session = decodeSession(await response.json().catch(() => null));
       return session._tag === "Some" ? session.value.authenticated : null;
+    },
+    () => null,
+  );
+
+const decodeDescriptor = Schema.decodeUnknownOption(
+  Schema.Struct({ serverVersion: Schema.String }),
+);
+
+/**
+ * The version the server at `httpUrl` says it is, on its environment descriptor, which needs no
+ * token. Null when it says none in two seconds.
+ */
+export const serverVersionOf = (httpUrl: string) =>
+  fetch(new URL(".well-known/cadsense/environment", httpUrl), {
+    signal: AbortSignal.timeout(2_000),
+  }).then(
+    async (response) => {
+      const descriptor = decodeDescriptor(
+        response.ok ? await response.json().catch(() => null) : null,
+      );
+      return descriptor._tag === "Some" ? descriptor.value.serverVersion : null;
     },
     () => null,
   );

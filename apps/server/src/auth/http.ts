@@ -188,7 +188,8 @@ export const authHttpApiLayer = HttpApiBuilder.group(
         Effect.fn("environment.auth.webSocketTicket")(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.name);
-            return yield* serverAuth.issueWebSocketTicket();
+            // The socket opens for the session that asked: the desktop's, or an extension's.
+            return yield* serverAuth.issueWebSocketTicket(yield* EnvironmentAuthenticatedPrincipal);
           },
           Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
             failEnvironmentInternal("websocket_ticket_issuance_failed", error),

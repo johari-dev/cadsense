@@ -27,7 +27,8 @@
  *   asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
  *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
  *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
- * - Standalone, exactly when `CADSENSE_POC_HOME` is set. The host starts its own server on that
+ * - Standalone, when `CADSENSE_POC_HOME` is set and the launcher names no runtime file (a named
+ *   runtime file always wins). The host starts its own server on that
  *   data folder (the server's data is in `app/` under it), or attaches to the one another host
  *   already runs there (`backend.ts`), and gives it the relay in its bootstrap envelope on
  *   standard input. It never looks for the desktop. Only the development install script
@@ -47,16 +48,27 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES } from "@cadsense/contracts/browserExtension";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import * as Effect from "effect/Effect";
 
-import { attachToDesktop, DesktopNotRunning, hostMode } from "./attach.ts";
+import { attachToDesktop, DesktopNotRunning, hostMode, launcherDesktopVersion } from "./attach.ts";
 import { type Backend, startBackend } from "./backend.ts";
+import { pageCredentials } from "./credential.ts";
 import { makeRelay } from "./relay.ts";
-import type { Server } from "./server-lock.ts";
+import { type Server, serverVersionOf } from "./server-lock.ts";
 
-import { ExtensionMessage, type HostMessage } from "../src/protocol.ts";
+import {
+  ExtensionMessage,
+  type Hello,
+  type HostMessage,
+  MIN_EXTENSION_VERSION,
+  negotiate,
+  OWN_PROTOCOL,
+  readHello,
+} from "../src/protocol.ts";
 
 /** Whether this runs on Windows, where sockets are named pipes. */
 const onWindows = Effect.runSync(isHostWindows);
@@ -131,12 +143,33 @@ if (homeAccessError) log(`could not close ${logDirectory} to other users: ${home
 // A browser that has gone cannot be told anything. Standard input ending is what shuts the host down.
 process.stdout.on("error", () => {});
 
+/**
+ * Whether this host obeys the end-to-end runs' variables (`BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES`
+ * in contracts). Yes when it runs from source, as the runs start it. The bundle the desktop ships
+ * is built with this false (`vite.config.ts`), so such a variable left in a user's environment
+ * changes nothing there. The desktop's launcher also unsets them.
+ */
+declare const __CADSENSE_HOST_E2E_HOOKS__: boolean | undefined;
+const e2eHooks = typeof __CADSENSE_HOST_E2E_HOOKS__ === "undefined" || __CADSENSE_HOST_E2E_HOOKS__;
+/** An end-to-end variable's value, or undefined in the bundle the desktop ships. */
+const e2eVariable = (
+  name: Exclude<keyof typeof BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES, "standaloneHome">,
+) => (e2eHooks ? process.env[BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES[name]] : undefined);
+
+/**
+ * For the end-to-end runs only: a file that gets a copy of every message this host sends the
+ * browser, so the run can check that the server's own token is in none of them. A real launcher
+ * never sets it.
+ */
+const e2eWireLog = e2eVariable("wireLog");
+
 /** Writes one native message: a 4-byte little-endian length, then UTF-8 JSON. */
 const send = (message: HostMessage) => {
   const body = Buffer.from(JSON.stringify(message));
   const header = Buffer.alloc(4);
   header.writeUInt32LE(body.length);
   process.stdout.write(Buffer.concat([header, body]));
+  if (e2eWireLog) NodeFS.appendFileSync(e2eWireLog, `${body.toString("utf8")}\n`, { mode: 0o600 });
 };
 
 // --- Onshape through the browser session --------------------------------------------------------
@@ -150,7 +183,7 @@ const relay = makeRelay({ send, log });
  * process's environment, which other processes of the user can read, so a real launcher never
  * sets it.
  */
-const e2eRelaySecret = process.env.CADSENSE_POC_E2E_RELAY_SECRET;
+const e2eRelaySecret = e2eVariable("relaySecret");
 if (e2eRelaySecret) log("the relay secret comes from CADSENSE_POC_E2E_RELAY_SECRET (e2e only)");
 const newRelaySecret = () => e2eRelaySecret || NodeCrypto.randomBytes(32).toString("base64url");
 
@@ -220,33 +253,114 @@ const standalone = (home: string): Servers => {
 
 const servers = mode.kind === "standalone" ? standalone(mode.home) : attached(mode.runtimeFile);
 
+/** The credentials the extension's pages get, in place of the server's token. */
+const pages = pageCredentials({ log });
+
+// --- The handshake (see `src/protocol.ts`) -----------------------------------------------------
+
+/** The desktop app that wrote this host's launcher, or null for a development install. */
+const desktopVersion = launcherDesktopVersion(process.argv.slice(2));
+
+/**
+ * For the end-to-end run only: a JSON object that changes what this host says in its `hello`, so
+ * the run can stand in for a desktop of another release. A real launcher never sets it.
+ */
+const decodeHelloChange = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      protocol: Schema.optionalKey(Schema.Number),
+      oldestPeerProtocol: Schema.optionalKey(Schema.Number),
+      minPeerVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
+      version: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
+);
+const e2eHelloChange = e2eVariable("hostHello");
+if (e2eHelloChange) log("the host's hello is changed by CADSENSE_POC_E2E_HOST_HELLO (e2e only)");
+
+/** What this host says in its `hello`. */
+const ownHello: Hello = {
+  ...OWN_PROTOCOL,
+  version: desktopVersion,
+  minPeerVersion: MIN_EXTENSION_VERSION ?? desktopVersion,
+  ...(e2eHelloChange ? Option.getOrElse(decodeHelloChange(e2eHelloChange), () => ({})) : {}),
+};
+
+/** What the extension said in its `hello`. Null until it says it, and for one from before. */
+let extensionHello: Hello | null = null;
+
 // --- The native messaging port ----------------------------------------------------------------
 
-const decodeExtensionMessage = Schema.decodeUnknownSync(Schema.fromJsonString(ExtensionMessage));
+const decodeExtensionMessageStrictly = Schema.decodeUnknownSync(ExtensionMessage);
+/**
+ * One message from the background. A `hello` is read leniently first (`readHello`), so a newer
+ * extension that changed a field of it is judged by its protocol number.
+ */
+const decodeExtensionMessage = (body: string): ExtensionMessage => {
+  const parsed: unknown = JSON.parse(body);
+  const hello = readHello(parsed);
+  return hello === null ? decodeExtensionMessageStrictly(parsed) : { type: "hello", ...hello };
+};
 
 /** Logs a failure the host can carry on after. */
 const report = (what: string, cause: unknown) =>
   log(`${what}: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
 
 const onExtensionMessage = (message: ExtensionMessage) => {
+  // The extension says what it is, first. The relay does only what it can, and the host says
+  // what it is in return, before anything else it sends.
+  if (message.type === "hello") {
+    const { type: _type, ...said } = message;
+    extensionHello = said;
+    const verdict = negotiate(said, ownHello);
+    relay.useExtension(verdict.kind === "compatible" ? verdict.on : []);
+    log(`the extension ${said.version ?? "(no version)"} said hello: ${verdict.kind}`);
+    return send({ type: "hello", ...ownHello });
+  }
   // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
   if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
-  servers.open().then(
-    ({ httpUrl, token }) => {
-      log(`server ready at ${httpUrl}`);
-      send({ type: "backend", httpUrl, token });
-    },
-    (cause: unknown) => {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (cause instanceof DesktopNotRunning) {
-        log(`the desktop is not running: ${message}`);
-        return send({ type: "backend_failed", reason: "desktop_not_running", message });
-      }
-      log(`server failed to start: ${String(cause)}`);
-      send({ type: "backend_failed", message });
-    },
-  );
+  // An extension too old for this host, or from before the handshake, gets no server and no
+  // credential. The text is for an extension that cannot show a card of its own: it shows this.
+  const verdict = negotiate(extensionHello, ownHello);
+  if (verdict.kind !== "compatible") {
+    const message =
+      verdict.kind === "update-extension"
+        ? `This Cadsense extension is too old for Cadsense desktop${verdict.desktop ? ` ${verdict.desktop}` : ""}. Update it on your browser's extensions page.`
+        : "Cadsense desktop is too old for this extension. Update Cadsense desktop.";
+    log(`no server for this extension: ${message}`);
+    return send({ type: "backend_failed", message });
+  }
+  servers
+    .open()
+    .then(async (server) => {
+      // The pages get a credential of their own, never the server's token this host holds. A
+      // page that checks its server with the one it has is told whether that is stale, and
+      // nothing is issued for the check.
+      const kept = message.credential;
+      const [token, stale, serverVersion] = await Promise.all([
+        kept === undefined ? pages.forPage(server) : kept,
+        kept === undefined ? false : pages.isStale(server, kept),
+        serverVersionOf(server.httpUrl),
+      ]);
+      return { httpUrl: server.httpUrl, token, stale, serverVersion };
+    })
+    .then(
+      ({ httpUrl, token, stale, serverVersion }) => {
+        log(`server ready at ${httpUrl}${stale ? ", and the page's credential is stale" : ""}`);
+        send({ type: "backend", httpUrl, token, ...(stale ? { stale } : {}), serverVersion });
+      },
+      (cause: unknown) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        if (cause instanceof DesktopNotRunning) {
+          log(`the desktop is not running: ${message}`);
+          return send({ type: "backend_failed", reason: "desktop_not_running", message });
+        }
+        log(`server failed to start: ${String(cause)}`);
+        send({ type: "backend_failed", message });
+      },
+    );
 };
 
 let stopping = false;
@@ -257,11 +371,16 @@ const shutdown = () => {
   // listening first: a call the server sends while the host lets go below then fails to
   // connect, which the server reads as "never ran" and may try on another browser.
   relay.close();
-  // In attach mode this takes the relay back from the desktop's server, which is a request on
-  // this machine with a short deadline. In standalone mode it stops the server.
-  void servers
-    .close()
-    .catch((cause: unknown) => report("The host could not let go of its server", cause))
+  // Then, at the same time: the pages' credentials are revoked, and in attach mode the relay is
+  // taken back from the desktop's server. Each is a request on this machine with a 2 second
+  // limit, so a server that answers nothing holds the exit for one limit, not two. In standalone
+  // mode closing stops the server, whose credentials end with it anyway.
+  void Promise.allSettled([pages.revokeAll(), servers.close()])
+    .then((results) => {
+      for (const result of results)
+        if (result.status === "rejected")
+          report("The host could not let go of its server", result.reason);
+    })
     .finally(() => {
       NodeFS.rmSync(workDir, { recursive: true, force: true });
       process.exit(0);

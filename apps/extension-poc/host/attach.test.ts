@@ -70,211 +70,53 @@
  *     the page waits for an answer that never comes.
  * 24. Other users of the computer can read the log, which names Onshape documents.
  *
+ * And the credential the extension's pages get, which is never the desktop's token:
+ *
+ * 30. The host answers a page with the token in the runtime file, the desktop's full authority
+ *     for its whole run.
+ * 31. A page that checks its server gets a new credential each time, or keeps one the server no
+ *     longer accepts (the server started again and forgot it), or keeps a value it made up. Or
+ *     the check issues a credential the page never uses: it starts over and asks again.
+ * 32. The host exits and leaves the credentials it issued alive.
+ * 33. A server that issues none (an older one) makes the host fall back to the desktop's token.
+ * 38. A server that answers nothing holds the host's exit for one wait per step, one after the
+ *     other: revoking, then taking the relay back.
+ * 39. A credential the server issues as the host starts to exit is handed to the page anyway, and
+ *     is never revoked. *
+ * And the handshake, from the host's side:
+ *
+ * 34. The host does not say what it is, or says it after something else, or without the desktop
+ *     version its launcher gave it.
+ * 35. An extension from before the handshake, or one too old for the host, gets a server and a
+ *     credential anyway. Or it gets nothing it can show: it can only show a failure's text.
+ * 36. Something the launcher should have named reads as a version: a browser's own argument.
+ * 40. A newer extension changes the type of a field of its `hello`. The host cannot decode it,
+ *     takes the extension for one from before the handshake, and serves it nothing.
+ *
  * And standalone mode, which development and the end-to-end run still use:
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
  *     its log somewhere other than `<home>/host.log`.
+ * 37. The desktop's launcher names a runtime file, and `CADSENSE_POC_HOME`, left in the user's
+ *     shell from an `install-host.ts` run, makes the host start a server of its own anyway.
  */
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
-import * as NodeNet from "node:net";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
-import type { ExtensionMessage, HostMessage } from "../src/protocol.ts";
-import { hostMode } from "./attach.ts";
+import { hostMode, launcherDesktopVersion } from "./attach.ts";
+import {
+  deadPid,
+  publishRuntimeFile,
+  sleep,
+  TEST_EXTENSION,
+  until,
+  useHostTestKit,
+  writeRuntimeFile,
+} from "./host-test-support.ts";
 
-const hostPath = NodePath.join(import.meta.dirname, "host.ts");
-const RELAY_PATH = "/api/onshape/session-relay";
-
-const cleanups: Array<() => void | Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
-});
-
-/** A new folder that stands in for the user's home. Nothing outside it is read or written. */
-const makeHome = () => {
-  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-attach-test-"));
-  cleanups.push(() => NodeFS.rmSync(home, { recursive: true, force: true }));
-  return home;
-};
-
-/**
- * A stand-in for the desktop's server, with `token` as its bearer token. `anyToken` makes it say
- * yes to every token, as a program that is not a Cadsense server might. `withoutRelayRoutes`
- * makes it a server from before the relay routes.
- */
-async function startDesktopServer(
-  token: string,
-  options: {
-    readonly anyToken?: boolean;
-    readonly withoutRelayRoutes?: boolean;
-    /** The port to listen on. Any free one without it. */
-    readonly port?: number;
-    /** Each relay call is answered only once this resolves, to hold a registration on its way. */
-    readonly holdRelayCalls?: Promise<void>;
-  } = {},
-) {
-  /**
-   * Every token a request carried, and each relay registration and removal that arrived with the
-   * right token. `listening` says, for each registration, whether something listened on the
-   * socket it named when it arrived.
-   */
-  const tokens: string[] = [];
-  const relayCalls: Array<{ readonly method: string; readonly body: Record<string, unknown> }> = [];
-  const listening: boolean[] = [];
-  /** Whether a connection to the local socket `path` can be made now. */
-  const listens = (path: unknown) =>
-    new Promise<boolean>((resolve) => {
-      if (typeof path !== "string") return resolve(false);
-      const probe = NodeNet.connect(path);
-      probe.once("connect", () => {
-        probe.destroy();
-        resolve(true);
-      });
-      probe.once("error", () => resolve(false));
-    });
-  const server = NodeHttp.createServer((request, response) => {
-    const bearer = request.headers.authorization?.replace(/^Bearer /, "") ?? "";
-    tokens.push(bearer);
-    const authenticated = options.anyToken === true || bearer === token;
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", async () => {
-      if (request.url === "/api/auth/session")
-        return response
-          .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify({ authenticated }));
-      if (request.url !== RELAY_PATH || options.withoutRelayRoutes)
-        return response.writeHead(404).end();
-      if (!authenticated) return response.writeHead(401).end();
-      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-      if (request.method === "PUT") listening.push(await listens(body.socketPath));
-      relayCalls.push({ method: request.method ?? "", body });
-      await options.holdRelayCalls;
-      response.writeHead(204).end();
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(options.port ?? 0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("No port.");
-  const stop = () =>
-    new Promise<void>((resolve) => {
-      server.closeAllConnections();
-      server.close(() => resolve());
-    });
-  cleanups.push(stop);
-  return {
-    httpUrl: `http://127.0.0.1:${address.port}/`,
-    port: address.port,
-    token,
-    tokens,
-    relayCalls,
-    listening,
-    stop,
-  };
-}
-
-/** Writes the desktop's runtime file for `server`, owned by the process `pid`. */
-const writeRuntimeFile = (
-  path: string,
-  server: { readonly httpUrl: string; readonly token: string },
-  pid = process.pid,
-) => {
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
-  NodeFS.writeFileSync(path, JSON.stringify({ httpUrl: server.httpUrl, token: server.token, pid }));
-};
-
-/** Writes the runtime file as the desktop does: a temporary file, then a rename over it. */
-const publishRuntimeFile = (
-  path: string,
-  server: { readonly httpUrl: string; readonly token: string },
-) => {
-  writeRuntimeFile(`${path}.${process.pid}.tmp`, server);
-  NodeFS.renameSync(`${path}.${process.pid}.tmp`, path);
-};
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** Waits until `done` holds, for at most 10 seconds. */
-const until = async (done: () => boolean) => {
-  for (let waited = 0; !done() && waited < 10_000; waited += 25) await sleep(25);
-};
-
-/** The id of a process that has exited. */
-const deadPid = () => {
-  const child = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]);
-  return child.pid;
-};
-
-/**
- * Starts the host as a browser does, with `home` as the user's home and only the environment
- * given. `ask` sends `open_backend` and gives the host's answer. `next` waits for one more
- * message from the host. `unread` counts the messages the host sent that no one waited for. `end`
- * closes the port, as a browser that goes away does, and gives the host's exit code. `errors` is
- * what the host wrote to its standard error so far.
- */
-function startHost(home: string, args: ReadonlyArray<string>, env: Record<string, string> = {}) {
-  const child = NodeChildProcess.spawn(process.execPath, [hostPath, ...args], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, ...env },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
-  cleanups.push(async () => {
-    child.kill();
-    await exited;
-  });
-  let errors = "";
-  child.stderr.on("data", (chunk: Buffer) => (errors += chunk.toString("utf8")));
-  // A host that has exited takes no more input.
-  child.stdin.on("error", () => {});
-  const received: HostMessage[] = [];
-  const waiting: Array<(message: HostMessage) => void> = [];
-  let buffered: Buffer = Buffer.alloc(0);
-  child.stdout.on("data", (chunk: Buffer) => {
-    buffered = Buffer.concat([buffered, chunk]);
-    while (buffered.length >= 4 && buffered.length >= 4 + buffered.readUInt32LE(0)) {
-      const length = buffered.readUInt32LE(0);
-      const message = JSON.parse(buffered.subarray(4, 4 + length).toString("utf8")) as HostMessage;
-      buffered = buffered.subarray(4 + length);
-      const waiter = waiting.shift();
-      if (waiter) waiter(message);
-      else received.push(message);
-    }
-  });
-  const send = (message: ExtensionMessage) => {
-    const body = Buffer.from(JSON.stringify(message));
-    const header = Buffer.alloc(4);
-    header.writeUInt32LE(body.length);
-    child.stdin.write(Buffer.concat([header, body]));
-  };
-  const next = () =>
-    new Promise<HostMessage>((resolve, reject) => {
-      const ready = received.shift();
-      if (ready) return resolve(ready);
-      const timer = setTimeout(() => reject(new Error("The host sent nothing for 20 s.")), 20_000);
-      waiting.push((message) => {
-        clearTimeout(timer);
-        resolve(message);
-      });
-    });
-  return {
-    send,
-    next,
-    unread: () => received.length,
-    errors: () => errors,
-    ask: () => {
-      send({ type: "open_backend" });
-      return next();
-    },
-    end: () => {
-      child.stdin.end();
-      return exited;
-    },
-  };
-}
-
+const { makeHome, startDesktopServer, startHost } = useHostTestKit();
 const notRunning = { type: "backend_failed", reason: "desktop_not_running" };
 
 describe("where the host looks for the desktop's runtime file", () => {
@@ -322,16 +164,23 @@ describe("where the host looks for the desktop's runtime file", () => {
     });
   });
 
-  it("14: is standalone exactly when CADSENSE_POC_HOME is set, whatever else is", () => {
+  it("14: is standalone when CADSENSE_POC_HOME is set and the launcher names no runtime file", () => {
     const pocHome = NodePath.join(NodePath.sep, "poc");
+    expect(hostMode({ CADSENSE_POC_HOME: pocHome, CADSENSE_HOME: "/data" }, [], home)).toEqual({
+      kind: "standalone",
+      home: pocHome,
+    });
+    expect(hostMode({ CADSENSE_POC_HOME: "" }, [], home).kind).toBe("attach");
+  });
+
+  it("37: attaches to the runtime file a launcher names, whatever CADSENSE_POC_HOME says", () => {
     expect(
       hostMode(
-        { CADSENSE_POC_HOME: pocHome, CADSENSE_HOME: "/data" },
+        { CADSENSE_POC_HOME: NodePath.join(NodePath.sep, "poc") },
         ["--runtime-file", "/x"],
         home,
       ),
-    ).toEqual({ kind: "standalone", home: pocHome });
-    expect(hostMode({ CADSENSE_POC_HOME: "" }, [], home).kind).toBe("attach");
+    ).toEqual({ kind: "attach", runtimeFile: "/x" });
   });
 });
 
@@ -444,10 +293,12 @@ describe("the host in attach mode", () => {
     writeRuntimeFile(runtimeFile, server);
     const host = startHost(home, ["--runtime-file", runtimeFile]);
 
+    // 30: with a credential of the pages' own, not the desktop's token.
     expect(await host.ask()).toEqual({
       type: "backend",
       httpUrl: server.httpUrl,
-      token: "desktop-token",
+      token: "page-1",
+      serverVersion: "1.0.0",
     });
 
     // The relay was registered before the answer, so the app's first Onshape read finds it. The
@@ -545,11 +396,18 @@ describe("the host in attach mode", () => {
     await first.stop();
     const second = await startDesktopServer("second-token");
     writeRuntimeFile(runtimeFile, second);
-    expect(await host.ask()).toEqual({
+    // 31: the page's credential was the first server's. The new server does not accept it, and
+    // the page is told so. It starts over, and its fresh ask gets one of the new server's.
+    expect(await host.ask("page-1")).toEqual({
       type: "backend",
       httpUrl: second.httpUrl,
-      token: "second-token",
+      token: "page-1",
+      stale: true,
+      serverVersion: "1.0.0",
     });
+    expect(second.issued).toEqual([]);
+    expect(await host.ask()).toMatchObject({ httpUrl: second.httpUrl, token: "page-1" });
+    expect(second.issued).toEqual(["session-1"]);
     // Given for the ask, and once more if the watch on the file saw the write first.
     expect(second.relayCalls.length).toBeGreaterThan(0);
     for (const call of second.relayCalls) expect(call).toEqual(first.relayCalls[0]);
@@ -696,6 +554,161 @@ describe("the host in attach mode", () => {
   });
 });
 
+describe("the extension pages' credential", () => {
+  it("30-32: keeps a page's credential while it works, and revokes what it issued at exit", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    const first = await host.ask();
+    expect(first).toMatchObject({ type: "backend", token: "page-1" });
+    // 31: a page that checks its server sends what it has, and keeps it.
+    const kept = await host.ask("page-1");
+    expect(kept).toMatchObject({ token: "page-1" });
+    expect(kept).not.toHaveProperty("stale");
+    // Something it did not get from this server, or the desktop's own token, is stale. Nothing
+    // is issued for a check: the page starts over and asks afresh.
+    expect(await host.ask("made-up")).toMatchObject({ token: "made-up", stale: true });
+    expect(await host.ask("desktop-token")).toMatchObject({ token: "desktop-token", stale: true });
+    expect(server.issued).toEqual(["session-1"]);
+    expect(await host.ask()).toMatchObject({ token: "page-2" });
+
+    // 32: the browser goes. What the host issued is revoked.
+    expect(await host.end()).toBe(0);
+    expect(server.revoked.toSorted()).toEqual(["session-1", "session-2"]);
+  });
+
+  it("38: lets go of a server that answers nothing in one wait, not one per step", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token", { hangDeletes: true });
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+    await host.ask();
+
+    const leaving = Date.now();
+    expect(await host.end()).toBe(0);
+    const took = Date.now() - leaving;
+    // It tried both, each with its 2 second limit, at the same time.
+    expect(server.revocations).toEqual(["session-1"]);
+    expect(server.relayCalls.at(-1)?.method).toBe("DELETE");
+    expect(took).toBeLessThan(3_500);
+  }, 20_000);
+
+  it("39: revokes a credential issued as it exits, and hands it to no page", async () => {
+    const home = makeHome();
+    const hold = Promise.withResolvers<void>();
+    const server = await startDesktopServer("desktop-token", {
+      holdIssues: hold.promise,
+      hangDeletes: true,
+    });
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    // A page asks, and the server takes its time to issue.
+    host.send({ type: "open_backend" });
+    await until(() => server.issuesAsked.length > 0);
+    // The browser goes. The host is letting go (its relay's removal hangs) when the issue lands.
+    const exited = host.end();
+    await until(() => server.relayCalls.some((call) => call.method === "DELETE"));
+    hold.resolve();
+    expect(await exited).toBe(0);
+
+    expect(server.issued).toEqual(["session-1"]);
+    expect(server.revocations).toEqual(["session-1"]);
+    expect(JSON.stringify(host.unreadMessages())).not.toContain("page-1");
+  }, 20_000);
+
+  it("33: never hands out the desktop's token when the server issues no credential", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token", { withoutCredentialRoute: true });
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    const answer = await host.ask();
+    expect(answer).toMatchObject({ type: "backend_failed" });
+    expect(JSON.stringify(answer)).not.toContain("desktop-token");
+  });
+});
+
+describe("the handshake, from the host's side", () => {
+  it("34: says what it is first, with the version its launcher names", async () => {
+    const home = makeHome();
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    const host = startHost(home, [
+      "--runtime-file",
+      runtimeFile,
+      "--desktop-version",
+      "0.0.1-nightly.20261218.19",
+      "chrome-extension://abc/",
+    ]);
+    expect(await host.hostHello()).toEqual({
+      type: "hello",
+      protocol: 1,
+      oldestPeerProtocol: 1,
+      // The first extension release it works with is its own (`MIN_EXTENSION_VERSION`).
+      minPeerVersion: "0.0.1-nightly.20261218.19",
+      capabilities: ["onshape-call-binding", "onshape-cancel", "page-credential"],
+      version: "0.0.1-nightly.20261218.19",
+    });
+    // 36: a launcher with no version names none, whatever the browser adds.
+    expect(launcherDesktopVersion(["--runtime-file", "/x", "chrome-extension://abc/"])).toBeNull();
+    expect(launcherDesktopVersion(["--desktop-version", "--parent-window=0"])).toBeNull();
+    expect(launcherDesktopVersion(["--desktop-version=1.2.3"])).toBe("1.2.3");
+  });
+
+  it("35: gives an extension from before the handshake, or a too old one, no server", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const args = ["--runtime-file", runtimeFile, "--desktop-version", "2.0.0"];
+
+    const legacy = startHost(home, args, {}, { extension: null });
+    const legacyAnswer = await legacy.ask();
+    expect(legacyAnswer).toEqual({
+      type: "backend_failed",
+      message:
+        "This Cadsense extension is too old for Cadsense desktop 2.0.0. Update it on your browser's extensions page.",
+    });
+
+    const tooOld = startHost(
+      home,
+      args,
+      {},
+      {
+        extension: { ...TEST_EXTENSION, protocol: 0, capabilities: ["onshape-cancel"] },
+      },
+    );
+    expect(await tooOld.ask()).toMatchObject({ type: "backend_failed" });
+    // Neither got a credential.
+    expect(server.issued).toEqual([]);
+  });
+});
+
+describe("a newer extension", () => {
+  it("40: whose hello changed a field's type is served, judged by its protocol", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile], {}, { extension: null });
+    host.sendRaw({
+      type: "hello",
+      protocol: 2,
+      oldestPeerProtocol: 1,
+      minPeerVersion: "1.0.0",
+      capabilities: { "page-credential": { since: 1 } },
+      version: { release: "2.0.0" },
+    });
+    expect(await host.ask()).toMatchObject({ type: "backend", token: "page-1" });
+  });
+});
+
 describe("the host in standalone mode", () => {
   it("14: with CADSENSE_POC_HOME, keeps its own data folder and never looks for the desktop", async () => {
     const home = makeHome();
@@ -703,7 +716,9 @@ describe("the host in standalone mode", () => {
     const runtimeFile = NodePath.join(home, ".cadsense", "runtime", "server.json");
     writeRuntimeFile(runtimeFile, server);
     const pocHome = NodePath.join(home, "poc-home");
-    const host = startHost(home, ["--runtime-file", runtimeFile], { CADSENSE_POC_HOME: pocHome });
+    // A launcher of `install-host.ts`, which names no runtime file. The desktop's default one is
+    // there, and must not be used.
+    const host = startHost(home, [], { CADSENSE_POC_HOME: pocHome });
 
     // No `open_backend` here: that starts the real Cadsense server, which the end-to-end run does.
     // The host writes its first log line once its relay listens.

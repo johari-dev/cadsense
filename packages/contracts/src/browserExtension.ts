@@ -25,6 +25,46 @@ export const BROWSER_EXTENSION_NATIVE_HOST_NAME = "app.cadsense.extension_poc";
  */
 export const BROWSER_EXTENSION_ID = "hijgapdckifoollegoihmjnlghhmbjoi";
 
+/**
+ * The native host as one self-contained script. `vp pack` in `apps/extension-poc` writes it to
+ * `dist-host/<file>`, the desktop build puts it in the app's resources under `<directory>/`, and
+ * a packaged app copies it beside the launcher it registers.
+ */
+export const BROWSER_EXTENSION_HOST_BUNDLE = {
+  directory: "native-host",
+  file: "extension-host.mjs",
+} as const;
+
+/**
+ * The arguments the desktop's launcher passes the host. A browser adds its own after them (the
+ * extension's origin, and on Windows `--parent-window`), which the host ignores.
+ *
+ * - `runtimeFile`: the path of this app's `runtime/server.json`.
+ * - `desktopVersion`: the version of the desktop app that wrote the launcher. The host tells the
+ *   extension, which can then say which side to update.
+ */
+export const BROWSER_EXTENSION_HOST_FLAGS = {
+  runtimeFile: "--runtime-file",
+  desktopVersion: "--desktop-version",
+} as const;
+
+/**
+ * The environment variables the host obeys for development and the end-to-end runs only. The
+ * desktop's launcher unsets each of them, and the bundled host the desktop ships ignores the
+ * end-to-end ones (it is built with them off), so a variable a developer exported once cannot
+ * change a user's host.
+ *
+ * - `standaloneHome`: the host starts a server of its own on this data folder. A launcher's
+ *   `--runtime-file` wins over it.
+ * - `relaySecret`, `wireLog`, `hostHello`: see `apps/extension-poc/host/host.ts`.
+ */
+export const BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES = {
+  standaloneHome: "CADSENSE_POC_HOME",
+  relaySecret: "CADSENSE_POC_E2E_RELAY_SECRET",
+  wireLog: "CADSENSE_POC_E2E_WIRE_LOG",
+  hostHello: "CADSENSE_POC_E2E_HOST_HELLO",
+} as const;
+
 /** Where the runtime file lives, as path segments under the Cadsense base directory. */
 export const DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS = ["runtime", "server.json"] as const;
 
@@ -98,6 +138,37 @@ export const OnshapeSessionRelayStatus = Schema.Struct({
   userId: Schema.NullOr(TrimmedNonEmptyString),
 });
 export type OnshapeSessionRelayStatus = typeof OnshapeSessionRelayStatus.Type;
+
+/**
+ * Where the native host gets the extension's pages a credential of their own, and revokes it.
+ * The host reads the desktop's long-lived token from `server.json` and keeps it out of the
+ * browser.
+ *
+ *   POST   <path>                    200 with `BrowserExtensionSessionGrant`
+ *   DELETE <path>  { sessionId }     204, also for a session that has already ended
+ *
+ * Both need the desktop's token, with the `extension:host` scope. A credential issued here has
+ * the web app's scopes and not that one, so these routes and the relay routes refuse it. That is
+ * no security boundary: the web app's scopes are the user's authority. It lives in the server's
+ * memory only, so it ends with the server process. It ends when
+ * it has not been used for `idleTimeoutMs`. A request with it, or a websocket opened with a
+ * ticket it got, is a use, and an open websocket keeps it alive.
+ */
+export const BROWSER_EXTENSION_SESSION_PATH = "/api/auth/extension-session";
+
+export const BrowserExtensionSessionGrant = Schema.Struct({
+  /** The bearer token for the extension's pages. */
+  token: TrimmedNonEmptyString,
+  /** Names the session in the server's view of who is connected, and to revoke it. */
+  sessionId: TrimmedNonEmptyString,
+  idleTimeoutMs: PositiveInt,
+});
+export type BrowserExtensionSessionGrant = typeof BrowserExtensionSessionGrant.Type;
+
+export const BrowserExtensionSessionRevocation = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+});
+export type BrowserExtensionSessionRevocation = typeof BrowserExtensionSessionRevocation.Type;
 
 /** What the desktop app tells its settings page about the browser extension. */
 export const DesktopBrowserExtensionStateSchema = Schema.Struct({

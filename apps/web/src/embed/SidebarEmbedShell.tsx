@@ -60,6 +60,7 @@ import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { EmbedComments } from "./EmbedComments";
+import { EmbedDesktopUpdate } from "./EmbedDesktopUpdate";
 import { closeSidebar, openInFullTab, reportSidebarReady } from "./embedHost";
 import { EmbedPanelSlot, EmbedPanelTitleSlot } from "./EmbedPanelSlot";
 import { openedInConfiguration } from "./openedInConfiguration";
@@ -402,6 +403,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
             </Button>
           </div>
         ) : null}
+        <EmbedDesktopUpdate />
         <div className="relative min-h-0 flex-1">
           <TabsPanel
             value="chat"

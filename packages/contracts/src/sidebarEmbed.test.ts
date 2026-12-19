@@ -25,6 +25,9 @@
  *  9. The app's word on its server ("connected", "lost") is dropped on the way to desktop.html,
  *     so a page whose server went away stays a dead frame. Or another word passes, and
  *     desktop.html starts over for nothing. Or the word carries an address along.
+ * 10. The app is not told the desktop is older than the extension, or the desktop's version does
+ *     not read back (so a dismissal cannot be kept for that version), or an unknown version reads
+ *     as nothing to tell.
  */
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -39,6 +42,7 @@ import {
   sidebarEmbedSearch,
   takeEmbedToken,
 } from "./sidebarEmbed.ts";
+import { readDesktopUpdate, withDesktopUpdate } from "./desktopUpdate.ts";
 
 const tabUrl = `https://cad.onshape.com/documents/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
 const decodeWithSchema = Schema.decodeUnknownOption(SidebarEmbedMessage);
@@ -275,6 +279,23 @@ describe("the sidebar's addresses", () => {
     });
     expect(readEmbedSearch("").embed).toBeNull();
     expect(readEmbedSearch("?embed=other").embed).toBeNull();
+  });
+
+  it("10: a desktop older than the extension reads back with its version, and an unknown one as empty", () => {
+    const search = withDesktopUpdate(
+      `?${sidebarEmbedSearch({ url: tabUrl, title: "A" })}`,
+      "1.2&3",
+    );
+    expect(readDesktopUpdate(search)).toBe("1.2&3");
+    expect(readEmbedSearch(search)).toEqual({
+      embed: "sidebar",
+      onshapeTab: { url: tabUrl, title: "A" },
+    });
+    expect(readDesktopUpdate(withDesktopUpdate("", ""))).toBe("");
+    expect(readDesktopUpdate(`?${sidebarEmbedSearch({ url: tabUrl, title: "A" })}`)).toBeNull();
+    // Through desktop.html to the app, as the rest of its query goes.
+    const app = new URL(embeddedAppUrl({ server: "http://127.0.0.1:1/", search, token: "t" }));
+    expect(readDesktopUpdate(app.search)).toBe("1.2&3");
   });
 
   it("6: desktop.html opens the app at its route, with the rest of its query and the token", () => {
