@@ -219,7 +219,19 @@ function shouldBroadcastDownloadProgress(
   return nextStep !== previousStep || nextPercent === 100;
 }
 
+/**
+ * EXPERIMENTAL BUILD ONLY: whether this is the experimental build, whose packaged app takes no
+ * updates: an update would replace it with a release without the experimental features. True on
+ * the experimental branch. A release drops this switch. The tests provide false, so they check
+ * what a release does on this branch too, and one test provides true.
+ */
+export const ExperimentalBuild = Context.Reference<boolean>(
+  "@cadsense/desktop/updates/ExperimentalBuild",
+  { defaultValue: () => true },
+);
+
 function getAutoUpdateDisabledReason(args: {
+  experimentalBuild: boolean;
   isDevelopment: boolean;
   isPackaged: boolean;
   platform: NodeJS.Platform;
@@ -227,8 +239,8 @@ function getAutoUpdateDisabledReason(args: {
   disabledByEnv: boolean;
   hasUpdateFeedConfig: boolean;
 }): string | null {
-  // EXPERIMENTAL BUILD ONLY: an update would replace this build with a release without it.
-  if (args.isPackaged) return "Automatic updates are off in this experimental build.";
+  if (args.experimentalBuild && args.isPackaged)
+    return "Automatic updates are off in this experimental build.";
   if (!args.hasUpdateFeedConfig) {
     return "Automatic updates are not available because no update feed is configured.";
   }
@@ -257,6 +269,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
+  const experimentalBuild = yield* ExperimentalBuild;
 
   const appUpdateYmlConfigRef = yield* Ref.make<Option.Option<AppUpdateYmlConfig>>(Option.none());
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
@@ -305,6 +318,7 @@ export const make = Effect.gen(function* () {
     const hasFeedConfig = yield* hasUpdateFeedConfig;
     return Option.fromNullishOr(
       getAutoUpdateDisabledReason({
+        experimentalBuild,
         isDevelopment: environment.isDevelopment,
         isPackaged: environment.isPackaged,
         platform: environment.platform,
