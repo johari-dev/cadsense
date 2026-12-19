@@ -390,7 +390,8 @@ that read on it.
   workspace whose element microversion did not move keeps its parts, and a part linked at a
   version always keeps its own. So an edit of the assembly alone costs those two calls. Only
   when some studio moved does the sync read the BOM and fetch that studio's parts, one call per
-  studio and configuration (a call says one configuration). A configured part's geometry key names its configuration, so a part shown in a
+  studio and configuration (a call says one configuration), and it starts that geometry while
+  the BOM loads. A configured part's geometry key names its configuration, so a part shown in a
   new configuration is fetched again.
 - The access is recorded as chosen (`CadProgressReporter.route`) before its first request, so a
   failure is told by the access that made it: a key's refusal says to check the key, and the

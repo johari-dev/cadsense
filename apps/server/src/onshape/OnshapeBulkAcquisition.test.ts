@@ -193,9 +193,15 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       failElements: false,
       /** Onshape answers the elements list with something the sync carries on without. */
       unreadableElements: false,
+      /** The BOM answers only once geometry is downloading, or after a thousand turns. */
+      slowBom: false,
+      /** Studio geometry in the parts' authored gray, which their opacity applies to. */
+      grayMaterial: false,
     };
     /** Geometry edits of a Part Studio, by element ID: each moves a vertex of its parts. */
     const geometryEdits = new Map<string, number>();
+    /** When the BOM starts and ends, and when each geometry download starts. */
+    const timeline: Array<"bom:start" | "bom:end" | "geometry"> = [];
     // The same triangle at the browser route's coarser tolerance: one vertex is elsewhere, so
     // the bytes differ from the key route's, as two tessellations of one shape do.
     const coarseBuffer = Buffer.from(
@@ -289,6 +295,12 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
               : translationDone;
           }
           if (request.path.endsWith("/bom")) {
+            timeline.push("bom:start");
+            for (let turn = 0; options.slowBom && turn < 1000; turn++) {
+              if (timeline.lastIndexOf("geometry") > timeline.lastIndexOf("bom:start")) break;
+              yield* Effect.yieldNow;
+            }
+            timeline.push("bom:end");
             if (bulkMetadata.failure) return yield* bulkMetadata.failure;
             const response = assemblyMetadata();
             bulkMetadata.change(response);
@@ -320,6 +332,7 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
           if (options.failDownload) return yield* new OnshapeRateLimitError({});
           if (request.beforeChunk) yield* request.beforeChunk(fixture.bytes.length);
           if (request.path.endsWith("/gltf")) {
+            timeline.push("geometry");
             const coarse = new URLSearchParams(request.query).get("chordTolerance") === "0.001";
             const edits = geometryEdits.get(/\/e\/([^/]+)/.exec(request.path)?.[1] ?? "") ?? 0;
             const batch = request.path.includes("/partstudios/");
@@ -345,6 +358,19 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
               new TextEncoder().encode(
                 encodeFixture({
                   ...fixture.gltf,
+                  ...(options.grayMaterial
+                    ? {
+                        materials: [
+                          {
+                            pbrMetallicRoughness: {
+                              baseColorFactor: [64 / 255, 64 / 255, 64 / 255, 1],
+                              metallicFactor: 0,
+                              roughnessFactor: 0.7,
+                            },
+                          },
+                        ],
+                      }
+                    : {}),
                   ...(edits > 0
                     ? { buffers: editedBuffers((coarse ? 0.5 : 0) + edits / 10) }
                     : coarse
@@ -481,6 +507,7 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       acquire,
       sync,
       geometryEdits,
+      timeline,
       metadata,
       definition: fixture.definition,
       elements,
@@ -1809,6 +1836,18 @@ const geometryCalls = (h: Harness, from: number) =>
         ? [decodeURIComponent(request.path.split("/partid/")[1]!.split("/gltf")[0]!)]
         : new URLSearchParams(request.query).getAll("partId"),
     }));
+/** The base color alpha of a part's stored asset, which carries the part's authored opacity. */
+const assetAlpha = (h: Harness, manifest: CadSnapshotManifest, part: number) =>
+  Effect.gen(function* () {
+    const key = manifest.parts.find((p) => p.source.partId === `part-${part}`)!.geometryKey;
+    const asset = manifest.assets.find((a) => a.geometryKey === key)!;
+    const bytes = yield* h.readAsset(manifest.snapshotId, asset.sha256);
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true);
+    const { materials } = decodeMaterials(
+      new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)),
+    );
+    return materials[0]!.pbrMetallicRoughness.baseColorFactor[3]!;
+  });
 
 describe("a browser sync after the first import", () => {
   it.effect("finds the browser's own last snapshot after the key synced two edits (16, 18)", () =>
@@ -1945,6 +1984,36 @@ describe("a browser sync after the first import", () => {
           ]);
         }),
       3,
+    ),
+  );
+
+  it.effect("downloads geometry while the BOM loads, and stores it with the BOM's look (23)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          h.metadata[0]!.appearance.opacity = 127;
+          h.metadata[4]!.appearance.opacity = 127;
+          h.options.slowBom = true;
+          h.options.grayMaterial = true;
+          const manifest = yield* h.sync(viaBrowser);
+          assert.lengthOf(manifest.assets, 6);
+          const whileBomLoads = h.timeline.slice(
+            h.timeline.indexOf("bom:start"),
+            h.timeline.indexOf("bom:end"),
+          );
+          assert.include(whileBomLoads, "geometry");
+          // Only the BOM says parts 0 and 4 are translucent.
+          for (const [part, alpha] of [
+            [0, 127 / 255],
+            [1, 1],
+            [4, 127 / 255],
+            [5, 1],
+          ] as const)
+            assert.closeTo(yield* assetAlpha(h, manifest, part), alpha, 1e-6);
+        }),
+      6,
+      mixedStudios,
     ),
   );
 });
