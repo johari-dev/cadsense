@@ -1,5 +1,5 @@
 /**
- * Registers the browser extension's native messaging host with Chrome, Edge and Chromium, so the
+ * Registers the browser extension's native messaging host with Chrome, Edge, Chromium and Helium, so the
  * extension can start the host that attaches it to this app's server.
  *
  *   const result = yield* nativeHost.register   // once per launch
@@ -61,6 +61,9 @@ const BROWSERS = {
   chrome: { linux: "google-chrome", darwin: "Google/Chrome", registry: "Google\\Chrome" },
   edge: { linux: "microsoft-edge", darwin: "Microsoft Edge", registry: "Microsoft\\Edge" },
   chromium: { linux: "chromium", darwin: "Chromium", registry: "Chromium" },
+  // Helium keeps its profile in `net.imput.helium` (seen on macOS). The Windows key follows its
+  // branding, imput/Helium, and has not been seen on a Windows install.
+  helium: { linux: "net.imput.helium", darwin: "net.imput.helium", registry: "imput\\Helium" },
 } as const;
 
 export type NativeHostBrowser = keyof typeof BROWSERS;
@@ -378,6 +381,7 @@ export const make = Effect.fn("desktop.nativeHost.make")(function* (input: {
         chrome: yield* prepared("chrome"),
         edge: yield* prepared("edge"),
         chromium: yield* prepared("chromium"),
+        helium: yield* prepared("helium"),
       },
     };
   });
