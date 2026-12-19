@@ -15,6 +15,7 @@ import * as Schema from "effect/Schema";
 import type { OnshapeAccess, OnshapeAccessDoubt, OnshapeAccessKind } from "./OnshapeAccess.ts";
 import {
   OnshapeRelayGone,
+  OnshapeRelayUnanswered,
   OnshapeRelayWrongUser,
   type OnshapeBrowserSession,
 } from "./OnshapeTransport.ts";
@@ -41,6 +42,7 @@ const decodeAccount = Schema.decodeUnknownOption(OnshapeAccount);
 const decodeAccountId = Schema.decodeUnknownOption(Schema.Struct({ id: OnshapeAccount.fields.id }));
 const isRelayGone = Schema.is(OnshapeRelayGone);
 const isRelayWrongUser = Schema.is(OnshapeRelayWrongUser);
+const isRelayUnanswered = Schema.is(OnshapeRelayUnanswered);
 
 const doubt = (
   reason: OnshapeAccessDoubt["reason"],
@@ -98,7 +100,10 @@ export const makeBrowserAccessKind = (deps: {
               ? new OnshapeBrowserUnavailableError({ reason: "gone" })
               : isRelayWrongUser(error)
                 ? new OnshapeBrowserUnavailableError({ reason: "wrong-user" })
-                : error,
+                : // The browser may still be there: it was too slow to say who it is.
+                  isRelayUnanswered(error)
+                  ? new OnshapeBrowserUnavailableError({ reason: "not-answering" })
+                  : error,
           ),
           // Onshape refused this account the call. There is no key to check: the user must
           // sign in, as someone who may open the document.
