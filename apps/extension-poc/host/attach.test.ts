@@ -93,6 +93,10 @@
  * 40. A newer extension changes the type of a field of its `hello`. The host cannot decode it,
  *     takes the extension for one from before the handshake, and serves it nothing.
  *
+ * Later: an extension with no compatible hello gets no server, yet the desktop's server gets the
+ * relay (at the start, or when the desktop writes its file) and reads Onshape through a browser
+ * that shows the card. A fix that waits for the hello must still act on one that comes late.
+ *
  * And standalone mode, which development and the end-to-end run still use:
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
@@ -688,6 +692,45 @@ describe("the handshake, from the host's side", () => {
     // Neither got a credential.
     expect(server.issued).toEqual([]);
   });
+
+  it("gives no relay for an extension from before the handshake, or a too old one", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    publishRuntimeFile(runtimeFile, server);
+    const args = ["--runtime-file", runtimeFile];
+    const legacy = startHost(home, args, {}, { extension: null });
+    const tooOld = startHost(
+      home,
+      args,
+      {},
+      { extension: { ...TEST_EXTENSION, protocol: 0, capabilities: ["onshape-cancel"] } },
+    );
+    await tooOld.hostHello();
+    // A current host gives a running desktop its relay at once (25). These give none, also when
+    // the desktop writes its file again.
+    await sleep(1_000);
+    publishRuntimeFile(runtimeFile, server);
+    await sleep(1_000);
+    expect(server.relayCalls).toEqual([]);
+    expect(legacy.unread()).toBe(0);
+    expect(tooOld.unread()).toBe(0);
+  }, 20_000);
+
+  it("gives its relay once a hello that comes late says the extension works with it", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile], {}, { extension: null });
+    // The relay listens long before this.
+    await sleep(1_000);
+    expect(server.relayCalls).toEqual([]);
+    host.send({ type: "hello", ...TEST_EXTENSION });
+    await until(() => server.relayCalls.length > 0);
+    expect(server.relayCalls.map((call) => call.method)).toEqual(["PUT"]);
+    expect(server.listening).toEqual([true]);
+  }, 20_000);
 });
 
 describe("a newer extension", () => {
