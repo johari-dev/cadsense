@@ -52,9 +52,9 @@
  *
  * And Onshape limiting one route (a 429 with Retry-After):
  *
- * 24. A 429 through the tab stops every key too. The operation fails without a call on the key,
- *     though the key is under no limit. The tab reads 16 studios at a time, so it is the route
- *     most likely to be limited.
+ * 24. A 429 through the tab sends the operation on to the key, which spends metered calls on a
+ *     wait that says nothing about the document; or the failure does not say how long to wait.
+ *     The tab reads 16 studios at a time, so it is the route most likely to be limited.
  * 25. A 429 on the key stops the tab, whose calls Onshape does not count against that key.
  * 26. A limited route is asked again before its Retry-After has passed, or never again after.
  *
@@ -77,6 +77,15 @@
  *
  * 34. A "key only" project reads through a browser that could serve it.
  * 35. A "browser then key" project's fallback uses another key than the one it names.
+ *
+ * And what each reason the browser cannot serve does in each mode (`decideAccess`), through the
+ * real choice:
+ *
+ * 36. "browser then key" does not go on to its key for a reason that says nothing of the
+ *     document, or goes on to it for a rate limit.
+ * 37. "browser only" spends a key, or fails without saying what to do.
+ * 38. A key that fails after the browser was passed over is told as the browser's failure: the
+ *     user is told to sign in when the key is what to check.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -84,6 +93,8 @@ import {
   OnshapeDocumentId,
   OnshapeWorkspaceId,
   type OnshapeAccessMode,
+  type OnshapeFallbackReason,
+  type OnshapeConnectionError,
   type OnshapeConnectionId,
   type OnshapeProjectSource,
 } from "@cadsense/contracts";
@@ -94,6 +105,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Result from "effect/Result";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
@@ -272,33 +284,48 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
       readonly gone?: boolean;
       readonly secret?: string;
     };
+    /** Why the operation's outcome says it passed over the browser. */
+    readonly reason: OnshapeFallbackReason;
   }> = [
-    { name: "no relay", browser: null },
+    { name: "no relay", browser: null, reason: "no-browser" },
     {
       name: "a tab signed out of a private document (401)",
       browser: { status: tab({ session: 204, document: 401 }) },
+      reason: "signed-out",
     },
     {
       name: "a tab signed out of a public document, which it can list",
       browser: { status: tab({ session: 204, document: 200 }) },
+      reason: "signed-out",
     },
     {
       name: "a tab whose session Onshape refuses for this document (401)",
       browser: { status: tab({ session: 200, document: 401 }) },
+      reason: "refused",
     },
     {
       name: "another Onshape user's tab, forbidden this document (403)",
       browser: { status: tab({ session: 200, document: 403 }) },
+      reason: "refused",
     },
     {
       name: "another Onshape user's tab, shown no such document (404)",
       browser: { status: tab({ session: 200, document: 404 }) },
+      reason: "failed",
     },
-    { name: "a browser with no Onshape tab", browser: { status: 200, noTab: true } },
-    { name: "a host that is gone", browser: { status: 200, gone: true } },
-    { name: "a host that refuses the secret", browser: { status: 200, secret: "another" } },
+    {
+      name: "a browser with no Onshape tab",
+      browser: { status: 200, noTab: true },
+      reason: "no-tab",
+    },
+    { name: "a host that is gone", browser: { status: 200, gone: true }, reason: "no-browser" },
+    {
+      name: "a host that refuses the secret",
+      browser: { status: 200, secret: "another" },
+      reason: "no-browser",
+    },
   ];
-  for (const { name, browser } of cannot)
+  for (const { name, browser, reason } of cannot)
     it.effect(`runs on its key, signed and counted, with ${name} (4, 6)`, () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
@@ -324,9 +351,13 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
         assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
         // Only the key's call is the operation's: what the tab was asked is not.
         assert.equal(harness.reported.apiCalls, 1);
-        assert.deepEqual(harness.reported.routes, [
-          { route: "api-key", connectionId: saved.connectionId },
-        ]);
+        // The access it ran on, and why it passed over the browser: never silent.
+        assert.deepEqual(harness.reported.routes.at(-1), {
+          route: "api-key",
+          connectionId: saved.connectionId,
+          connectionName: key.name,
+          fallback: { from: "browser-session", reason },
+        });
       }).pipe(Effect.provide(harness.layer));
     });
 
@@ -488,10 +519,9 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
     return Effect.gen(function* () {
       const { connections } = yield* services;
       yield* offer(yield* fakeRelay(tab({ session: 204, document: 401 })));
-      assert.equal(
-        (yield* connections.begin(builtIn).pipe(Effect.flip))._tag,
-        "OnshapeInvalidCredentialsError",
-      );
+      const error = yield* connections.begin(builtIn).pipe(Effect.flip);
+      assert.equal(error._tag, "OnshapeBrowserRefusedError");
+      assert.match(error.message, /^Sign in to Onshape in this browser tab/);
     }).pipe(Effect.provide(harness.layer));
   });
 
@@ -514,6 +544,169 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
       yield* offer(yield* fakeRelay(tab({ session: 204, document: 200 })));
       assert.equal((yield* connections.begin(builtIn)).fetchProfile, THROUGH_TAB);
       assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode", (it) => {
+  type Browser = {
+    readonly status: Parameters<typeof fakeRelay>[0];
+    readonly noTab?: boolean;
+    readonly gone?: boolean;
+  } | null;
+  const rows: ReadonlyArray<{
+    readonly name: string;
+    readonly browser: Browser;
+    /** "browser then key": the key, passed over for this reason, or the failure. */
+    readonly thenKey:
+      | { readonly reason: OnshapeFallbackReason }
+      | { readonly fails: OnshapeConnectionError["_tag"] };
+    /** "browser only": the failure, or that the tab is used. */
+    readonly browserOnly: OnshapeConnectionError["_tag"];
+  }> = [
+    {
+      name: "no browser registered",
+      browser: null,
+      thenKey: { reason: "no-browser" },
+      browserOnly: "OnshapeBrowserUnavailableError",
+    },
+    {
+      name: "no tab for it",
+      browser: { status: 200, noTab: true },
+      thenKey: { reason: "no-tab" },
+      browserOnly: "OnshapeResponseError",
+    },
+    {
+      // Used with nothing after it: its refusal is what tells the user to sign in.
+      name: "a signed-out tab",
+      browser: { status: tab({ session: 204, document: 401 }) },
+      thenKey: { reason: "signed-out" },
+      browserOnly: "OnshapeBrowserRefusedError",
+    },
+    {
+      name: "the browser's socket is gone",
+      browser: { status: 200, gone: true },
+      thenKey: { reason: "no-browser" },
+      browserOnly: "OnshapeBrowserUnavailableError",
+    },
+    {
+      name: "Onshape refused the signed-in tab this document (403)",
+      browser: { status: tab({ session: 200, document: 403 }) },
+      thenKey: { reason: "refused" },
+      browserOnly: "OnshapeBrowserRefusedError",
+    },
+    {
+      name: "Onshape limited the tab (429)",
+      browser: { status: tab({ session: 200, document: 429 }) },
+      thenKey: { fails: "OnshapeRateLimitError" },
+      browserOnly: "OnshapeRateLimitError",
+    },
+  ];
+  const withBrowser = (browser: Browser) =>
+    Effect.gen(function* () {
+      if (browser === null) return;
+      const { session } = yield* services;
+      const relay = yield* fakeRelay(browser.status, { noTab: () => browser.noTab === true });
+      yield* session.register({ socket: relay.socketPath, secret: relay.secret });
+      if (browser.gone) yield* relay.close;
+    });
+  const inMode = (accessMode: OnshapeAccessMode, connectionId: OnshapeConnectionId) => ({
+    ...firstRead(connectionId),
+    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode }),
+  });
+
+  for (const { name, browser, thenKey, browserOnly } of rows) {
+    it.effect(`browser then key, ${name} (36)`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        const saved = yield* connections.create(key);
+        yield* withBrowser(browser);
+
+        const result = yield* harness
+          .tracked(connections.begin(inMode("browser-then-key", saved.connectionId)))
+          .pipe(Effect.result);
+
+        if ("reason" in thenKey) {
+          assert.isTrue(Result.isSuccess(result));
+          assert.equal(Result.isSuccess(result) && result.success.fetchProfile, ON_KEY);
+          assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+          assert.deepEqual(harness.reported.routes.at(-1)?.fallback, {
+            from: "browser-session",
+            reason: thenKey.reason,
+          });
+        } else {
+          assert.equal(Result.isFailure(result) && result.failure._tag, thenKey.fails);
+          // Nothing was spent on the key.
+          assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+        }
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect(`browser only, ${name} (37)`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        const saved = yield* connections.create(key);
+        yield* withBrowser(browser);
+
+        const failure = yield* connections
+          .begin(inMode("browser-only", saved.connectionId))
+          .pipe(Effect.flip);
+
+        assert.equal(failure._tag, browserOnly);
+        assert.isNotEmpty(failure.message);
+        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+        assert.lengthOf(harness.direct, 1);
+      }).pipe(Effect.provide(harness.layer));
+    });
+  }
+
+  it.effect("browser only, the sign-in check timed out (37)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      yield* offer(yield* fakeRelay(signedIn, { slow: { asked, answer: answer.promise } }));
+      const saved = yield* connections.create(key);
+
+      const pending = yield* connections
+        .begin(inMode("browser-only", saved.connectionId))
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(asked);
+      yield* TestClock.adjust("5 seconds");
+      const failure = yield* Fiber.join(pending);
+
+      assert.equal(
+        failure._tag === "OnshapeBrowserUnavailableError" && failure.reason,
+        "not-answering",
+      );
+      assert.lengthOf(harness.direct, 1);
+      answer.resolve();
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("a key that fails after the browser was passed over is the key's failure (38)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* offer(yield* fakeRelay(tab({ session: 204, document: 200 })));
+      harness.state.directStatus = 401;
+
+      const failure = yield* harness
+        .tracked(connections.begin(inMode("browser-then-key", saved.connectionId)))
+        .pipe(Effect.flip);
+
+      // The key's refusal, recorded on the key: chosen before its first request.
+      assert.equal(failure._tag, "OnshapeInvalidCredentialsError");
+      assert.deepEqual(harness.reported.routes.at(-1), {
+        route: "api-key",
+        connectionId: saved.connectionId,
+        connectionName: key.name,
+        fallback: { from: "browser-session", reason: "signed-out" },
+      });
     }).pipe(Effect.provide(harness.layer));
   });
 });
@@ -593,7 +786,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       const saved = yield* connections.create(key);
       yield* offer(relay);
 
-      assert.equal(yield* failPartWay(saved.connectionId), "OnshapeInsufficientPermissionsError");
+      assert.equal(yield* failPartWay(saved.connectionId), "OnshapeBrowserRefusedError");
       const tabCalls = relay.calls.length;
       const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
 
@@ -608,7 +801,8 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
         {
           route: "api-key",
           connectionId: saved.connectionId,
-          fallback: { from: "browser-session" },
+          connectionName: key.name,
+          fallback: { from: "browser-session", reason: "refused-before" },
         },
       ]);
     }).pipe(Effect.provide(harness.layer));
@@ -621,7 +815,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       const saved = yield* connections.create(key);
       yield* offer(yield* fakeRelay(noGeometry(() => 401)));
 
-      assert.equal(yield* failPartWay(saved.connectionId), "OnshapeInvalidCredentialsError");
+      assert.equal(yield* failPartWay(saved.connectionId), "OnshapeBrowserRefusedError");
       assert.equal(yield* route(saved.connectionId), "api-key");
     }).pipe(Effect.provide(harness.layer));
   });
@@ -670,7 +864,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       const failure = yield* failPartWay(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
       const tabCalls = relay.calls.length;
 
-      assert.equal(failure, "OnshapeInsufficientPermissionsError");
+      assert.equal(failure, "OnshapeBrowserRefusedError");
       assert.equal(yield* route(BROWSER_SESSION_ONSHAPE_CONNECTION_ID), "browser-session");
       assert.isAbove(relay.calls.length, tabCalls);
     }).pipe(Effect.provide(harness.layer));
@@ -816,11 +1010,10 @@ it.layer(NodeServices.layer)("a tab that does not answer the sign-in check", (it
 });
 
 it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
-  /** The fake relay answers every call with `Retry-After: 7`. */
-  const RETRY_AFTER = "7 seconds";
+  // The fake relay answers every call with `Retry-After: 7`.
 
   it.effect(
-    "through the tab leaves the key free, and the tab alone until its time is up (24, 26)",
+    "through the tab fails with the time to wait, spends no key, and waits it out (24, 26)",
     () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
@@ -830,20 +1023,26 @@ it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
         const saved = yield* connections.create(key);
         yield* offer(relay);
 
-        // The tab's first read is limited: the operation runs on the key.
-        const first = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
-        assert.equal(first.fetchProfile, ON_KEY);
-        assert.deepEqual(first.body, { via: "api-key" });
-        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
+        // The tab's first read is limited: the operation fails, and says how long to wait.
+        const first = yield* harness
+          .tracked(connections.begin(firstRead(saved.connectionId)))
+          .pipe(Effect.flip);
+        assert.deepEqual(
+          first._tag === "OnshapeRateLimitError" && [first.retryAfterSeconds, first.route],
+          [7, "browser-session"],
+        );
+        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
         assert.lengthOf(relay.calls, 2);
 
-        // Until the tab's Retry-After has passed it is not asked at all.
+        // Until the tab's Retry-After has passed it is not asked at all, and no key is spent.
         document = 200;
-        const second = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(second.fetchProfile, ON_KEY);
+        yield* TestClock.adjust("2 seconds");
+        const second = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+        assert.equal(second._tag === "OnshapeRateLimitError" && second.retryAfterSeconds, 5);
         assert.lengthOf(relay.calls, 2);
+        assert.lengthOf(harness.direct, 1);
 
-        yield* TestClock.adjust(RETRY_AFTER);
+        yield* TestClock.adjust("5 seconds");
         const third = yield* connections.begin(firstRead(saved.connectionId));
         assert.equal(third.fetchProfile, THROUGH_TAB);
       }).pipe(Effect.provide(harness.layer));

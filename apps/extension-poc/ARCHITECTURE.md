@@ -322,13 +322,14 @@ removed. Calls through the browser count on that row, never on a key.
 each one operation. Its first read goes through `begin`, which decides the route once and makes
 that read on it.
 
-- The browser first. The server asks the tab Onshape's `sessioninfo` through the relay: whether
-  it is signed in. When an API key could be used instead, a signed-out tab is passed over,
-  because it can list a public document and is then refused its geometry. With nothing after
-  it, a signed-out tab is still used, so a public document still reads. The tab has 5 seconds to
-  answer (`SESSION_CHECK_DEADLINE`). A frozen tab that takes the call and never answers would
-  otherwise add the relay's full minute to every operation. The tab can then read the document
-  when the operation's first read answers through the relay.
+- The browser first, when the project allows it. The server asks the tab Onshape's
+  `sessioninfo` through the relay: whether it is signed in, and as whom. When the project allows
+  a key after the browser, a signed-out tab is passed over, because it can list a public
+  document and is then refused its geometry. With nothing after it, a signed-out tab is still
+  used, so a public document still reads. The tab has 5 seconds to answer
+  (`SESSION_CHECK_DEADLINE`). A frozen tab that takes the call and never answers would otherwise
+  add the relay's full minute to every operation. The tab can then read the document when the
+  operation's first read answers through the relay.
 - What comes after the browser, if anything, is the project's choice (`accessMode` on its
   Onshape source, `onshapeProjectAccess`): "browser-then-key", the browser and then the API-key
   connection the project names; "browser-only", never a key, and an operation the browser cannot
@@ -345,21 +346,41 @@ that read on it.
   `OnshapeCadRoots` and `OnshapeSnapshotAcquisition` make every later read through it, and
   `OnshapeBulkAcquisition` picks its fetch profile and geometry key from what it says
   (`fetchProfile`). No caller names a connection to pick a route.
-- The route is fixed for the operation. A read through the built-in connection never falls back
-  to a key: the browser's fetch profile reads every Part Studio, 16 at a time, and would spend
-  hundreds of metered calls on a key. An operation whose route fails mid-way fails, and the next
-  one decides again.
-- Onshape limits each route by itself. After a 429 with Retry-After the server makes no call
-  on that route until the time has passed, and the other route goes on. A limited tab counts as
-  a tab that cannot read, so the operation runs on the key. A project is held back from its
-  next start (`retryAt`) only for a limit on a key.
+- What follows when the browser cannot serve is one pure decision, `decideAccess` in
+  `OnshapeAccess.ts`, by the reason and by whether the project allows a key after it:
+
+  | the browser                                      | then a key              | nothing after it       |
+  | ------------------------------------------------ | ----------------------- | ---------------------- |
+  | not registered, no tab, did not answer, gone     | the key                 | fails, says what to do |
+  | signed out                                       | the key                 | used (public reads)    |
+  | refused this document (401, 403) while signed in | the key                 | fails, sign in         |
+  | refused it part way, in the last 12 hours        | the key, without asking | used, refused again    |
+  | limited (429)                                    | fails, with the wait    | fails, with the wait   |
+
+  A rate limit says nothing about the document, so it never spends a key. A key that has spent
+  its budget fails the operation and says what to do. An operation already running on an access
+  fails with whatever fails part way: it never goes on to another.
+
+- The route is fixed for the operation. A read through the browser never falls back to a key:
+  the browser's fetch profile reads every Part Studio, 16 at a time, and would spend hundreds of
+  metered calls on a key. An operation whose route fails mid-way fails, and the next one decides
+  again.
+- The access is recorded as chosen (`CadProgressReporter.route`) before its first request, so a
+  failure is told by the access that made it: a key's refusal says to check the key, and the
+  browser's, `OnshapeBrowserRefusedError`, says to sign in, with the account Onshape refused.
+- Onshape limits each kind of access by itself. After a 429 with Retry-After the server makes no
+  call on that kind until the time has passed, and other kinds go on. The wait is checked where
+  an access is chosen: an operation that would use a waiting access fails at once, with the time
+  left and the route (`OnshapeRateLimitError.route`), and makes no call. A project is held back
+  (`retryAt` on its outcome) only when its operation failed that way before it chose an access.
+  A key's wait never stops the browser route.
 - A sync does not get stuck on the tab. A tab can pass both checks and still be refused a later
   read: its user may view a shared document and not export it. When Onshape answers a read
-  through the tab with 401 or 403, the server remembers that document, in memory, for 12 hours
-  or until a browser registers a relay. `begin` leaves the tab out for it while a key can be
-  used instead, so the next sync runs on the key. With no key the tab is still tried, because
-  its refusal is what the user must see. A 404, a 5xx, a timeout and a missing tab are not
-  remembered.
+  through an access with 401 or 403 part way, the server remembers that document for that kind,
+  in memory, for 12 hours or until a browser registers a relay. `begin` leaves the kind out for
+  it while the project allows another, so the next sync runs on the key. With nothing after it
+  the tab is still tried, because its refusal is what the user must see. A 404, a 5xx, a timeout
+  and a missing tab are not remembered.
 - The two routes tessellate differently, so the same part has other geometry keys and other
   bytes on each. Three rules keep a change of route from looking like a change of the model.
   - A model that did not change gets no second snapshot. A sync that finds the other route
@@ -379,8 +400,15 @@ that read on it.
     synced on the other route, `cad_diff` and the outdated mark on comments name the parts of
     the studios that changed, and no others. Snapshots made before the field have none, and
     such a pair reads all changed, as bytes say.
-- The operation's outcome records its route (`CadOperationApiCalls.route`). The sync toast says
-  "Through your browser, not metered" or "With your API key", with that key's remaining calls.
+- The operation's outcome records, as data a client words: its route
+  (`CadOperationApiCalls.route`), the account it acted as (`account`: id, name, email), the key's
+  name (`connectionName`), the calls it made (`calls`) and the key's yearly usage after them
+  (`usage`: used, limit, year), and when it passed the browser over, why (`fallback`: from,
+  reason, and the refused account). A failed one also records `onshapeFailure`: the project's
+  mode and the typed error (a wait's seconds and route, a spent budget's connection and
+  numbers, the browser's refusal with its account, a browser that went away). The sync toast
+  says "Through your browser, not metered" or "With your API key", with that key's remaining
+  calls.
 - Only `https://cad.onshape.com` goes to a relay. A document on another Onshape host uses its
   key.
 

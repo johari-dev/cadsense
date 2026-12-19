@@ -3,6 +3,7 @@ import {
   ONSHAPE_API_BASE_PATH,
   ONSHAPE_PUBLIC_STACK_ORIGIN,
   OnshapeAccount,
+  OnshapeBrowserRefusedError,
   OnshapeBrowserUnavailableError,
   type OnshapeConnectionError,
   OnshapeResponseError,
@@ -71,6 +72,10 @@ const doubt = (
  * - A browser that does not answer in `SESSION_CHECK_DEADLINE`: no access, "not-answering".
  * - Onshape limiting the browser (429): no access, "rate-limited".
  *
+ * Onshape's refusal of a call through it (401 or 403) is the browser's own error,
+ * `OnshapeBrowserRefusedError`, with the account it was refused: the user signs in, there is no
+ * key to check.
+ *
  * `ready` is whether the server holds a relay, and makes the built-in connection's row the first
  * time it does.
  */
@@ -94,6 +99,13 @@ export const makeBrowserAccessKind = (deps: {
               : isRelayWrongUser(error)
                 ? new OnshapeBrowserUnavailableError({ reason: "wrong-user" })
                 : error,
+          ),
+          // Onshape refused this account the call. There is no key to check: the user must
+          // sign in, as someone who may open the document.
+          Effect.flatMap((response) =>
+            response.status === 401 || response.status === 403
+              ? Effect.fail(new OnshapeBrowserRefusedError(account === null ? {} : { account }))
+              : Effect.succeed(response),
           ),
         ),
   });
@@ -143,8 +155,7 @@ export const makeBrowserAccessKind = (deps: {
           case "OnshapeRateLimitError":
             return { access: null, doubt: doubt("rate-limited", error) };
           // Onshape refused the tab's session itself: it is signed out.
-          case "OnshapeInvalidCredentialsError":
-          case "OnshapeInsufficientPermissionsError":
+          case "OnshapeBrowserRefusedError":
             signedOut ??= unbound;
             continue;
           default:

@@ -58,6 +58,7 @@ import { LocalCadProjectSource } from "./localCad.ts";
 import {
   CadCatalog,
   CadOperationApiCalls,
+  CadOperationOnshapeFailure,
   CadProjectState,
   CadOperationId,
   CadOperationKind,
@@ -1117,6 +1118,7 @@ const CadOperationEndCommand = Schema.Struct({
   // A failed local CAD sync still rescans the folder, so the user can choose another file.
   catalog: Schema.optionalKey(CadCatalog),
   apiCalls: Schema.optionalKey(CadOperationApiCalls),
+  onshapeFailure: Schema.optionalKey(CadOperationOnshapeFailure),
 });
 const ThreadTurnStartSettleCommand = Schema.Struct({
   type: Schema.Literal("thread.turn.start.settle"),

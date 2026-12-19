@@ -16,6 +16,7 @@ import type {
   OnshapeAccount,
   OnshapeConnectionError,
   OnshapeConnectionId,
+  OnshapeFallbackReason,
 } from "@cadsense/contracts";
 import type * as Effect from "effect/Effect";
 
@@ -41,6 +42,8 @@ export type OnshapeFetchProfile = "metered" | "unmetered";
  */
 export interface OnshapeAccessMeter {
   readonly connectionId: OnshapeConnectionId;
+  /** The connection's name, for the operation's outcome, when it is one the user saved. */
+  readonly name?: string;
   readonly budget: boolean;
 }
 
@@ -87,50 +90,49 @@ export interface OnshapeAccessChoice {
 }
 
 /**
- * Why an access cannot serve an operation now. `decideAccess` says what follows from each.
+ * Why an access cannot serve an operation now. `decideAccess` says what follows from each. The
+ * reasons an operation can go on to the next access are the outcome's (`OnshapeFallbackReason`):
+ * "no-browser", "no-tab", "signed-out", "not-answering", "gone", "account-changed", "refused"
+ * (Onshape refused the access's account this document, 401 or 403, on the operation's first
+ * read), "refused-before" (part way through an earlier operation, `BROWSER_REFUSAL_MEMORY_MS` in
+ * `OnshapeConnections.ts`) and "failed" (a 404, a 5xx, a timeout, the network). Two more never
+ * can:
  *
- * - "no-browser": no browser has given the server a relay, or none is there any more.
- * - "no-tab": the browser has no Onshape tab that can make the call.
- * - "signed-out": the browser's tab is signed out of Onshape. It may still read a public
- *   document.
- * - "not-answering": the browser's tab did not answer the sign-in check in time.
- * - "gone": the browser's socket went away while the access was being tried.
- * - "account-changed": the browser's tab is signed in as another account than when it was
- *   chosen, a moment ago.
- * - "refused": Onshape refused the access's account this document (401 or 403), on this
- *   operation's first read.
- * - "refused-before": Onshape refused it this document part way through an earlier operation
- *   (`BROWSER_REFUSAL_MEMORY_MS` in `OnshapeConnections.ts`).
  * - "rate-limited": Onshape asked for no more calls on it for a while (429).
  * - "over-budget": the access's connection has spent its yearly allowance.
- * - "failed": the first read failed some other way: a 404, a 5xx, a timeout, the network.
  */
-export type OnshapeAccessUnavailable =
-  | "no-browser"
-  | "no-tab"
-  | "signed-out"
-  | "not-answering"
-  | "gone"
-  | "account-changed"
-  | "refused"
-  | "refused-before"
-  | "rate-limited"
-  | "over-budget"
-  | "failed";
+export type OnshapeAccessUnavailable = OnshapeFallbackReason | "rate-limited" | "over-budget";
 
 /**
  * What `begin` does about an access that cannot serve the operation now.
  *
- * - "next": tries the next access the project allows.
- * - "next-visibly": the same, and the operation's outcome records which access was refused, so
- *   the fallback is never silent.
+ * - "next": tries the next access the project allows. The operation's outcome records which
+ *   access it passed over and why (`CadOperationApiCalls.fallback`), so a fallback is never
+ *   silent.
  * - "use": uses this access anyway. A signed-out tab can read a public document, and a tab
  *   refused before is the only way the user sees that refusal again.
  * - "fail": the operation fails with the reason, and spends nothing elsewhere.
  */
-export type OnshapeAccessStep = "next" | "next-visibly" | "use" | "fail";
+export type OnshapeAccessStep = "next" | "use" | "fail";
 
-/** The decision, by why the access cannot serve and whether the project allows another after it. */
+/**
+ * The decision, by why the access cannot serve and whether the project allows another after it.
+ *
+ * | why                                   | another after it | nothing after it |
+ * | ------------------------------------- | ---------------- | ---------------- |
+ * | no-browser, no-tab, not-answering,    | next             | fail             |
+ * | gone, account-changed, failed         |                  |                  |
+ * | signed-out                            | next             | use              |
+ * | refused                               | next             | fail             |
+ * | refused-before                        | next             | use              |
+ * | rate-limited                          | fail             | fail             |
+ * | over-budget                           | fail             | fail             |
+ *
+ * A rate limit is temporary and says nothing about the document, so it never sends an operation
+ * on to a key, and a spent budget never sends one elsewhere. An operation already running on an
+ * access is not judged here: any failure part way fails it. Tested row by row in
+ * `OnshapeAccess.test.ts`.
+ */
 export const decideAccess = (
   unavailable: OnshapeAccessUnavailable,
   hasNext: boolean,
@@ -143,11 +145,11 @@ export const decideAccess = (
     case "account-changed":
     case "failed":
     case "refused":
-    case "rate-limited":
       return hasNext ? "next" : "fail";
     case "signed-out":
     case "refused-before":
       return hasNext ? "next" : "use";
+    case "rate-limited":
     case "over-budget":
       return "fail";
   }

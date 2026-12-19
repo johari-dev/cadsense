@@ -18,6 +18,17 @@
  *  6. A later read of the operation goes another way than its first.
  *  7. The outcome names a route the record cannot (a kind it has no word for), or names one it
  *     did not take.
+ *
+ * And the decision itself (`decideAccess`), one row per reason an access cannot serve:
+ *
+ *  8. A reason that says nothing of the document (no browser, no tab, a tab that does not answer,
+ *     a browser that went away or changed account, another failure) fails an operation that has
+ *     an access after it, or sends one with none after it nowhere.
+ *  9. A signed-out tab with nothing after it is not used, so a public document no longer reads.
+ * 10. A refusal sends the operation on silently, or with nothing after it, is not reported.
+ * 11. A refusal remembered from an earlier operation keeps the tab out with nothing after it, so
+ *     the user never sees the refusal again.
+ * 12. A rate limit or a spent budget sends the operation on to a key.
  */
 import {
   BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
@@ -27,7 +38,7 @@ import {
   ProjectId,
 } from "@cadsense/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient } from "effect/unstable/http";
@@ -37,7 +48,12 @@ import { CadProgressReporter, type OnshapeOperationRoute } from "../cad/CadOpera
 import * as Store from "../cad/CadSnapshotStore.ts";
 import * as ServerConfig from "../config.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
-import type { OnshapeAccessKind } from "./OnshapeAccess.ts";
+import {
+  decideAccess,
+  type OnshapeAccessKind,
+  type OnshapeAccessStep,
+  type OnshapeAccessUnavailable,
+} from "./OnshapeAccess.ts";
 import { makeBulkAcquisition, onshapeBulkTessellationProfile } from "./OnshapeBulkAcquisition.ts";
 import * as OnshapeConnections from "./OnshapeConnections.ts";
 import * as OnshapeRequestSigner from "./OnshapeRequestSigner.ts";
@@ -146,6 +162,31 @@ const makeHarness = () => {
       ),
   };
 };
+
+describe("what an access that cannot serve means", () => {
+  const table: ReadonlyArray<{
+    readonly why: OnshapeAccessUnavailable;
+    readonly withNext: OnshapeAccessStep;
+    readonly last: OnshapeAccessStep;
+  }> = [
+    { why: "no-browser", withNext: "next", last: "fail" },
+    { why: "no-tab", withNext: "next", last: "fail" },
+    { why: "not-answering", withNext: "next", last: "fail" },
+    { why: "gone", withNext: "next", last: "fail" },
+    { why: "account-changed", withNext: "next", last: "fail" },
+    { why: "failed", withNext: "next", last: "fail" },
+    { why: "signed-out", withNext: "next", last: "use" },
+    { why: "refused", withNext: "next", last: "fail" },
+    { why: "refused-before", withNext: "next", last: "use" },
+    { why: "rate-limited", withNext: "fail", last: "fail" },
+    { why: "over-budget", withNext: "fail", last: "fail" },
+  ];
+  for (const { why, withNext, last } of table)
+    it(`${why}: ${withNext} with an access after it, ${last} with none (8-12)`, () => {
+      assert.equal(decideAccess(why, true), withNext);
+      assert.equal(decideAccess(why, false), last);
+    });
+});
 
 it.layer(NodeServices.layer)("a third kind of access, registered only here", (it) => {
   it.effect("is chosen by the project's order, over a key after it (1, 2, 4, 7)", () => {

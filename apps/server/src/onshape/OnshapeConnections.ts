@@ -19,6 +19,7 @@ import {
   OnshapeBuiltInConnectionError,
   type OnshapeAccount,
   OnshapeRoute,
+  OnshapeFallbackReason,
   type OnshapeProjectSource,
   isOnshapeConnectionError,
   onshapeProjectAccess,
@@ -59,6 +60,7 @@ import {
   type OnshapeAccessAsk,
   type OnshapeAccessChoice,
   type OnshapeAccessKind,
+  type OnshapeAccessDoubt,
   type OnshapeAccessUnavailable,
   type OnshapeBinaryReadResult,
   type OnshapeOperation,
@@ -129,6 +131,7 @@ const documentsOf = (path: string, query: string): ReadonlyArray<string> => {
   return [inPath, linkedFrom].flatMap((id) => (id ? [id.toLowerCase()] : []));
 };
 const isRoute = Schema.is(OnshapeRoute);
+const isFallbackReason = Schema.is(OnshapeFallbackReason);
 const isTransportFailure = Schema.is(OnshapeTransport.OnshapeTransportFailure);
 /** Reserved for the built-in connection, so a user's connection can never take its row's name. */
 const BROWSER_SESSION_CONNECTION_NAME = "Browser session";
@@ -566,6 +569,7 @@ export const make = Effect.gen(function* () {
     if (until > nowMs)
       return yield* new OnshapeRateLimitError({
         retryAfterSeconds: Math.ceil((until - nowMs) / 1_000),
+        ...(isRoute(kind) ? { route: kind } : {}),
       });
     blockedUntilMs.delete(kind);
   });
@@ -590,9 +594,10 @@ export const make = Effect.gen(function* () {
             DateTime.toEpochMillis(yield* DateTime.now) + retryAfterSeconds * 1_000,
           ),
         );
-      return yield* new OnshapeRateLimitError(
-        retryAfterSeconds === undefined ? {} : { retryAfterSeconds },
-      );
+      return yield* new OnshapeRateLimitError({
+        ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+        ...(isRoute(kind) ? { route: kind } : {}),
+      });
     }
     return yield* new OnshapeNetworkError();
   });
@@ -823,15 +828,18 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * A saved API-key connection's credentials, for `host`. Fails when the connection is gone, is
-   * for another host, or its credentials cannot be read.
+   * A saved API-key connection's name and credentials, for `host`. Fails when the connection is
+   * gone, is for another host, or its credentials cannot be read.
    */
   const loadCredentials = Effect.fn("OnshapeConnections.loadCredentials")(function* (
     connectionId: OnshapeConnectionId,
     host: string,
   ) {
     return yield* mutationLock.withPermits(1)(
-      Effect.gen(function* (): Effect.fn.Return<StoredCredentials, OnshapeConnectionError> {
+      Effect.gen(function* (): Effect.fn.Return<
+        { readonly name: string; readonly credentials: StoredCredentials },
+        OnshapeConnectionError
+      > {
         const existing = yield* getRow(connectionId, "list").pipe(
           Effect.mapError(() => new OnshapeNetworkError()),
         );
@@ -846,9 +854,10 @@ export const make = Effect.gen(function* () {
           try: () => new TextDecoder("utf-8", { fatal: true }).decode(stored.value),
           catch: () => new OnshapeInvalidCredentialsError(),
         });
-        return yield* decodeStoredCredentials(text).pipe(
+        const credentials = yield* decodeStoredCredentials(text).pipe(
           Effect.mapError(() => new OnshapeInvalidCredentialsError()),
         );
+        return { name: existing.value.name, credentials };
       }),
     );
   });
@@ -1012,9 +1021,12 @@ export const make = Effect.gen(function* () {
         return yield* new OnshapeConnectionNotFoundError({
           connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
         });
-      const credentials = yield* loadCredentials(choice.connectionId, host);
+      const { name, credentials } = yield* loadCredentials(choice.connectionId, host);
       return {
-        access: makeKeyAccess({ connectionId: choice.connectionId, budget: false }, credentials),
+        access: makeKeyAccess(
+          { connectionId: choice.connectionId, name, budget: false },
+          credentials,
+        ),
         doubt: null,
       };
     }),
@@ -1067,37 +1079,73 @@ export const make = Effect.gen(function* () {
         const kind = kinds.get(choice.kind);
         if (kind === undefined)
           return yield* Effect.die(new Error(`No Onshape access kind "${choice.kind}".`));
-        // Onshape refused this kind the document part way through an earlier operation.
-        const before = yield* refusedBefore(choice.kind, input.path, input.query);
-        if (Option.isSome(before) && decideAccess("refused-before", hasNext) !== "use") {
-          if (isRoute(choice.kind))
+        /** Records that the operation passed over this access, for `reason`. */
+        const passOver = (reason: OnshapeAccessUnavailable, account: OnshapeAccount | null) => {
+          if (isRoute(choice.kind) && isFallbackReason(reason))
             fallback = {
               from: choice.kind,
-              ...(before.value.account === null ? {} : { account: before.value.account }),
+              reason,
+              ...(account === null || (reason !== "refused-before" && reason !== "refused")
+                ? {}
+                : { account }),
             };
+        };
+        // Onshape refused this kind the document part way through an earlier operation.
+        const before = yield* refusedBefore(choice.kind, input.path, input.query);
+        if (Option.isSome(before) && decideAccess("refused-before", hasNext) === "next") {
+          passOver("refused-before", before.value.account);
           continue;
         }
         // What an access is asked counts for the operation only if it then runs on it.
         let asked = 0;
-        const attempt = yield* Effect.gen(function* () {
+        const attempt = yield* Effect.gen(function* (): Effect.fn.Return<
+          | { readonly step: "served"; readonly access: OnshapeAccess; readonly body: unknown }
+          | {
+              readonly step: "next";
+              readonly doubt: OnshapeAccessDoubt;
+              readonly account: OnshapeAccount | null;
+            }
+          | {
+              readonly step: "fail";
+              readonly error: OnshapeConnectionError;
+              readonly chosen: boolean;
+            },
+          OnshapeConnectionError
+        > {
           const offer = yield* kind.open(choice, { host, ask });
           if (offer.doubt !== null) {
             const step = decideAccess(offer.doubt.reason, hasNext);
-            if (step === "fail" || (step === "use" && offer.access === null))
-              return yield* offer.doubt.error;
-            if (step !== "use") return { served: false, doubt: offer.doubt, step } as const;
+            if (step === "next")
+              return { step, doubt: offer.doubt, account: offer.access?.account ?? null };
+            if (step === "fail" || offer.access === null)
+              return { step: "fail", error: offer.doubt.error, chosen: false };
           }
-          if (offer.access === null) return yield* offer.doubt.error;
+          if (offer.access === null)
+            return { step: "fail", error: offer.doubt.error, chosen: false };
           const access = offer.access;
+          // A wait Onshape asked of this kind fails the operation before the access is chosen:
+          // the next operation may choose it, or another, once the wait is over.
+          const waiting = yield* checkRemoteCooldown(access.kind).pipe(Effect.result);
+          if (Result.isFailure(waiting))
+            return { step: "fail", error: waiting.failure, chosen: false };
+          // Chosen: what fails from here on is this access's, and the outcome says so.
+          const route = isRoute(access.kind) ? access.kind : undefined;
+          yield* reporter.route({
+            ...(route === undefined ? {} : { route }),
+            connectionId: access.meter?.connectionId ?? null,
+            ...(access.meter?.name === undefined ? {} : { connectionName: access.meter.name }),
+            ...(access.account === null ? {} : { account: access.account }),
+            ...(fallback === undefined ? {} : { fallback }),
+          });
           const answer = yield* request(access, first, { responseType: "json" }).pipe(
             Effect.result,
           );
           if (Result.isSuccess(answer))
-            return { served: true, access, body: answer.success.body } as const;
+            return { step: "served", access, body: answer.success.body };
           const doubt = { reason: doubtOf(answer.failure), error: answer.failure };
-          const step = decideAccess(doubt.reason, hasNext);
-          if (step === "fail" || step === "use") return yield* answer.failure;
-          return { served: false, doubt, step, account: access.account } as const;
+          return decideAccess(doubt.reason, hasNext) === "next"
+            ? { step: "next", doubt, account: access.account }
+            : { step: "fail", error: answer.failure, chosen: true };
         }).pipe(
           Effect.provideService(CadProgressReporter, {
             ...reporter,
@@ -1107,18 +1155,15 @@ export const make = Effect.gen(function* () {
           }),
           Effect.provideService(RemembersRefusals, false),
         );
-        if (attempt.served) {
-          for (let counted = 0; counted < asked; counted++) yield* reporter.apiCall;
-          const { access } = attempt;
-          const route = isRoute(access.kind) ? access.kind : undefined;
-          yield* reporter.route({
-            ...(route === undefined ? {} : { route }),
-            connectionId: access.meter?.connectionId ?? null,
-            ...(access.account === null ? {} : { account: access.account }),
-            ...(fallback === undefined ? {} : { fallback }),
-          });
-          return operationOn(access, host, attempt.body);
+        if (attempt.step === "next") {
+          passOver(attempt.doubt.reason, attempt.account);
+          continue;
         }
+        // The calls of the access the operation ran on, or failed on, are the operation's.
+        if (attempt.step === "served" || attempt.chosen)
+          for (let counted = 0; counted < asked; counted++) yield* reporter.apiCall;
+        if (attempt.step === "fail") return yield* attempt.error;
+        return operationOn(attempt.access, host, attempt.body);
       }
       // The last access is never passed over (`decideAccess` "use" or "fail" with nothing
       // after it), so only an empty order gets here.

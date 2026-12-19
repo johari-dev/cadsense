@@ -112,6 +112,33 @@ export const OnshapeConnectionHost = TrimmedNonEmptyString.check(
 export type OnshapeConnectionHost = typeof OnshapeConnectionHost.Type;
 
 /**
+ * Why an operation ran on another route than the first its project prefers:
+ *
+ * - "no-browser": no browser with the Cadsense extension was there.
+ * - "no-tab": the browser had no Onshape tab that could make the call.
+ * - "signed-out": the browser's Onshape tab was signed out.
+ * - "not-answering": the browser's Onshape tab did not answer in time.
+ * - "gone": the browser went away while it was asked.
+ * - "account-changed": the browser signed in as another account while it was asked.
+ * - "refused": Onshape refused the route's account this document.
+ * - "refused-before": Onshape refused it this document part way through an earlier operation, in
+ *   the last 12 hours.
+ * - "failed": the first read failed some other way (a 404, a 5xx, a timeout).
+ */
+export const OnshapeFallbackReason = Schema.Literals([
+  "no-browser",
+  "no-tab",
+  "signed-out",
+  "not-answering",
+  "gone",
+  "account-changed",
+  "refused",
+  "refused-before",
+  "failed",
+]);
+export type OnshapeFallbackReason = typeof OnshapeFallbackReason.Type;
+
+/**
  * How a project's Onshape operations reach Onshape, which the user decides:
  *
  * - "browser-then-key": through the browser's signed-in tab when it can serve the operation, and
@@ -353,10 +380,15 @@ export class OnshapeAnnualQuotaExceededError extends Schema.TaggedErrorClass<Ons
   }
 }
 
+/**
+ * Onshape asked for no more calls for a while (429), or the server still waits out its last ask.
+ * `route` is the route it limits, when the call went by one: Onshape limits each by itself.
+ */
 export class OnshapeRateLimitError extends Schema.TaggedErrorClass<OnshapeRateLimitError>()(
   "OnshapeRateLimitError",
   {
     retryAfterSeconds: Schema.optionalKey(OnshapeRetryAfterSeconds),
+    route: Schema.optionalKey(OnshapeRoute),
   },
 ) {
   override get message(): string {

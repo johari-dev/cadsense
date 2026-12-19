@@ -1,10 +1,9 @@
 import type {
-  OnshapeAccount,
+  CadOperationApiCalls,
   CadOperationId,
   CadOperationProgress as CadOperationProgressEntry,
   CadSyncStep,
   OnshapeConnectionId,
-  OnshapeRoute,
   ProjectId,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
@@ -17,18 +16,14 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 /**
  * The access one operation reaches Onshape by, which `OnshapeConnections.begin` chooses once, as
- * the operation's outcome records it (`CadOperationApiCalls`). `begin` reports it before the
- * access's first request, so a failure is told by the access that made it.
+ * the operation's outcome records it (`CadOperationApiCalls`: the route, the account, the
+ * connection's name, the fallback), and the connection whose yearly count its calls go on, if
+ * any. `begin` reports it before the access's first request, so a failure is told by the access
+ * that made it. An operation that passed an access over and then chose another reports twice; the
+ * last report is the access it ran on.
  */
-export interface OnshapeOperationRoute {
-  /** The kind of access, when the outcome can name it. */
-  readonly route?: OnshapeRoute;
-  /** The connection whose yearly count its calls go on, if any. */
+export interface OnshapeOperationRoute extends Omit<CadOperationApiCalls, "calls" | "usage"> {
   readonly connectionId: OnshapeConnectionId | null;
-  /** The Onshape account it acts as, when known. */
-  readonly account?: OnshapeAccount;
-  /** The access before it that Onshape refused this document, and as whom, when known. */
-  readonly fallback?: { readonly from: OnshapeRoute; readonly account?: OnshapeAccount };
 }
 
 /**

@@ -10,9 +10,13 @@ import {
 import type { OrchestrationProjectShell, OrchestrationThread } from "./orchestration.ts";
 import { CadCaptureId, CadHash, CadRootKind, CadSnapshotId, CadUuid } from "./cad.ts";
 import {
+  OnshapeAccessMode,
   OnshapeAccount,
   OnshapeApiUsage,
+  OnshapeConnectionError,
+  OnshapeConnectionName,
   OnshapeElementId,
+  OnshapeFallbackReason,
   OnshapeRoute,
   OnshapeWorkspaceId,
 } from "./onshape.ts";
@@ -56,7 +60,8 @@ export type CadSnapshotMetadata = typeof CadSnapshotMetadata.Type;
 /**
  * The Onshape calls one CAD operation made on its route, and the yearly usage after it of the
  * connection it ran on. Through a browser tab (`route` "browser-session") Onshape meters none of
- * them, and `usage` is the built-in connection's own count, which has no real limit.
+ * them, and `usage` is the built-in connection's own count, which has no real limit. With a key,
+ * `connectionName` names it, and its calls left this year are `usage.limit - usage.used`.
  */
 export const CadOperationApiCalls = Schema.Struct({
   calls: NonNegativeInt,
@@ -66,12 +71,28 @@ export const CadOperationApiCalls = Schema.Struct({
   route: Schema.optionalKey(OnshapeRoute),
   // The Onshape account the route acted as, when known: through a browser, its signed-in user.
   account: Schema.optionalKey(OnshapeAccount),
-  // Onshape refused `from`'s account (`account`, when known) this document, so the operation ran
-  // on the next route the project allows. Absent when nothing was refused.
+  // The saved connection the route's calls count on, by name, when it is one the user saved.
+  connectionName: Schema.optionalKey(OnshapeConnectionName),
+  // The route the project prefers could not serve the operation, for `reason`, so it ran on the
+  // next one the project allows. `account` is the one Onshape refused, when that is the reason
+  // and it is known. Absent when the operation ran on the project's first choice.
   fallback: Schema.optionalKey(
-    Schema.Struct({ from: OnshapeRoute, account: Schema.optionalKey(OnshapeAccount) }),
+    Schema.Struct({
+      from: OnshapeRoute,
+      reason: OnshapeFallbackReason,
+      account: Schema.optionalKey(OnshapeAccount),
+    }),
   ),
 });
+/**
+ * Why an Onshape operation failed, for a client to word it: the project's access mode when it
+ * ran, and the error, with its data (a retry time, a spent budget's connection and numbers).
+ */
+export const CadOperationOnshapeFailure = Schema.Struct({
+  mode: OnshapeAccessMode,
+  error: OnshapeConnectionError,
+});
+export type CadOperationOnshapeFailure = typeof CadOperationOnshapeFailure.Type;
 export type CadOperationApiCalls = typeof CadOperationApiCalls.Type;
 export const CadOperationOutcome = Schema.Struct({
   operationId: CadOperationId,
@@ -82,6 +103,8 @@ export const CadOperationOutcome = Schema.Struct({
   retryAt: Schema.optionalKey(IsoDateTime),
   // Onshape operations only. Absent on local CAD and on outcomes recorded before it existed.
   apiCalls: Schema.optionalKey(CadOperationApiCalls),
+  // A failed Onshape operation whose failure was Onshape's or its access's.
+  onshapeFailure: Schema.optionalKey(CadOperationOnshapeFailure),
 });
 export const CadRootLineage = Schema.Struct({
   ...CadRootIdentity.fields,

@@ -1522,12 +1522,12 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("reports a signed-out tab as invalid credentials of the browser session", () => {
+  it.effect("reports a signed-out tab as the browser's refusal, not a key's", () => {
     const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
     harness.state.relayStatus = 401;
     return Effect.gen(function* () {
       const error = yield* browserSession.pipe(Effect.asVoid, Effect.flip);
-      assert.equal(error._tag, "OnshapeInvalidCredentialsError");
+      assert.equal(error._tag, "OnshapeBrowserRefusedError");
     }).pipe(Effect.provide(harness.layer));
   });
 
