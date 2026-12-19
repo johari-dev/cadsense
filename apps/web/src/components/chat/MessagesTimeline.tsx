@@ -1117,6 +1117,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
       {row.kind === "turn-plan" ? <TurnPlanTimelineRow row={row} /> : null}
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
+      {row.kind === "turn-stopped" ? <TurnStoppedTimelineRow /> : null}
     </div>
   );
 });
@@ -1633,6 +1634,16 @@ const TurnPlanTimelineRow = memo(function TurnPlanTimelineRow({
 const WORKING_ROW_HEADER_CLASS_NAME = "border-b border-border/60 pb-2 pt-1";
 const WORKING_ROW_LABEL_CLASS_NAME =
   "px-1 text-sm leading-relaxed text-muted-foreground tabular-nums";
+
+/** Marks where a turn the user stopped ended. Same type as the "Worked for" row. */
+function TurnStoppedTimelineRow() {
+  return (
+    <div className="flex items-center gap-1.5 px-1 pt-0.5 text-sm leading-relaxed text-muted-foreground">
+      <span aria-hidden className="size-2 shrink-0 rounded-[2px] bg-current opacity-80" />
+      You stopped this response
+    </div>
+  );
+}
 
 function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const { workingStepLabel } = use(TimelineRowActivityCtx);
