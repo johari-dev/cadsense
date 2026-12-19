@@ -10,13 +10,149 @@
  * A call's `id` is its name on every hop: host, background, content script, and back. The host
  * makes it from its own random id and a count (`host/relay.ts`), so no two host processes ever
  * make the same one, and an answer can only match the call it was made for.
+ *
+ * The handshake. The extension comes from the Chrome Web Store and the host from the desktop
+ * app's updater, so the two are often of different releases. The background's first message on
+ * each port is `hello`, which says what the extension is (`Hello`), and the host answers with its
+ * own `hello` before anything else it sends for the port. `negotiate` then decides, on both
+ * sides, what is on, what is off, or which side to update. A host from before the handshake
+ * cannot read `hello`, logs it, and answers `open_backend` as before: an answer to `open_backend`
+ * before any `hello` is how the background knows such a host, with no timer. The background
+ * then shows the card that says to update the desktop, and never uses what that host sent.
  */
 import * as Schema from "effect/Schema";
 
 /** Native messaging host name. Chrome looks up the host manifest by it. */
 export const HOST_NAME = "app.cadsense.extension_poc";
+
+/**
+ * The version of the messages in this file. A side raises it for a change the other side cannot
+ * read, and raises its `oldestPeerProtocol` when it no longer works with an older peer.
+ * 1 is the first with the handshake, and with a credential of the pages' own.
+ */
+export const PROTOCOL_VERSION = 1;
+
+/**
+ * What each side can do that the other may not, by name:
+ *
+ * - `onshape-call-binding`: a call tied to one Onshape user (`asUser`, `onshape_user`). Without
+ *   it in the extension, the host refuses such a call itself, since no tab would check the user.
+ *   Without it in the host, the background tells it no user.
+ * - `onshape-cancel`: the host tells the background to stop a call nobody waits for. Without it
+ *   in the extension, the host does not send it.
+ * - `page-credential`: the pages run on a credential of their own, never the server's token. Both
+ *   sides need it (`REQUIRED_CAPABILITIES`).
+ */
+export const CAPABILITIES = ["onshape-call-binding", "onshape-cancel", "page-credential"] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+/** A side that lacks one of these is too old for the other. */
+const REQUIRED_CAPABILITIES: ReadonlyArray<Capability> = ["page-credential"];
+
+/**
+ * The first release of the other side that this side works with, for the card that asks to update
+ * it. Null means this side's own release: the desktop and the extension ship from one release at
+ * one version, and protocol 1, which each needs of the other, first ships in it. When a release
+ * raises `oldestPeerProtocol`, or the first release after this one is out, put its version here.
+ */
+export const MIN_DESKTOP_VERSION: string | null = null;
+export const MIN_EXTENSION_VERSION: string | null = null;
+
+const HelloFields = {
+  /** `PROTOCOL_VERSION` of the side that says it. */
+  protocol: Schema.Number,
+  /** The oldest protocol of the other side that this side works with. */
+  oldestPeerProtocol: Schema.Number,
+  /** The release of the other side with that protocol, for a card. Null when not known. */
+  minPeerVersion: Schema.NullOr(Schema.String),
+  /** What this side can do. A name the reader does not know is ignored. */
+  capabilities: Schema.Array(Schema.String),
+  /**
+   * The extension's version, or the desktop app's that wrote the host's launcher. Null when not
+   * known: a host installed for development has none.
+   */
+  version: Schema.NullOr(Schema.String),
+};
+const HelloMessage = Schema.Struct({ type: Schema.Literal("hello"), ...HelloFields });
+/** What one side says about itself in its `hello`. */
+export type Hello = Omit<typeof HelloMessage.Type, "type">;
+
+/** This build's protocol, which each side says in its `hello` with its version. */
+export const OWN_PROTOCOL = {
+  protocol: PROTOCOL_VERSION,
+  oldestPeerProtocol: 1,
+  capabilities: CAPABILITIES,
+} as const;
+
+/**
+ * What the handshake decided. With `compatible`, `on` is what both sides can do, `desktopLacks`
+ * what the extension can do and the desktop's host cannot, and `extensionLacks` the other way.
+ * The two cards name the versions they know: what the other side needs, and what was found.
+ */
+export type Verdict =
+  | {
+      readonly kind: "compatible";
+      readonly on: ReadonlyArray<Capability>;
+      readonly desktopLacks: ReadonlyArray<Capability>;
+      readonly extensionLacks: ReadonlyArray<Capability>;
+    }
+  | {
+      readonly kind: "update-desktop";
+      readonly needs: string | null;
+      readonly found: string | null;
+    }
+  | {
+      readonly kind: "update-extension";
+      readonly needs: string | null;
+      /** The desktop's version, which needs the newer extension. */
+      readonly desktop: string | null;
+      readonly found: string | null;
+    };
+
+/**
+ * Decides from what each side said in `hello`, null for a side that said none (one from before
+ * the handshake). The desktop's card comes first: with a desktop too old for the extension, the
+ * extension cannot run at all.
+ */
+export function negotiate(extension: Hello | null, host: Hello | null): Verdict {
+  const lacksRequired = (side: Hello) =>
+    REQUIRED_CAPABILITIES.some((capability) => !side.capabilities.includes(capability));
+  if (
+    host === null ||
+    (extension !== null && (host.protocol < extension.oldestPeerProtocol || lacksRequired(host)))
+  )
+    return {
+      kind: "update-desktop",
+      needs: extension?.minPeerVersion ?? null,
+      found: host?.version ?? null,
+    };
+  if (
+    extension === null ||
+    extension.protocol < host.oldestPeerProtocol ||
+    lacksRequired(extension)
+  )
+    return {
+      kind: "update-extension",
+      needs: host.minPeerVersion,
+      desktop: host.version,
+      found: extension?.version ?? null,
+    };
+  const has = (side: Hello) => (capability: Capability) => side.capabilities.includes(capability);
+  return {
+    kind: "compatible",
+    on: CAPABILITIES.filter((capability) => has(extension)(capability) && has(host)(capability)),
+    desktopLacks: CAPABILITIES.filter(
+      (capability) => has(extension)(capability) && !has(host)(capability),
+    ),
+    extensionLacks: CAPABILITIES.filter(
+      (capability) => has(host)(capability) && !has(extension)(capability),
+    ),
+  };
+}
+
 /** Background to host. */
 export const ExtensionMessage = Schema.Union([
+  /** The extension's side of the handshake: the first message on each port. */
+  HelloMessage,
   /**
    * Asks where the real Cadsense server is. The host answers each one with `backend` or
    * `backend_failed`, and looks again each time: the server may have gone or moved.
@@ -63,12 +199,20 @@ export type ExtensionMessage = typeof ExtensionMessage.Type;
 
 /** Host to background. Chrome drops the port if one of these is larger than 1 MB. */
 export const HostMessage = Schema.Union([
+  /** The host's side of the handshake: its answer to the extension's, before anything else. */
+  HelloMessage,
   /**
    * The real Cadsense server: where the desktop's web app loads from, and the bearer token the
    * extension's pages use there. That is a credential the server issued for them
-   * (`host/credential.ts`), never the server's own token.
+   * (`host/credential.ts`), never the server's own token. `serverVersion` is the server's own
+   * version, when it says it.
    */
-  Schema.Struct({ type: Schema.Literal("backend"), httpUrl: Schema.String, token: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("backend"),
+    httpUrl: Schema.String,
+    token: Schema.String,
+    serverVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
   /**
    * There is no server. With `reason`, the Cadsense desktop app is not running, which the user
    * can fix. Without, the host's own server did not start (standalone mode). `message` is for the
@@ -113,14 +257,38 @@ export type OnshapeCancel = Extract<HostMessage, { type: "onshape_cancel" }>;
  * - `desktop_not_running`: the host runs, and found no running Cadsense desktop to attach to.
  * - `host_stopped`: the host started and went away before it answered.
  * - `server_failed`: the host runs, and its own server did not start (standalone mode).
+ * - `desktop_too_old`, `extension_too_old`: the handshake says which side to update
+ *   (`negotiate`), with the versions it knows.
+ *
+ * With a server, `desktop` says what the page should know of the desktop: its version, its
+ * server's, and what the extension can do that the desktop cannot (`Verdict`'s `desktopLacks`).
  */
 export type BackendAnswer =
-  | { readonly ok: true; readonly httpUrl: string; readonly token: string }
+  | {
+      readonly ok: true;
+      readonly httpUrl: string;
+      readonly token: string;
+      readonly desktop: {
+        readonly version: string | null;
+        readonly serverVersion: string | null;
+        readonly lacks: ReadonlyArray<Capability>;
+      };
+    }
   | {
       readonly ok: false;
       readonly reason: "not_installed" | "desktop_not_running" | "host_stopped" | "server_failed";
       readonly message: string;
-    };
+    }
+  | ({
+      readonly ok: false;
+      readonly reason: "desktop_too_old";
+      readonly message: string;
+    } & Omit<Extract<Verdict, { kind: "update-desktop" }>, "kind">)
+  | ({
+      readonly ok: false;
+      readonly reason: "extension_too_old";
+      readonly message: string;
+    } & Omit<Extract<Verdict, { kind: "update-extension" }>, "kind">);
 
 /** What a content script reports about its Onshape page. `url` is null off a document tab. */
 export interface TabInfo {

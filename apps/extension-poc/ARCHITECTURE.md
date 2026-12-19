@@ -94,6 +94,13 @@ The service worker. It holds the one native messaging port. What it decides is i
   senders whose origin is the extension's own, so a content script never gets the credential. A
   page that rechecks its server sends the credential it has (`credential`), which the host
   answers with again while the server still accepts it.
+- Says `hello` first to every host it starts, with this extension's protocol, capabilities and
+  version, and decides from the host's `hello` what is on (see "The handshake" under
+  "Contracts"). A host that answers a page before any `hello` is from before the handshake: what
+  it sent is dropped, and the page shows "Cadsense desktop needs an update". So does a page whose
+  desktop is too old, and a page whose extension is too old shows "The Cadsense extension needs
+  an update". With a desktop that is older and still works, the page is told what is off. Who is
+  signed in (`onshape_user`) goes only to a host that ties calls to a user.
 - Accepts a port named `onshape-tab` only from the `https://cad.onshape.com` origin, and a port
   named `cadsense-page` only from the extension's own pages. It disconnects every other port.
 - Starts the host when the first Onshape document tab connects, with no page open. A host in
@@ -143,7 +150,18 @@ The page the toolbar button opens, and the page the sidebar frames.
   - "Cadsense desktop is installed, but its server did not start", with the host's reason. Only a
     standalone host starts a server.
   - "Cadsense desktop stopped before it answered".
+  - "Cadsense desktop needs an update": "This extension needs Cadsense desktop <min> or later.
+    This computer has <found>. Update it, then try again.", with the "Get Cadsense desktop" link.
+    A desktop version that is not known (a host from before the handshake says none) drops the
+    "This computer has" sentence.
+  - "The Cadsense extension needs an update": "Cadsense desktop <found> needs extension <min> or
+    later. This browser has <version>. Update it on your browser's extensions page, then try
+    again."
+  - The words of those two are in `update-card.ts`.
   - Each card has Try again, and in the Onshape sidebar also Close, so a card never traps the page.
+- With a desktop older than the extension that still works, the app's address gets
+  `desktopUpdate=<the desktop's version>` (`withDesktopUpdate` in contracts' `desktopUpdate.ts`), and the
+  sidebar says to update it (see "Web app in embed mode").
 - A page that shows the app learns from the app when its server is gone. The app holds a
   connection to the server, and tells this page `cadsenseServer: "connected"` once it has it, and
   `"lost"` when it has been gone for 10 seconds. That is past the app's own first two reconnects,
@@ -241,6 +259,18 @@ That token never goes to the browser.
   same route, 2 seconds each), and then takes its relay back. A host that is killed revokes
   nothing: those credentials end when they go unused, or with the server. What a credential may
   do and how long it lives is the server's (see "Extension credentials" under "Server").
+
+**The handshake, in both modes.** The host answers the extension's `hello` with its own: this
+build's protocol and capabilities, and the version of the desktop that wrote its launcher
+(`--desktop-version`, null for a development install). Its `backend` answers carry the server's
+version (`serverVersion`, from `/.well-known/cadsense/environment`).
+
+- It decides with the same `negotiate` as the background. An extension from before the
+  handshake, or one too old for it, gets `backend_failed` with text that says to update the
+  extension, and no server and no credential.
+- The relay does only what the extension can do (`relay.useExtension`). Without
+  `onshape-call-binding` a call that names its user gets 409 `wrong-user` and goes to no tab,
+  and `GET /relay` names no user. Without `onshape-cancel` it sends no `onshape_cancel`.
 
 **In both modes**, the host runs the Onshape relay (`relay.ts`).
 
@@ -452,6 +482,15 @@ project the desktop app made with an API key is its tab's project in the sidebar
 - `desktopAuth.ts` (in `environments/primary`) takes the pages' credential from the fragment,
   keeps it in the frame's session storage, and removes it from the address. The app uses it as it
   would the desktop's token. It needs no change for a credential it did not have before.
+- `EmbedDesktopUpdate.tsx`, under the sidebar's tabs: "Update Cadsense desktop for every
+  feature.", with "Get update" (the desktop's download page) and a dismiss, while the extension
+  says the desktop lacks something. It reads `desktopUpdate` from the frame's first address when
+  the sidebar's code loads, as `onshapeTabStore.ts` reads the tab, and the frame's session keeps
+  it for the app's own reloads. A dismissal is kept in local storage for that desktop version
+  (`desktopUpdate.logic.ts`): a newer desktop shows nothing, and another older one shows the row
+  again. Only the sidebar's lazily loaded shell imports it, and the contract it reads
+  (`@cadsense/contracts/desktopUpdate`) is outside the package's index, so the app's startup
+  code did not grow for it.
 - `SidebarEmbedShell.tsx`: a header (document name, the open thread's title, which opens the
   thread's menu, New thread, a gear for settings, Open in a full tab, Close), then tabs: Chat,
   Model, Comments, Threads. While the Model tab shows a drawing or file, the header drops the
@@ -532,6 +571,30 @@ except on the content script's port.
   there are `onshape_cancel` (host to background: stop this call) and `onshape_user`
   (background to host: who the tabs are signed in as). An answer with status 0 says in
   `refused` when no tab made the call: `no-tab` or `wrong-user`.
+- **The handshake.** The same file. The extension comes from the Chrome Web Store and the host
+  from the desktop's updater, so they are often of different releases. The background's first
+  message on each port is `hello`, and the host answers with its own before anything else. Each
+  says `protocol` (`PROTOCOL_VERSION`, 1 is the first with the handshake), `oldestPeerProtocol`
+  (the oldest of the other side it works with), `minPeerVersion` (the release of the other side
+  with that protocol, for a card), `capabilities`, and its `version`. The capabilities are
+  `onshape-call-binding`, `onshape-cancel` and `page-credential`. A name a side does not know is
+  ignored.
+- **`negotiate(extension, host)`** decides, on both sides, from what each said, null for one
+  that said none. The desktop's card comes first, because without the desktop nothing runs:
+  - "update the desktop": the host said no `hello`, or its protocol is older than the
+    extension's `oldestPeerProtocol`, or it lacks `page-credential`.
+  - "update the extension": the extension said no `hello`, or its protocol is older than the
+    host's `oldestPeerProtocol`, or it lacks `page-credential`.
+  - Otherwise compatible: `on` is what both can do, `desktopLacks` what only the extension can
+    do (the sidebar's update row), `extensionLacks` what only the host can do.
+    `src/protocol.test.ts` holds it to a table.
+- **The versions the cards name.** `MIN_DESKTOP_VERSION` and `MIN_EXTENSION_VERSION` in
+  `src/protocol.ts`. Null means the side's own release, because the desktop and the extension
+  ship from one release at one version, and protocol 1 first ships in this release. They must be
+  set to that release's version once it is out, or a later release names itself as the minimum.
+- **An old host is found without a timer.** A host from before the handshake cannot read
+  `hello`, logs it, and answers `open_backend` as it always did. An answer before any `hello` is
+  how the background knows it.
 - **Content script port (tab and background).** `src/protocol.ts` (`TabMessage`, `TabRequest`).
   These are typed, not decoded. The background accepts the port only from the Onshape origin, and
   the host decodes each answer as `ExtensionMessage`. The port's names are in `src/ports.ts`.
@@ -541,7 +604,9 @@ except on the content script's port.
   same answers.
 - **Sidebar and full-tab addresses, and the token fragment.**
   `packages/contracts/src/sidebarEmbed.ts` (`sidebarEmbedSearch`, `fullTabSearch`,
-  `embeddedAppUrl`, `readEmbedSearch`, `takeEmbedToken`).
+  `embeddedAppUrl`, `readEmbedSearch`, `takeEmbedToken`). A desktop older than the extension, and
+  where to get Cadsense desktop: `packages/contracts/src/desktopUpdate.ts` (`withDesktopUpdate`,
+  `readDesktopUpdate`, `CADSENSE_DESKTOP_DOWNLOAD_URL`).
 - **Onshape addresses and the allowed-call rule.** `packages/contracts/src/onshapeUrls.ts`. The
   server, the host, the content script and the web app all read Onshape addresses through it.
 - **Desktop and host.** `packages/contracts/src/browserExtension.ts` (`server.json` shape, host
@@ -744,6 +809,12 @@ brings back the Cadsense button.
   server the desktop started again in the same place: the new server process knows none of the
   pages' credentials. The app's first reconnect is refused (401), it tells the page the server is
   lost 10 seconds after the drop, and the page gets a new credential.
+- A host from before the handshake still sends the desktop's token to the background, which
+  drops it and shows the update card. Such a host shipped in no packaged build, so only a
+  development install can have one.
+- The sidebar's update row keeps its dismissal in the local storage of the server's origin. The
+  desktop's server is on port 3773 unless that port is taken. On another port the row shows
+  again.
 - The pages' credential has nearly the desktop's authority. It lacks only `extension:host` (see
   "Extension credentials"), because the server's scopes are read and operate, and the web app
   needs both.

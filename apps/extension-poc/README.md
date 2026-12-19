@@ -190,6 +190,11 @@ which is the wait for the server's deadline.
 - No host has started a process, at the first card and at the end (read from `/proc`).
 - The extension's own page sends the server no request, from start to end. A page left alone for
   20 seconds sends none that asks whether the server is there.
+- The extension and a desktop of another release, each in a browser of its own. A host from
+  before the handshake (the last such commit's, written out of git) ends the page on "Cadsense
+  desktop needs an update". A host that needs a newer extension ends it on "The Cadsense
+  extension needs an update". A host that lacks one feature runs the sidebar, which says "Update
+  Cadsense desktop for every feature." until that is dismissed.
 - No token a stand-in server ran with reached the browser: not in any message a host sent it
   (`host-to-browser.ndjson`, which the host writes for this run only), and not in any request of
   the extension's pages or the Onshape tab.
@@ -273,6 +278,14 @@ Either:
   failed. The card shows the reason, and `host.log` has the server's output. "Another Cadsense
   host ... holds ..." means another browser's host owns the data folder and its server does not
   answer. Close that browser, or delete the lock file the message names.
+- **"Cadsense desktop needs an update".** The desktop's host is older than this extension works
+  with, or from before the handshake (a development install from an older checkout). Update the
+  desktop app, or for development run the desktop from this checkout to register its host again.
+  `extension-host.log` says what the extension sent.
+- **"The Cadsense extension needs an update".** The desktop needs a newer extension. Update it on
+  `chrome://extensions`, or for development build and reload this one.
+- **"Update Cadsense desktop for every feature." in the sidebar.** The desktop works, but lacks
+  something this extension can do. The row stays away for that desktop version once dismissed.
 - **The import fails with "Sign in to Onshape".** Sign in on cad.onshape.com in this browser, then
   click Try again.
 - **A sync in the desktop app says to open the extension or add an API key.** The project was

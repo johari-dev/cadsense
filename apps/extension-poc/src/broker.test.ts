@@ -57,11 +57,37 @@
  * 23. A host that starts later is not told the user known by then.
  * 24. A call that names the user it must run as reaches the tab without the name.
  * 25. The tab refuses a call for the wrong user, and the host hears a plain failure or "no tab".
+ *
+ * The handshake (`negotiate` decides; the broker acts on it):
+ *
+ * 26. A host is started and not told what the extension is, so it cannot adapt. Or it is told
+ *     after something else.
+ * 27. A host from before the handshake answers a page, and the page gets what it sent: the
+ *     desktop's own token. Or the page waits for a hello that never comes.
+ * 28. A host too old, or an extension too old, ends on no card, or on the other side's card, or
+ *     the card lacks the versions the handshake knew.
+ * 29. A host that cannot tie a call to a user is still told who is signed in, and fails to read
+ *     the message. Or a host that can is never told, because its hello came after the report.
+ * 30. A page that works with a desktop older than the extension is not told what is off, and
+ *     cannot say "Update Cadsense desktop for every feature".
+ * 31. A page's credential, sent to check its server, does not reach the host.
  */
 import { describe, expect, it } from "vite-plus/test";
 
 import { type HostEvents, makeBroker } from "./broker.ts";
-import type { BackendAnswer, ExtensionMessage, TabInfo, TabRequest } from "./protocol.ts";
+import {
+  type BackendAnswer,
+  type ExtensionMessage,
+  type Hello,
+  OWN_PROTOCOL,
+  type TabInfo,
+  type TabRequest,
+} from "./protocol.ts";
+
+/** This extension, as the broker says it in `hello`. */
+const EXTENSION: Hello = { ...OWN_PROTOCOL, minPeerVersion: "1.0.0", version: "1.0.0" };
+/** A current host's `hello`. */
+const HOST: Hello = { ...OWN_PROTOCOL, minPeerVersion: "1.0.0", version: "1.0.0" };
 
 const DOCUMENT_A = "a".repeat(24);
 const DOCUMENT_B = "b".repeat(24);
@@ -70,8 +96,12 @@ const tabUrl = (document: string) => `https://cad.onshape.com/documents/${docume
 const readOf = (document: string) =>
   `https://cad.onshape.com/api/v17/assemblies/d/${document}/${ids}`;
 
-/** A broker, the host connections it opened, and tabs that connect to it. */
-function start() {
+/**
+ * A broker, the host connections it opened, and tabs that connect to it. Each host answers the
+ * broker's `hello` with `hostHello` as soon as it gets it, as a current host does. With null it
+ * says nothing back, as a host from before the handshake.
+ */
+function start(hostHello: Hello | null = HOST) {
   const hosts: Array<{
     readonly sent: ExtensionMessage[];
     readonly on: HostEvents;
@@ -79,11 +109,16 @@ function start() {
     closed: boolean;
   }> = [];
   const broker = makeBroker({
+    extension: EXTENSION,
     connectHost: (on) => {
       const started = { sent: new Array<ExtensionMessage>(), on, closed: false };
       hosts.push(started);
       return {
-        postMessage: (message) => started.sent.push(message),
+        postMessage: (message) => {
+          started.sent.push(message);
+          if (message.type === "hello" && hostHello !== null)
+            on.message({ type: "hello", ...hostHello });
+        },
         disconnect: () => {
           started.closed = true;
         },
@@ -110,9 +145,9 @@ function start() {
     return { given, report, ...link };
   };
   /** A page's `open_backend`, with the answers it got. */
-  const ask = () => {
+  const ask = (credential?: string) => {
     const answers: BackendAnswer[] = [];
-    broker.openBackend((answer) => answers.push(answer));
+    broker.openBackend((answer) => answers.push(answer), credential);
     return answers;
   };
   /** The host connection opened last. */
@@ -136,9 +171,16 @@ const request = (id: string, document = DOCUMENT_A) =>
 const fetched = (id: string, status = 200) =>
   ({ type: "fetched", id, status, contentType: "application/json", retryAfter: null }) as const;
 const chunk = (id: string, last: boolean) => ({ type: "chunk", id, data: "e30=", last }) as const;
-/** What a host was sent, without the asks for the server. */
+/** What a host was sent, without the handshake and the asks for the server. */
 const relayed = (sent: ReadonlyArray<ExtensionMessage>) =>
-  sent.filter((message) => message.type !== "open_backend");
+  sent.filter((message) => message.type !== "open_backend" && message.type !== "hello");
+/** A page's answer when the server is at `httpUrl` with `token`, from a current host. */
+const ready = (httpUrl: string, token: string, lacks: ReadonlyArray<string> = []) => ({
+  ok: true,
+  httpUrl,
+  token,
+  desktop: { version: "1.0.0", serverVersion: null, lacks },
+});
 
 describe("whose call an answer is", () => {
   it("drops a tab's late answer once the host that asked is gone, though another connected (1, 7)", () => {
@@ -265,10 +307,14 @@ describe("pages that ask for the server", () => {
     const first = ask();
     const second = ask();
     expect(hosts).toHaveLength(1);
-    expect(host().sent).toEqual([{ type: "open_backend" }, { type: "open_backend" }]);
+    expect(host().sent).toEqual([
+      { type: "hello", ...EXTENSION },
+      { type: "open_backend" },
+      { type: "open_backend" },
+    ]);
     host().on.message({ type: "backend", httpUrl: "http://127.0.0.1:1/", token: "t" });
-    const ready = { ok: true, httpUrl: "http://127.0.0.1:1/", token: "t" };
-    expect([first, second]).toEqual([[ready], [ready]]);
+    const answer = ready("http://127.0.0.1:1/", "t");
+    expect([first, second]).toEqual([[answer], [answer]]);
 
     const third = ask();
     host().on.message({
@@ -426,8 +472,9 @@ describe("when the host runs", () => {
     const { hosts, host, openTab, ask } = start();
     openTab(1);
     expect(hosts).toHaveLength(1);
-    // Nobody asked where the server is. The host registers its relay by itself.
-    expect(host().sent).toEqual([]);
+    // Nobody asked where the server is. The host registers its relay by itself, and was only
+    // told what the extension is.
+    expect(host().sent).toEqual([{ type: "hello", ...EXTENSION }]);
     openTab(2);
     ask();
     expect(hosts).toHaveLength(1);
@@ -509,5 +556,105 @@ describe("when the host runs", () => {
     expect(hosts).toHaveLength(2);
     host().on.disconnected(exited);
     expect(hosts).toHaveLength(2);
+  });
+});
+
+describe("the handshake", () => {
+  it("says hello first to every host it starts, also one started again (26)", () => {
+    const { hosts, host, openTab } = start();
+    openTab(1, { userId: "user-a" });
+    host().on.disconnected("Native host has exited.");
+    expect(hosts).toHaveLength(2);
+    for (const started of hosts) expect(started.sent[0]).toEqual({ type: "hello", ...EXTENSION });
+  });
+
+  it("never passes on what a host from before the handshake answered, and needs no timer (27, 28)", () => {
+    const { host, ask } = start(null);
+    const answers = ask();
+    // Such a host cannot read the hello. It answers the ask as it always did.
+    host().on.message({ type: "backend", httpUrl: "http://127.0.0.1:1/", token: "desktop-token" });
+    expect(answers).toEqual([
+      expect.objectContaining({
+        ok: false,
+        reason: "desktop_too_old",
+        needs: "1.0.0",
+        found: null,
+      }),
+    ]);
+    expect(JSON.stringify(answers)).not.toContain("desktop-token");
+    // Its failures say the same, whatever they were.
+    const again = ask();
+    host().on.message({
+      type: "backend_failed",
+      message: "no file",
+      reason: "desktop_not_running",
+    });
+    expect(again).toEqual([expect.objectContaining({ reason: "desktop_too_old" })]);
+  });
+
+  it("ends a desktop too old, or an extension too old, on that side's card, with the versions (28)", () => {
+    const old = start({ ...HOST, protocol: 0, version: "0.9.0" });
+    const desktopTooOld = old.ask();
+    old.host().on.message({ type: "backend", httpUrl: "http://127.0.0.1:1/", token: "t" });
+    expect(desktopTooOld).toEqual([
+      expect.objectContaining({ reason: "desktop_too_old", needs: "1.0.0", found: "0.9.0" }),
+    ]);
+
+    const newer = start({
+      ...HOST,
+      protocol: 3,
+      oldestPeerProtocol: 2,
+      minPeerVersion: "2.0.0",
+      version: "2.1.0",
+    });
+    const extensionTooOld = newer.ask();
+    newer.host().on.message({
+      type: "backend_failed",
+      message: "This Cadsense extension is too old for Cadsense desktop.",
+    });
+    expect(extensionTooOld).toEqual([
+      expect.objectContaining({
+        reason: "extension_too_old",
+        needs: "2.0.0",
+        desktop: "2.1.0",
+        found: "1.0.0",
+      }),
+    ]);
+  });
+
+  it("tells who is signed in only to a host that ties calls to a user (29)", () => {
+    const users = (sent: ReadonlyArray<ExtensionMessage>) =>
+      sent.filter((message) => message.type === "onshape_user");
+    const without = start({ ...HOST, capabilities: ["onshape-cancel", "page-credential"] });
+    without.ask();
+    without.openTab(1, { userId: "user-a" });
+    expect(users(without.host().sent)).toEqual([]);
+    // From before the handshake, too.
+    const legacy = start(null);
+    legacy.openTab(1, { userId: "user-a" });
+    expect(users(legacy.host().sent)).toEqual([]);
+  });
+
+  it("tells a page what a desktop older than the extension lacks (30)", () => {
+    const { host, ask } = start({ ...HOST, capabilities: ["onshape-cancel", "page-credential"] });
+    const answers = ask();
+    host().on.message({
+      type: "backend",
+      httpUrl: "http://127.0.0.1:1/",
+      token: "t",
+      serverVersion: "1.0.0",
+    });
+    expect(answers).toEqual([
+      {
+        ...ready("http://127.0.0.1:1/", "t", ["onshape-call-binding"]),
+        desktop: { version: "1.0.0", serverVersion: "1.0.0", lacks: ["onshape-call-binding"] },
+      },
+    ]);
+  });
+
+  it("passes a page's credential to the host when the page checks its server (31)", () => {
+    const { host, ask } = start();
+    ask("page-credential");
+    expect(host().sent.at(-1)).toEqual({ type: "open_backend", credential: "page-credential" });
   });
 });

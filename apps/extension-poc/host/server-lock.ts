@@ -60,6 +60,27 @@ export const sessionFor = (httpUrl: string, token: string) =>
     () => null,
   );
 
+const decodeDescriptor = Schema.decodeUnknownOption(
+  Schema.Struct({ serverVersion: Schema.String }),
+);
+
+/**
+ * The version the server at `httpUrl` says it is, on its environment descriptor, which needs no
+ * token. Null when it says none in two seconds.
+ */
+export const serverVersionOf = (httpUrl: string) =>
+  fetch(new URL(".well-known/cadsense/environment", httpUrl), {
+    signal: AbortSignal.timeout(2_000),
+  }).then(
+    async (response) => {
+      const descriptor = decodeDescriptor(
+        response.ok ? await response.json().catch(() => null) : null,
+      );
+      return descriptor._tag === "Some" ? descriptor.value.serverVersion : null;
+    },
+    () => null,
+  );
+
 /** Whether `httpUrl` is a server of this machine, as `backend.ts` writes one. */
 const isLoopback = (httpUrl: string) => {
   if (!URL.canParse(httpUrl)) return false;

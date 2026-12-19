@@ -64,6 +64,14 @@
  *    out of the address. The sidebar shows a model of its own for each, the server holds one for
  *    each, and each is the same model again after the page is loaded again and after the sidebar
  *    is closed and opened.
+ * 8. The extension and a desktop of another release, each in a browser of its own (the
+ *    handshake). A host from before the handshake, the host of `LAST_HOST_WITHOUT_HANDSHAKE`
+ *    written out of git, cannot read the extension's hello and answers the page with the
+ *    desktop's token: the page ends on "Cadsense desktop needs an update", frames nothing, and
+ *    names no desktop version. A host that needs a newer extension ends the page on "The Cadsense
+ *    extension needs an update", with both versions. A host that lacks a feature the extension
+ *    has runs the sidebar, which says "Update Cadsense desktop for every feature." until that is
+ *    dismissed, and stays dismissed after a reload.
  *
  * The profile is signed out of Onshape, and the run never signs in. No agent runs, so it spends
  * nothing of a Claude or Codex plan.
@@ -86,6 +94,10 @@
  *   restarted-toolbar.png     the toolbar page on the restarted server
  *   configuration-default.png the Onshape tab in its default configuration, with its model
  *   configuration-other.png   the same tab in the other configuration, with that one's model
+ *   version-old-host.png      the toolbar page with a host from before the handshake
+ *   version-extension-too-old.png  the toolbar page with a host that needs a newer extension
+ *   version-desktop-older.png, version-desktop-older-row.png  the sidebar layout with a host that
+ *                             lacks a feature, and its row that says to update the desktop
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
  *   host-to-browser.ndjson    each message the main browser's hosts sent it, one per line
@@ -110,7 +122,7 @@ import { embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
 import type { BrowserContext, FrameLocator, Page, Route } from "playwright-core";
 
 import { launchWithExtension } from "./chromium.ts";
-import { extensionId } from "./install-host.ts";
+import { extensionId, type HostLaunch } from "./install-host.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
 const { values } = NodeUtil.parseArgs({
@@ -174,6 +186,45 @@ const LIST_FADE_MS = 1_000;
 const IDLE_MS = 20_000;
 
 // --- The stand-in desktop -----------------------------------------------------------------------
+
+/** The last commit whose host has no handshake: the host of a desktop from before it. */
+const LAST_HOST_WITHOUT_HANDSHAKE = "929c85281";
+
+/**
+ * The host of `LAST_HOST_WITHOUT_HANDSHAKE`, written out of git into this package's `.cadsense`
+ * folder, where it finds this checkout's `node_modules`. Gives the path of its `host.ts`.
+ */
+function extractHostWithoutHandshake() {
+  const repoRoot = NodePath.resolve(packageDir, "../..");
+  const git = (...args: ReadonlyArray<string>) =>
+    NodeChildProcess.execFileSync("git", ["-C", repoRoot, ...args], { encoding: "utf8" });
+  const into = NodePath.join(packageDir, ".cadsense", `host-${LAST_HOST_WITHOUT_HANDSHAKE}`);
+  const files = git(
+    "ls-tree",
+    "--name-only",
+    LAST_HOST_WITHOUT_HANDSHAKE,
+    "apps/extension-poc/host/",
+  )
+    .split("\n")
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"));
+  for (const file of [...files, "apps/extension-poc/src/protocol.ts"]) {
+    const target = NodePath.join(into, NodePath.relative("apps/extension-poc", file));
+    NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+    NodeFS.writeFileSync(target, git("show", `${LAST_HOST_WITHOUT_HANDSHAKE}:${file}`));
+  }
+  return NodePath.join(into, "host", "host.ts");
+}
+
+/** The version the built extension says it is, as its background reads it. */
+function readExtensionVersion() {
+  const manifest: unknown = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(packageDir, "dist", "manifest.json"), "utf8"),
+  );
+  if (typeof manifest !== "object" || manifest === null) return "";
+  if ("version_name" in manifest && typeof manifest.version_name === "string")
+    return manifest.version_name;
+  return "version" in manifest && typeof manifest.version === "string" ? manifest.version : "";
+}
 
 /** Every token a stand-in desktop's server ran with. None may reach the browser. */
 const desktopTokens = new Set<string>();
@@ -1226,6 +1277,118 @@ try {
   };
   checks["no desktop token reached the browser, on the native port or in a page's request"] =
     backendAnswers.length > 0 && browserRequests.length > 0 && leaks.length === 0;
+
+  // 8. The extension and the desktop of different releases (the handshake). Each case is a
+  // browser of its own, with its host registered as said, on the desktop that runs now.
+  const extensionVersion = readExtensionVersion();
+  /** A browser whose host starts as `host` says, on a page at `url`, and what that page shows. */
+  const withHost = async (host: HostLaunch, url: string, picture: string) => {
+    const other = await launchWithExtension(host);
+    try {
+      const page = other.pages()[0] ?? (await other.newPage());
+      await page.goto(url);
+      const shown = await settled(page);
+      await page.screenshot({ path: NodePath.join(out, picture) });
+      return {
+        other,
+        page,
+        shown,
+        link: await page.locator("#status .card a").allInnerTexts(),
+        framed: await page.locator("#app").getAttribute("src"),
+      };
+    } catch (cause) {
+      await other.close().catch(() => undefined);
+      throw cause;
+    }
+  };
+
+  // A host from before the handshake: the host of the commit before it, run from this checkout.
+  // It cannot read the extension's hello, and answers the page's ask with the desktop's own
+  // token. The background must drop that answer and show the desktop's card, with no timer.
+  const legacyHost = await withHost(
+    { runtimeFile, e2eScript: extractHostWithoutHandshake() },
+    toolbarUrl,
+    "version-old-host.png",
+  );
+  await legacyHost.other.close();
+  seen.hostWithoutHandshake = {
+    shown: legacyHost.shown,
+    link: legacyHost.link,
+    framed: legacyHost.framed,
+  };
+  checks["a host from before the handshake ends on the card that says to update the desktop"] =
+    legacyHost.shown.reason === "desktop_too_old" &&
+    legacyHost.shown.title === "Cadsense desktop needs an update" &&
+    legacyHost.shown.line ===
+      `This extension needs Cadsense desktop ${extensionVersion} or later. Update it, then try again.` &&
+    legacyHost.link.includes("Get Cadsense desktop") &&
+    legacyHost.shown.buttons.includes("Try again") &&
+    legacyHost.framed === null;
+
+  // A desktop that needs a newer extension than this one.
+  const newerDesktop = await withHost(
+    {
+      runtimeFile,
+      e2eHostHello: JSON.stringify({
+        oldestPeerProtocol: 2,
+        minPeerVersion: "9.9.9",
+        version: "9.9.9",
+      }),
+    },
+    toolbarUrl,
+    "version-extension-too-old.png",
+  );
+  await newerDesktop.other.close();
+  seen.extensionTooOld = { shown: newerDesktop.shown, framed: newerDesktop.framed };
+  checks["an extension too old for the desktop ends on the card that says to update it"] =
+    newerDesktop.shown.reason === "extension_too_old" &&
+    newerDesktop.shown.title === "The Cadsense extension needs an update" &&
+    newerDesktop.shown.line ===
+      `Cadsense desktop 9.9.9 needs extension 9.9.9 or later. This browser has ${extensionVersion}. Update it on your browser's extensions page, then try again.` &&
+    newerDesktop.framed === null;
+
+  // A desktop older than the extension that still works: one that cannot tie a call to a user.
+  // The sidebar runs, and says to update the desktop until that is dismissed for its version.
+  const olderDesktop = await withHost(
+    {
+      runtimeFile,
+      e2eHostHello: JSON.stringify({
+        capabilities: ["onshape-cancel", "page-credential"],
+        version: "0.0.9",
+      }),
+    },
+    `${toolbarUrl}?embed=sidebar`,
+    "version-desktop-older.png",
+  );
+  try {
+    const row = olderDesktop.page.frameLocator("#app").locator("[data-embed-desktop-update]");
+    await row.waitFor({ timeout: 120_000 });
+    const text = await row.innerText();
+    const href = await row.getByRole("link", { name: "Get update" }).getAttribute("href");
+    await olderDesktop.page.screenshot({
+      path: NodePath.join(out, "version-desktop-older-row.png"),
+    });
+    await row.getByRole("button", { name: "Dismiss" }).click();
+    const dismissed = await row.waitFor({ state: "detached", timeout: 10_000 }).then(
+      () => true,
+      () => false,
+    );
+    await olderDesktop.page.reload();
+    await olderDesktop.page
+      .frameLocator("#app")
+      .locator("[data-embed-shell]")
+      .waitFor({ timeout: 120_000 });
+    const afterReload = await row.count();
+    seen.desktopOlder = { shown: olderDesktop.shown, text, href, dismissed, afterReload };
+    checks["a desktop older than the extension still runs the sidebar, which says to update it"] =
+      olderDesktop.shown.state === "ready" &&
+      text.includes("Update Cadsense desktop for every feature.") &&
+      href === "https://cadsense.johari-dev.com/download";
+    checks["dismissing that row keeps it away for that desktop version"] =
+      dismissed && afterReload === 0;
+  } finally {
+    await olderDesktop.other.close().catch(() => undefined);
+  }
 } catch (cause) {
   checks["the run finished"] = false;
   console.error(cause);

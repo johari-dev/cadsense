@@ -55,6 +55,12 @@
  *     Or a call that names none arrives with one.
  * 22. A tab's refusal for the wrong user comes back as a bare 502 or as no-tab. The server
  *     cannot tell it from a tab that failed, or from a browser with no tab.
+ *
+ * And an extension that cannot do all the host can (the handshake, `useExtension`):
+ *
+ * 23. Its tabs cannot check a call's user, and such a call goes to a tab anyway, which makes it
+ *     as whoever is signed in. Or the relay names a user it has no way to stand behind.
+ * 24. It cannot read a cancel, and is sent one, which its background fails to decode.
  */
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
@@ -62,7 +68,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import type { OnshapeRequest } from "../src/protocol.ts";
+import { CAPABILITIES, type Capability, type OnshapeRequest } from "../src/protocol.ts";
 import { makeRelay } from "./relay.ts";
 
 const SECRET = "the-secret-only-the-server-gets";
@@ -73,8 +79,14 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-/** A relay on a real socket, with what it sent on to the background and what it logged. */
-async function startRelay(secret: string | null = SECRET) {
+/**
+ * A relay on a real socket, with what it sent on to the background and what it logged.
+ * `extension` is what the extension can do, as the handshake decided: everything unless given.
+ */
+async function startRelay(
+  secret: string | null = SECRET,
+  extension: ReadonlyArray<Capability> = CAPABILITIES,
+) {
   const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-relay-test-"));
   // Windows, which has no Unix sockets for Node, is the platform with no `getuid`.
   const socketPath =
@@ -93,6 +105,7 @@ async function startRelay(secret: string | null = SECRET) {
     log: (line) => logged.push(line),
   });
   if (secret !== null) relay.useSecret(secret);
+  relay.useExtension(extension);
   await new Promise<void>((resolve) => relay.server.listen(socketPath, resolve));
   cleanups.push(() => {
     relay.close();
@@ -436,5 +449,39 @@ describe("no Onshape tab", () => {
     relay.answer({ ...answer, id: sent[1]!.id });
     expect(await noTab.answer).toMatchObject({ status: 503, verdict: "no-tab" });
     expect(await failed.answer).toMatchObject({ status: 502, verdict: undefined });
+  });
+});
+
+describe("an extension that cannot do all the host can", () => {
+  const headers = { "x-cadsense-relay-secret": SECRET };
+
+  it("sends no tab a call bound to a user it cannot check, and names no user (23)", async () => {
+    const { relay, socketPath, sent } = await startRelay(SECRET, [
+      "onshape-cancel",
+      "page-credential",
+    ]);
+    relay.setUser("user-a");
+    const bound = await call(socketPath, { ...headers, "x-cadsense-onshape-user": "user-a" })
+      .answer;
+    expect({ status: bound.status, verdict: bound.verdict }).toEqual({
+      status: 409,
+      verdict: "wrong-user",
+    });
+    expect(sent).toEqual([]);
+    const who = await call(socketPath, headers, READ, "/relay").answer;
+    expect(JSON.parse(who.body)).toMatchObject({ userId: null });
+  });
+
+  it("sends no cancel to an extension that cannot read one (24)", async () => {
+    const { socketPath, sent, cancelled, logged } = await startRelay(SECRET, [
+      "onshape-call-binding",
+      "page-credential",
+    ]);
+    const abandoned = call(socketPath, headers);
+    abandoned.answer.catch(() => {});
+    await waitFor(() => sent.length === 1);
+    abandoned.request.destroy();
+    await waitFor(() => logged.some((line) => line.endsWith("the server stopped waiting")));
+    expect(cancelled).toEqual([]);
   });
 });

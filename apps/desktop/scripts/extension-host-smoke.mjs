@@ -9,7 +9,8 @@
  *    origin as its argument (and on Windows through cmd.exe, with `--parent-window`), stdio
  *    pipes, and a small environment. Chrome's native messaging framing on its stdio: a 4-byte
  *    little-endian length, then JSON.
- * 3. `open_backend` must be answered with the running server, and the server must accept the
+ * 3. It must answer the extension's `hello` with its own, naming the app's version. Then
+ *    `open_backend` must be answered with the running server, and the server must accept the
  *    credential in the answer. That credential is not the runtime file's token, and the server
  *    refuses it a relay registration. On macOS the host must not show up as an app (a dock icon).
  *
@@ -254,8 +255,22 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
     // 2, 3. Started as a browser starts it.
     const host = startLauncher(platform, manifest.path, directory);
     seen.hostPid = host.pid;
+    // As the extension's background does: its hello first (`src/protocol.ts` in the extension).
+    host.send({
+      type: "hello",
+      protocol: 1,
+      oldestPeerProtocol: 1,
+      minPeerVersion: appVersion,
+      capabilities: ["onshape-call-binding", "onshape-cancel", "page-credential"],
+      version: appVersion,
+    });
     host.send({ type: "open_backend" });
+    const hello = await host.receive("hello");
+    seen.hostHello = hello;
+    NodeAssert.equal(hello.protocol, 1, "The host speaks the handshake");
+    NodeAssert.equal(hello.version, appVersion, "The host names the app that registered it");
     const answer = await host.receive("backend");
+    seen.serverVersion = answer.serverVersion ?? null;
     NodeAssert.equal(answer.httpUrl, server.httpUrl, "The host names the running server");
     NodeAssert.ok(await session(answer.httpUrl, answer.token), "The server accepts the answer");
     // A credential of the pages' own, which cannot give the server a relay.

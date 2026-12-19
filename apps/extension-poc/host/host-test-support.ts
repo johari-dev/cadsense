@@ -18,7 +18,15 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach } from "vite-plus/test";
 
-import type { ExtensionMessage, HostMessage } from "../src/protocol.ts";
+import {
+  type ExtensionMessage,
+  type Hello,
+  type HostMessage,
+  OWN_PROTOCOL,
+} from "../src/protocol.ts";
+
+/** The extension a test's host talks to unless told otherwise: this build's, at "1.0.0". */
+export const TEST_EXTENSION: Hello = { ...OWN_PROTOCOL, minPeerVersion: "1.0.0", version: "1.0.0" };
 
 const RELAY_PATH = "/api/onshape/session-relay";
 const CREDENTIAL_PATH = "/api/auth/extension-session";
@@ -123,6 +131,11 @@ export function useHostTestKit() {
           return response
             .writeHead(200, { "content-type": "application/json" })
             .end(JSON.stringify({ authenticated: authenticated || isPage }));
+        // The server's descriptor needs no token. It says the server's version.
+        if (request.url === "/.well-known/cadsense/environment")
+          return response
+            .writeHead(200, { "content-type": "application/json" })
+            .end(JSON.stringify({ serverVersion: "1.0.0" }));
         const body = () =>
           JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         if (request.url === CREDENTIAL_PATH && !options.withoutCredentialRoute) {
@@ -178,18 +191,27 @@ export function useHostTestKit() {
 
   /**
    * Starts the host as a browser does, with `home` as the user's home and only the environment
-   * given. `script` is what node runs: the host's source unless told otherwise. `ask` sends
-   * `open_backend` and gives the host's answer. `next` waits for one more message from the host.
-   * `unread` counts the messages the host sent that no one waited for. `end` closes the port, as
-   * a browser that goes away does, and gives the host's exit code. `errors` is what the host
-   * wrote to its standard error so far, and `stray` what it wrote to its standard output that is
-   * no native message.
+   * given. `script` is what node runs: the host's source unless told otherwise. As a current
+   * background does, it first sends `hello` with this build's protocol, as `extension` (an
+   * extension of version "1.0.0" unless given); with `extension: null` it sends none, as an
+   * extension from before the handshake. The host's own `hello` is kept apart (`hostHello`), so
+   * `next` and `ask` see what comes after it.
+   *
+   * `ask` sends `open_backend` and gives the host's answer. `next` waits for one more message
+   * from the host. `unread` counts the messages the host sent that no one waited for. `end`
+   * closes the port, as a browser that goes away does, and gives the host's exit code. `errors`
+   * is what the host wrote to its standard error so far, and `stray` what it wrote to its
+   * standard output that is no native message.
    */
   function startHost(
     home: string,
     args: ReadonlyArray<string>,
     env: Record<string, string> = {},
-    options: { readonly script?: string; readonly cwd?: string } = {},
+    options: {
+      readonly script?: string;
+      readonly cwd?: string;
+      readonly extension?: Hello | null;
+    } = {},
   ) {
     const child = NodeChildProcess.spawn(
       process.execPath,
@@ -211,6 +233,7 @@ export function useHostTestKit() {
     child.stdin.on("error", () => {});
     const received: HostMessage[] = [];
     const waiting: Array<(message: HostMessage) => void> = [];
+    const hello = Promise.withResolvers<Extract<HostMessage, { type: "hello" }>>();
     let stray = "";
     let buffered: Buffer = Buffer.alloc(0);
     child.stdout.on("data", (chunk: Buffer) => {
@@ -226,6 +249,10 @@ export function useHostTestKit() {
           stray += text;
           continue;
         }
+        if (message.type === "hello") {
+          hello.resolve(message);
+          continue;
+        }
         const waiter = waiting.shift();
         if (waiter) waiter(message);
         else received.push(message);
@@ -237,6 +264,8 @@ export function useHostTestKit() {
       header.writeUInt32LE(body.length);
       child.stdin.write(Buffer.concat([header, body]));
     };
+    const extension = options.extension === undefined ? TEST_EXTENSION : options.extension;
+    if (extension !== null) send({ type: "hello", ...extension });
     const next = () =>
       new Promise<HostMessage>((resolve, reject) => {
         const ready = received.shift();
@@ -253,6 +282,8 @@ export function useHostTestKit() {
     return {
       send,
       next,
+      /** The host's `hello`, once it has said it. */
+      hostHello: () => hello.promise,
       unread: () => received.length,
       errors: () => errors,
       stray: () => stray,

@@ -32,11 +32,27 @@ import * as Schema from "effect/Schema";
 
 import { makeBroker } from "./broker.ts";
 import { PAGE_PORT_NAME, TAB_PORT_NAME } from "./ports.ts";
-import { HOST_NAME, HostMessage, type TabMessage } from "./protocol.ts";
+import {
+  HOST_NAME,
+  HostMessage,
+  MIN_DESKTOP_VERSION,
+  OWN_PROTOCOL,
+  type TabMessage,
+} from "./protocol.ts";
 
 const decodeHostMessage = Schema.decodeUnknownSync(HostMessage);
 
+/** This extension's release, as the package wrote it (`version_name`), else Chrome's version. */
+const manifest = chrome.runtime.getManifest();
+const extensionVersion = manifest.version_name ?? manifest.version;
+
 const broker = makeBroker({
+  // What this extension says it is in its `hello`. See "The handshake" in `protocol.ts`.
+  extension: {
+    ...OWN_PROTOCOL,
+    version: extensionVersion,
+    minPeerVersion: MIN_DESKTOP_VERSION ?? extensionVersion,
+  },
   // Chrome starts the host when the port opens. When the browser finds no host, or the host goes
   // away, the port disconnects.
   connectHost: (on) => {

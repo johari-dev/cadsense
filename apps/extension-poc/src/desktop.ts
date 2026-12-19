@@ -1,10 +1,13 @@
 /**
  * PROTOTYPE. The desktop app in a browser tab: the desktop's own web app, served by the real
  * Cadsense server the desktop app runs, which the extension's native host finds. This page asks
- * the background for the server, then frames the app with the server's token in the URL fragment,
- * where the app's `desktopAuth.ts` takes it. Until the server answers it shows the desktop's
- * loading mark. With no server it shows a card that says why: Cadsense desktop is not installed,
- * or it is not running.
+ * the background for the server, then frames the app with the pages' credential (never the
+ * server's own token) in the URL fragment, where the app's `desktopAuth.ts` takes it. Until the
+ * server answers it shows the desktop's loading mark. With no server it shows a card that says
+ * why: Cadsense desktop is not installed, or it is not running, or one side is too old for the
+ * other and must be updated (`update-card.ts`, from the handshake). With a desktop older than this
+ * extension that still works, the app is told so (`desktopUpdate` in its query), and the sidebar
+ * says to update it.
  *
  * A framed app whose server goes away, because the desktop closed or started its server again,
  * would be a dead frame. The app itself says when that happens (`cadsenseServer: "lost"`): it
@@ -21,25 +24,27 @@
  * - From the app to the Onshape page: the sidebar has drawn, or asks to be closed
  *   (`cadsensePanel`).
  * - From the app to the background: open the app in a full tab (`cadsenseOpenTab`). The new tab
- *   is this page again, at `?path=<the app's route>`, so the token is passed again.
+ *   is this page again, at `?path=<the app's route>`, so it gets a credential of its own.
  * - From the app to this page: how its server connection is doing (`cadsenseServer`).
  *
  * `@cadsense/contracts/sidebarEmbed` holds these messages and the addresses.
  */
 import type { SidebarEmbedMessage } from "@cadsense/contracts";
 import { ONSHAPE_PUBLIC_STACK_ORIGIN } from "@cadsense/contracts/onshapeUrls";
+import {
+  CADSENSE_DESKTOP_DOWNLOAD_URL,
+  withDesktopUpdate,
+} from "@cadsense/contracts/desktopUpdate";
 import { decodeSidebarEmbedMessage, embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
 import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import type { OpenTabRequest } from "./background.ts";
 import { PAGE_PORT_NAME } from "./ports.ts";
 import type { BackendAnswer } from "./protocol.ts";
+import { updateCard } from "./update-card.ts";
 
 /** The desktop app's color tokens, from `packages/ui/src/theme.css` (see `vite.config.ts`). */
 declare const __CADSENSE_THEME_TOKENS__: string;
-
-/** Where to get Cadsense desktop: the marketing site's download page. */
-const DESKTOP_DOWNLOAD_URL = "https://cadsense.johari-dev.com/download";
 
 const style = document.createElement("style");
 style.textContent = `${desktopLoadingMarkCss}
@@ -128,11 +133,21 @@ function card(
 
 /** The card for each reason the background gives for having no server. */
 function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
+  if (failure.reason === "desktop_too_old" || failure.reason === "extension_too_old") {
+    const { title, line, getDesktop } = updateCard(failure);
+    return card(
+      title,
+      line,
+      getDesktop
+        ? { text: "Get Cadsense desktop", href: CADSENSE_DESKTOP_DOWNLOAD_URL }
+        : undefined,
+    );
+  }
   if (failure.reason === "not_installed")
     return card(
       "Cadsense desktop isn't installed",
       "This extension shows the Cadsense desktop app. Install it, then reload this page.",
-      { text: "Get Cadsense desktop", href: DESKTOP_DOWNLOAD_URL },
+      { text: "Get Cadsense desktop", href: CADSENSE_DESKTOP_DOWNLOAD_URL },
     );
   if (failure.reason === "desktop_not_running")
     return card(
@@ -210,8 +225,13 @@ if (answer.ok) {
   const server = new URL(answer.httpUrl);
   // This page's own query goes on to the app: `?embed=sidebar` asks for its one-column sidebar
   // layout, and `&onshape=<url>&title=<name>` binds that to an Onshape tab's document. `path` is
-  // this page's own: the route to open the app at.
-  app.src = embeddedAppUrl({ server: server.href, search: location.search, token: answer.token });
+  // this page's own: the route to open the app at. With features off because the desktop is
+  // older than this extension, the app is told so, and the sidebar says to update it.
+  const search =
+    answer.desktop.lacks.length > 0
+      ? withDesktopUpdate(location.search, answer.desktop.version ?? "")
+      : location.search;
+  app.src = embeddedAppUrl({ server: server.href, search, token: answer.token });
   let loaded = false;
   /** The one wait for the app in a frame that just loaded to say it has connected. */
   let startLimit: ReturnType<typeof setTimeout> | undefined;

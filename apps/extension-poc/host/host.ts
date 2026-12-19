@@ -47,17 +47,25 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import * as Effect from "effect/Effect";
 
-import { attachToDesktop, DesktopNotRunning, hostMode } from "./attach.ts";
+import { attachToDesktop, DesktopNotRunning, hostMode, launcherDesktopVersion } from "./attach.ts";
 import { type Backend, startBackend } from "./backend.ts";
 import { pageCredentials } from "./credential.ts";
 import { makeRelay } from "./relay.ts";
-import type { Server } from "./server-lock.ts";
+import { type Server, serverVersionOf } from "./server-lock.ts";
 
-import { ExtensionMessage, type HostMessage } from "../src/protocol.ts";
+import {
+  ExtensionMessage,
+  type Hello,
+  type HostMessage,
+  MIN_EXTENSION_VERSION,
+  negotiate,
+  OWN_PROTOCOL,
+} from "../src/protocol.ts";
 
 /** Whether this runs on Windows, where sockets are named pipes. */
 const onWindows = Effect.runSync(isHostWindows);
@@ -232,6 +240,40 @@ const servers = mode.kind === "standalone" ? standalone(mode.home) : attached(mo
 /** The credentials the extension's pages get, in place of the server's token. */
 const pages = pageCredentials({ log });
 
+// --- The handshake (see `src/protocol.ts`) -----------------------------------------------------
+
+/** The desktop app that wrote this host's launcher, or null for a development install. */
+const desktopVersion = launcherDesktopVersion(process.argv.slice(2));
+
+/**
+ * For the end-to-end run only: a JSON object that changes what this host says in its `hello`, so
+ * the run can stand in for a desktop of another release. A real launcher never sets it.
+ */
+const decodeHelloChange = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      protocol: Schema.optionalKey(Schema.Number),
+      oldestPeerProtocol: Schema.optionalKey(Schema.Number),
+      minPeerVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
+      version: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
+);
+const e2eHelloChange = process.env.CADSENSE_POC_E2E_HOST_HELLO;
+if (e2eHelloChange) log("the host's hello is changed by CADSENSE_POC_E2E_HOST_HELLO (e2e only)");
+
+/** What this host says in its `hello`. */
+const ownHello: Hello = {
+  ...OWN_PROTOCOL,
+  version: desktopVersion,
+  minPeerVersion: MIN_EXTENSION_VERSION ?? desktopVersion,
+  ...(e2eHelloChange ? Option.getOrElse(decodeHelloChange(e2eHelloChange), () => ({})) : {}),
+};
+
+/** What the extension said in its `hello`. Null until it says it, and for one from before. */
+let extensionHello: Hello | null = null;
+
 // --- The native messaging port ----------------------------------------------------------------
 
 const decodeExtensionMessage = Schema.decodeUnknownSync(Schema.fromJsonString(ExtensionMessage));
@@ -241,20 +283,44 @@ const report = (what: string, cause: unknown) =>
   log(`${what}: ${cause instanceof Error ? (cause.stack ?? cause.message) : String(cause)}`);
 
 const onExtensionMessage = (message: ExtensionMessage) => {
+  // The extension says what it is, first. The relay does only what it can, and the host says
+  // what it is in return, before anything else it sends.
+  if (message.type === "hello") {
+    const { type: _type, ...said } = message;
+    extensionHello = said;
+    const verdict = negotiate(said, ownHello);
+    relay.useExtension(verdict.kind === "compatible" ? verdict.on : []);
+    log(`the extension ${said.version ?? "(no version)"} said hello: ${verdict.kind}`);
+    return send({ type: "hello", ...ownHello });
+  }
   // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
   if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
+  // An extension too old for this host, or from before the handshake, gets no server and no
+  // credential. The text is for an extension that cannot show a card of its own: it shows this.
+  const verdict = negotiate(extensionHello, ownHello);
+  if (verdict.kind !== "compatible") {
+    const message =
+      verdict.kind === "update-extension"
+        ? `This Cadsense extension is too old for Cadsense desktop${verdict.desktop ? ` ${verdict.desktop}` : ""}. Update it on your browser's extensions page.`
+        : "Cadsense desktop is too old for this extension. Update Cadsense desktop.";
+    log(`no server for this extension: ${message}`);
+    return send({ type: "backend_failed", message });
+  }
   servers
     .open()
     .then(async (server) => {
       // The pages get a credential of their own, never the server's token this host holds.
-      const token = await pages.forPage(server, message.credential);
-      return { httpUrl: server.httpUrl, token };
+      const [token, serverVersion] = await Promise.all([
+        pages.forPage(server, message.credential),
+        serverVersionOf(server.httpUrl),
+      ]);
+      return { httpUrl: server.httpUrl, token, serverVersion };
     })
     .then(
-      ({ httpUrl, token }) => {
+      ({ httpUrl, token, serverVersion }) => {
         log(`server ready at ${httpUrl}`);
-        send({ type: "backend", httpUrl, token });
+        send({ type: "backend", httpUrl, token, serverVersion });
       },
       (cause: unknown) => {
         const message = cause instanceof Error ? cause.message : String(cause);

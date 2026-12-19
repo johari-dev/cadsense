@@ -47,6 +47,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {
+  BROWSER_EXTENSION_HOST_FLAGS,
   DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS,
   DesktopServerRuntimeFile,
   ONSHAPE_SESSION_RELAY_PATH,
@@ -90,13 +91,12 @@ export function hostMode(
 ): HostMode {
   if (environment.CADSENSE_POC_HOME)
     return { kind: "standalone", home: environment.CADSENSE_POC_HOME };
-  const flag = "--runtime-file";
-  const at = args.indexOf(flag);
-  const joined = args.find((arg) => arg.startsWith(`${flag}=`));
-  if (at >= 0 || joined !== undefined) {
-    const named = at >= 0 ? args[at + 1] : joined?.slice(flag.length + 1);
-    if (!named || named.startsWith("--") || named.includes("://"))
-      throw new Error(`${flag} needs the path of a runtime file.`);
+  const named = flagValue(args, BROWSER_EXTENSION_HOST_FLAGS.runtimeFile);
+  if (named !== undefined) {
+    if (named === null)
+      throw new Error(
+        `${BROWSER_EXTENSION_HOST_FLAGS.runtimeFile} needs the path of a runtime file.`,
+      );
     return { kind: "attach", runtimeFile: named };
   }
   const baseDir = environment.CADSENSE_HOME?.trim() || NodePath.join(homeDirectory, ".cadsense");
@@ -104,6 +104,27 @@ export function hostMode(
     kind: "attach",
     runtimeFile: NodePath.join(baseDir, ...DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS),
   };
+}
+
+/**
+ * The version of the desktop app that wrote the launcher (`--desktop-version`), which the host
+ * tells the extension in its `hello`. Null without one, or with nothing usable after it: a
+ * launcher `install-host.ts` wrote for development names none.
+ */
+export const launcherDesktopVersion = (args: ReadonlyArray<string>): string | null =>
+  flagValue(args, BROWSER_EXTENSION_HOST_FLAGS.desktopVersion) ?? null;
+
+/**
+ * What follows `flag` in `args`, as `--flag value` or `--flag=value`. Undefined without the flag.
+ * Null when what follows is no value: nothing, empty, another flag, or an address, which is an
+ * argument a browser adds after the launcher's own.
+ */
+function flagValue(args: ReadonlyArray<string>, flag: string): string | null | undefined {
+  const at = args.indexOf(flag);
+  const joined = args.find((arg) => arg.startsWith(`${flag}=`));
+  if (at < 0 && joined === undefined) return undefined;
+  const value = at >= 0 ? args[at + 1] : joined?.slice(flag.length + 1);
+  return !value || value.startsWith("--") || value.includes("://") ? null : value;
 }
 
 /** No desktop server could be proven. `message` says which check failed, for the log. */

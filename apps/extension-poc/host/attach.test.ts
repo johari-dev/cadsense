@@ -79,6 +79,14 @@
  * 32. The host exits and leaves the credentials it issued alive.
  * 33. A server that issues none (an older one) makes the host fall back to the desktop's token.
  *
+ * And the handshake, from the host's side:
+ *
+ * 34. The host does not say what it is, or says it after something else, or without the desktop
+ *     version its launcher gave it.
+ * 35. An extension from before the handshake, or one too old for the host, gets a server and a
+ *     credential anyway. Or it gets nothing it can show: it can only show a failure's text.
+ * 36. Something the launcher should have named reads as a version: a browser's own argument.
+ *
  * And standalone mode, which development and the end-to-end run still use:
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
@@ -89,11 +97,12 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
-import { hostMode } from "./attach.ts";
+import { hostMode, launcherDesktopVersion } from "./attach.ts";
 import {
   deadPid,
   publishRuntimeFile,
   sleep,
+  TEST_EXTENSION,
   until,
   useHostTestKit,
   writeRuntimeFile,
@@ -270,7 +279,12 @@ describe("the host in attach mode", () => {
     const host = startHost(home, ["--runtime-file", runtimeFile]);
 
     // 30: with a credential of the pages' own, not the desktop's token.
-    expect(await host.ask()).toEqual({ type: "backend", httpUrl: server.httpUrl, token: "page-1" });
+    expect(await host.ask()).toEqual({
+      type: "backend",
+      httpUrl: server.httpUrl,
+      token: "page-1",
+      serverVersion: "1.0.0",
+    });
 
     // The relay was registered before the answer, so the app's first Onshape read finds it. The
     // host gave it for the ask, and maybe first when it started: the same relay each time.
@@ -372,6 +386,7 @@ describe("the host in attach mode", () => {
       type: "backend",
       httpUrl: second.httpUrl,
       token: "page-1",
+      serverVersion: "1.0.0",
     });
     expect(second.issued).toEqual(["session-1"]);
     // Given for the ask, and once more if the watch on the file saw the write first.
@@ -552,6 +567,61 @@ describe("the extension pages' credential", () => {
     const answer = await host.ask();
     expect(answer).toMatchObject({ type: "backend_failed" });
     expect(JSON.stringify(answer)).not.toContain("desktop-token");
+  });
+});
+
+describe("the handshake, from the host's side", () => {
+  it("34: says what it is first, with the version its launcher names", async () => {
+    const home = makeHome();
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    const host = startHost(home, [
+      "--runtime-file",
+      runtimeFile,
+      "--desktop-version",
+      "0.0.1-nightly.20261218.19",
+      "chrome-extension://abc/",
+    ]);
+    expect(await host.hostHello()).toEqual({
+      type: "hello",
+      protocol: 1,
+      oldestPeerProtocol: 1,
+      // The first extension release it works with is its own (`MIN_EXTENSION_VERSION`).
+      minPeerVersion: "0.0.1-nightly.20261218.19",
+      capabilities: ["onshape-call-binding", "onshape-cancel", "page-credential"],
+      version: "0.0.1-nightly.20261218.19",
+    });
+    // 36: a launcher with no version names none, whatever the browser adds.
+    expect(launcherDesktopVersion(["--runtime-file", "/x", "chrome-extension://abc/"])).toBeNull();
+    expect(launcherDesktopVersion(["--desktop-version", "--parent-window=0"])).toBeNull();
+    expect(launcherDesktopVersion(["--desktop-version=1.2.3"])).toBe("1.2.3");
+  });
+
+  it("35: gives an extension from before the handshake, or a too old one, no server", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const args = ["--runtime-file", runtimeFile, "--desktop-version", "2.0.0"];
+
+    const legacy = startHost(home, args, {}, { extension: null });
+    const legacyAnswer = await legacy.ask();
+    expect(legacyAnswer).toEqual({
+      type: "backend_failed",
+      message:
+        "This Cadsense extension is too old for Cadsense desktop 2.0.0. Update it on your browser's extensions page.",
+    });
+
+    const tooOld = startHost(
+      home,
+      args,
+      {},
+      {
+        extension: { ...TEST_EXTENSION, protocol: 0, capabilities: ["onshape-cancel"] },
+      },
+    );
+    expect(await tooOld.ask()).toMatchObject({ type: "backend_failed" });
+    // Neither got a credential.
+    expect(server.issued).toEqual([]);
   });
 });
 
