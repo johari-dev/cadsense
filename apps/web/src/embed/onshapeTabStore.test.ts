@@ -21,6 +21,9 @@
  *     previous tab or "Onshape document" instead of waiting for the tab's own name.
  * 19. The page's sign-in is lost, read before the page has asked Onshape, or cleared by a
  *     message that carries none.
+ * 22. An ask carries over to another configuration of the same tab. The server keeps each
+ *     configuration as a project of its own, so every configuration the page shows would get a
+ *     project and a download.
  */
 import { describe, expect, it } from "vite-plus/test";
 
@@ -176,6 +179,19 @@ describe("createOnshapeTabStore", () => {
     expect(store.read()?.asked).toBe(false);
   });
 
+  it("22: an ask does not carry over to another configuration of the tab", () => {
+    const { win, post } = fakeWindow({ search: firstSearch(tabUrl("c"), "A") });
+    const store = createOnshapeTabStore(win, true);
+    expect(store.read()?.asked).toBe(true);
+    const long = `${tabUrl("c")}?configuration=Length%3DLong`;
+    post({ cadsenseTab: { url: long, title: "A" } });
+    expect(store.read()).toEqual({ url: long, title: "A", asked: false });
+    // The Cadsense button pressed on that configuration asks for it, and a later message keeps it.
+    post({ cadsenseTab: { url: long, title: "A", opened: true } });
+    post({ cadsenseTab: { url: `${long}&renderMode=0`, title: "A" } });
+    expect(store.read()?.asked).toBe(true);
+  });
+
   it("19: keeps the page's sign-in until a message brings another", () => {
     const { win, post } = fakeWindow({ search: firstSearch(tabUrl("c"), "A") });
     const store = createOnshapeTabStore(win, true);
@@ -215,6 +231,9 @@ describe("createOnshapeTabStore", () => {
  * 14. A page with no tab unbinds the sidebar.
  * 20. A Review pressed on the bound tab is taken back by the next message for it (its late name),
  *     so the project is never created once the name comes.
+ * 21. Another configuration of the bound tab counts as the same tab, so the sidebar stays on the
+ *     first configuration's project while the page shows the second. Or it counts as a move
+ *     while the agent works, and takes the chat away.
  */
 describe("nextBoundTab", () => {
   const bound = { url: tabUrl("c"), title: "A", asked: false };
@@ -237,6 +256,21 @@ describe("nextBoundTab", () => {
     };
     for (const running of [false, true])
       expect(nextBoundTab(bound, renamed, running)).toEqual({ tab: renamed, moved: false });
+  });
+
+  it("21: another configuration of the bound tab is a move, and waits while the agent works", () => {
+    const long = { ...bound, url: `${bound.url}?configuration=Length%3DLong` };
+    expect(nextBoundTab({ ...bound, asked: true }, long, false)).toEqual({
+      tab: long,
+      moved: true,
+    });
+    expect(nextBoundTab(bound, long, true)).toEqual({ tab: bound, moved: false });
+    // The same configuration at another spelling of its address is the same tab.
+    const again = { ...long, url: `${long.url.replace("/e/c", "/e/C")}&x=1`, title: "A2" };
+    expect(nextBoundTab({ ...long, asked: true }, again, true)).toEqual({
+      tab: { ...again, asked: true },
+      moved: false,
+    });
   });
 
   it("11: stays on its tab while the agent works", () => {

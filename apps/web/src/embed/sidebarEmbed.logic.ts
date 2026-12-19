@@ -1,30 +1,60 @@
 /**
  * The sidebar embed's decisions that need no React: used by `SidebarEmbedShell` and
  * `OnshapeTabBinding`, and tested on their own in `sidebarEmbed.logic.test.ts`.
+ *
+ * None of them reads an Onshape id. Which project an Onshape tab belongs to is the server's
+ * answer (`onshape.projects.findForTab`), and `tabProject` only joins that answer to the app's
+ * list of projects.
  */
-import { parseOnshapeTabUrl } from "@cadsense/contracts";
+import { OnshapeTabNotDocumentError } from "@cadsense/contracts";
+import * as Schema from "effect/Schema";
 
 /**
- * The project of the Onshape tab at `url`: the one whose source is that document, workspace and
- * tab. The server saves the ids in lower case, and `parseOnshapeTabUrl` reads them so, so an
- * address in another case still finds its project.
+ * The project the sidebar shows for its Onshape tab, from the server's answer for the tab's
+ * address. `project` is the one the server names, once the app's own list holds it. `none` says
+ * the server answered that the tab has no project: only then does the sidebar offer Review or add
+ * the document. Both are empty while nothing is known yet: before the first answer, and while the
+ * server names a project the list does not hold (the list is behind, or the project was removed
+ * and the server is being asked again).
  */
-export function findOnshapeTabProject<
-  Project extends {
-    readonly onshapeSource?:
-      | { readonly documentId: string; readonly workspaceId: string; readonly elementId?: string }
-      | undefined;
-  },
->(projects: ReadonlyArray<Project>, url: string): Project | undefined {
-  const ids = parseOnshapeTabUrl(url);
-  if (!ids) return undefined;
-  return projects.find(
-    ({ onshapeSource: source }) =>
-      source !== undefined &&
-      source.documentId === ids.documentId &&
-      source.workspaceId === ids.workspaceId &&
-      source.elementId === ids.elementId,
-  );
+export function tabProject<
+  Project extends { readonly environmentId: string; readonly id: string },
+>(input: {
+  /** The environment that was asked, or null while the app has none. */
+  readonly environmentId: string | null;
+  /** The server's last answer for the tab's address, or null before its first. */
+  readonly answer: { readonly projectId: string | null } | null;
+  readonly projects: ReadonlyArray<Project>;
+}): { readonly project: Project | undefined; readonly none: boolean } {
+  const { environmentId, answer } = input;
+  if (environmentId === null || answer === null) return { project: undefined, none: false };
+  if (answer.projectId === null) return { project: undefined, none: true };
+  return {
+    project: input.projects.find(
+      (project) => project.environmentId === environmentId && project.id === answer.projectId,
+    ),
+    none: false,
+  };
+}
+
+const isNotDocument = Schema.is(OnshapeTabNotDocumentError);
+
+/**
+ * What the sidebar says when the server could not name its tab's project, and whether asking
+ * again can help. The server's refusal of the address (the page is no Onshape document) is shown
+ * in the server's words, with no Try again.
+ */
+export function tabLookupFailure(error: unknown): {
+  readonly message: string;
+  readonly retry: boolean;
+} {
+  return {
+    message:
+      error instanceof Error && error.message.trim().length > 0
+        ? error.message
+        : "Cadsense could not find this Onshape tab's project.",
+    retry: !isNotDocument(error),
+  };
 }
 
 /**
@@ -108,30 +138,35 @@ export function fullTabTarget<Thread>(input: {
 }
 
 /**
- * What the binding shows as its error, or null. A failure to add the document counts only while
- * the document has no project: the same tab bound twice in quick succession gets a refusal for
- * the second add, and the first one's project then arrives.
+ * What the binding shows as its error, or null, and whether it offers Try again. While the tab
+ * has a project on screen, only a failure to open its thread counts: a failure to add the
+ * document is stale (the same tab bound twice in quick succession: the second add is refused,
+ * and the first one's project then arrives), and so is a later lookup that failed. With no
+ * project, the server's reason for naming none comes first (`tabLookupFailure`).
  */
 export function bindingError(input: {
-  readonly isDocument: boolean;
+  /** Why the server could not name the tab's project, or null. */
+  readonly lookup: { readonly message: string; readonly retry: boolean } | null;
   readonly hasProject: boolean;
   readonly createError: string | null;
   readonly openError: string | null;
-}): string | null {
-  if (!input.isDocument) return "This page is not an Onshape document.";
-  return input.hasProject ? input.openError : input.createError;
+}): { readonly message: string; readonly retry: boolean } | null {
+  const failed = (message: string | null) => (message === null ? null : { message, retry: true });
+  if (input.hasProject) return failed(input.openError);
+  return input.lookup ?? failed(input.createError);
 }
 
 /**
- * Whether the binding adds the tab's document now, which starts its download. Only for a tab the
- * user asked to review (`OnshapeTab.asked`): one the open sidebar merely followed to waits for
- * Review. Only once the tab has its own name, which the project takes. Once per attempt, and
- * again for each "Try again".
+ * Whether the binding asks the server to open the tab's project now (`onshape.projects.openForTab`),
+ * which adds the document and starts its download. Only once the server has said the tab has no
+ * project (`tabProject`'s `none`). Only for a tab the user asked to review (`OnshapeTab.asked`):
+ * one the open sidebar merely followed to waits for Review. Only once the tab has its own name,
+ * which a new project takes. Once per attempt, and again for each "Try again".
  */
 export function shouldCreateProject(input: {
-  readonly isDocument: boolean;
   readonly ready: boolean;
-  readonly hasProject: boolean;
+  /** The server answered that the tab has no project. */
+  readonly noProject: boolean;
   readonly asked: boolean;
   /** Onshape has named the tab. */
   readonly named: boolean;
@@ -140,9 +175,8 @@ export function shouldCreateProject(input: {
   readonly attempt: number;
 }): boolean {
   return (
-    input.isDocument &&
     input.ready &&
-    !input.hasProject &&
+    input.noProject &&
     input.asked &&
     input.named &&
     input.createdAttempt !== input.attempt
