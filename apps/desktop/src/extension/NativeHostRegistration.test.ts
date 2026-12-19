@@ -229,7 +229,12 @@ describe("NativeHostRegistration", () => {
 
           assert.deepEqual(yield* registration.register, {
             _tag: "Completed",
-            browsers: { chrome: "written", edge: "not-installed", chromium: "not-installed" },
+            browsers: {
+              chrome: "written",
+              edge: "not-installed",
+              chromium: "not-installed",
+              helium: "not-installed",
+            },
           });
           // A copy beside the launcher, not the repo's host, and no node needed (1, 21).
           const script = `${hostDir}/extension-host.mjs`;
@@ -377,7 +382,12 @@ describe("NativeHostRegistration", () => {
 
           assert.deepEqual(result, {
             _tag: "Completed",
-            browsers: { chrome: "written", edge: "written", chromium: "not-installed" },
+            browsers: {
+              chrome: "written",
+              edge: "written",
+              chromium: "not-installed",
+              helium: "not-installed",
+            },
           });
           assert.isTrue(yield* registration.registered);
           const launcher = `${hostDir}/run-host.sh`;
@@ -434,19 +444,19 @@ describe("NativeHostRegistration", () => {
     ),
   );
 
-  it.effect("on macOS, uses the browsers' Application Support folders", () =>
+  it.effect("on macOS, uses the browsers' Application Support folders, Helium's included", () =>
     withMachine({ platform: "darwin" }, ({ browserData, registration }) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
-        for (const browser of ["Google/Chrome", "Microsoft Edge", "Chromium"]) {
+        for (const browser of ["Google/Chrome", "Microsoft Edge", "Chromium", "net.imput.helium"]) {
           yield* fileSystem.makeDirectory(`${browserData}/${browser}`, { recursive: true });
         }
 
         assert.deepEqual(yield* registration.register, {
           _tag: "Completed",
-          browsers: { chrome: "written", edge: "written", chromium: "written" },
+          browsers: { chrome: "written", edge: "written", chromium: "written", helium: "written" },
         });
-        for (const browser of ["Google/Chrome", "Microsoft Edge", "Chromium"]) {
+        for (const browser of ["Google/Chrome", "Microsoft Edge", "Chromium", "net.imput.helium"]) {
           assert.isTrue(
             yield* fileSystem.exists(
               `${browserData}/${browser}/NativeMessagingHosts/${MANIFEST_FILE}`,
@@ -474,7 +484,12 @@ describe("NativeHostRegistration", () => {
 
         assert.deepEqual(result, {
           _tag: "Completed",
-          browsers: { chrome: "unchanged", edge: "not-installed", chromium: "not-installed" },
+          browsers: {
+            chrome: "unchanged",
+            edge: "not-installed",
+            chromium: "not-installed",
+            helium: "not-installed",
+          },
         });
         assert.isTrue(yield* registration.registered);
         for (const path of [manifest, launcher]) {
@@ -515,7 +530,12 @@ describe("NativeHostRegistration", () => {
 
         assert.deepEqual(result, {
           _tag: "Completed",
-          browsers: { chrome: "foreign", edge: "written", chromium: "written" },
+          browsers: {
+            chrome: "foreign",
+            edge: "written",
+            chromium: "written",
+            helium: "not-installed",
+          },
         });
         assert.equal(yield* fileSystem.readFileString(manifestIn("google-chrome")), foreign);
         for (const browser of ["microsoft-edge", "chromium"]) {
@@ -563,14 +583,19 @@ describe("NativeHostRegistration", () => {
 
         assert.deepEqual(yield* registration.register, {
           _tag: "Completed",
-          browsers: { chrome: "failed", edge: "not-installed", chromium: "written" },
+          browsers: {
+            chrome: "failed",
+            edge: "not-installed",
+            chromium: "written",
+            helium: "not-installed",
+          },
         });
         assert.isTrue(yield* registration.registered);
       }),
     ),
   );
 
-  it.effect("on Windows, points the three registry values at one manifest", () =>
+  it.effect("on Windows, points the four registry values at one manifest", () =>
     withMachine(
       { platform: "win32" },
       ({ hostDir, runtimeFile, nodePath, hostPath, registry, registryWrites, registration }) =>
@@ -581,13 +606,18 @@ describe("NativeHostRegistration", () => {
 
           assert.deepEqual(result, {
             _tag: "Completed",
-            browsers: { chrome: "written", edge: "written", chromium: "written" },
+            browsers: {
+              chrome: "written",
+              edge: "written",
+              chromium: "written",
+              helium: "written",
+            },
           });
           const manifest = `${hostDir}/${MANIFEST_FILE}`;
           assert.deepEqual(
             Object.fromEntries(registry),
             Object.fromEntries(
-              ["Google\\Chrome", "Microsoft\\Edge", "Chromium"].map((browser) => [
+              ["Google\\Chrome", "Microsoft\\Edge", "Chromium", "imput\\Helium"].map((browser) => [
                 registryKey(browser),
                 manifest,
               ]),
@@ -603,7 +633,12 @@ describe("NativeHostRegistration", () => {
           registryWrites.length = 0;
           assert.deepEqual(yield* registration.register, {
             _tag: "Completed",
-            browsers: { chrome: "unchanged", edge: "unchanged", chromium: "unchanged" },
+            browsers: {
+              chrome: "unchanged",
+              edge: "unchanged",
+              chromium: "unchanged",
+              helium: "unchanged",
+            },
           });
           assert.deepEqual(registryWrites, []);
         }),
@@ -667,7 +702,12 @@ describe("NativeHostRegistration", () => {
 
               assert.deepEqual(yield* registration.register, {
                 _tag: "Completed",
-                browsers: { chrome: "foreign", edge: "written", chromium: "failed" },
+                browsers: {
+                  chrome: "foreign",
+                  edge: "written",
+                  chromium: "failed",
+                  helium: "written",
+                },
               });
               assert.equal(registry.get(registryKey("Google\\Chrome")), `${home}/other.json`);
               assert.equal(
