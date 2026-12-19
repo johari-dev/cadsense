@@ -969,6 +969,22 @@ const makeWsRpcLayer = (
             onshapeProjects.setConnection(input),
             { "rpc.aggregate": "onshape-projects" },
           ),
+        [WS_METHODS.onshapeProjectsFindForTab]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.onshapeProjectsFindForTab,
+            onshapeProjects.findForTab(input),
+            {
+              "rpc.aggregate": "onshape-projects",
+            },
+          ),
+        [WS_METHODS.onshapeProjectsOpenForTab]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.onshapeProjectsOpenForTab,
+            onshapeProjects.openForTab(input),
+            {
+              "rpc.aggregate": "onshape-projects",
+            },
+          ),
         [WS_METHODS.localCadFilesList]: (input) =>
           observeRpcEffect(WS_METHODS.localCadFilesList, localCadProjects.listFiles(input), {
             "rpc.aggregate": "local-cad",

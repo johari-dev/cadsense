@@ -9,6 +9,7 @@
 import type {
   CadReviewLearning,
   MessageId,
+  onshapeProjectSourceIdentity,
   OrchestrationMessage,
   OrchestrationProject,
   OrchestrationProjectShell,
@@ -122,6 +123,14 @@ export interface ProjectionSnapshotQueryShape {
   readonly getProjectShellById: (
     projectId: ProjectId,
   ) => Effect.Effect<Option.Option<OrchestrationProjectShell>, ProjectionRepositoryError>;
+
+  /**
+   * Read the id of the active project that reviews an Onshape source, by the identity that
+   * refuses a duplicate source (`onshapeProjectSourceIdentity`). At most one project has it.
+   */
+  readonly getActiveProjectIdByOnshapeSource: (
+    source: Parameters<typeof onshapeProjectSourceIdentity>[0],
+  ) => Effect.Effect<Option.Option<ProjectId>, ProjectionRepositoryError>;
 
   /**
    * Read a project's review learnings, oldest first. Injected into CAD review guidance.
