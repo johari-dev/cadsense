@@ -302,7 +302,6 @@ describe("the host in attach mode", () => {
       type: "backend",
       httpUrl: server.httpUrl,
       token: "page-1",
-      serverVersion: "1.0.0",
     });
 
     // The relay was registered before the answer, so the app's first Onshape read finds it. The
@@ -407,7 +406,6 @@ describe("the host in attach mode", () => {
       httpUrl: second.httpUrl,
       token: "page-1",
       stale: true,
-      serverVersion: "1.0.0",
     });
     expect(second.issued).toEqual([]);
     expect(await host.ask()).toMatchObject({ httpUrl: second.httpUrl, token: "page-1" });

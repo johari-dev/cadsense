@@ -63,7 +63,7 @@ import { attachToDesktop, DesktopNotRunning, hostMode, launcherDesktopVersion } 
 import { type Backend, startBackend } from "./backend.ts";
 import { pageCredentials } from "./credential.ts";
 import { makeRelay } from "./relay.ts";
-import { type Server, serverVersionOf } from "./server-lock.ts";
+import type { Server } from "./server-lock.ts";
 
 import {
   ExtensionMessage,
@@ -379,17 +379,16 @@ const onExtensionMessage = (message: ExtensionMessage) => {
       // page that checks its server with the one it has is told whether that is stale, and
       // nothing is issued for the check.
       const kept = message.credential;
-      const [token, stale, serverVersion] = await Promise.all([
+      const [token, stale] = await Promise.all([
         kept === undefined ? pages.forPage(server) : kept,
         kept === undefined ? false : pages.isStale(server, kept),
-        serverVersionOf(server.httpUrl),
       ]);
-      return { httpUrl: server.httpUrl, token, stale, serverVersion };
+      return { httpUrl: server.httpUrl, token, stale };
     })
     .then(
-      ({ httpUrl, token, stale, serverVersion }) => {
+      ({ httpUrl, token, stale }) => {
         log(`server ready at ${httpUrl}${stale ? ", and the page's credential is stale" : ""}`);
-        send({ type: "backend", httpUrl, token, ...(stale ? { stale } : {}), serverVersion });
+        send({ type: "backend", httpUrl, token, ...(stale ? { stale } : {}) });
       },
       (cause: unknown) => {
         const message = cause instanceof Error ? cause.message : String(cause);

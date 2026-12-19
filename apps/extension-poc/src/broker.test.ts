@@ -204,7 +204,7 @@ const ready = (httpUrl: string, token: string, lacks: ReadonlyArray<string> = []
   ok: true,
   httpUrl,
   token,
-  desktop: { version: "1.0.0", serverVersion: null, lacks },
+  desktop: { version: "1.0.0", lacks },
 });
 
 describe("whose call an answer is", () => {
@@ -634,18 +634,8 @@ describe("the handshake", () => {
   it("tells a page what a desktop older than the extension lacks (29)", () => {
     const { host, ask } = start({ ...HOST, capabilities: ["onshape-cancel", "page-credential"] });
     const answers = ask();
-    host().on.message({
-      type: "backend",
-      httpUrl: "http://127.0.0.1:1/",
-      token: "t",
-      serverVersion: "1.0.0",
-    });
-    expect(answers).toEqual([
-      {
-        ...ready("http://127.0.0.1:1/", "t", ["onshape-call-binding"]),
-        desktop: { version: "1.0.0", serverVersion: "1.0.0", lacks: ["onshape-call-binding"] },
-      },
-    ]);
+    host().on.message({ type: "backend", httpUrl: "http://127.0.0.1:1/", token: "t" });
+    expect(answers).toEqual([ready("http://127.0.0.1:1/", "t", ["onshape-call-binding"])]);
   });
 
   it("makes no Onshape call for a host the handshake did not find compatible, and lets it go", () => {

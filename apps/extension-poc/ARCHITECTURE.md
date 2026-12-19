@@ -305,8 +305,8 @@ That token never goes to the browser.
 
 **The handshake, in both modes.** The host answers the extension's `hello` with its own: this
 build's protocol and capabilities, and the version of the desktop that wrote its launcher
-(`--desktop-version`, null for a development install). Its `backend` answers carry the server's
-version (`serverVersion`, from `/.well-known/cadsense/environment`).
+(`--desktop-version`, null for a development install). That version is the one the pages show
+and compare: the host looks up nothing more for a page's ask.
 
 - It decides with the same `negotiate` as the background. An extension from before the
   handshake, or one too old for it, gets `backend_failed` with text that says to update the
