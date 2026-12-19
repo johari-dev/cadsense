@@ -196,8 +196,41 @@ const session = async (httpUrl, token) => {
 };
 
 /**
+ * Runs `work`, then each of `cleanups` in order, each also when `work` or a cleanup before it
+ * failed. Gives `work`'s result. When `work` failed, throws its error, and with it every cleanup
+ * error, as one `AggregateError` whose message is `work`'s. When only a cleanup failed, throws
+ * that: a check that passed still fails when it could not put things back.
+ */
+export async function withCleanups(work, cleanups) {
+  let result;
+  let failure = null;
+  try {
+    result = await work();
+  } catch (error) {
+    failure = error;
+  }
+  const cleanupErrors = [];
+  for (const cleanup of cleanups) {
+    try {
+      await cleanup();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+  }
+  if (failure !== null && cleanupErrors.length > 0)
+    throw Object.assign(new AggregateError([failure, ...cleanupErrors], String(failure)), {
+      extensionHost: failure.extensionHost,
+    });
+  if (failure !== null) throw failure;
+  if (cleanupErrors.length > 0) throw cleanupErrors[0];
+  return result;
+}
+
+/**
  * Runs the check, and gives what it saw for the smoke's report. `launch` describes the packaged
  * app (`executablePath`, and `appImage` on Linux). `env` is the smoke's environment for the app.
+ * Whatever happens, it closes the app, puts back the browsers' registration and removes its
+ * temporary folder, and an error in that is kept beside the check's own (`withCleanups`).
  */
 export async function runExtensionHostSmoke({ platform, executablePath, appImage, env, output }) {
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cadsense-ext-host-"));
@@ -208,9 +241,27 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
       ? NodePath.join(NodeOS.homedir(), "Library", "Application Support")
       : xdgConfig;
   const seen = { directory, baseDir };
-  const registration = await browserRegistration(platform, appDataDirectory);
+  let registration;
   let application;
-  try {
+  return withCleanups(async () => {
+    try {
+      registration = await browserRegistration(platform, appDataDirectory);
+      return await check();
+    } catch (error) {
+      seen.passed = false;
+      seen.error = String(error);
+      throw Object.assign(error, { extensionHost: seen });
+    }
+  }, [
+    async () => {
+      await application?.close().catch(() => undefined);
+    },
+    () => registration?.restore(),
+    () => NodeFSP.rm(directory, { recursive: true, force: true }),
+  ]);
+
+  /** The check itself. */
+  async function check() {
     application = await _electron.launch({
       executablePath,
       cwd: directory,
@@ -296,13 +347,5 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
     NodeAssert.equal(seen.hostExit, 0, `The host exits when the browser goes: ${host.errors()}`);
     seen.passed = true;
     return seen;
-  } catch (error) {
-    seen.passed = false;
-    seen.error = String(error);
-    throw Object.assign(error, { extensionHost: seen });
-  } finally {
-    await application?.close().catch(() => undefined);
-    registration.restore();
-    await NodeFSP.rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
 }
