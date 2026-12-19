@@ -268,7 +268,11 @@ export class OnshapeBrowserSession extends Context.Service<
       request: OnshapeTransportRequest<E, R>,
     ) => Effect.Effect<
       OnshapeTransportResponse,
-      OnshapeTransportFailure | OnshapeRelayGone | OnshapeRelayWrongUser | E,
+      | OnshapeTransportFailure
+      | OnshapeRelayGone
+      | OnshapeRelayUnanswered
+      | OnshapeRelayWrongUser
+      | E,
       R
     >;
   }
@@ -296,6 +300,9 @@ export class OnshapeBrowserSession extends Context.Service<
  *   its socket now belongs to another host. The browser that started the operation went away.
  *   The call ran nowhere. Every later call with that target fails the same way, so the
  *   operation ends, and a new one must choose a browser again.
+ * - `OnshapeRelayUnanswered`: no relay is known by that id yet, and one that has not said who
+ *   it is did not answer in time, so it may be the one. The call ran nowhere. A later call may
+ *   find it. A caller that lists `relays` first has every id it can learn, and rarely sees this.
  * - `OnshapeRelayWrongUser`: the browser is there, and its tab is signed in as another Onshape
  *   user, as none, or has not learned who. The call ran nowhere.
  * - `OnshapeTransportFailure` with reason `no-browser-tab`: the browser is there and has no
@@ -323,6 +330,19 @@ export class OnshapeRelayGone extends Schema.TaggedErrorClass<OnshapeRelayGone>(
 ) {
   override get message(): string {
     return "The browser that started this went away.";
+  }
+}
+
+/**
+ * No held relay is known by the named id, and at least one did not say who it is in time, so
+ * the named one may still be there. The call ran nowhere. A later call may find it.
+ */
+export class OnshapeRelayUnanswered extends Schema.TaggedErrorClass<OnshapeRelayUnanswered>()(
+  "OnshapeRelayUnanswered",
+  { relayId: Schema.String },
+) {
+  override get message(): string {
+    return "The browser that started this did not answer in time.";
   }
 }
 
@@ -437,12 +457,21 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
   ) {
     const named = () => relays.find((held) => ids.get(held) === target.relayId);
     let relay = named();
+    let unanswered = false;
     if (relay === undefined) {
       // A relay that has not said who it is yet may be the one: a caller need not list first.
-      for (const held of relays) if (!ids.has(held)) yield* identify(held);
+      for (const held of relays) {
+        if (ids.has(held)) continue;
+        // `identify` drops a relay that has gone. One it keeps without an id was only slow.
+        if ((yield* identify(held)) === null && relays.includes(held)) unanswered = true;
+      }
       relay = named();
     }
-    if (relay === undefined) return yield* new OnshapeRelayGone({ relayId: target.relayId });
+    if (relay === undefined) {
+      return yield* unanswered
+        ? new OnshapeRelayUnanswered({ relayId: target.relayId })
+        : new OnshapeRelayGone({ relayId: target.relayId });
+    }
     const { exit, verdict } = yield* attempt(relay, request, {
       relayId: target.relayId,
       ...(target.userId === undefined ? {} : { userId: target.userId }),

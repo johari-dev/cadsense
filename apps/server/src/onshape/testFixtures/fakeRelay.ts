@@ -70,6 +70,8 @@ export const fakeRelay = (
     readonly user?: () => string | null;
     /** The id the relay answers under, when it gives one: another host on this socket. */
     readonly id?: () => string | undefined;
+    /** While true, asking who the relay is gets no status: as from a relay too slow to say. */
+    readonly statusUnclear?: () => boolean;
   },
 ) =>
   Effect.acquireRelease(
@@ -96,6 +98,7 @@ export const fakeRelay = (
           }
           const asked = new URL(incoming.url ?? "", "http://relay");
           if (incoming.method === "GET" && asked.pathname === ONSHAPE_RELAY_STATUS_PATH) {
+            if (options?.statusUnclear?.() === true) return outgoing.writeHead(503).end();
             const said: OnshapeSessionRelayStatus = { id: id(), userId: options?.user?.() ?? null };
             return outgoing
               .writeHead(200, { "content-type": "application/json" })

@@ -535,6 +535,8 @@ describe("bounded Onshape JSON transport", () => {
  *   "no browser tab" or as a network failure. The caller cannot tell that the browser it
  *   started in is gone, and tries again elsewhere.
  * - The socket of the named relay now belongs to a host with another id, and the call runs in it.
+ * - A relay that is too slow to say who it is gets called gone. The operation ends as if its
+ *   browser had closed, though a later call could find it.
  * - A call that must run as one user runs in a browser signed in as another, or as none. Or
  *   that refusal looks like Onshape's own 401 or 403, or like "no tab", and the caller acts on
  *   the wrong thing.
@@ -968,6 +970,24 @@ describe("browser session relay transport", () => {
       // The operation went on in no other browser.
       assert.lengthOf(other.calls, 0);
       assert.lengthOf(removed.calls, 1);
+    }),
+  );
+
+  it.effect("does not call a relay gone when it was only too slow to say who it is", () =>
+    Effect.gen(function* () {
+      let unclear = true;
+      const relay = yield* fakeRelay(200, { statusUnclear: () => unclear });
+      yield* Effect.gen(function* () {
+        const relayed = yield* session;
+        yield* relayed.register(registration(relay));
+        const failure = yield* relayed.executeOn({ relayId: relay.id }, request).pipe(Effect.flip);
+        assert.equal(failure._tag, "OnshapeRelayUnanswered");
+        assert.equal(failure.message, "The browser that started this did not answer in time.");
+        // It is still held, so a later call finds it once it answers.
+        unclear = false;
+        assert.equal((yield* relayed.executeOn({ relayId: relay.id }, request)).status, 200);
+      }).pipe(Effect.provide(browserSessionLayer()));
+      assert.lengthOf(relay.calls, 1);
     }),
   );
 
