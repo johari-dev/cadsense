@@ -5,8 +5,13 @@
 import { CAD_SYNC_STEPS, type CadOperationProgress } from "@cadsense/contracts";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { Badge } from "@cadsense/ui/badge";
+import { ONSHAPE_PUBLIC_STACK_ORIGIN } from "@cadsense/contracts/onshapeUrls";
+import { badgeVariants } from "@cadsense/ui/badge";
 import { cn } from "@cadsense/ui/cn";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+
+import { BROWSER_EXTENSION_OFFERED } from "../browserExtension";
+import { isSidebarEmbed } from "../embed/embedMode";
 
 const count = new Intl.NumberFormat();
 const calls = (value: number) => `${count.format(value)} API ${value === 1 ? "call" : "calls"}`;
@@ -42,14 +47,52 @@ export function cadSyncStepText(progress: CadOperationProgress, elapsedSeconds: 
 }
 
 /**
- * Marks a sync whose calls count against an Onshape API key. A browser sync gets none: Onshape does
- * not count its calls.
+ * What the API badge says on hover: how to sync this document without spending the key. Only the
+ * browser route avoids it, and that route reads `cad.onshape.com` only, through the extension.
+ * Where the app does not offer the extension yet, or the document is on another host, it says
+ * only that the calls count.
  */
-export function CadSyncApiBadge() {
+export function cadSyncApiBadgeHint(input: {
+  readonly host: string | undefined;
+  readonly extensionOffered: boolean;
+  readonly inSidebar: boolean;
+}): string {
+  if (input.host !== ONSHAPE_PUBLIC_STACK_ORIGIN || !input.extensionOffered)
+    return "This sync's calls count against your API key's yearly allowance.";
+  return input.inSidebar
+    ? "Open this document in Onshape in this browser to sync through your Onshape session instead of the API."
+    : "Install the Cadsense browser extension and open this document in your browser to sync through your Onshape session instead of the API.";
+}
+
+/**
+ * Marks a sync whose calls count against an Onshape API key, with how to avoid that on hover. A
+ * browser sync gets none: Onshape does not count its calls. `host` is the project's Onshape host.
+ */
+export function CadSyncApiBadge({ host }: { readonly host: string | undefined }) {
   return (
-    <Badge variant="metered" size="sm" data-api-badge="true" className="shrink-0">
-      API
-    </Badge>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            data-api-badge="true"
+            className={badgeVariants({
+              variant: "metered",
+              size: "sm",
+              className: "shrink-0 cursor-default",
+            })}
+          />
+        }
+      >
+        API
+      </TooltipTrigger>
+      <TooltipPopup className="max-w-64">
+        {cadSyncApiBadgeHint({
+          host,
+          extensionOffered: BROWSER_EXTENSION_OFFERED,
+          inSidebar: isSidebarEmbed,
+        })}
+      </TooltipPopup>
+    </Tooltip>
   );
 }
 
@@ -82,9 +125,12 @@ function useElapsedSeconds(since: string, ticking: boolean): number {
 export function CadSyncProgressDescription({
   progress,
   showApiCalls,
+  onshapeHost,
 }: {
   progress: CadOperationProgress;
   showApiCalls: boolean;
+  /** The project's Onshape host, for the API badge's hover text. */
+  onshapeHost?: string | undefined;
 }) {
   const elapsed = useElapsedSeconds(progress.stepStartedAt, progress.step === "exporting");
   const index = CAD_SYNC_STEPS.indexOf(progress.step);
@@ -111,7 +157,7 @@ export function CadSyncProgressDescription({
         end={
           progress.route === "api-key" ? (
             <span className="flex items-center gap-1.5">
-              <CadSyncApiBadge />
+              <CadSyncApiBadge host={onshapeHost} />
               {showApiCalls ? calls(progress.apiCalls) : null}
             </span>
           ) : null
