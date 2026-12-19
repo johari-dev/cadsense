@@ -508,11 +508,19 @@ that read on it.
 - After the first import, a browser sync reads what changed (`OnshapeBulkAcquisition`). The
   definition and the document's elements list come first. A Part Studio of the root's own
   workspace whose element microversion did not move keeps its parts, and a part linked at a
-  version always keeps its own. So an edit of the assembly alone costs those two calls. Only
-  when some studio moved does the sync read the BOM and fetch that studio's parts, one call per
-  studio and configuration (a call says one configuration), and it starts that geometry while
-  the BOM loads. A configured part's geometry key names its configuration, so a part shown in a
-  new configuration is fetched again.
+  version always keeps its own. So an edit of the assembly alone costs those two calls. A part
+  that comes back into the assembly, such as an instance unsuppressed again, was not in the last
+  snapshot. Its geometry key names the document's microversion, which the unsuppress itself
+  moved, so no stored geometry has that key. The sync finds it by its shape key instead
+  (`CadSnapshotStore.findShapes`): its studio at the studio's revision, in its configuration.
+  Any stored snapshot that has that key gives its look (appearance, name, material, mass), and
+  its geometry when the snapshot is in this route's tessellation. So a part that comes back to
+  a studio that did not move costs those two calls too. The sync reads the BOM only when some
+  part's source is in no stored snapshot: its studio moved, it is new, or the snapshots that
+  held it are pruned. Then it fetches that studio's parts, one call per studio and
+  configuration (a call says one configuration), and it starts that geometry while the BOM
+  loads. A configured part's geometry key names its configuration, so a part shown in a new
+  configuration is fetched again.
 - The access is recorded as chosen (`CadProgressReporter.route`) before its first request, so a
   failure is told by the access that made it: a key's refusal says to check the key, and the
   browser's, `OnshapeBrowserRefusedError`, says to sign in, with the account Onshape refused. An
@@ -979,6 +987,13 @@ brings back the Cadsense button.
   snapshot the other route made, for one call. A model that changed carries its unchanged parts
   forward from this route's own last snapshot, which retention keeps for that. Each root keeps
   up to two more snapshots on disk for it, one for each route.
+- A part that comes back into the assembly reuses its stored geometry only while a stored
+  snapshot still holds it: a root's current or rollback snapshot, a route's last one, or one a
+  comment keeps. Suppressed in one sync and back in the next, it is the rollback. After two
+  syncs that changed the root while it was out, it is pruned, and the sync reads the BOM and
+  that part's studio again. Each such lookup reads every stored manifest from disk
+  (`CadSnapshotStore.findShapes`, as `findGeometry` does), in a sync where some part is not in
+  the route's last snapshot. Snapshots made before parts had shape keys are never found by it.
 - The sidebar knows the configuration a tab was opened in, and not one the user picks later.
   Onshape keeps a tab's configuration out of its address, and a change in its Configurations
   panel reaches a Part Studio only over Onshape's own websocket, which a content script cannot
