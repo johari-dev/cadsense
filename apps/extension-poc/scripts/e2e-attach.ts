@@ -645,14 +645,27 @@ async function browserRelay(onshapeUrl: string) {
     const regressions: Record<string, unknown> = {};
     const hostAtReads = hostProcesses(coldBase.runtimeFile).hosts[0];
 
-    // The Onshape tab frozen, as Chromium freezes a hidden tab: its page runs nothing.
+    // The Onshape tab frozen, as Chromium freezes a hidden tab: its page runs nothing. Headless
+    // Chromium keeps a visible page running through the freeze (its timers and fetches went on
+    // when this was tried), so the page's script is also paused in the debugger, which stops
+    // its content script as a freeze does.
     const cdp = await coldBrowser.newCDPSession(onshapeTab);
     await cdp.send("Page.setWebLifecycleState", { state: "frozen" });
-    const whileFrozen = await laterRead();
+    await cdp.send("Debugger.enable");
+    const paused = new Promise<void>((resolve) => cdp.once("Debugger.paused", () => resolve()));
+    await cdp.send("Debugger.pause");
+    // Onshape's page runs script all the time, so the pause comes at once.
+    const pausedInTime = await Promise.race([
+      paused.then(() => true),
+      sleep(10_000).then(() => false),
+    ]);
+    const whileFrozen = { ...(await laterRead()), pausedInTime };
+    await cdp.send("Debugger.resume");
+    await cdp.send("Debugger.disable");
     await cdp.send("Page.setWebLifecycleState", { state: "active" });
     regressions.frozen = whileFrozen;
     checks["with the Onshape tab frozen, a server read through the relay gets Onshape's answer"] =
-      whileFrozen.answered && whileFrozen.byBackground;
+      whileFrozen.pausedInTime && whileFrozen.answered && whileFrozen.byBackground;
 
     // The Onshape tab reloads. The read is asked for as the reload starts, and the host neither
     // exits nor takes its relay back from the server.
