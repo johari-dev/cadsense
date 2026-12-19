@@ -235,6 +235,21 @@ export const onshapePartStudioRequest = Effect.fn(function* (
   };
 });
 
+/**
+ * The read that tells a workspace's or version's current revision, the document microversion:
+ * a Part Studio sync's first read, the bulk import's pin, and the sidebar's check before a
+ * message (`OnshapeSourceCheck.ts`). A small answer (`{ microversion }`), and the same revision an
+ * assembly's definition reports as its `documentMicroversion`.
+ */
+export const onshapeRevisionRead = (source: {
+  readonly documentId: string;
+  readonly workspaceType: string;
+  readonly workspaceId: string;
+}) => ({
+  path: `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/currentmicroversion`,
+  query: "",
+});
+
 /** Query for the root definition read, shared by the pinned and bulk acquisition paths. */
 export const onshapeDefinitionQuery = (kind: CadSnapshotRoot["kind"], configuration: string) => {
   const query = new URLSearchParams({ configuration });

@@ -623,6 +623,23 @@ project the desktop app made with an API key is its tab's project in the sidebar
 - An address that names no one source fails with `OnshapeTabNotDocumentError`. The sidebar
   shows its message.
 
+**Did the model change?** (`OnshapeProjects.checkSource`, `OnshapeSourceCheck.ts`). The
+sidebar asks it before each message. It compares the document's current revision with the
+microversion of a root's current snapshot, and answers "changed" or "unchanged" with that
+revision, or "unknown" with why.
+
+- It reads through a browser only: `begin` with the browser session as the only access, on
+  every mode that uses the browser. A key-only project, and one on another Onshape host, get
+  "unknown" with no call. A key would spend its allowance on every message.
+- Its reads are a sync's first reads: the browser's sign-in check (`sessioninfo`) and the
+  workspace's revision (`currentmicroversion`, `onshapeRevisionRead`), two unmetered calls. An
+  assembly's sync pins the same revision from its definition (`documentMicroversion`), so the
+  check reads the small answer instead. Through the e2e's tab it answered in about 0.12 s.
+- A pinned microversion never changes and makes no call. A root with no snapshot is "unknown".
+- No browser, no Onshape tab, a refused or failed read, or more than 3 seconds: "unknown". A
+  signed-out tab is refused `currentmicroversion` (401), so signed out the sidebar sends with no
+  question. The e2e stands in for a signed-in tab's answer.
+
 **Also.**
 
 - An operation's `readJson` (`OnshapeOperation`, from `OnshapeConnections.begin`) refuses any
@@ -677,6 +694,25 @@ project the desktop app made with an API key is its tab's project in the sidebar
   latest thread or a new one. A tab the sidebar only followed to shows "Review <tab>" in the
   import card's place, and nothing downloads until the user presses it.
 - `EmbedSetup.tsx`: the import card shown in the Chat tab until the thread is open.
+- `TurnSyncGate.tsx` and `turnSync.logic.ts`: the sidebar's check before a message. The desktop
+  layout never loads them: there, sync stays manual with the Sync button. `ChatView` holds every
+  turn the sidebar sends (the composer, which is where a comment card's prompt lands, a redo
+  with feedback, an annotation, a plan's follow-up and "implement in a new thread") until the
+  gate settles it. A turn sent before the gate's chunk loaded waits for it.
+  - It asks the server whether the Onshape model changed since the root's current snapshot
+    (`onshape.source.check`, below). A steer (a message while the chat's reply runs), a key-only
+    project and a root with no snapshot are not checked. "Unknown" sends with no question.
+  - When it changed, the composer's top drawer asks "Do you want to sync the CAD?": Yes syncs
+    and then sends, No sends with the last synced model and remembers that revision in this
+    browser's storage (`rememberDeclined`), so the next question is about the next change, and
+    Always saves the project's choice (`OnshapeProjectSource.syncBeforeSend`, the "Sync before
+    each message" switch in project settings) and syncs. While another chat in the project
+    runs, the message sends with `cadSyncBlocker`'s words.
+  - A failed sync still sends the message, and the drawer says why (`cadSyncFailureText`), with
+    Retry, which waits until the reply has finished. Past 10 seconds a sync offers "Send now",
+    which cancels it: the server starts no turn while a sync holds the project.
+  - The Sync button and the gate start syncs and await their outcome through one hook,
+    `apps/web/src/cad/useCadSync.ts`.
 - `EmbedServerReport.tsx`, mounted at the app's root in both layouts when an extension page
   frames it: tells `desktop.html` that the app has connected, and when its connection has been
   gone for 10 seconds (`embedServerReport.logic.ts`). It reads the connection the app already
@@ -982,6 +1018,14 @@ brings back the Cadsense button.
 - The end-to-end runs use a fresh, signed-out profile. Signed-in Onshape import and review, and
   private documents, are not covered. Nor is a sync that falls back from the browser to an API
   key against Onshape itself: tests cover that decision with a stand-in for Onshape.
+- The sidebar's check before a message has run against Onshape only signed out, where Onshape
+  refuses its revision read. The e2e (step 8) answers that read in its own browser with the
+  workspace's revision from the document's summary, which a signed-out tab may read, and gives
+  the model a snapshot record in its own database, as a signed-out tab cannot download one.
+  Everything between, the server, the host and the tab, is real. The sync after Yes fails, signed
+  out, so only the failed state's drawer is seen with a real sync.
+- The check compares the whole document's revision. An edit in any tab of the document, not
+  only the synced one, reads as a change, as it does for the sync itself.
 - A change of route costs a full import in one case only (see "The route of an operation"): the
   first sync on a route that has never synced the root. A model that did not change keeps the
   snapshot the other route made, for one call. A model that changed carries its unchanged parts

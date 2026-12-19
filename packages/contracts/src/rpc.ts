@@ -17,6 +17,8 @@ import {
   CadUserOperationInput,
   CadUserEnabledInput,
   CadUserOperationError,
+  OnshapeSourceCheckInput,
+  OnshapeSourceCheckResult,
 } from "./cadUser.ts";
 import { CadRenderError, CadRenderEvent } from "./cadRender.ts";
 import { CadStorageEntry, CadStorageInput, CadThumbnailSaveInput } from "./cadStorage.ts";
@@ -79,6 +81,7 @@ import {
   OnshapeProjectMutationResult,
   OnshapeProjectSetAccessInput,
   OnshapeProjectSetConnectionInput,
+  OnshapeProjectSetSyncBeforeSendInput,
   OnshapeTabProjectFindInput,
   OnshapeTabProjectFindResult,
   OnshapeTabProjectOpenInput,
@@ -199,6 +202,8 @@ export const WS_METHODS = {
   onshapeProjectsCreate: "onshape.projects.create",
   onshapeProjectsSetConnection: "onshape.projects.setConnection",
   onshapeProjectsSetAccess: "onshape.projects.setAccess",
+  onshapeProjectsSetSyncBeforeSend: "onshape.projects.setSyncBeforeSend",
+  onshapeSourceCheck: "onshape.source.check",
   onshapeProjectsFindForTab: "onshape.projects.findForTab",
   onshapeProjectsOpenForTab: "onshape.projects.openForTab",
   localCadFilesList: "localCad.files.list",
@@ -515,6 +520,29 @@ export const WsOnshapeProjectsSetAccessRpc = Rpc.make(WS_METHODS.onshapeProjects
   payload: OnshapeProjectSetAccessInput,
   success: OnshapeProjectMutationResult,
   error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
+});
+
+/**
+ * Sets what the browser extension's sidebar does before a message when the project's document
+ * changed since its last sync: ask, or sync without asking (`onshapeSyncBeforeSend`).
+ */
+export const WsOnshapeProjectsSetSyncBeforeSendRpc = Rpc.make(
+  WS_METHODS.onshapeProjectsSetSyncBeforeSend,
+  {
+    payload: OnshapeProjectSetSyncBeforeSendInput,
+    success: OnshapeProjectMutationResult,
+    error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
+  },
+);
+
+/**
+ * Whether an Onshape project's document changed since a root's current snapshot, read through a
+ * browser and never with a key. It never fails: what it cannot tell is "unknown".
+ */
+export const WsOnshapeSourceCheckRpc = Rpc.make(WS_METHODS.onshapeSourceCheck, {
+  payload: OnshapeSourceCheckInput,
+  success: OnshapeSourceCheckResult,
+  error: EnvironmentAuthorizationError,
 });
 
 /**
@@ -856,6 +884,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOnshapeProjectsCreateRpc,
   WsOnshapeProjectsSetConnectionRpc,
   WsOnshapeProjectsSetAccessRpc,
+  WsOnshapeProjectsSetSyncBeforeSendRpc,
+  WsOnshapeSourceCheckRpc,
   WsOnshapeProjectsFindForTabRpc,
   WsOnshapeProjectsOpenForTabRpc,
   WsLocalCadFilesListRpc,

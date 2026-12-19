@@ -70,6 +70,7 @@ function commandToAggregateRef(command: OrchestrationCommand): {
     case "project.onshape.create":
     case "project.onshape.connection.set":
     case "project.onshape.access.set":
+    case "project.onshape.sync-before-send.set":
     case "project.onshape.workspace.ready":
     case "project.onshape.remove":
     case "project.onshape.cleanup.complete":

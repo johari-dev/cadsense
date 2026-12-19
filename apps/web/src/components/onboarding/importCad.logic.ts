@@ -1,6 +1,6 @@
 import { hasCadSource, type EnvironmentId, type ProjectId } from "@cadsense/contracts";
 
-import { cadSyncPlan } from "../../cad/CadSyncButton";
+import { cadSyncPlan } from "../../cad/useCadSync";
 import type { Project } from "../../types";
 
 /**
