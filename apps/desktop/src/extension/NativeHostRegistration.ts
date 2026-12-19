@@ -61,9 +61,10 @@ const BROWSERS = {
   chrome: { linux: "google-chrome", darwin: "Google/Chrome", registry: "Google\\Chrome" },
   edge: { linux: "microsoft-edge", darwin: "Microsoft Edge", registry: "Microsoft\\Edge" },
   chromium: { linux: "chromium", darwin: "Chromium", registry: "Chromium" },
-  // Helium keeps its profile in `net.imput.helium` (seen on macOS). The Windows key follows its
-  // branding, imput/Helium, and has not been seen on a Windows install.
-  helium: { linux: "net.imput.helium", darwin: "net.imput.helium", registry: "imput\\Helium" },
+  // Helium keeps its profile in `net.imput.helium` (seen on macOS). On Windows it reads native
+  // hosts from Chromium's key, not its own `imput\\Helium` (seen: Helium 0.23 launched the host
+  // that `Chromium`'s value named), so it shares Chromium's value there.
+  helium: { linux: "net.imput.helium", darwin: "net.imput.helium", registry: "Chromium" },
 } as const;
 
 export type NativeHostBrowser = keyof typeof BROWSERS;
