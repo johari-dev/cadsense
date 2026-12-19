@@ -33,7 +33,7 @@ export interface PlateGeometry {
   readonly height: number;
   readonly outline: readonly Vec2[];
   readonly features: readonly PlateFeature[];
-  /** Geometry the DXF leaves out or simplifies, said in plain words, to check in CAM. */
+  /** Geometry the DXF leaves out or simplifies, said in plain words. */
   readonly warnings: readonly string[];
 }
 

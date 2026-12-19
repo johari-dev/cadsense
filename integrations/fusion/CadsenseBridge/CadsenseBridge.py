@@ -1,4 +1,4 @@
-"""Cadsense Bridge: opens plates sent from Cadsense's Plate export panel as Fusion documents.
+"""Cadsense Bridge: opens plates sent from Cadsense's DXF panel as Fusion documents.
 
 Cadsense posts a plate (outline, holes, cutouts, pockets, all in inches) to
 http://127.0.0.1:27190/plates. The add-in builds the plate as a solid and adds a milling setup with

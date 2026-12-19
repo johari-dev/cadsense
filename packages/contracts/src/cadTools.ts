@@ -1,6 +1,6 @@
 import { CadFindPartsInput } from "./cadFindParts.ts";
 import { CadBriefProposeInput } from "./cadBriefProposal.ts";
-import { CadPartDrawingInput, CadPlateCamInput } from "./cadDrawing.ts";
+import { CadPartDrawingInput, CadPlateDxfInput } from "./cadDrawing.ts";
 import {
   CadCommentCategory,
   CadCommentSeverity,
@@ -506,5 +506,5 @@ export const CAD_TOOL_INPUTS = {
   cad_part_drawing: CadPartDrawingInput,
   cad_featurescript_preview: CadFeatureScriptPreviewInput,
   cad_brief_propose: CadBriefProposeInput,
-  cad_plate_cam: CadPlateCamInput,
+  cad_plate_dxf: CadPlateDxfInput,
 } as const;

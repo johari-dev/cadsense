@@ -6,7 +6,7 @@ import { CadComments, type CadCommentDelivery } from "./CadComments.ts";
 import {
   hasCadSource,
   CAD_PART_DRAWING_ACTIVITY,
-  CAD_PLATE_CAM_ACTIVITY,
+  CAD_PLATE_DXF_ACTIVITY,
   CadPartDrawingInput,
   type CadPartDrawingCard,
   CadViewError,
@@ -136,7 +136,7 @@ export interface CadAgentTools {
   /** Posts a part drawing card to the chat; the web draws the sheets. */
   readonly partDrawing: (input: unknown) => Effect.Effect<unknown, CadViewError>;
   /** Posts a plate export card to the chat; the web reads the plates and writes their DXFs. */
-  readonly plateCam: (input: unknown) => Effect.Effect<unknown, CadViewError>;
+  readonly plateDxf: (input: unknown) => Effect.Effect<unknown, CadViewError>;
   readonly featureScriptPreview: (
     input: unknown,
   ) => Effect.Effect<FeatureScriptPreviewDelivery, CadViewError>;
@@ -685,7 +685,7 @@ export const make = Effect.gen(function* () {
           );
         // Shop drawings and plate exports share one flow: resolve the selection, route each part by
         // its mesh, keep the parts this tool handles, and post a card that opens them in the panel.
-        const openShopCard = (input: unknown, mode: "drawing" | "cam") =>
+        const openShopCard = (input: unknown, mode: "drawing" | "dxf") =>
           fifo.withPermits(1)(
             Effect.gen(function* () {
               const initialized = yield* initialize();
@@ -724,7 +724,7 @@ export const make = Effect.gen(function* () {
                 }),
               );
               const keep = (route: ShopRoute | "named") =>
-                route === "named" || route === (mode === "cam" ? "cnc" : "drawing");
+                route === "named" || route === (mode === "dxf" ? "cnc" : "drawing");
               const kept = routed
                 .filter((entry) => keep(entry.route))
                 .map((entry) => entry.candidate);
@@ -738,12 +738,12 @@ export const make = Effect.gen(function* () {
                 return yield* new CadViewError({
                   reason: "invalid-operation",
                   details:
-                    mode === "cam"
+                    mode === "dxf"
                       ? `None of the selected parts is a plate. ${needsDrawing} part instances need shop drawings (cad_part_drawing) and ${skipped.print} are printed.`
-                      : `Nothing in the selection needs a drawing: bought parts are skipped, ${skipped.cnc} plate instances are cut from sheet (cad_plate_cam), and ${skipped.print} printed part instances go to the printer.`,
+                      : `Nothing in the selection needs a drawing: bought parts are skipped, ${skipped.cnc} plate instances are cut from sheet (cad_plate_dxf), and ${skipped.print} printed part instances go to the printer.`,
                 });
               const first = nodes.get(request.occurrenceIds[0]!)!;
-              const noun = `${mode === "cam" ? "plate" : "part"}${kept.length === 1 ? "" : "s"}`;
+              const noun = `${mode === "dxf" ? "plate" : "part"}${kept.length === 1 ? "" : "s"}`;
               const title =
                 request.title ??
                 (request.occurrenceIds.length === 1 ? partName(first) : `${kept.length} ${noun}`);
@@ -769,10 +769,10 @@ export const make = Effect.gen(function* () {
                 activity: {
                   id: EventId.make(`cad-${mode}-${id}`),
                   tone: "info",
-                  kind: mode === "cam" ? CAD_PLATE_CAM_ACTIVITY : CAD_PART_DRAWING_ACTIVITY,
+                  kind: mode === "dxf" ? CAD_PLATE_DXF_ACTIVITY : CAD_PART_DRAWING_ACTIVITY,
                   summary:
-                    mode === "cam"
-                      ? `Plate export: ${title}`
+                    mode === "dxf"
+                      ? `DXF: ${title}`
                       : kept.length === 1
                         ? `Part drawing: ${title}`
                         : `Part drawings: ${title}`,
@@ -782,12 +782,12 @@ export const make = Effect.gen(function* () {
                 },
                 createdAt,
               });
-              return mode === "cam"
+              return mode === "dxf"
                 ? {
                     opened: true,
                     title,
                     plates: card.sheets,
-                    note: "The plates are open in the user's plate export panel: a preview of each plate's outline, holes, cutouts, and pockets, a DXF download with each feature type on its own layer, and Open in Fusion, which builds the plate as a solid with a milling setup and no operations. Cadsense makes no toolpaths or G-code: the user picks tools, feeds, and cut order in their own CAM program and checks the part there before cutting. Reply in two or three sentences: what you opened and anything to check in CAM, such as features open only on the bottom face. Do not describe the card or panel.",
+                    note: "The plates are open in the user's DXF panel: a preview of each plate's outline, holes, cutouts, and pockets, a DXF download with each feature type on its own layer, and Open in Fusion, which builds the plate as a solid with a milling setup and no operations. Cadsense makes no toolpaths or G-code: the user picks tools, feeds, and cut order in their own CAM or laser program and checks the part there before cutting. Reply in two or three sentences: what you opened and anything to check before cutting, such as features open only on the bottom face. Do not describe the card or panel.",
                   }
                 : {
                     opened: true,
@@ -799,7 +799,7 @@ export const make = Effect.gen(function* () {
             }),
           );
         const partDrawing: CadAgentTools["partDrawing"] = (input) => openShopCard(input, "drawing");
-        const plateCam: CadAgentTools["plateCam"] = (input) => openShopCard(input, "cam");
+        const plateDxf: CadAgentTools["plateDxf"] = (input) => openShopCard(input, "dxf");
         const updateView: CadAgentTools["updateView"] = (input) =>
           fifo.withPermits(1)(
             Effect.gen(function* () {
@@ -1040,7 +1040,7 @@ export const make = Effect.gen(function* () {
           updateView: (input) => activity.track(session.threadId, turnId, updateView(input)),
           capture: (input) => activity.track(session.threadId, turnId, capture(input)),
           partDrawing: (input) => activity.track(session.threadId, turnId, partDrawing(input)),
-          plateCam: (input) => activity.track(session.threadId, turnId, plateCam(input)),
+          plateDxf: (input) => activity.track(session.threadId, turnId, plateDxf(input)),
           featureScriptPreview: (input) =>
             activity.track(session.threadId, turnId, featureScriptPreview(input)),
           briefPropose: (input) => activity.track(session.threadId, turnId, briefPropose(input)),

@@ -123,7 +123,7 @@ it.effect("serves native images only for the authenticated session's one-use CAD
       "cad_part_drawing",
       "cad_featurescript_preview",
       "cad_brief_propose",
-      "cad_plate_cam",
+      "cad_plate_dxf",
     ]);
     expect(
       listedTools.filter((tool) => tool.annotations.readOnlyHint).map((tool) => tool.name),

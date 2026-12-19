@@ -146,8 +146,8 @@ export function CadDrawingPanel({
     [isGroup, candidates, routes],
   );
   const skipped = isGroup && routes ? routeCounts(candidates, routes) : null;
-  const openCam = () =>
-    useRightPanelStore.getState().openCam(threadRef, {
+  const openDxf = () =>
+    useRightPanelStore.getState().openDxf(threadRef, {
       snapshotId: drawing.snapshotId,
       occurrenceIds: drawing.occurrenceIds,
       title: drawing.title,
@@ -284,7 +284,7 @@ export function CadDrawingPanel({
           <Button
             variant="outline"
             size="sm"
-            onClick={openCam}
+            onClick={openDxf}
             data-testid="cad-drawing-plate-export"
           >
             <PlateExportIcon />
@@ -346,7 +346,7 @@ export function CadDrawingPanel({
               <button
                 type="button"
                 className="ml-1 underline-offset-2 hover:text-foreground hover:underline"
-                onClick={openCam}
+                onClick={openDxf}
               >
                 Export the plates
               </button>

@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off preferSchemaOverJson:off globalTimers:off globalFetch:off
 /**
- * End-to-end check of the Plate export panel. Starts the dev server and web app on a fresh data
+ * End-to-end check of the DXF panel. Starts the dev server and web app on a fresh data
  * directory, makes a local CAD project from the dm1 STEP fixture, and drives headless Chromium on
  * the project's draft, so no chat turn runs. The project's copy of the fixture names the nuts
  * "spacer", which makes them plates: hex outlines with a hole.
@@ -62,7 +62,7 @@ NodeFS.writeFileSync(
 const BRIDGE_PORT = 27190;
 const webApi = Number(
   /const BRIDGE_API = (\d+);/.exec(
-    NodeFS.readFileSync(NodePath.join(repo, "apps/web/src/cad/cam/fusion.ts"), "utf8"),
+    NodeFS.readFileSync(NodePath.join(repo, "apps/web/src/cad/dxf/fusion.ts"), "utf8"),
   )?.[1],
 );
 
@@ -177,10 +177,10 @@ await runE2e(out, async (run) => {
   const panel = page.getByRole("region", { name: "CAD panel" });
   const parts = page.getByRole("dialog", { name: "View changes and parts" });
   const rows = parts.getByRole("treeitem");
-  const exportPanel = page.getByTestId("cad-cam-panel");
-  const preview = page.getByTestId("cad-cam-preview");
-  const warning = page.getByTestId("cad-cam-warning");
-  const setup = page.getByTestId("cad-cam-fusion-setup");
+  const exportPanel = page.getByTestId("cad-dxf-panel");
+  const preview = page.getByTestId("cad-dxf-preview");
+  const warning = page.getByTestId("cad-dxf-warning");
+  const setup = page.getByTestId("cad-dxf-fusion-setup");
 
   /** Where the preview and the warning sit; any change between steps is a layout shift. */
   const layout = async () => ({
@@ -247,7 +247,7 @@ await runE2e(out, async (run) => {
       if (spacerRow < 0 && /^spacer/i.test(name)) spacerRow = index;
       if (groupRow < 0) {
         await rows.nth(index).click({ button: "right" });
-        const offered = page.getByRole("menuitem", { name: "Export plates for CAM" });
+        const offered = page.getByRole("menuitem", { name: "Export plates as DXF" });
         if (await offered.isVisible({ timeout: 2_000 }).catch(() => false)) groupRow = index;
         await parts.getByRole("heading", { name: /Parts/ }).click();
       }
@@ -264,7 +264,7 @@ await runE2e(out, async (run) => {
   let spacerName = "";
   await step("plate-opened", async () => {
     await rows.nth(spacerRow).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Export plate for CAM" }).click();
+    await page.getByRole("menuitem", { name: "Export plate as DXF" }).click();
     await preview.waitFor({ timeout: 120_000 });
     await record("plate-opened");
     const [, , w, h] = ((await preview.getAttribute("viewBox")) ?? "").split(" ").map(Number);
@@ -353,7 +353,7 @@ await runE2e(out, async (run) => {
   await step("fusion-opened", async () => {
     bridge.api = webApi;
     await setup.getByRole("button", { name: "Try again" }).click();
-    await page.getByTestId("cad-cam-fusion-opened").waitFor({ timeout: 30_000 });
+    await page.getByTestId("cad-dxf-fusion-opened").waitFor({ timeout: 30_000 });
     await record("fusion-opened");
     const posted = bridge.posts[0] as
       | { api?: number; key?: string; plate?: { outline?: unknown[]; features?: unknown[] } }
@@ -377,7 +377,7 @@ await runE2e(out, async (run) => {
     await showModel();
     await showPartsList();
     await rows.nth(groupRow).click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Export plates for CAM" }).click();
+    await page.getByRole("menuitem", { name: "Export plates as DXF" }).click();
     await preview.waitFor({ timeout: 120_000 });
     const chipButtons = exportPanel.getByRole("button", { name: /^\d+× / });
     const chips = await chipButtons.count();

@@ -60,7 +60,7 @@ const SECTION_LABEL = {
   cad: "CAD",
   files: "Files",
   drawing: "Part drawing",
-  cam: "Plate export",
+  dxf: "DXF",
   agents: "Agents",
   browser: "Browser",
 } as const satisfies Record<RightPanelSection, string>;

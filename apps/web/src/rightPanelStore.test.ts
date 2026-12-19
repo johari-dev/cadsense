@@ -77,7 +77,7 @@ describe("resolveRightPanelSection", () => {
     cad: true,
     files: true,
     drawing: false,
-    cam: false,
+    dxf: false,
     agents: false,
     browser: false,
   };
@@ -98,7 +98,7 @@ describe("resolveRightPanelSection", () => {
         cad: false,
         files: false,
         drawing: false,
-        cam: false,
+        dxf: false,
         agents: false,
         browser: false,
       }),

@@ -212,7 +212,7 @@ export type MessagesTimelineRow =
       createdAt: string;
       card: CadPartDrawingCard;
       /** Shop drawings, or plates opened for export. */
-      mode: "drawing" | "cam";
+      mode: "drawing" | "dxf";
     }
   | {
       /** An agent's design brief proposal; stays visible when the turn folds. */
@@ -723,7 +723,7 @@ function deriveTurnFolds(input: {
       }
       if (
         entry.kind === "work" &&
-        (entry.entry.cadDrawing !== undefined || entry.entry.cadCam !== undefined)
+        (entry.entry.cadDrawing !== undefined || entry.entry.cadDxf !== undefined)
       ) {
         continue;
       }
@@ -1050,7 +1050,7 @@ export function deriveMessagesTimelineRows(input: {
 
     const shopCard =
       timelineEntry.kind === "work"
-        ? (timelineEntry.entry.cadDrawing ?? timelineEntry.entry.cadCam)
+        ? (timelineEntry.entry.cadDrawing ?? timelineEntry.entry.cadDxf)
         : undefined;
     if (timelineEntry.kind === "work" && shopCard) {
       nextRows.push({
@@ -1058,7 +1058,7 @@ export function deriveMessagesTimelineRows(input: {
         id: timelineEntry.id,
         createdAt: timelineEntry.createdAt,
         card: shopCard,
-        mode: timelineEntry.entry.cadCam ? "cam" : "drawing",
+        mode: timelineEntry.entry.cadDxf ? "dxf" : "drawing",
       });
       continue;
     }
@@ -1098,7 +1098,7 @@ export function deriveMessagesTimelineRows(input: {
           nextEntry.entry.cadDrawing !== undefined ||
           nextEntry.entry.briefProposal !== undefined ||
           nextEntry.entry.featureScriptPreview !== undefined ||
-          nextEntry.entry.cadCam !== undefined ||
+          nextEntry.entry.cadDxf !== undefined ||
           collapsedEntryIds.has(nextEntry.id) ||
           foldsByAnchorEntryId.has(nextEntry.id)
         ) {

@@ -1,6 +1,6 @@
 # Cadsense Bridge for Fusion
 
-A Fusion add-in that takes plates from Cadsense's Plate export panel. **Open in Fusion** builds the
+A Fusion add-in that takes plates from Cadsense's DXF panel. **Open in Fusion** builds the
 plate as a solid (outline, holes, cutouts, and pockets at their depths) and adds a milling setup with
 stock and an origin. It adds no operations: pick tools, make toolpaths, add tabs, and post G-code in
 Fusion as usual, and check the part there before cutting.
@@ -10,7 +10,7 @@ setup too, so operations added to it in Fusion are lost.
 
 ## Install
 
-The Plate export panel offers this folder as a zip when it cannot reach Fusion.
+The DXF panel offers this folder as a zip when it cannot reach Fusion.
 
 1. Unzip `CadsenseBridge.zip`. Keep the `CadsenseBridge` folder whole.
 2. In Fusion, open **Utilities > Add-Ins > Scripts and Add-Ins**.

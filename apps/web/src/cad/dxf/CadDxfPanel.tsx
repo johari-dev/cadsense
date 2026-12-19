@@ -1,4 +1,4 @@
-// The right panel's Plate export section. Each plate's outline, holes, cutouts, and pockets are read
+// The right panel's DXF section. Each plate's outline, holes, cutouts, and pockets are read
 // from its mesh and drawn the way the DXF lays them out, coloured by layer. Export DXF downloads the
 // file; Open in Fusion builds the plate there with an empty milling setup. Cadsense makes no
 // toolpaths, so the panel's one line of text tells the user to check the file before cutting.
@@ -60,20 +60,20 @@ type FusionState =
   | { readonly status: "sent"; readonly replaced: boolean }
   | { readonly status: "failed"; readonly error: string };
 
-export function CadCamPanel({
+export function CadDxfPanel({
   threadRef,
   projectId,
-  cam,
+  dxf,
 }: {
   threadRef: ScopedThreadRef;
   /** Lets a draft thread, which has no server row yet, load its project's scene. */
   projectId: ProjectId;
-  cam: RightPanelDrawing;
+  dxf: RightPanelDrawing;
 }) {
   const { manifest, error, setError, unavailable, fetchAsset, prepare } = useCadSnapshotAssets(
     threadRef,
     projectId,
-    cam.snapshotId,
+    dxf.snapshotId,
   );
   const [index, setIndex] = useState(0);
   // Per plate: its geometry, or why there is none. One bad mesh must not hide the other plates.
@@ -89,16 +89,16 @@ export function CadCamPanel({
   const [zipping, setZipping] = useState(false);
 
   const candidates = useMemo(
-    () => (manifest ? resolveDrawingSheets(manifest, cam.occurrenceIds) : []),
-    [manifest, cam.occurrenceIds],
+    () => (manifest ? resolveDrawingSheets(manifest, dxf.occurrenceIds) : []),
+    [manifest, dxf.occurrenceIds],
   );
   const isGroup = useMemo(
     () =>
       !!manifest &&
-      cam.occurrenceIds.some(
+      dxf.occurrenceIds.some(
         (id) => manifest.nodes.find((node) => node.id === id)?.kind !== "part",
       ),
-    [manifest, cam.occurrenceIds],
+    [manifest, dxf.occurrenceIds],
   );
   const routes = useShopRoutes(candidates, fetchAsset, isGroup, setError);
   const parts = useMemo(
@@ -153,7 +153,7 @@ export function CadCamPanel({
         files[name] = strToU8(plateDxf(state));
       }
       download(
-        `${fileName(cam.title)}.zip`,
+        `${fileName(dxf.title)}.zip`,
         new Blob([zipSync(files)], { type: "application/zip" }),
       );
     } finally {
@@ -205,9 +205,9 @@ export function CadCamPanel({
 
   const openDrawing = () =>
     useRightPanelStore.getState().openDrawing(threadRef, {
-      snapshotId: cam.snapshotId,
-      occurrenceIds: cam.occurrenceIds,
-      title: cam.title,
+      snapshotId: dxf.snapshotId,
+      occurrenceIds: dxf.occurrenceIds,
+      title: dxf.title,
     });
 
   // One layout for every state, so nothing moves while plates load or Fusion answers: a header,
@@ -242,10 +242,10 @@ export function CadCamPanel({
   ) : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-testid="cad-cam-panel">
+    <div className="flex h-full min-h-0 flex-col" data-testid="cad-dxf-panel">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
         <div className="min-w-0 flex-1 truncate text-sm font-medium">
-          {entry?.name ?? cam.title}
+          {entry?.name ?? dxf.title}
         </div>
         {showChips && (
           <div className="flex items-center text-xs text-muted-foreground tabular-nums">
@@ -344,7 +344,7 @@ export function CadCamPanel({
             onDismiss={() => setBridge(null)}
           />
         ) : sent?.status === "failed" ? (
-          <Overlay tone="error" testId="cad-cam-fusion-error">
+          <Overlay tone="error" testId="cad-dxf-fusion-error">
             {sent.error}
           </Overlay>
         ) : null}
@@ -372,7 +372,7 @@ export function CadCamPanel({
       )}
       <p
         className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-2 text-xs text-warning"
-        data-testid="cad-cam-warning"
+        data-testid="cad-dxf-warning"
       >
         <WarningIcon className="size-3.5 shrink-0" aria-hidden />
         Check the generated file before running it on any machine.
@@ -429,7 +429,7 @@ const BridgeSetup = ({
   onRetry: () => void;
   onDismiss: () => void;
 }) => (
-  <Overlay tone="plain" testId="cad-cam-fusion-setup">
+  <Overlay tone="plain" testId="cad-dxf-fusion-setup">
     <span className="min-w-0 flex-1">
       {status === "outdated" ? "The Fusion add-in is out of date." : "Fusion isn't reachable."}
     </span>
@@ -453,7 +453,7 @@ const FusionMark = ({ state }: { state: FusionState | undefined }) => (
   <CheckIcon
     aria-hidden={state?.status !== "sent"}
     aria-label={state?.status === "sent" ? "Opened in Fusion" : undefined}
-    data-testid={state?.status === "sent" ? "cad-cam-fusion-opened" : undefined}
+    data-testid={state?.status === "sent" ? "cad-dxf-fusion-opened" : undefined}
     className={cn("size-3.5", state?.status === "sent" ? "text-success" : "invisible")}
   />
 );
@@ -482,7 +482,7 @@ const PlatePreview = ({ plate }: { plate: PlateGeometry }) => {
     <svg
       className="absolute inset-0 h-full w-full p-4"
       viewBox={`${-margin} ${-plate.height - margin} ${plate.width + 2 * margin} ${plate.height + 2 * margin}`}
-      data-testid="cad-cam-preview"
+      data-testid="cad-dxf-preview"
     >
       <path
         d={svgPath(plate.outline)}

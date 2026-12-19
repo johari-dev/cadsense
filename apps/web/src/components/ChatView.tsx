@@ -351,8 +351,8 @@ const CadFilePrompt = lazy(() =>
 const CadDrawingPanel = lazy(() =>
   import("../cad/drawing/CadDrawingPanel").then((module) => ({ default: module.CadDrawingPanel })),
 );
-const CadCamPanel = lazy(() =>
-  import("../cad/cam/CadCamPanel").then((module) => ({ default: module.CadCamPanel })),
+const CadDxfPanel = lazy(() =>
+  import("../cad/dxf/CadDxfPanel").then((module) => ({ default: module.CadDxfPanel })),
 );
 const CadAutoPreview = lazy(() =>
   import("../cad/CadAutoPreview").then((module) => ({ default: module.CadAutoPreview })),
@@ -1102,7 +1102,7 @@ function ChatViewContent(props: ChatViewProps) {
     cad: cadAvailable,
     files: activeProject !== null,
     drawing: cadAvailable && !!rightPanelState.drawing,
-    cam: cadAvailable && !!rightPanelState.cam,
+    dxf: cadAvailable && !!rightPanelState.dxf,
     agents: agentPanelModel.hasAgents,
     browser: browserTabId !== null && isPreviewSupportedInRuntime(),
   };
@@ -3889,13 +3889,13 @@ function ChatViewContent(props: ChatViewProps) {
           drawing={rightPanelState.drawing}
         />
       </Suspense>
-    ) : rightPanelSection === "cam" && rightPanelState.cam && activeProject ? (
+    ) : rightPanelSection === "dxf" && rightPanelState.dxf && activeProject ? (
       <Suspense fallback={null}>
-        <CadCamPanel
-          key={`${activeThreadKey}:cam:${rightPanelState.cam.requestId}`}
+        <CadDxfPanel
+          key={`${activeThreadKey}:dxf:${rightPanelState.dxf.requestId}`}
           threadRef={activeThreadRef}
           projectId={activeProject.id}
-          cam={rightPanelState.cam}
+          dxf={rightPanelState.dxf}
         />
       </Suspense>
     ) : rightPanelSection === "browser" ? (

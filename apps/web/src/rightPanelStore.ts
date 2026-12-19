@@ -8,14 +8,14 @@ import { resolveStorage } from "./lib/storage";
 /**
  * The right panel's sections, in fallback order. The first available one of CAD
  * and Files is the panel's home: CAD on CAD projects, Files elsewhere. The others
- * take over the panel when something opens them, and Drawing, Plate export, Agents, and Browser only
+ * take over the panel when something opens them, and Drawing, DXF, Agents, and Browser only
  * show while they have something to show (see `resolveRightPanelSection`).
  */
 export const RIGHT_PANEL_SECTIONS = [
   "cad",
   "files",
   "drawing",
-  "cam",
+  "dxf",
   "agents",
   "browser",
 ] as const;
@@ -55,15 +55,15 @@ export interface ThreadRightPanelState {
   browserTabId: string | null;
   /** Drawing shown in Drawing; missing in state saved before drawings existed. */
   drawing?: RightPanelDrawing | null;
-  /** Plates shown in Plate export, the same shape as a drawing's parts. */
-  cam?: RightPanelDrawing | null;
+  /** Plates shown in the DXF section, the same shape as a drawing's parts. */
+  dxf?: RightPanelDrawing | null;
 }
 
 interface RightPanelStoreState {
   byThreadKey: Record<string, ThreadRightPanelState>;
   open: (ref: ScopedThreadRef, section: Exclude<RightPanelSection, "browser">) => void;
   openDrawing: (ref: ScopedThreadRef, drawing: Omit<RightPanelDrawing, "requestId">) => void;
-  openCam: (ref: ScopedThreadRef, cam: Omit<RightPanelDrawing, "requestId">) => void;
+  openDxf: (ref: ScopedThreadRef, dxf: Omit<RightPanelDrawing, "requestId">) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string) => void;
   openFile: (
     ref: ScopedThreadRef,
@@ -98,7 +98,7 @@ function isEmpty(state: ThreadRightPanelState): boolean {
     state.file === null &&
     !state.browserTabId &&
     !state.drawing &&
-    !state.cam
+    !state.dxf
   );
 }
 
@@ -136,12 +136,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             section: "drawing",
             drawing: { ...drawing, requestId: (current.drawing?.requestId ?? 0) + 1 },
           })),
-        openCam: (ref, cam) =>
+        openDxf: (ref, dxf) =>
           update(ref, (current) => ({
             ...current,
             isOpen: true,
-            section: "cam",
-            cam: { ...cam, requestId: (current.cam?.requestId ?? 0) + 1 },
+            section: "dxf",
+            dxf: { ...dxf, requestId: (current.dxf?.requestId ?? 0) + 1 },
           })),
         openBrowser: (ref, tabId) =>
           update(ref, (current) => ({
