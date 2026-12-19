@@ -107,13 +107,14 @@ const fromButton = (event: KeyboardEvent) =>
 export default function TurnSyncGate({
   project,
   replyRunning,
-  handleRef,
+  onReady,
   onHoldChange,
 }: {
   readonly project: Project;
   /** Whether this chat's reply runs: a retry waits for it to finish. */
   readonly replyRunning: boolean;
-  readonly handleRef: { current: TurnSyncGateHandle | null };
+  /** Gives `ChatView` the gate once it is mounted, and null once it is gone. */
+  readonly onReady: (handle: TurnSyncGateHandle | null) => void;
   readonly onHoldChange: (hold: TurnSyncHold) => void;
 }) {
   const checkSource = useAtomCommand(onshapeProjectEnvironment.checkSource, {
@@ -298,10 +299,8 @@ export default function TurnSyncGate({
   }, [replyRunning, view]);
 
   useEffect(() => {
-    handleRef.current = { hold };
-    return () => {
-      handleRef.current = null;
-    };
+    onReady({ hold });
+    return () => onReady(null);
   });
   const held = holdOf(view);
   useEffect(() => {

@@ -747,6 +747,16 @@ function ChatViewContent(props: ChatViewProps) {
   // what it holds the composer for.
   const turnSyncGateRef = useRef<TurnSyncGateHandle | null>(null);
   const [turnSyncHold, setTurnSyncHold] = useState<TurnSyncHold>("none");
+  // A turn sent before the gate was mounted (its chunk loads lazily). It goes through the gate
+  // as soon as the gate is there, so no turn skips the check.
+  const turnSyncQueuedRef = useRef<(() => void) | null>(null);
+  const registerTurnSyncGate = useCallback((handle: TurnSyncGateHandle | null) => {
+    turnSyncGateRef.current = handle;
+    const queued = turnSyncQueuedRef.current;
+    if (handle === null || queued === null) return;
+    turnSyncQueuedRef.current = null;
+    queued();
+  }, []);
   const feedbackUploadsInFlightRef = useRef(new Set<string>());
   const fallbackDraftProjectRef = draftThread
     ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
@@ -2791,19 +2801,17 @@ function ChatViewContent(props: ChatViewProps) {
       composerFiles.length === 0;
     // In the browser extension's sidebar, a turn first asks whether the Onshape model changed
     // since its last sync. The gate holds the message and sends it again from here once that is
-    // settled; a gate that has not loaded yet lets it through.
-    const gate = turnSyncGateRef.current;
-    if (
-      isSidebarEmbed &&
-      !syncChecked &&
-      gate &&
-      activeProject &&
-      (planFollowUp || hasSendableContent)
-    ) {
-      gate.hold(
-        () => void onSendRef.current(undefined, submissionIntent, direct, true),
-        phase === "running",
-      );
+    // settled. Before the gate is mounted, the send waits for it (`registerTurnSyncGate`).
+    if (isSidebarEmbed && !syncChecked && activeProject && (planFollowUp || hasSendableContent)) {
+      const gate = turnSyncGateRef.current;
+      if (gate)
+        gate.hold(
+          () => void onSendRef.current(undefined, submissionIntent, direct, true),
+          phase === "running",
+        );
+      else
+        turnSyncQueuedRef.current = () =>
+          void onSendRef.current(undefined, submissionIntent, direct);
       return;
     }
     if (planFollowUp && activeProposedPlan) {
@@ -3619,9 +3627,10 @@ function ChatViewContent(props: ChatViewProps) {
         return;
       }
       // A turn in the sidebar first asks whether the Onshape model changed, as `onSend` does.
-      const gate = turnSyncGateRef.current;
-      if (isSidebarEmbed && !syncChecked && gate) {
-        gate.hold(() => void onImplementPlanInNewThreadRef.current(true), false);
+      if (isSidebarEmbed && !syncChecked) {
+        const gate = turnSyncGateRef.current;
+        if (gate) gate.hold(() => void onImplementPlanInNewThreadRef.current(true), false);
+        else turnSyncQueuedRef.current = () => void onImplementPlanInNewThreadRef.current();
         return;
       }
       const {
@@ -4010,12 +4019,12 @@ function ChatViewContent(props: ChatViewProps) {
             key={activeThreadKey ?? "draft"}
             project={activeProject}
             replyRunning={replyRunning}
-            handleRef={turnSyncGateRef}
+            onReady={registerTurnSyncGate}
             onHoldChange={setTurnSyncHold}
           />
         </Suspense>
       ) : null,
-    [activeProject, activeThreadKey, replyRunning],
+    [activeProject, activeThreadKey, registerTurnSyncGate, replyRunning],
   );
   const externalComposerDrawerAttached =
     composerBannerItems.length > 0 ||

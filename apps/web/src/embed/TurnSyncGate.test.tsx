@@ -177,7 +177,9 @@ const render = (next: TestProject = shown) => {
   return TurnSyncGate({
     project: shown,
     replyRunning,
-    handleRef: handle,
+    onReady: (ready) => {
+      handle.current = ready;
+    },
     onHoldChange: (hold) => holds.push(hold),
   });
 };
