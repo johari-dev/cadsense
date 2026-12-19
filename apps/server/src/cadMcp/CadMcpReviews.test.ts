@@ -125,7 +125,10 @@ const onshape = Layer.mergeAll(
     openForTab: onshapeUnused,
   }),
   Layer.succeed(OnshapeCadRoots, { discover: onshapeUnused }),
-  Layer.succeed(OnshapeSnapshotAcquisition, { acquire: onshapeUnused }),
+  Layer.succeed(OnshapeSnapshotAcquisition, {
+    acquire: onshapeUnused,
+    baselines: () => Effect.succeed([]),
+  }),
   CadOperationProgress.layer,
   // Native agent shutdown is not under test; no agent runs exist here.
   Layer.succeed(CadProjectQuiescence, { confirm: () => Effect.void }),

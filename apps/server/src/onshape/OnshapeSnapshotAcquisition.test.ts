@@ -198,7 +198,7 @@ const harness = Effect.fn(function* (options?: {
   });
   const service = yield* Acquisition.make.pipe(
     Effect.provideService(CadSnapshotStore, store),
-    Effect.provideService(OnshapeSyncState, { withEntry: unused }),
+    Effect.provideService(OnshapeSyncState, { withEntry: unused, baselines: unused }),
     Effect.provideService(OnshapeConnections, connections),
   );
   return { service, requests, published, events, active: () => active };

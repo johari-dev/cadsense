@@ -358,9 +358,12 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     // an export the key had not finished would be submitted again, all on metered calls.
     //
     // A route's checkpoint names a snapshot only while the store still has it, which retention
-    // decides (`pruneCadSnapshots`: a root's current and rollback snapshots). So a route finds
-    // its own snapshot after one sync on the other route, and not after two that both changed
-    // the root. Then it syncs in full, as it did before.
+    // decides (`pruneCadSnapshots`). Retention keeps the snapshot each complete checkpoint names
+    // (`OnshapeSyncState.baselines`) beside a root's current and rollback ones, so a route finds
+    // its own snapshot after any number of syncs on the other route. Without that, two syncs on
+    // the other route that both changed the root pruned it, and the route's next sync of an edit
+    // downloaded the whole model again: 28 calls in 10 seconds on a real model, measured December
+    // 2026, where its baseline needs 2. A route whose snapshot is gone anyway syncs in full.
     //
     // A model that did not change gets no second snapshot when the route changes: the sync keeps
     // the one the other route made of this revision (`elsewhere`, below).
