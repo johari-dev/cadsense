@@ -370,6 +370,8 @@ that read on it.
   | the browser                                      | then a key              | nothing after it       |
   | ------------------------------------------------ | ----------------------- | ---------------------- |
   | not registered, no tab, did not answer, gone     | the key                 | fails, says what to do |
+  | signed in as another account a moment later      | the key                 | fails, says so         |
+  | first read failed some other way (404, 5xx)      | the key                 | fails with that error  |
   | signed out                                       | the key                 | used (public reads)    |
   | refused this document (401, 403) while signed in | the key                 | fails, sign in         |
   | refused it part way, in the last 12 hours        | the key, without asking | used, refused again    |
@@ -394,9 +396,10 @@ that read on it.
 - Onshape limits each kind of access by itself. After a 429 with Retry-After the server makes no
   call on that kind until the time has passed, and other kinds go on. The wait is checked where
   an access is chosen: an operation that would use a waiting access fails at once, with the time
-  left and the route (`OnshapeRateLimitError.route`), and makes no call. A project is held back
-  (`retryAt` on its outcome) only when its operation failed that way before it chose an access.
-  A key's wait never stops the browser route.
+  left and the route (`OnshapeRateLimitError.route`), and makes no call. The server holds no
+  project back: the outcome's `retryAt` is set only when an operation failed that way before it
+  chose an access, and only the web app reads it, to show the time and keep its sync buttons off
+  until then. A key's wait never stops the browser route.
 - A sync does not get stuck on the tab. A tab can pass both checks and still be refused a later
   read: its user may view a shared document and not export it. When Onshape answers a read
   through an access with 401 or 403 part way, the server remembers that document for that kind,
@@ -484,8 +487,8 @@ project the desktop app made with an API key is its tab's project in the sidebar
 
 **Also.**
 
-- `OnshapeConnections.readJson` refuses any POST that is not an allowed export
-  (`allowedOnshapeExport`), before it chooses a transport.
+- An operation's `readJson` (`OnshapeOperation`, from `OnshapeConnections.begin`) refuses any
+  POST that is not an allowed export (`allowedOnshapeExport`), before its access sends it.
 - `serverOnlyEnvironment.ts` removes `CADSENSE_BOOTSTRAP_FD` from `process.env` before anything
   spawns. Nothing about a relay is in the server's environment.
 - In `http.ts`, a server bound to loopback answers 421 to a request whose Host is a DNS name other
@@ -747,6 +750,11 @@ brings back the Cadsense button.
 - An operation that starts in a signed-out browser (a public document, and nothing after the
   browser in the project's order) is bound to that browser and no user. A sign-in part way
   through is not noticed, and the rest of the operation runs as the user who signed in.
+- A refusal remembered for a document (12 hours) keeps the browser out for it whoever the tab is
+  signed in as by then. The memory keeps the account it was refused, for the outcome, and does
+  not compare it: knowing the tab's account now means asking the tab, which the memory is there
+  to spare. It ends when a browser registers again, which the extension does each time one of
+  its pages opens.
 - The signed-in user's id has only been seen in Onshape's API description (the `id` of
   `BTUserOAuth2SummaryInfo`), not in a live answer: the end-to-end runs are signed out. They
   show that a signed-out tab refuses a call that names a user, not that a signed-in tab makes
