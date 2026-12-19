@@ -144,8 +144,13 @@ export type OnshapeSessionRelayStatus = typeof OnshapeSessionRelayStatus.Type;
  * The host reads the desktop's long-lived token from `server.json` and keeps it out of the
  * browser.
  *
- *   POST   <path>                    200 with `BrowserExtensionSessionGrant`
+ *   POST   <path>  { relayId? }      200 with `BrowserExtensionSessionGrant`
  *   DELETE <path>  { sessionId }     204, also for a session that has already ended
+ *
+ * With `relayId` (`BrowserExtensionSessionRequest`), the host names its own session relay. When
+ * the server holds a relay that answers with that id, it records it on the credential, and the
+ * page's Onshape work runs in that browser. A body is optional: with none, or a relay the server
+ * does not hold, the credential is issued bound to no browser.
  *
  * Both need the desktop's token, with the `extension:host` scope. A credential issued here has
  * the web app's scopes and not that one, so these routes and the relay routes refuse it. That is
@@ -156,12 +161,20 @@ export type OnshapeSessionRelayStatus = typeof OnshapeSessionRelayStatus.Type;
  */
 export const BROWSER_EXTENSION_SESSION_PATH = "/api/auth/extension-session";
 
+/** The body of the POST: the id of the asking host's relay (`OnshapeSessionRelayStatus.id`). */
+export const BrowserExtensionSessionRequest = Schema.Struct({
+  relayId: Schema.optionalKey(OnshapeSessionRelayStatus.fields.id),
+});
+export type BrowserExtensionSessionRequest = typeof BrowserExtensionSessionRequest.Type;
+
 export const BrowserExtensionSessionGrant = Schema.Struct({
   /** The bearer token for the extension's pages. */
   token: TrimmedNonEmptyString,
   /** Names the session in the server's view of who is connected, and to revoke it. */
   sessionId: TrimmedNonEmptyString,
   idleTimeoutMs: PositiveInt,
+  /** The relay the credential is bound to, when the server held the one the host named. */
+  relayId: Schema.optionalKey(OnshapeSessionRelayStatus.fields.id),
 });
 export type BrowserExtensionSessionGrant = typeof BrowserExtensionSessionGrant.Type;
 

@@ -5,7 +5,7 @@
  * issue a credential of the pages' own (`BROWSER_EXTENSION_SESSION_PATH` in contracts), and sends
  * that.
  *
- *   const pages = pageCredentials({ log });
+ *   const pages = pageCredentials({ log, relayId: relay.id });
  *   const token = await pages.forPage(server);          // server: { httpUrl, token } the host holds
  *   const stale = await pages.isStale(server, kept);    // a page checks its server
  *   await pages.revokeAll();                            // when the host exits
@@ -21,10 +21,15 @@
  *   server.
  * - When the server will not issue one, `forPage` throws. The host never falls back to its own
  *   token.
+ * - With `relayId`, the id of this host's session relay, each credential is asked for bound to
+ *   this browser: the server records the relay on it when it holds that relay, and the page's
+ *   Onshape work then runs in this browser, as the account signed in here. Without it, or when
+ *   the server does not hold the relay, the page's work picks a browser as the desktop's does.
  */
 import {
   BROWSER_EXTENSION_SESSION_PATH,
   BrowserExtensionSessionGrant,
+  type BrowserExtensionSessionRequest,
   type BrowserExtensionSessionRevocation,
 } from "@cadsense/contracts/browserExtension";
 import * as Schema from "effect/Schema";
@@ -39,6 +44,8 @@ const CALL_TIMEOUT_MS = 2_000;
 export function pageCredentials(options: {
   /** One line for the host's log. Never given a token. */
   readonly log: (line: string) => void;
+  /** This host's session relay (`relay.id`), which the pages' credentials are bound to. */
+  readonly relayId?: string;
 }) {
   /** What this host issued, so it can revoke it at exit. */
   const issued: Array<{ readonly server: Server; readonly sessionId: string }> = [];
@@ -49,9 +56,12 @@ export function pageCredentials(options: {
 
   /** Asks `server` for a credential, and records it for `revokeAll`. Gives its token. */
   const issue = async (server: Server) => {
+    const body: BrowserExtensionSessionRequest =
+      options.relayId === undefined ? {} : { relayId: options.relayId };
     const response = await fetch(new URL(BROWSER_EXTENSION_SESSION_PATH, server.httpUrl), {
       method: "POST",
-      headers: { authorization: `Bearer ${server.token}` },
+      headers: { authorization: `Bearer ${server.token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     });
     const grant = decodeGrant(response.ok ? await response.json().catch(() => null) : null);
@@ -60,7 +70,11 @@ export function pageCredentials(options: {
         `${server.httpUrl} did not issue a credential for the extension's pages: it answered ${response.status}.`,
       );
     issued.push({ server, sessionId: grant.value.sessionId });
-    options.log(`${server.httpUrl} issued the extension's pages ${grant.value.sessionId}`);
+    const bound =
+      grant.value.relayId === undefined ? "bound to no browser" : "bound to this browser";
+    options.log(
+      `${server.httpUrl} issued the extension's pages ${grant.value.sessionId}, ${bound}`,
+    );
     return grant.value.token;
   };
 

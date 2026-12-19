@@ -89,7 +89,7 @@ it.layer(NodeServices.layer)("EnvironmentAuth", (it) => {
         .exchangeBootstrapCredentialForAccessToken("wrong-token")
         .pipe(Effect.flip);
       const token = yield* auth.exchangeBootstrapCredentialForAccessToken("desktop-token");
-      const extension = yield* auth.issueExtensionSession;
+      const extension = yield* auth.issueExtensionSession();
       const notBootstrap = yield* auth
         .exchangeBootstrapCredentialForAccessToken(extension.token)
         .pipe(Effect.flip);
@@ -113,8 +113,8 @@ it.layer(NodeServices.layer)("EnvironmentAuth", (it) => {
   it.effect("issues the extension a credential of its own, apart from the desktop (1, 2, 3)", () =>
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
-      const first = yield* auth.issueExtensionSession;
-      const second = yield* auth.issueExtensionSession;
+      const first = yield* auth.issueExtensionSession();
+      const second = yield* auth.issueExtensionSession();
 
       expect(first.token).not.toBe("desktop-token");
       expect(first.token.length).toBeGreaterThanOrEqual(40);
@@ -143,8 +143,8 @@ it.layer(NodeServices.layer)("EnvironmentAuth", (it) => {
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
       const idle = EnvironmentAuth.EXTENSION_SESSION_IDLE_MS;
-      const used = yield* auth.issueExtensionSession;
-      const unused = yield* auth.issueExtensionSession;
+      const used = yield* auth.issueExtensionSession();
+      const unused = yield* auth.issueExtensionSession();
       const use = (token: string) => auth.authenticateHttpRequest(makeRequest(`Bearer ${token}`));
 
       // `used` is used a little before each idle time runs out, for three idle times.
@@ -167,7 +167,7 @@ it.layer(NodeServices.layer)("EnvironmentAuth", (it) => {
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
       const idle = EnvironmentAuth.EXTENSION_SESSION_IDLE_MS;
-      const grant = yield* auth.issueExtensionSession;
+      const grant = yield* auth.issueExtensionSession();
       const session = yield* auth.authenticateHttpRequest(makeRequest(`Bearer ${grant.token}`));
       const { ticket } = yield* auth.issueWebSocketTicket(session);
 
@@ -199,8 +199,8 @@ it.layer(NodeServices.layer)("EnvironmentAuth", (it) => {
   it.effect("revokes a credential: its requests, its tickets and its open websockets (6)", () =>
     Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
-      const grant = yield* auth.issueExtensionSession;
-      const other = yield* auth.issueExtensionSession;
+      const grant = yield* auth.issueExtensionSession();
+      const other = yield* auth.issueExtensionSession();
       const session = yield* auth.authenticateHttpRequest(makeRequest(`Bearer ${grant.token}`));
       const unused = yield* auth.issueWebSocketTicket(session);
       const { ticket } = yield* auth.issueWebSocketTicket(session);
