@@ -435,9 +435,9 @@ describe("the sidebar's hold at Send", () => {
     await settle();
     expect(send).toHaveBeenCalledOnce();
     expect(state.sync).not.toHaveBeenCalled();
-    expect(text(render())).toContain(
-      "Wall review is running in this project. Sync after it finishes. Sent with the last synced model.",
-    );
+    const blocked = text(render());
+    expect(blocked).toContain("Wall review is running in this project. Sync after it finishes.");
+    expect(blocked).toContain("Sent with the last synced model.");
   });
 
   it("sends with nothing shown when the check cannot tell or fails (9)", async () => {
