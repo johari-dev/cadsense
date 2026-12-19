@@ -150,6 +150,7 @@ const makeHarness = Effect.fn(function* (options?: {
         getCounts: () => unsupported(),
         getActiveProjectByWorkspaceRoot: () => unsupported(),
         getProjectShellById: () => Effect.succeed(Option.fromNullishOr(options?.project)),
+        getActiveProjectIdByOnshapeSource: () => unsupported(),
         getFirstActiveThreadIdByProjectId: () => unsupported(),
         getThreadShellById: () => unsupported(),
         getThreadMessage: () => unsupported(),

@@ -131,6 +131,7 @@ const harness = Effect.fn(function* (options?: {
     }),
     Layer.succeed(ProjectionSnapshotQuery, {
       getProjectShellById: () => Effect.succeed(Option.some(shownProject)),
+      getActiveProjectIdByOnshapeSource: unused,
       getCadReviewLearnings: () => Effect.succeed([]),
       getCommandReadModel: () =>
         Effect.succeed({

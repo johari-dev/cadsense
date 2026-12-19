@@ -25,6 +25,7 @@ import {
   ModelSelection,
   LocalCadProjectSource,
   OnshapeProjectSource,
+  onshapeProjectSourceIdentity,
   ProjectId,
   ThreadId,
 } from "@cadsense/contracts";
@@ -139,6 +140,13 @@ const WorkspaceRootLookupInput = Schema.Struct({
 const ProjectIdLookupInput = Schema.Struct({
   projectId: ProjectId,
 });
+const OnshapeSourceKeyLookupInput = Schema.Struct({
+  sourceKey: Schema.String,
+});
+const ProjectIdRowSchema = Schema.Struct({
+  projectId: ProjectId,
+});
+
 const ThreadIdLookupInput = Schema.Struct({
   threadId: ThreadId,
 });
@@ -756,6 +764,21 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         WHERE workspace_root = ${workspaceRoot}
           AND deleted_at IS NULL
         ORDER BY created_at ASC, project_id ASC
+        LIMIT 1
+      `,
+  });
+
+  // `onshape_source_key` is `onshapeProjectSourceIdentity` of the row's source, written with the
+  // row (`ProjectionProjects.upsert`). Among active rows it is unique.
+  const getActiveProjectIdRowByOnshapeSourceKey = SqlSchema.findOneOption({
+    Request: OnshapeSourceKeyLookupInput,
+    Result: ProjectIdRowSchema,
+    execute: ({ sourceKey }) =>
+      sql`
+        SELECT project_id AS "projectId"
+        FROM projection_projects
+        WHERE onshape_source_key = ${sourceKey}
+          AND deleted_at IS NULL
         LIMIT 1
       `,
   });
@@ -1960,6 +1983,20 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       Effect.map(Option.map(mapProjectShellRow)),
     );
 
+  const getActiveProjectIdByOnshapeSource: ProjectionSnapshotQueryShape["getActiveProjectIdByOnshapeSource"] =
+    (source) =>
+      getActiveProjectIdRowByOnshapeSourceKey({
+        sourceKey: onshapeProjectSourceIdentity(source),
+      }).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "ProjectionSnapshotQuery.getActiveProjectIdByOnshapeSource:query",
+            "ProjectionSnapshotQuery.getActiveProjectIdByOnshapeSource:decodeRow",
+          ),
+        ),
+        Effect.map(Option.map((row) => row.projectId)),
+      );
+
   const getCadReviewLearnings: ProjectionSnapshotQueryShape["getCadReviewLearnings"] = (
     projectId,
   ) =>
@@ -2362,6 +2399,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getCounts,
     getActiveProjectByWorkspaceRoot,
     getProjectShellById,
+    getActiveProjectIdByOnshapeSource,
     getCadReviewLearnings,
     listPendingOnshapeProjects,
     getFirstActiveThreadIdByProjectId,

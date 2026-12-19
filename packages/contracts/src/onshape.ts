@@ -152,6 +152,30 @@ export const OnshapeProjectMutationResult = Schema.Struct({
 });
 export type OnshapeProjectMutationResult = typeof OnshapeProjectMutationResult.Type;
 
+/**
+ * An Onshape tab, as the address of the page that shows it. Only the server reads which CAD
+ * source an address names (`onshapeProjectSourceIdentity`: the Onshape host, the document, the
+ * workspace, version or microversion, the tab, and the configuration), so a client sends the
+ * address whole and compares no ids of its own.
+ */
+export const OnshapeTabProjectFindInput = Schema.Struct({
+  url: OnshapeProjectCreateBaseInput.fields.url,
+});
+export type OnshapeTabProjectFindInput = typeof OnshapeTabProjectFindInput.Type;
+
+/** The project of an Onshape tab's source, or null when no project reviews that source. */
+export const OnshapeTabProjectFindResult = Schema.Struct({
+  projectId: Schema.NullOr(ProjectId),
+});
+export type OnshapeTabProjectFindResult = typeof OnshapeTabProjectFindResult.Type;
+
+/** A tab to open a project for. `title` names the project when the server has to make one. */
+export const OnshapeTabProjectOpenInput = Schema.Struct({
+  ...OnshapeTabProjectFindInput.fields,
+  title: OnshapeProjectCreateBaseInput.fields.title,
+});
+export type OnshapeTabProjectOpenInput = typeof OnshapeTabProjectOpenInput.Type;
+
 export const OnshapeAccessKeyId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(MAX_ONSHAPE_ACCESS_KEY_ID_LENGTH),
 );
@@ -346,8 +370,12 @@ export class OnshapeConnectionNotFoundError extends Schema.TaggedErrorClass<Onsh
     connectionId: OnshapeConnectionId,
   },
 ) {
+  // The built-in browser session connection exists only while a browser has given the server a
+  // relay, so its absence means the browser and Cadsense desktop are not linked.
   override get message(): string {
-    return "The Onshape connection was not found.";
+    return this.connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID
+      ? "This browser is not linked to Cadsense desktop. Open Cadsense desktop, then try again."
+      : "The Onshape connection was not found.";
   }
 }
 
@@ -438,6 +466,19 @@ export class OnshapeProjectInvalidUrlError extends Schema.TaggedErrorClass<Onsha
   }
 }
 
+/**
+ * The address a client sent as an Onshape tab's is none: another site, another page of Onshape,
+ * or an address the server cannot read one source from. The sidebar shows the message as it is.
+ */
+export class OnshapeTabNotDocumentError extends Schema.TaggedErrorClass<OnshapeTabNotDocumentError>()(
+  "OnshapeTabNotDocumentError",
+  {},
+) {
+  override get message(): string {
+    return "This page is not an Onshape document.";
+  }
+}
+
 export class OnshapeProjectHostMismatchError extends Schema.TaggedErrorClass<OnshapeProjectHostMismatchError>()(
   "OnshapeProjectHostMismatchError",
   {},
@@ -465,7 +506,7 @@ export class OnshapeProjectConflictError extends Schema.TaggedErrorClass<Onshape
   }
 }
 
-export const OnshapeProjectOperation = Schema.Literals(["create", "set-connection"]);
+export const OnshapeProjectOperation = Schema.Literals(["create", "set-connection", "find"]);
 export type OnshapeProjectOperation = typeof OnshapeProjectOperation.Type;
 
 export class OnshapeProjectOperationError extends Schema.TaggedErrorClass<OnshapeProjectOperationError>()(
@@ -473,13 +514,16 @@ export class OnshapeProjectOperationError extends Schema.TaggedErrorClass<Onshap
   { operation: OnshapeProjectOperation },
 ) {
   override get message(): string {
-    return "Could not save the Onshape project change.";
+    return this.operation === "find"
+      ? "Could not look up the Onshape project."
+      : "Could not save the Onshape project change.";
   }
 }
 
 export const OnshapeProjectError = Schema.Union([
   OnshapeConnectionNotFoundError,
   OnshapeProjectInvalidUrlError,
+  OnshapeTabNotDocumentError,
   OnshapeProjectHostMismatchError,
   OnshapeProjectNotFoundError,
   OnshapeProjectConflictError,

@@ -9,7 +9,7 @@
  * platform, so a test passes its own. `shownOnshapeTab` is the app's one store.
  */
 import {
-  onshapeTabKey,
+  onshapeSourceKey,
   type OnshapePageSession,
   readEmbedSearch,
   SidebarEmbedMessage,
@@ -21,6 +21,10 @@ import { type EmbedWindow, embedHostOrigin } from "./embedHost";
 import { isSidebarEmbed } from "./embedMode";
 
 export interface OnshapeTab {
+  /**
+   * The tab's address as the Onshape page reports it. It names a configuration
+   * (`?configuration=`) when the tab was opened in one.
+   */
   readonly url: string;
   /**
    * The tab's name. Null while Onshape has not named it: the page moved to the tab and its title
@@ -38,8 +42,14 @@ export interface OnshapeTab {
 /** A tab's name to show, with a stand-in until Onshape has named it. */
 export const onshapeTabName = (tab: Pick<OnshapeTab, "title">) => tab.title ?? "Onshape document";
 
-/** Names a tab of a document: the same for two addresses of it, whatever else they hold. */
-export const tabKey = (tab: Pick<OnshapeTab, "url">) => onshapeTabKey(tab.url) ?? tab.url;
+/**
+ * Names the CAD source a tab's address shows (`onshapeSourceKey`): the tab and the configuration
+ * the address names. The same for two spellings of one address. Another configuration of a tab
+ * is another source, with a project of its own on the server, so the sidebar moves to it as it
+ * moves to another tab. The key only tells a move from none. It never picks a project: the
+ * server does, from the address (`useOnshapeTabProject`).
+ */
+export const tabKey = (tab: Pick<OnshapeTab, "url">) => onshapeSourceKey(tab.url) ?? tab.url;
 
 /**
  * The tab the sidebar is on after the page shows `shown`, and whether that is a move to another

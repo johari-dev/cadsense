@@ -83,6 +83,7 @@ function snapshotLayer(projects: ReadonlyArray<OrchestrationProjectShell> = []) 
       getCounts: () => unsupported(),
       getActiveProjectByWorkspaceRoot: () => Effect.succeed(Option.none()),
       getProjectShellById: () => Effect.succeed(Option.none()),
+      getActiveProjectIdByOnshapeSource: () => unsupported(),
       getFirstActiveThreadIdByProjectId: () => Effect.succeed(Option.none()),
       getThreadShellById: () => Effect.succeed(Option.none()),
       getThreadMessage: () => Effect.succeed(Option.none()),

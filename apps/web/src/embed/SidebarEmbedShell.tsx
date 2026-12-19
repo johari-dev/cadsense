@@ -7,9 +7,10 @@
  * desktop's thread sidebar, with the project first and every other project collapsed under it
  * (`EmbedThreads`).
  *
- * In an Onshape tab the project is that tab's document's (`useOnshapeTabProject`), from the first
- * render: the Threads tab and New thread never fall back to another project while the document
- * is added and imported. That setup shows in the Chat tab, in the chat's place.
+ * In an Onshape tab the project is the one the server names for that tab's address
+ * (`useOnshapeTabProject`), and no other: the Threads tab, New thread and "Open in a full tab"
+ * never fall back to another project while the server is asked, or while the document is added
+ * and imported. That setup shows in the Chat tab, in the chat's place.
  *
  * The chat stays mounted under the other tabs, so its scroll position and draft survive a switch.
  */
@@ -94,10 +95,11 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   // While the agent works on the open thread it stays, and the user is asked instead.
   const shownTab = useSyncExternalStore(shownOnshapeTab.subscribe, shownOnshapeTab.read);
   const [boundTab, setBoundTab] = useState(shownTab);
-  const boundProject = useOnshapeTabProject(boundTab);
+  const boundTabProject = useOnshapeTabProject(boundTab);
+  const boundProject = boundTabProject.project;
 
-  // In an Onshape tab the sidebar is about that tab's document only, and has no project until
-  // the document has one. Elsewhere it is about the open thread's project.
+  // In an Onshape tab the sidebar is about that tab's project only, and has none until the
+  // server names one. Elsewhere it is about the open thread's project.
   const routeEnvironmentId =
     routeThreadRef?.environmentId ??
     activeDraftThread?.environmentId ??
@@ -248,7 +250,8 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
   return (
     <div
       data-embed-shell
-      // The Onshape tab the shell is on and the project it uses for it, for the end-to-end run.
+      // The Onshape tab and configuration the shell is on (`tabKey`), and the project it uses for
+      // it, for the end-to-end runs.
       data-embed-onshape-tab={boundTab ? tabKey(boundTab) : undefined}
       data-embed-project={projectRef?.projectId}
       className="flex h-dvh min-h-0 w-full flex-col bg-background"
@@ -391,6 +394,7 @@ export function SidebarEmbedShell({ children }: { readonly children: ReactNode }
                 key={tabKey(boundTab)}
                 environmentId={primaryEnvironmentId}
                 tab={boundTab}
+                tabProject={boundTabProject}
                 otherThread={otherThread}
                 onReview={() => setBoundTab((tab) => tab && { ...tab, asked: true })}
               />

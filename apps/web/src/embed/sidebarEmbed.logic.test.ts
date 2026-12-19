@@ -9,11 +9,14 @@
  * - From the index, where a document is still being set up, it must still open the app: that is
  *   how a signed-out user reaches the full app from the sidebar.
  *
- * The binding's error (`bindingError`)
+ * The binding's error (`bindingError`, `tabLookupFailure`)
  * - A refused second "add this document" (the same tab bound twice while the first was still
  *   being added) kept its error up after the project arrived, and hid the chat.
  * - A failure to open the thread must still show once the project exists.
- * - A page that is no Onshape document must say so whatever else is set.
+ * - A page the server says is no Onshape document must say so, in the server's words, before
+ *   any failure to add it, and with no Try again: asking again changes nothing.
+ * - A lookup that failed for another reason (the connection dropped) must offer Try again.
+ * - A lookup that fails while the tab's project is on screen must not cover the chat.
  *
  * Opening the document's thread (`shouldOpenThread`)
  * - A bound sidebar that came back to the index route stayed blank: it opened once and never again.
@@ -24,11 +27,17 @@
  * - It must not retry by itself after an open failed. The user asks with "Try again".
  * - "Try again" must open again, on the index or not.
  *
- * The tab's project (`findOnshapeTabProject`)
- * - An Onshape address in upper case never found its project: the server saves ids in lower case,
- *   and the address's own case was compared.
- * - Another tab or workspace of the same document must not count as this tab's project.
- * - A link that names no tab must find the project of the document's workspace, not one of a tab.
+ * The tab's project (`tabProject`)
+ * - The sidebar picked the project itself, by document, workspace and tab id. Two configurations
+ *   of one tab are two projects on the server, and it showed the first for both: a reviewer
+ *   asked for "Long" and got "Short". It must show the project the server names
+ *   (`onshape.projects.findForTab`), also when the list holds another project with the same ids.
+ * - When the server says the tab has no project, it must show none, whatever the list holds.
+ * - Before the server has answered, it must show no project and must not say the tab has none:
+ *   "none" is what offers Review and adds the document.
+ * - A project the server names and the list does not hold (the list is behind, or the project
+ *   was just removed) must read as not known yet, not as "none", and not as another project.
+ * - The same project id in another environment is not the tab's project.
  *
  * The project's threads (`projectThreadsNewestFirst`) and the running flag (`isThreadRunning`)
  * - Archived threads, threads of another project, or of the same project id in another
@@ -42,8 +51,9 @@
  *   downloads: a tab the sidebar only followed to must wait for Review.
  * - A tab with no name yet must wait for it, or the project takes the previous tab's name or the
  *   stand-in, and keeps it.
- * - It must not add a document that has a project, add it before the app is ready, add a page
- *   that is no document, or add it twice for one attempt.
+ * - It must not add before the server has said the tab has no project (a project that exists,
+ *   an answer still on its way, a page that is no document), before the app is ready, or twice
+ *   for one attempt.
  * - "Try again" must add it again.
  *
  * The import's failure in the sidebar (`importFailureNote`)
@@ -62,11 +72,11 @@
  *   other model's. The same project id in another environment is another model.
  * - A thread whose project is not known yet must not uncover the chat.
  */
+import { OnshapeProjectOperationError, OnshapeTabNotDocumentError } from "@cadsense/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   bindingError,
-  findOnshapeTabProject,
   fullTabTarget,
   importFailureNote,
   isThreadRunning,
@@ -75,13 +85,14 @@ import {
   shouldCreateProject,
   shouldOpenThread,
   showsOtherProjectThread,
+  tabLookupFailure,
+  tabProject,
 } from "./sidebarEmbed.logic";
 
 describe("shouldCreateProject", () => {
   const ready = {
-    isDocument: true,
     ready: true,
-    hasProject: false,
+    noProject: true,
     asked: true,
     named: true,
     createdAttempt: -1,
@@ -100,11 +111,22 @@ describe("shouldCreateProject", () => {
     expect(shouldCreateProject({ ...ready, named: false })).toBe(false);
   });
 
-  it("never adds twice, or what it must not add", () => {
+  it("never adds twice, or before the server has said the tab has no project", () => {
     expect(shouldCreateProject({ ...ready, createdAttempt: 0 })).toBe(false);
-    expect(shouldCreateProject({ ...ready, hasProject: true })).toBe(false);
+    expect(shouldCreateProject({ ...ready, noProject: false })).toBe(false);
     expect(shouldCreateProject({ ...ready, ready: false })).toBe(false);
-    expect(shouldCreateProject({ ...ready, isDocument: false })).toBe(false);
+  });
+
+  it("waits for Review on a followed tab the server has no project for", () => {
+    const followed = tabProject({
+      environmentId: "env",
+      answer: { projectId: null },
+      projects: [],
+    });
+    expect(followed.none).toBe(true);
+    expect(shouldCreateProject({ ...ready, noProject: followed.none, asked: false })).toBe(false);
+    // Review marks the tab asked. Then it is added.
+    expect(shouldCreateProject({ ...ready, noProject: followed.none, asked: true })).toBe(true);
   });
 
   it("adds again on Try again", () => {
@@ -173,24 +195,64 @@ describe("fullTabTarget", () => {
 });
 
 describe("bindingError", () => {
-  const none = { isDocument: true, hasProject: false, createError: null, openError: null };
+  const none = { lookup: null, hasProject: false, createError: null, openError: null };
+  const refused = { message: "This page is not an Onshape document.", retry: false };
 
   it("drops the add error once the project exists", () => {
     expect(bindingError({ ...none, hasProject: true, createError: "Already added." })).toBeNull();
   });
 
   it("shows the add error while there is no project", () => {
-    expect(bindingError({ ...none, createError: "Already added." })).toBe("Already added.");
+    expect(bindingError({ ...none, createError: "Already added." })).toEqual({
+      message: "Already added.",
+      retry: true,
+    });
   });
 
   it("shows a failed open once the project exists", () => {
-    expect(bindingError({ ...none, hasProject: true, openError: "No thread." })).toBe("No thread.");
+    expect(bindingError({ ...none, hasProject: true, openError: "No thread." })).toEqual({
+      message: "No thread.",
+      retry: true,
+    });
   });
 
-  it("says a page is no Onshape document, whatever else is set", () => {
-    expect(bindingError({ ...none, isDocument: false, hasProject: true })).toBe(
-      "This page is not an Onshape document.",
+  it("says what the server says of a page that is no document, with no Try again", () => {
+    expect(bindingError({ ...none, lookup: refused, createError: "Could not add." })).toEqual(
+      refused,
     );
+  });
+
+  it("offers Try again for a lookup that failed for another reason", () => {
+    const lost = { message: "Could not look up the Onshape project.", retry: true };
+    expect(bindingError({ ...none, lookup: lost })).toEqual(lost);
+  });
+
+  it("keeps the chat of a project on screen when a later lookup fails", () => {
+    expect(bindingError({ ...none, lookup: refused, hasProject: true })).toBeNull();
+  });
+});
+
+describe("tabLookupFailure", () => {
+  it("shows the server's refusal of the address as written, with no Try again", () => {
+    expect(tabLookupFailure(new OnshapeTabNotDocumentError())).toEqual({
+      message: "This page is not an Onshape document.",
+      retry: false,
+    });
+  });
+
+  it("offers Try again for every other failure", () => {
+    expect(tabLookupFailure(new OnshapeProjectOperationError({ operation: "find" }))).toEqual({
+      message: "Could not look up the Onshape project.",
+      retry: true,
+    });
+    expect(tabLookupFailure(new Error("Environment env is not connected."))).toEqual({
+      message: "Environment env is not connected.",
+      retry: true,
+    });
+    expect(tabLookupFailure("no words")).toEqual({
+      message: "Cadsense could not find this Onshape tab's project.",
+      retry: true,
+    });
   });
 });
 
@@ -238,36 +300,60 @@ describe("shouldOpenThread", () => {
   });
 });
 
-describe("findOnshapeTabProject", () => {
-  const D = "a1".repeat(12);
-  const W = "b2".repeat(12);
-  const E = "c3".repeat(12);
-  const project = (id: string, elementId?: string) => ({
+describe("tabProject", () => {
+  // Two configurations of one tab: the same document, workspace and tab ids, two projects.
+  const ids = { documentId: "a1".repeat(12), workspaceId: "b2".repeat(12), elementId: "c3" };
+  const project = (id: string, configuration: string, environmentId = "env") => ({
     id,
-    onshapeSource: { documentId: D, workspaceId: W, ...(elementId ? { elementId } : {}) },
+    environmentId,
+    onshapeSource: { ...ids, configuration },
   });
-  const projects = [
-    { id: "local", onshapeSource: undefined },
-    project("workspace"),
-    project("tab", E),
-  ];
+  const short = project("short", "Length=Short");
+  const long = project("long", "Length=Long");
+  const projects = [short, long];
+  const asked = { environmentId: "env", projects };
 
-  it("finds the project of an upper-case address", () => {
-    const upper = `https://cad.onshape.com/documents/${D.toUpperCase()}/W/${W.toUpperCase()}/e/${E.toUpperCase()}`;
-    expect(findOnshapeTabProject(projects, upper)?.id).toBe("tab");
+  it("shows the project the server names, not the first with the tab's ids", () => {
+    expect(tabProject({ ...asked, answer: { projectId: "long" } })).toEqual({
+      project: long,
+      none: false,
+    });
+    expect(tabProject({ ...asked, answer: { projectId: "short" } })).toEqual({
+      project: short,
+      none: false,
+    });
   });
 
-  it("does not take another tab or workspace of the document", () => {
-    const base = `https://cad.onshape.com/documents/${D}`;
-    expect(findOnshapeTabProject(projects, `${base}/w/${W}/e/${"d4".repeat(12)}`)).toBeUndefined();
-    expect(findOnshapeTabProject(projects, `${base}/w/${"e5".repeat(12)}/e/${E}`)).toBeUndefined();
+  it("shows none when the server says the tab has none, whatever the list holds", () => {
+    expect(tabProject({ ...asked, answer: { projectId: null } })).toEqual({
+      project: undefined,
+      none: true,
+    });
   });
 
-  it("finds the workspace's project for a link with no tab", () => {
+  it("knows nothing before the server has answered", () => {
+    expect(tabProject({ ...asked, answer: null })).toEqual({ project: undefined, none: false });
+    expect(tabProject({ ...asked, environmentId: null, answer: { projectId: "long" } })).toEqual({
+      project: undefined,
+      none: false,
+    });
+  });
+
+  it("waits for a project the list does not hold, and takes no other in its place", () => {
+    expect(tabProject({ ...asked, answer: { projectId: "not listed yet" } })).toEqual({
+      project: undefined,
+      none: false,
+    });
+  });
+
+  it("does not take the same project id from another environment", () => {
     expect(
-      findOnshapeTabProject(projects, `https://cad.onshape.com/documents/${D}/w/${W}`)?.id,
-    ).toBe("workspace");
-    expect(findOnshapeTabProject(projects, "https://example.com/")).toBeUndefined();
+      tabProject({
+        environmentId: "env",
+        answer: { projectId: "long" },
+        projects: [project("long", "Length=Long", "env2")],
+      }),
+    ).toEqual({ project: undefined, none: false });
   });
 });
 
