@@ -173,11 +173,22 @@ function startLauncher(platform, launcher, directory) {
       header.writeUInt32LE(body.length);
       child.stdin.write(Buffer.concat([header, body]));
     },
-    /** The first message of `type`, within 90 seconds (a cold start of the app's runtime). */
+    /**
+     * The first message of `type`, within 90 seconds (a cold start of the app's runtime). While
+     * it waits for `backend`, a `backend_failed` ends the wait at once, with the host's reason.
+     */
     receive: (type) =>
-      waitFor(`the host's ${type} (stderr: ${errors})`, () =>
-        received.find((message) => message.type === type),
-      ),
+      waitFor(`the host's ${type}`, () => {
+        const failed =
+          type === "backend" && received.find((message) => message.type === "backend_failed");
+        if (failed)
+          throw new Error(
+            `The host answered backend_failed (${failed.reason ?? "no reason"}): ${failed.message}`,
+          );
+        return received.find((message) => message.type === type);
+      }).catch((error) => {
+        throw new Error(`${error.message} (stderr: ${errors})`);
+      }),
     end: async () => {
       child.stdin.end();
       const code = await Promise.race([exited, sleep(15_000).then(() => "running")]);
@@ -291,7 +302,24 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
         : undefined,
     );
     NodeAssert.ok(await session(server.httpUrl, server.token), "server.json names the server");
-    const manifestPath = await waitFor("the host manifest", registration.manifestPath);
+    // This launch's manifest: its launcher is in this run's data folder. The app leaves another
+    // app's registration alone while that one's launcher exists, so an earlier launch's can stay
+    // registered, and its host attaches to a desktop that is not running.
+    const inBaseDir = (path) =>
+      platform === "win32"
+        ? path.toLowerCase().startsWith(baseDir.toLowerCase())
+        : path.startsWith(baseDir);
+    let registered = null;
+    const manifestPath = await waitFor("this launch's host manifest", () => {
+      const path = registration.manifestPath();
+      if (path === undefined) return undefined;
+      registered = JSON.parse(NodeFS.readFileSync(path, "utf8"));
+      return inBaseDir(registered.path) ? path : undefined;
+    }).catch((error) => {
+      throw new Error(
+        `${error.message}: the registered launcher is ${registered?.path ?? "none"}, not in ${baseDir}`,
+      );
+    });
     const manifest = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8"));
     NodeAssert.equal(manifest.name, HOST_NAME);
     NodeAssert.deepEqual(manifest.allowed_origins, [ORIGIN]);
