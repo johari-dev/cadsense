@@ -350,6 +350,9 @@ const CadFilePrompt = lazy(() =>
 const CadDrawingPanel = lazy(() =>
   import("../cad/drawing/CadDrawingPanel").then((module) => ({ default: module.CadDrawingPanel })),
 );
+const CadCamPanel = lazy(() =>
+  import("../cad/cam/CadCamPanel").then((module) => ({ default: module.CadCamPanel })),
+);
 const CadAutoPreview = lazy(() =>
   import("../cad/CadAutoPreview").then((module) => ({ default: module.CadAutoPreview })),
 );
@@ -1097,6 +1100,7 @@ function ChatViewContent(props: ChatViewProps) {
     cad: cadAvailable,
     files: activeProject !== null,
     drawing: cadAvailable && !!rightPanelState.drawing,
+    cam: cadAvailable && !!rightPanelState.cam,
     agents: agentPanelModel.hasAgents,
     browser: browserTabId !== null && isPreviewSupportedInRuntime(),
   };
@@ -3880,6 +3884,15 @@ function ChatViewContent(props: ChatViewProps) {
           threadRef={activeThreadRef}
           projectId={activeProject.id}
           drawing={rightPanelState.drawing}
+        />
+      </Suspense>
+    ) : rightPanelSection === "cam" && rightPanelState.cam && activeProject ? (
+      <Suspense fallback={null}>
+        <CadCamPanel
+          key={`${activeThreadKey}:cam:${rightPanelState.cam.requestId}`}
+          threadRef={activeThreadRef}
+          projectId={activeProject.id}
+          cam={rightPanelState.cam}
         />
       </Suspense>
     ) : rightPanelSection === "browser" ? (
