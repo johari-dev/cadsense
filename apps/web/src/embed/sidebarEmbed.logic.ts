@@ -9,6 +9,8 @@
 import { OnshapeTabNotDocumentError } from "@cadsense/contracts";
 import * as Schema from "effect/Schema";
 
+import { cadSyncFailureText } from "../cad/CadSyncToast.logic";
+
 /**
  * The project the sidebar shows for its Onshape tab, from the server's answer for the tab's
  * address. `project` is the one the server names, once the app's own list holds it. `none` says
@@ -187,17 +189,22 @@ export function shouldCreateProject(input: {
 const UNCHANGED_SUFFIX = / Existing (?:downloaded|imported) CAD is unchanged\.$/;
 
 /**
- * What the sidebar's import card says for a failed import. Onshape's refusal through a browser
- * session (the server's reason starts "Sign in to Onshape") becomes a short ask, which the card
- * shows with a sign-in link and Try again (`signIn`). The server ends every reason with "Existing
- * ... CAD is unchanged.", which says nothing where there is no CAD yet (`hasCad` false).
+ * What the sidebar's import card says for a failed import, from the import step's `reason` and
+ * the project's last outcome. Onshape's refusal of a signed-out browser (`OnshapeBrowserRefusedError`
+ * with no account) becomes a short ask, which the card shows with a sign-in link and Try again
+ * (`signIn`). Any other Onshape failure is worded as the sync toast words it
+ * (`cadSyncFailureText`). The server ends its own reasons with "Existing ... CAD is unchanged.",
+ * which says nothing where there is no CAD yet (`hasCad` false).
  */
 export function importFailureNote(
   reason: string,
   hasCad: boolean,
+  outcome: Parameters<typeof cadSyncFailureText>[0] | null | undefined,
 ): { readonly signIn: boolean; readonly text: string } {
-  if (reason.startsWith("Sign in to Onshape"))
+  const failure = outcome?.onshapeFailure;
+  if (failure?.error._tag === "OnshapeBrowserRefusedError" && failure.error.account === undefined)
     return { signIn: true, text: "Sign in to Onshape in this browser, then try again." };
+  if (outcome && failure) return { signIn: false, text: cadSyncFailureText(outcome, reason) };
   return { signIn: false, text: hasCad ? reason : reason.replace(UNCHANGED_SUFFIX, "") };
 }
 

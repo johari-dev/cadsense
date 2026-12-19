@@ -109,6 +109,9 @@ export function CadProjectSettings({
         ? SOLIDWORKS_COPY
         : COPY.local;
   const cad = project.cad;
+  // When Onshape asked the access the last operation would have used to wait. Shown until then,
+  // and it holds nothing back: the server fails a start at once, with no call, only while the
+  // access it would choose still waits, and a project switched to another access can sync now.
   const retryAt = cad?.lastOutcome?.retryAt;
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
@@ -119,7 +122,7 @@ export function CadProjectSettings({
     );
     return () => clearTimeout(timer);
   }, [retryAt]);
-  const throttled = !!retryAt && Date.parse(retryAt) > clock;
+  const waiting = !!retryAt && Date.parse(retryAt) > clock;
   const enabled = cad?.enabled !== false;
   const operation = cad?.operation;
   const locked =
@@ -130,7 +133,7 @@ export function CadProjectSettings({
   /** The catalog's name for a root: the workspace-relative path, for a local file. */
   const rootName = (rootElementId: string) =>
     cad?.catalog?.roots.find((root) => root.elementId === rootElementId)?.name;
-  const remoteLocked = locked || !enabled || throttled;
+  const remoteLocked = locked || !enabled;
   const perform = async (action: () => Promise<AtomCommandResult<unknown, unknown>>) => {
     if (pendingRef.current) return;
     pendingRef.current = true;
@@ -212,10 +215,10 @@ export function CadProjectSettings({
         }
       />
       <div className="space-y-4 px-4 pb-4">
-        {throttled && retryAt ? (
+        {waiting && retryAt ? (
           <p role="status" className="text-sm text-muted-foreground">
-            Onshape requests can be tried again after {timestamp(retryAt)}. No automatic retry is
-            scheduled.
+            Onshape asked Cadsense to wait until {timestamp(retryAt)} before it syncs the same way
+            again. No automatic retry is scheduled.
           </p>
         ) : null}
         {runActive ? (

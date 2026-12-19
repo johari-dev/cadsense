@@ -1,8 +1,8 @@
-import {
-  CAD_SYNC_STEPS,
-  type CadOperationApiCalls,
-  type CadOperationProgress,
-} from "@cadsense/contracts";
+/**
+ * A running Onshape sync's toast. When it finishes, the toast says how it ran in one sentence
+ * (`CadSyncToast.logic.ts`).
+ */
+import { CAD_SYNC_STEPS, type CadOperationProgress } from "@cadsense/contracts";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { cn } from "@cadsense/ui/cn";
@@ -38,27 +38,6 @@ export function cadSyncStepText(progress: CadOperationProgress, elapsedSeconds: 
     case "saving":
       return "Saving the model.";
   }
-}
-
-/**
- * The calls a finished sync made. Only a key's are "API calls": Onshape meters those, and not the
- * ones a browser tab makes.
- */
-export function cadSyncCallsText(apiCalls: CadOperationApiCalls): string {
-  return apiCalls.route === "browser-session"
-    ? `${count.format(apiCalls.calls)} ${apiCalls.calls === 1 ? "call" : "calls"}`
-    : calls(apiCalls.calls);
-}
-
-/**
- * How a finished sync reached Onshape, and what that leaves: through the browser nothing is
- * metered, and with an API key the calls left of its yearly limit, never below zero. An outcome
- * recorded before syncs chose a route has none, and shows the count alone.
- */
-export function cadSyncRouteText({ usage, route }: CadOperationApiCalls): string {
-  if (route === "browser-session") return "Through your browser, not metered";
-  const remaining = `${count.format(Math.max(0, usage.limit - usage.used))} remaining this year`;
-  return route === "api-key" ? `With your API key, ${remaining}` : remaining;
 }
 
 function ToastFooter({ start, end }: { start: ReactNode; end: ReactNode }) {
@@ -119,39 +98,4 @@ export function CadSyncProgressDescription({
       />
     </span>
   );
-}
-
-/**
- * A finished sync's toast description: what happened, then whether it read through the browser
- * or with an API key (`cadSyncRouteText`), and with `showApiCalls` the calls this sync used.
- */
-export function CadSyncOutcomeDescription({
-  text,
-  apiCalls,
-  showApiCalls,
-}: {
-  text: string | null;
-  apiCalls: CadOperationApiCalls;
-  showApiCalls: boolean;
-}) {
-  return (
-    <span className="block">
-      {text ? <span className="block">{text}</span> : null}
-      <ToastFooter
-        start={showApiCalls ? cadSyncCallsText(apiCalls) : null}
-        end={cadSyncRouteText(apiCalls)}
-      />
-    </span>
-  );
-}
-
-/** The same for an error toast, as text so it keeps its copy button. */
-export function cadSyncFailureText(
-  reason: string,
-  apiCalls: CadOperationApiCalls | undefined,
-  showApiCalls: boolean,
-): string {
-  if (!apiCalls) return reason;
-  const used = showApiCalls ? `Used ${cadSyncCallsText(apiCalls)}. ` : "";
-  return `${reason} ${used}${cadSyncRouteText(apiCalls)}.`;
 }

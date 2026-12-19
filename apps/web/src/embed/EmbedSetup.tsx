@@ -95,7 +95,7 @@ function ImportFailure({
   readonly retry: ReactNode;
 }) {
   const hasCad = project.cad?.roots.some((root) => root.current !== null) ?? false;
-  const note = importFailureNote(reason, hasCad);
+  const note = importFailureNote(reason, hasCad, project.cad?.lastOutcome);
   return (
     <div data-embed-failure={note.signIn ? "sign-in" : "other"}>
       <p className="mt-1 break-words text-muted-foreground text-xs">{note.text}</p>
