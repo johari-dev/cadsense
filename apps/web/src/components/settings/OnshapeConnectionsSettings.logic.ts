@@ -28,8 +28,7 @@ export const BROWSER_SESSION_CONNECTION_NOTE =
 /**
  * What a connection's row offers. A saved API-key connection offers every action and no note.
  * The built-in browser session connection offers none, because the server refuses each one with
- * `OnshapeBuiltInConnectionError`, and shows `note` in their place. The project connection picker
- * shows the same `note` under a selected built-in connection.
+ * `OnshapeBuiltInConnectionError`, and shows `note` in their place.
  */
 export function onshapeConnectionRow(connectionId: OnshapeConnectionId): {
   readonly actions: readonly OnshapeConnectionAction[];
@@ -38,18 +37,6 @@ export function onshapeConnectionRow(connectionId: OnshapeConnectionId): {
   return isBrowserSessionConnectionId(connectionId)
     ? { actions: [], note: BROWSER_SESSION_CONNECTION_NOTE }
     : { actions: SAVED_CONNECTION_ACTIONS, note: null };
-}
-
-/**
- * What a project says when the connection it names is not in the list for its host. The built-in
- * connection is absent whenever no browser's extension is connected to the server. A sync then
- * runs on the saved connection for the project's host when there is exactly one (see
- * `OnshapeConnections.begin` in the server), and otherwise needs the extension or a choice.
- */
-export function missingOnshapeProjectConnectionMessage(connectionId: OnshapeConnectionId): string {
-  return isBrowserSessionConnectionId(connectionId)
-    ? "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. To sync, open the document in Onshape in a browser that has the extension. Without it, a sync uses your saved connection when there is only one."
-    : "This project's saved connection is unavailable for its Onshape host. Existing CAD stays available offline. Choose a compatible connection before a future sync.";
 }
 
 function comparableOnshapeHost(value: string): string {

@@ -7,7 +7,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   BROWSER_SESSION_CONNECTION_NOTE,
-  missingOnshapeProjectConnectionMessage,
   onshapeConnectionRow,
   onshapeHostsDiffer,
   onshapeKeyBudget,
@@ -144,18 +143,6 @@ describe("Onshape connection rows", () => {
     expect(
       onshapeConnectionRow(OnshapeConnectionId.make("00000000-0000-4000-8000-000000000001")).note,
     ).toBeNull();
-  });
-
-  it("tells a project whose saved API-key connection is gone to choose another", () => {
-    expect(missingOnshapeProjectConnectionMessage(saved)).toBe(
-      "This project's saved connection is unavailable for its Onshape host. Existing CAD stays available offline. Choose a compatible connection before a future sync.",
-    );
-  });
-
-  it("tells a browser session project opened without the extension how to sync again", () => {
-    expect(missingOnshapeProjectConnectionMessage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).toBe(
-      "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. To sync, open the document in Onshape in a browser that has the extension. Without it, a sync uses your saved connection when there is only one.",
-    );
   });
 });
 
