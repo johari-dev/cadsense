@@ -160,6 +160,54 @@ WSL host, or `CADSENSE_POC_HOME` if the launcher sets it.
 - **A page answers 421 "only answers requests addressed to this computer".** Open the server by
   `127.0.0.1`, `localhost` or an IP address, not a DNS name.
 
+## Package a release
+
+```sh
+vp run build
+node scripts/package.ts --release 1.2.3
+node scripts/verify-package.ts --zip release/cadsense-extension-1.2.3-sideload.zip --out release/evidence
+```
+
+`scripts/package.ts` writes one zip per target into `release/`, with the release's version in the
+manifest:
+
+- `cadsense-extension-<release>-store.zip` is for the Chrome Web Store. It has no `key`, because
+  the store refuses an upload with one.
+- `cadsense-extension-<release>-sideload.zip` is for "Load unpacked" after unzipping. It keeps
+  `key`, so it has the ID the native host allows.
+
+Chrome takes one to four integers as a version. A stable `1.2.3` stays `1.2.3`. A nightly
+`1.2.3-nightly.<date>.<run>` becomes `1.2.3.<run>`. The manifest's `version_name` holds the
+release version as written.
+
+`scripts/verify-package.ts` loads a zip in a real Chromium and checks that the service worker
+starts, the running manifest has the package's version, the ID is right, and the toolbar page
+settles. It writes a JSON file and a screenshot per zip.
+
+### In CI and in a release
+
+- **Every pull request.** The `Extension Package` job in `ci.yml` builds, packages and verifies
+  both zips, and uploads them with the evidence as the `browser-extension` artifact.
+- **Every release.** The `extension` job in `release.yml` does the same at the release's version.
+  The desktop release does not wait on it.
+- **Publishing is off.** The `publish_extension` job adds the sideload zip to the GitHub release
+  only when the repository variable `RELEASE_BROWSER_EXTENSION` is `true`. Leave it off until the
+  desktop app ships the native host: without the host, an installed extension can only say that
+  Cadsense desktop isn't installed.
+
+### Before the first store release
+
+- **Ship the host in the desktop app.** Today the host is TypeScript that runs from this repo.
+  Packaged desktop builds register nothing (`host-not-packaged` in `NativeHostRegistration.ts`).
+- **Create the store item, then adopt its ID.** Upload the store zip once by hand. The store gives
+  the item its own ID and public key. Put that key in `public/manifest.json` and its ID in
+  `BROWSER_EXTENSION_ID` (`packages/contracts/src/browserExtension.ts`), so the sideload zip, the
+  store's copy and the host all agree on one ID.
+- **Add the store upload to `publish_extension`.** It needs the Chrome Web Store API's client ID,
+  client secret and refresh token as repository secrets.
+- **Set the install link.** `BROWSER_EXTENSION_INSTALL_URL` in `apps/web/src/browserExtension.ts`
+  is a placeholder, and `BROWSER_EXTENSION_OFFERED` hides the offer until it is real.
+
 ## Other scripts
 
 - `scripts/demo-video.ts` records the toolbar flow in headless Chromium with a drawn cursor, to
