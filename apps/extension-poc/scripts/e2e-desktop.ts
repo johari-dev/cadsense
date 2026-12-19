@@ -64,7 +64,11 @@
  *   first-run-ready.png      the card once a provider is ready, with no reviewer step
  *   first-run-home/          the first-run host's data, and the empty provider homes
  *   failed-N.png   each open tab, when the run stopped early
- *   summary.json   pass or fail for each check, and the server calls the app made
+ *   layout-shifts.json  every layout shift and composer sample of the desktop layout, the
+ *                  sidebar layout and the Onshape sidebar, by phase (`layout-shifts.ts`)
+ *   layout-shifts.txt   the same, each layout's moved elements ranked by the shift they caused
+ *   summary.json   pass or fail for each check, the server calls the app made, and each
+ *                  layout's total shift by phase
  *   home/          the host's data, with the server's under app/
  *
  * Exits non-zero when a check fails.
@@ -87,6 +91,7 @@ import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 
 import { launchWithExtension } from "./chromium.ts";
 import { extensionId } from "./install-host.ts";
+import { dragSidebar, recordLayoutShifts, totalShift } from "./layout-shifts.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
 /**
@@ -175,17 +180,6 @@ async function pageWithoutServer(home: string | null, picture: string) {
   } finally {
     await browser.close();
   }
-}
-
-/** Drags an open sidebar's left edge until the sidebar is `width` px wide, in a 1440 px tab. */
-async function dragSidebar(tab: Page, width: number) {
-  const handle = await tab.locator("#cadsense-poc-panel .cadsense-handle").boundingBox();
-  if (!handle) throw new Error("The sidebar has no resize handle.");
-  await tab.mouse.move(handle.x + handle.width / 2, 450);
-  await tab.mouse.down();
-  await tab.mouse.move(1440 - width, 450, { steps: 12 });
-  await tab.mouse.up();
-  await tab.waitForTimeout(300);
 }
 
 /**
@@ -389,6 +383,8 @@ for (const folder of [home, NodePath.join(home, "app")]) {
  */
 const relaySecret = NodeCrypto.randomBytes(32).toString("base64url");
 const context = await launch(home, relaySecret);
+// What moves on screen in each layout, through the whole run: `layout-shifts.json` and `.txt`.
+const layout = await recordLayoutShifts(context, out);
 
 /**
  * Sends one Onshape call, with the JSON `body` if any, to a host's session relay, as the server
@@ -567,6 +563,17 @@ const rowThreadId = async (row: ReturnType<FrameLocator["locator"]>) =>
   );
 
 const SIDEBAR_WIDTHS = [360, 420, 640, 900] as const;
+/**
+ * The most layout shift the sidebar layout and the Onshape sidebar may add up together, outside
+ * the phases that resize them. Two runs measured 0.35 and 0.49: the agent's drawing and the
+ * comments it writes differ from run to run, and the Model tab moves with them.
+ */
+const SIDEBAR_SHIFT_LIMIT = 0.7;
+/**
+ * The same for the desktop layout. Two runs measured 1.23 and 1.27, most of it the composer leaving the
+ * centre for the bottom on the first message, and the model panel opening beside the chat.
+ */
+const DESKTOP_SHIFT_LIMIT = 1.6;
 
 const checks: Record<string, boolean> = { ...firstRun?.checks };
 const pageErrors: string[] = [];
@@ -683,6 +690,8 @@ try {
   withoutServer = { missing, failed };
 
   const page = context.pages()[0] ?? (await context.newPage());
+  layout.label(page, "desktop");
+  layout.phase("desktop: open, add the model");
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("response", (response) => {
     const url = new URL(response.url());
@@ -849,6 +858,7 @@ try {
 
   // Ask about it, and wait for the server's agent to answer.
   const editor = composer.locator('[contenteditable="true"]');
+  layout.phase("desktop: agent turn");
   await editor.click();
   await editor.pressSequentially(values.prompt, { delay: 5 });
   await editor.press("Enter");
@@ -862,6 +872,7 @@ try {
   answerText = answer;
   await page.screenshot({ path: NodePath.join(out, "answer.png") });
 
+  layout.phase("desktop: model panel, settings, resize");
   // The desktop layout opened the model beside the chat on the thread's first view, and keeps
   // that in storage the sidebar layout below shares.
   desktopPanelOpen = (await frame.locator("[data-preview-panel-mode]").count()) > 0;
@@ -925,6 +936,8 @@ try {
 
   // The same server and data in the sidebar layout, at the Onshape sidebar's width.
   const side = await context.newPage();
+  layout.label(side, "sidebar");
+  layout.phase("sidebar: open, Threads tab");
   side.on("pageerror", (error) => pageErrors.push(`sidebar: ${error.message}`));
   await side.setViewportSize({ width: 420, height: 900 });
   await side.goto(`chrome-extension://${extensionId}/desktop.html?embed=sidebar`);
@@ -963,12 +976,14 @@ try {
   density.threads = { ...density.threads, ...threadsChrome };
   checks["the Threads tab has no desktop footer, and the sidebar one New thread button"] =
     threadsChrome.footers === 0 && threadsChrome.newThreadButtons === 1;
+  layout.phase("sidebar: resize (Threads tab)");
   for (const width of [360, 420] as const) {
     await side.setViewportSize({ width, height: 900 });
     await side.waitForTimeout(400);
     threadsTab.overflow[`sidebar ${width}`] = await threadsTabOverflow(sidebar);
     await side.screenshot({ path: NodePath.join(out, `sidebar-threads-${width}.png`) });
   }
+  layout.phase("sidebar: open the thread in Chat, header, tabs");
   checks["the Threads tab fits the sidebar at 360 and 420 px"] =
     threadsTab.overflow["sidebar 360"] === 0 && threadsTab.overflow["sidebar 420"] === 0;
   // Choosing a thread shows it in the Chat tab.
@@ -1054,6 +1069,7 @@ try {
   await sidebar.locator('[data-embed-tab="chat"]').click();
 
   // The gear opens the desktop's settings over the sidebar, inside its 420 px.
+  layout.phase("sidebar: settings");
   await sidebar.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = sidebar.getByRole("dialog", { name: "Settings" });
   await settings.waitFor({ timeout: 30_000 });
@@ -1094,6 +1110,7 @@ try {
   // The one-column layout holds at every width the Onshape page can drag the sidebar to. Past
   // 768 px the desktop's models column used to show beside the chat.
   const columnAt: number[] = [];
+  layout.phase("sidebar: resize 360-900 (Chat tab)");
   for (const width of SIDEBAR_WIDTHS) {
     await side.setViewportSize({ width, height: 900 });
     await side.waitForTimeout(400);
@@ -1105,7 +1122,10 @@ try {
   // The Model tab is the desktop's right panel: the panel's title row (scene picker, Sync, brief)
   // joins the shell's header, and the model sits over its comments list. 420 by 760 is the
   // layout the design was drawn for.
+  layout.phase("sidebar: resize to 420 x 760");
   await side.setViewportSize({ width: 420, height: 760 });
+  await side.waitForTimeout(400);
+  layout.phase("sidebar: Model tab");
   const modelPanel = sidebar.locator('[data-embed-panel="model"]');
   const modelList = modelPanel.locator('[aria-label="CAD comments"]');
   const cameraToolbar = modelPanel.getByRole("toolbar", { name: "CAD camera views" });
@@ -1184,6 +1204,7 @@ try {
     pinToView.expanded &&
     (pinToView.canvasChanged || JSON.stringify(pinBefore) !== JSON.stringify(pinAfter));
   await side.screenshot({ path: NodePath.join(out, "sidebar-model-pinned.png") });
+  layout.phase("sidebar: resize (Model tab)");
   await side.setViewportSize({ width: 360, height: 760 });
   await side.waitForTimeout(600);
   modelLayout["360"] = await measureModel();
@@ -1194,6 +1215,7 @@ try {
     density.cube["420"],
   ].every((cover) => JSON.stringify(cover) === JSON.stringify({ home: 0, cube: 0 }));
   await side.setViewportSize({ width: 420, height: 760 });
+  layout.phase("sidebar: Model and Comments tabs, chat cards");
 
   // A long unbroken title wraps in the list instead of running out of it (a QA run found titles
   // cut off in a 313 px card). The row's own title element gets one.
@@ -1284,6 +1306,7 @@ try {
   await side.screenshot({ path: NodePath.join(out, "sidebar-resolved.png") });
 
   // Each tab at the narrowest and the usual width.
+  layout.phase("sidebar: resize (each tab)");
   for (const width of [360, 420]) {
     await side.setViewportSize({ width, height: 760 });
     for (const name of ["chat", "comments", "threads"] as const) {
@@ -1293,6 +1316,7 @@ try {
     }
   }
   await side.setViewportSize({ width: 420, height: 900 });
+  layout.phase("sidebar: Chat tab, copy");
 
   // The app's copy buttons work in the frame: the extension page allows it the clipboard.
   await sidebar.locator('[data-embed-tab="chat"]').click();
@@ -1310,6 +1334,16 @@ try {
       () => true,
       () => false,
     );
+
+  // The composer grows by three lines and shrinks back, with the chat at its end, as it does when
+  // a drawer opens over it and closes: the layout-shift record shows what the chat does then.
+  layout.phase("sidebar: composer grows and shrinks");
+  await seeded.click();
+  await seeded.press("ControlOrMeta+End");
+  for (let line = 0; line < 3; line++) await seeded.press("Shift+Enter");
+  await side.waitForTimeout(800);
+  for (let line = 0; line < 3; line++) await seeded.press("Backspace");
+  await side.waitForTimeout(800);
 
   // Enter sends at the sidebar's width, as on a desktop, and the composer keeps the focus. A
   // phone as narrow gets a new line and loses the focus.
@@ -1374,6 +1408,7 @@ try {
       }),
     drawingPrompt,
   );
+  layout.phase("sidebar: agent turn (drawing prompt)");
   await seeded.click();
   await seeded.pressSequentially(` ${drawingPrompt}`, { delay: 5 });
   await seeded.press("Enter");
@@ -1398,6 +1433,7 @@ try {
     () => false,
   );
   const drawingArrivedAt = Date.now();
+  layout.phase("sidebar: drawing in the Model tab");
   const floatingSeen = (view: Frame | FrameLocator) =>
     view.locator("body").evaluate((body) => "e2eFloatingSeen" in body.dataset);
   floatingView.sidebar = await floatingSeen(sidebar);
@@ -1457,6 +1493,7 @@ try {
 
   // "Open in a full tab": the extension opens its own page again, which passes the token again.
   // The new tab shows the same thread in the desktop layout, read from the server.
+  layout.phase("sidebar: full tab, new thread");
   const sideRoute = await sidebar.locator("body").evaluate(() => location.pathname);
   const full = await openFullTab(sidebar);
   const fullApp = full.frameLocator("#app");
@@ -1507,6 +1544,8 @@ try {
     // The real placement: the sidebar inside an Onshape page, bound to its document.
     const logStart = NodeFS.existsSync(hostLog) ? NodeFS.statSync(hostLog).size : 0;
     const tab = await context.newPage();
+    layout.label(tab, "onshape sidebar");
+    layout.phase("onshape: open the sidebar, import");
     // Errors from this extension's script in the Onshape page. Onshape's own are not this run's.
     tab.on("pageerror", (error) => {
       if (/extension context invalidated/i.test(error.message)) reloadErrors.push(error.message);
@@ -1705,6 +1744,7 @@ try {
       await tab.waitForTimeout(300);
       return panelWidth();
     };
+    layout.phase("onshape: resize by dragging, Threads, follow tabs");
     const startWidth = await panelWidth();
     const narrowed = await dragTo(startWidth - 60);
     draggedWidths = { start: startWidth, narrowed };
@@ -2058,6 +2098,37 @@ try {
   await context.close();
 }
 
+// What moved on screen: each layout's total, and its total in each phase of the run.
+layout.write("layout-shifts");
+const layoutShift = Object.fromEntries(
+  ["desktop", "sidebar", "onshape sidebar"].map((page) => {
+    const shifts = layout.shifts(page);
+    const phases = [...new Set(shifts.map((shift) => shift.phase))];
+    return [
+      page,
+      {
+        total: totalShift(shifts),
+        byPhase: Object.fromEntries(
+          phases.map((phase) => [
+            phase,
+            totalShift(shifts.filter((shift) => shift.phase === phase)),
+          ]),
+        ),
+      },
+    ];
+  }),
+);
+
+// Outside the phases that resize a page on purpose, the layouts move no more than they did once
+// the sidebar's sync drawer kept one height, with a margin for the agent's own pace.
+const settledShift = (page: string) =>
+  totalShift(layout.shifts(page).filter((shift) => !shift.phase.includes("resize")));
+checks[
+  `the sidebar layouts' layout shift outside resizes stays at or under ${SIDEBAR_SHIFT_LIMIT}`
+] = settledShift("sidebar") + settledShift("onshape sidebar") <= SIDEBAR_SHIFT_LIMIT;
+checks[
+  `the desktop layout's layout shift outside resizes stays at or under ${DESKTOP_SHIFT_LIMIT}`
+] = settledShift("desktop") <= DESKTOP_SHIFT_LIMIT;
 checks["the page had no script errors"] = pageErrors.length === 0;
 checks["every server call was authorized"] =
   serverCalls.length > 0 && serverCalls.every((call) => !call.startsWith("401"));
@@ -2090,6 +2161,7 @@ finish(checks, {
   headerMenu,
   threadsTab,
   reloadErrors,
+  layoutShift,
   pageErrors,
   frameUrl,
   serverCalls: [...new Set(serverCalls)],

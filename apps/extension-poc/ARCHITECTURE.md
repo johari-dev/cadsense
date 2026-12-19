@@ -711,6 +711,11 @@ revision, or "unknown" with why.
   - A failed sync still sends the message, and the drawer says why (`cadSyncFailureText`), with
     Retry, which waits until the reply has finished. Past 10 seconds a sync offers "Send now",
     which cancels it: the server starts no turn while a sync holds the project.
+  - The drawer keeps one height from the check to the end of the flow: every state fills the same
+    three rows (a title, a detail line cut short with the whole of it on hover, and an action
+    row), so the composer and the chat over it move once when it opens and once, in a short
+    glide, when it closes. A message sent from a note keeps the drawer open into the check.
+    The e2e's step 8 measures this at 420 and 360 px (`scripts/layout-shifts.ts`).
   - The Sync button and the gate start syncs and await their outcome through one hook,
     `apps/web/src/cad/useCadSync.ts`.
 - `EmbedServerReport.tsx`, mounted at the app's root in both layouts when an extension page
@@ -1023,7 +1028,9 @@ brings back the Cadsense button.
   workspace's revision from the document's summary, which a signed-out tab may read, and gives
   the model a snapshot record in its own database, as a signed-out tab cannot download one.
   Everything between, the server, the host and the tab, is real. The sync after Yes fails, signed
-  out, so only the failed state's drawer is seen with a real sync.
+  out, so only the failed state's drawer is seen with a real sync. The step holds Onshape's
+  answers in its own browser to show "Checking" and "Send now", and writes the chat it checks
+  the drawer over into the model's read tables.
 - The check compares the whole document's revision. An edit in any tab of the document, not
   only the synced one, reads as a change, as it does for the sync itself.
 - A change of route costs a full import in one case only (see "The route of an operation"): the

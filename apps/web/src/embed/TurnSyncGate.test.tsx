@@ -292,7 +292,8 @@ describe("the sidebar's hold at Send", () => {
     expect(holds.at(-1)).toBe("syncing");
     expect(send).not.toHaveBeenCalled();
     end("succeeded");
-    await settle();
+    // The drawer glides shut, then goes.
+    await settle(1_000);
     expect(send).toHaveBeenCalledOnce();
     expect(render()).toBeNull();
   });
@@ -310,6 +311,7 @@ describe("the sidebar's hold at Send", () => {
     control(render(), "No")!.onClick!();
     expect(send).toHaveBeenCalledOnce();
     expect(state.sync).not.toHaveBeenCalled();
+    await settle(1_000);
     expect(render()).toBeNull();
     // The same edit: no question.
     hold();
@@ -396,7 +398,7 @@ describe("the sidebar's hold at Send", () => {
     await settle();
     expect(state.sync).toHaveBeenCalledTimes(2);
     retried("succeeded");
-    await settle();
+    await settle(1_000);
     expect(render()).toBeNull();
     expect(send).toHaveBeenCalledOnce();
   });
@@ -435,9 +437,9 @@ describe("the sidebar's hold at Send", () => {
     await settle();
     expect(send).toHaveBeenCalledOnce();
     expect(state.sync).not.toHaveBeenCalled();
-    expect(text(render())).toContain(
-      "Wall review is running in this project. Sync after it finishes. Sent with the last synced model.",
-    );
+    const blocked = text(render());
+    expect(blocked).toContain("Wall review is running in this project. Sync after it finishes.");
+    expect(blocked).toContain("Sent with the last synced model.");
   });
 
   it("sends with nothing shown when the check cannot tell or fails (9)", async () => {
@@ -477,7 +479,7 @@ describe("the sidebar's hold at Send", () => {
     // The server refuses a turn while the sync holds the project: it sends once that ends.
     expect(send).not.toHaveBeenCalled();
     end("cancelled");
-    await settle();
+    await settle(1_000);
     expect(send).toHaveBeenCalledOnce();
     expect(render()).toBeNull();
   });
@@ -489,6 +491,7 @@ describe("the sidebar's hold at Send", () => {
     await settle();
     render();
     window.dispatchEvent(Object.assign(new Event("keydown"), { key: "Escape" }));
+    await settle(1_000);
     expect(render()).toBeNull();
     expect(send).not.toHaveBeenCalled();
     expect(holds.at(-1)).toBe("none");

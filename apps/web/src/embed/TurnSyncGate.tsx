@@ -16,6 +16,11 @@
  *    to ask again.
  * 6. Up to date, or the check could not tell: nothing shows, and the message sends.
  *
+ * Steps 1 to 4 show in one frame (`Frame`) of one height: a title row, a detail line cut short
+ * with its whole text on hover, and an action row. So the composer grows once when the drawer
+ * opens, holds its height while the flow runs, and shrinks once, in a short glide, when it ends.
+ * A message sent while a note shows keeps the drawer open into the check.
+ *
  * No covers the revision the user said it to (`rememberDeclined`). A steer, a key-only project and
  * a project with no snapshot are not checked (`turnSyncCheck`), and while another chat in the
  * project runs, the message sends with `cadSyncBlocker`'s words (`turnSyncStep`).
@@ -34,6 +39,7 @@ import { Button } from "@cadsense/ui/button";
 import { cn } from "@cadsense/ui/cn";
 import { ArrowsClockwiseIcon, CheckIcon, WarningCircleIcon, XIcon } from "@cadsense/ui/icons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 import { cadSyncBlocker } from "../cad/CadProjectState";
 import { cadSyncStepText } from "../cad/CadSyncToast";
@@ -50,6 +56,11 @@ import { declinedRevision, rememberDeclined, turnSyncCheck, turnSyncStep } from 
 const CHECKING_SHOWN_AFTER_MS = 500;
 /** How long a sync before a message runs before "Send now" is offered. */
 const SEND_NOW_AFTER_MS = 10_000;
+/**
+ * When the drawer goes after it starts to glide shut: past the glide's 160 ms
+ * (`turn-sync-drawer-close` in index.css), so it is gone only once it is flat.
+ */
+const CLOSE_MS = 200;
 
 /** What `ChatView` asks of the gate: hold a message's send until the check settles. */
 export interface TurnSyncGateHandle {
@@ -65,8 +76,8 @@ export interface TurnSyncGateHandle {
 export type TurnSyncHold = "none" | "checking" | "asking" | "syncing";
 
 type CadOperationId = CadOperationOutcome["operationId"];
-type View =
-  | { readonly kind: "idle" }
+/** What the drawer shows while it is open. */
+type OpenView =
   | { readonly kind: "checking"; readonly shown: boolean }
   | { readonly kind: "asking"; readonly root: CadSyncRoot; readonly revision: string }
   | {
@@ -88,6 +99,22 @@ type View =
     }
   | { readonly kind: "blocked"; readonly reason: string }
   | { readonly kind: "synced" };
+/** Closed, open, or gliding shut with what it showed last. */
+type View =
+  | { readonly kind: "idle" }
+  | OpenView
+  | { readonly kind: "closing"; readonly last: OpenView };
+
+/** The drawer's view when it shows on screen, or null: closed, closing, or a check still unshown. */
+const openOf = (view: View): OpenView | null =>
+  view.kind === "idle" || view.kind === "closing" || (view.kind === "checking" && !view.shown)
+    ? null
+    : view;
+
+/** Whether the person asked for less motion: then the drawer closes at once. */
+const reducedMotion = () =>
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const holdOf = (view: View): TurnSyncHold =>
   view.kind === "asking"
@@ -141,9 +168,24 @@ export default function TurnSyncGate({
   const latest = useRef({ project, threads });
   latest.current = { project, threads };
 
-  const show = (next: View) => {
+  const set = (next: View) => {
     viewRef.current = next;
     setView(next);
+  };
+  /**
+   * Shows `next`. A drawer on screen that `next` closes glides shut first, keeping what it
+   * showed, so the composer shrinks once and the chat follows it down.
+   */
+  const show = (next: View) => {
+    const now = viewRef.current;
+    if (next.kind === "idle" && now.kind === "closing") return;
+    const open = openOf(now);
+    if (next.kind !== "idle" || open === null || reducedMotion()) return set(next);
+    const closing: View = { kind: "closing", last: open };
+    set(closing);
+    setTimeout(() => {
+      if (viewRef.current === closing) set({ kind: "idle" });
+    }, CLOSE_MS);
   };
   /** Sends the held message, once. */
   const release = () => {
@@ -216,7 +258,9 @@ export default function TurnSyncGate({
     }
     const mine = ++turn.current;
     pending.current = send;
-    show({ kind: "checking", shown: false });
+    // A drawer already on screen (a note, or one gliding shut) stays open as the check: closing
+    // it for the half second before "Checking" shows would bounce the composer.
+    show({ kind: "checking", shown: openOf(now) !== null || now.kind === "closing" });
     setTimeout(() => {
       if (mine === turn.current && viewRef.current.kind === "checking")
         show({ kind: "checking", shown: true });
@@ -324,32 +368,40 @@ export default function TurnSyncGate({
     turn.current++;
     show({ kind: "idle" });
   };
-  const operationId = view.kind === "syncing" ? view.operationId : null;
+  // A closing drawer keeps showing what it showed while it glides shut.
+  const shownView = view.kind === "closing" ? view.last : view;
+  const operationId = shownView.kind === "syncing" ? shownView.operationId : null;
   const progress =
     operationId !== null && AsyncResult.isSuccess(progressState)
       ? progressState.value.find((entry) => entry.operationId === operationId)
       : undefined;
 
-  switch (view.kind) {
-    case "idle":
-      return null;
+  if (shownView.kind === "idle" || (shownView.kind === "checking" && !shownView.shown)) return null;
+  const closing = view.kind === "closing";
+  switch (shownView.kind) {
     case "checking":
-      if (!view.shown) return null;
       return (
-        <Drawer state="checking">
-          <span className="flex items-center gap-2 text-muted-foreground">
-            <ArrowsClockwiseIcon className="size-3.5 shrink-0" aria-hidden />
-            Checking Onshape for changes
-          </span>
+        <Drawer state={closing ? "closing" : "checking"}>
+          <Frame
+            icon={<ArrowsClockwiseIcon className="size-3.5 text-muted-foreground" aria-hidden />}
+          >
+            <Title className="font-normal text-muted-foreground">
+              Checking Onshape for changes
+            </Title>
+            <Detail />
+            <Actions />
+          </Frame>
         </Drawer>
       );
     case "asking":
       return (
-        <Drawer state="asking">
-          <Row icon={<ArrowsClockwiseIcon className="size-3.5 text-(--accent-text)" aria-hidden />}>
-            <p className="font-medium text-foreground">Do you want to sync the CAD?</p>
-            <p className="text-muted-foreground">Onshape has changes since the last sync.</p>
-            <div className="mt-1.5 flex items-center gap-1">
+        <Drawer state={closing ? "closing" : "asking"}>
+          <Frame
+            icon={<ArrowsClockwiseIcon className="size-3.5 text-(--accent-text)" aria-hidden />}
+          >
+            <Title>Do you want to sync the CAD?</Title>
+            <Detail>Onshape has changes since the last sync.</Detail>
+            <Actions>
               <Button size="xs" onClick={() => answer("yes")}>
                 Yes
               </Button>
@@ -359,113 +411,130 @@ export default function TurnSyncGate({
               <Button size="xs" variant="ghost" onClick={() => answer("always")}>
                 Always
               </Button>
-            </div>
-          </Row>
+            </Actions>
+          </Frame>
         </Drawer>
       );
     case "syncing": {
       const step = progress ? CAD_SYNC_STEPS.indexOf(progress.step) : -1;
       return (
-        <Drawer state="syncing">
-          <Row
+        <Drawer state={closing ? "closing" : "syncing"}>
+          <Frame
             icon={<ArrowsClockwiseIcon className="size-3.5 text-muted-foreground" aria-hidden />}
           >
-            <p className="font-medium text-foreground">Syncing the CAD</p>
-            <p className="text-muted-foreground">
-              {progress ? `${cadSyncStepText(progress, 0)} ` : ""}
-              {view.holding ? "Your message sends when it is done." : ""}
-            </p>
-            <span className="mt-1.5 flex gap-[3px]" aria-hidden>
-              {CAD_SYNC_STEPS.map((name, position) => (
-                <span
-                  key={name}
-                  className={cn(
-                    "h-[3px] flex-1 rounded-full",
-                    position < step
-                      ? "bg-muted-foreground/70"
-                      : position === step
-                        ? "bg-foreground"
-                        : "bg-muted",
-                  )}
-                />
-              ))}
-            </span>
-            {view.slow && view.holding ? (
-              <div className="mt-1.5">
-                <Button size="xs" variant="outline" disabled={view.cancelling} onClick={sendNow}>
+            <Title>
+              <span className="shrink-0">Syncing the CAD</span>
+              {progress ? (
+                <ClampedLine className="font-normal text-muted-foreground">
+                  {cadSyncStepText(progress, 0)}
+                </ClampedLine>
+              ) : null}
+            </Title>
+            <Detail>{shownView.holding ? "Your message sends when it is done." : ""}</Detail>
+            <Actions>
+              <span className="flex flex-1 gap-[3px]" aria-hidden>
+                {CAD_SYNC_STEPS.map((name, position) => (
+                  <span
+                    key={name}
+                    className={cn(
+                      "h-[3px] flex-1 rounded-full",
+                      position < step
+                        ? "bg-muted-foreground/70"
+                        : position === step
+                          ? "bg-foreground"
+                          : "bg-muted",
+                    )}
+                  />
+                ))}
+              </span>
+              {shownView.slow && shownView.holding ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  className="ms-1"
+                  disabled={shownView.cancelling}
+                  onClick={sendNow}
+                >
                   Send now
                 </Button>
-              </div>
-            ) : null}
-          </Row>
+              ) : null}
+            </Actions>
+          </Frame>
         </Drawer>
       );
     }
     case "failed":
       return (
-        <Drawer state="failed" data-variant="error">
-          <Row
+        <Drawer state={closing ? "closing" : "failed"} data-variant="error">
+          <Frame
             icon={<WarningCircleIcon className="size-3.5 text-error-foreground" aria-hidden />}
             onDismiss={dismiss}
           >
-            <p className="font-medium text-error-foreground">Could not sync.</p>
-            <p className="text-muted-foreground">
-              {view.sent ? `Sent with the last synced model. ${view.reason}` : view.reason}
-            </p>
-            <div className="mt-1.5 flex items-center gap-2">
-              {view.retryWaiting ? (
+            <Title className="text-error-foreground">Could not sync.</Title>
+            <Detail>
+              {shownView.sent
+                ? `Sent with the last synced model. ${shownView.reason}`
+                : shownView.reason}
+            </Detail>
+            <Actions>
+              {shownView.retryWaiting ? (
                 <span className="text-muted-foreground">Syncs when this reply finishes.</span>
               ) : (
                 <Button size="xs" variant="outline" onClick={retry}>
                   Retry
                 </Button>
               )}
-            </div>
-          </Row>
+            </Actions>
+          </Frame>
         </Drawer>
       );
     case "blocked":
       return (
-        <Drawer state="blocked">
-          <Row onDismiss={dismiss}>
-            <p className="text-muted-foreground">
-              {`${view.reason} Sent with the last synced model.`}
-            </p>
-          </Row>
+        <Drawer state={closing ? "closing" : "blocked"}>
+          <Frame onDismiss={dismiss}>
+            <Title className="font-normal text-muted-foreground">
+              <ClampedLine>{shownView.reason}</ClampedLine>
+            </Title>
+            <Detail>Sent with the last synced model.</Detail>
+            <Actions />
+          </Frame>
         </Drawer>
       );
     case "synced":
+      // The note that stays after a flow: one line, outside the frame.
       return (
-        <Drawer state="synced">
-          <Menu>
-            <MenuTrigger
-              render={
-                <button
-                  type="button"
-                  className="flex items-center gap-1 text-tertiary-foreground hover:text-foreground"
-                />
-              }
-            >
-              <CheckIcon className="size-3" aria-hidden />
-              Synced before sending
-            </MenuTrigger>
-            <MenuPopup align="start" side="top" className="max-w-64">
-              <div className="px-2 py-1.5 text-xs">
-                <p className="font-medium text-foreground">Synced before sending</p>
-                <p className="text-muted-foreground">
-                  This sidebar syncs Onshape changes before each message, without asking.
-                </p>
-              </div>
-              <MenuItem
-                onClick={() => {
-                  savePreference("ask");
-                  dismiss();
-                }}
+        <Drawer state={closing ? "closing" : "synced"}>
+          <div className="pb-2">
+            <Menu>
+              <MenuTrigger
+                render={
+                  <button
+                    type="button"
+                    className="flex items-center gap-1 text-tertiary-foreground hover:text-foreground"
+                  />
+                }
               >
-                Ask before syncing
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
+                <CheckIcon className="size-3" aria-hidden />
+                Synced before sending
+              </MenuTrigger>
+              <MenuPopup align="start" side="top" className="max-w-64">
+                <div className="px-2 py-1.5 text-xs">
+                  <p className="font-medium text-foreground">Synced before sending</p>
+                  <p className="text-muted-foreground">
+                    This sidebar syncs Onshape changes before each message, without asking.
+                  </p>
+                </div>
+                <MenuItem
+                  onClick={() => {
+                    savePreference("ask");
+                    dismiss();
+                  }}
+                >
+                  Ask before syncing
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          </div>
         </Drawer>
       );
   }
@@ -473,31 +542,40 @@ export default function TurnSyncGate({
 
 /**
  * The composer's top drawer (`.chat-composer-top-drawer` in index.css), where approvals and
- * questions also ask: neutral, or tinted for an error.
+ * questions also ask: neutral, or tinted for an error. `closing` glides it shut
+ * (`[data-turn-sync="closing"]` in index.css), so the composer shrinks once, smoothly, and the
+ * chat over it follows instead of jumping.
  */
 function Drawer({
   state,
   "data-variant": variant,
   children,
 }: {
-  readonly state: View["kind"];
+  readonly state: Exclude<View["kind"], "idle">;
   readonly "data-variant"?: "error";
   readonly children: ReactNode;
 }) {
   return (
     <div
-      className="chat-composer-top-drawer px-3 pt-2 text-xs sm:px-4"
+      className="chat-composer-top-drawer turn-sync-drawer px-3 pt-2 text-xs sm:px-4"
       data-chat-composer-top-drawer="true"
       data-turn-sync={state}
       data-variant={variant}
     >
-      {children}
+      <div className="turn-sync-drawer-body">
+        <div className="min-h-0 overflow-hidden">{children}</div>
+      </div>
     </div>
   );
 }
 
-/** One drawer row: an icon, the text, and a dismiss button when the note can go. */
-function Row({
+/**
+ * The drawer's one frame, the same height in every state of a flow: a title row (`Title`), a
+ * detail line (`Detail`) and an action row (`Actions`), each of a fixed height. A state leaves a
+ * row empty rather than dropping it, and a line that does not fit is cut short, so nothing a
+ * state shows changes the drawer's height. The icon and the dismiss button sit in the title row.
+ */
+function Frame({
   icon,
   onDismiss,
   children,
@@ -507,14 +585,74 @@ function Row({
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex items-start gap-2 pb-2">
-      {icon ? <span className="mt-0.5 shrink-0">{icon}</span> : null}
-      <div className="min-w-0 flex-1 leading-[1.4]">{children}</div>
+    <div className="flex gap-2 pb-2">
+      {icon ? <span className="flex h-5 shrink-0 items-center">{icon}</span> : null}
+      <div className="min-w-0 flex-1">{children}</div>
       {onDismiss ? (
         <Button size="icon-micro" variant="ghost-muted" aria-label="Dismiss" onClick={onDismiss}>
           <XIcon />
         </Button>
       ) : null}
     </div>
+  );
+}
+
+/** The frame's title row: one line, as tall as the dismiss button. */
+function Title({
+  className,
+  children,
+}: {
+  readonly className?: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex h-5 min-w-0 items-center gap-2 font-medium text-foreground [&>*]:min-w-0",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The frame's detail line, cut short to one line. Empty, it keeps its height. */
+function Detail({ children = "" }: { readonly children?: string }) {
+  return (
+    <div className="flex h-4 min-w-0 items-center text-muted-foreground">
+      <ClampedLine>{children}</ClampedLine>
+    </div>
+  );
+}
+
+/** The frame's action row: as tall as its buttons, whatever it holds. */
+function Actions({ children }: { readonly children?: ReactNode }) {
+  return <div className="mt-1.5 flex h-7 min-w-0 items-center gap-1 dense:h-6">{children}</div>;
+}
+
+/**
+ * Text cut short with an ellipsis where it does not fit its line. Hovering a line that was cut
+ * shows the whole of it in a tooltip.
+ */
+function ClampedLine({
+  className,
+  children,
+}: {
+  readonly className?: string;
+  readonly children: string;
+}) {
+  const line = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const cut = () => line.current !== null && line.current.scrollWidth > line.current.clientWidth;
+  return (
+    <Tooltip open={open} onOpenChange={(next) => setOpen(next && cut())}>
+      <TooltipTrigger
+        render={<span ref={line} className={cn("block min-w-0 flex-1 truncate", className)} />}
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipPopup className="max-w-72">{children}</TooltipPopup>
+    </Tooltip>
   );
 }
