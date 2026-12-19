@@ -1,9 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalFetch:off
 /**
  * The credential the browser extension's host gets for the extension's pages, through a real
- * server process: `src/bin.ts` started as the desktop starts it, with its token in the bootstrap
- * envelope on fd 3, on a temporary data folder. Its idle time and its renewal are tested with a
- * test clock in `EnvironmentAuth.test.ts`. Here is what only a running server shows.
+ * server process (`realServer.testUtil.ts`) on a temporary data folder. Its idle time and its
+ * renewal are tested with a test clock in `EnvironmentAuth.test.ts`, and what it may do in
+ * `extensionSessionScope.test.ts`. Here is what only a running server shows.
  *
  * Ways this could fail, written before the code:
  *
@@ -18,82 +18,26 @@
  *    server process that crashed, still accepts a credential from before.
  * 6. The server writes the credential or the desktop's token to its log.
  */
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
-import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeStream from "node:stream";
 
 import { BROWSER_EXTENSION_SESSION_PATH, ONSHAPE_SESSION_RELAY_PATH } from "@cadsense/contracts";
 import { afterAll, assert, beforeAll, it } from "@effect/vitest";
 
-const serverBin = NodePath.resolve(import.meta.dirname, "../bin.ts");
+import { freePort, type RealServer, sleep, startRealServer } from "./realServer.testUtil.ts";
+
 const DESKTOP_TOKEN = "the-desktop-token-for-this-test";
-
-const freePort = () =>
-  new Promise<number>((resolve, reject) => {
-    const probe = NodeNet.createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      probe.close(() =>
-        typeof address === "object" && address !== null ? resolve(address.port) : reject(),
-      );
-    });
-  });
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 let baseDir = "";
 let port = 0;
-let httpUrl = "";
-let server: NodeChildProcess.ChildProcess | null = null;
+let server: RealServer;
 
-/** Starts the server as the desktop does, and resolves once it answers its own token. */
-const startServer = async () => {
-  const child = NodeChildProcess.spawn(process.execPath, [serverBin, "--bootstrap-fd", "3"], {
-    cwd: baseDir,
-    env: { ...process.env, CADSENSE_HOME: "", CADSENSE_TELEMETRY_ENABLED: "false" },
-    stdio: ["ignore", "pipe", "pipe", "pipe"],
-  });
-  let output = "";
-  child.stdout?.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
-  child.stderr?.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
-  const bootstrap = child.stdio[3];
-  if (!(bootstrap instanceof NodeStream.Writable)) throw new Error("No bootstrap pipe.");
-  bootstrap.end(
-    `${JSON.stringify({ port, cadsenseHome: baseDir, host: "127.0.0.1", desktopBootstrapToken: DESKTOP_TOKEN })}\n`,
-  );
-  server = child;
-  for (let waited = 0; waited < 90_000; waited += 250) {
-    if (child.exitCode !== null)
-      throw new Error(`The server exited with ${child.exitCode}: ${output.slice(-2_000)}`);
-    if ((await session(DESKTOP_TOKEN).catch(() => null)) === true) return;
-    await sleep(250);
-  }
-  throw new Error(`The server did not start: ${output.slice(-2_000)}`);
+const start = async () => {
+  server = await startRealServer({ baseDir, port, token: DESKTOP_TOKEN });
 };
-
-const stopServer = async () => {
-  const child = server;
-  server = null;
-  if (!child || child.exitCode !== null) return;
-  const exited = new Promise((resolve) => child.once("exit", resolve));
-  child.kill("SIGKILL");
-  await exited;
-};
-
 const call = (method: string, path: string, token: string | null, body?: unknown) =>
-  fetch(new URL(path, httpUrl), {
-    method,
-    headers: {
-      ...(token === null ? {} : { authorization: `Bearer ${token}` }),
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
-    signal: AbortSignal.timeout(5_000),
-  });
+  server.request(method, path, token, body);
 
 const session = async (token: string) => {
   const answer: unknown = await (await call("GET", "api/auth/session", token)).json();
@@ -118,43 +62,18 @@ const issue = async (token: string | null) => {
   return { token: grant.token, sessionId: grant.sessionId };
 };
 
-/** Opens the app's websocket with `token`, as the web app does: a ticket, then the socket. */
-const openSocket = async (token: string) => {
-  const issued = await call("POST", "api/auth/websocket-ticket", token);
-  assert.equal(issued.status, 200);
-  const { ticket } = (await issued.json()) as { ticket: string };
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?wsTicket=${ticket}`);
-  const messages: string[] = [];
-  socket.addEventListener("message", (event) => messages.push(String(event.data)));
-  const closed = new Promise<void>((resolve) => socket.addEventListener("close", () => resolve()));
-  await new Promise<void>((resolve, reject) => {
-    socket.addEventListener("open", () => resolve());
-    socket.addEventListener("error", () => reject(new Error("The websocket did not open.")));
-  });
-  /** One RPC the web app makes, and whether it answered with success. */
-  const probe = async (id: string) => {
-    socket.send(
-      JSON.stringify({ _tag: "Request", id, tag: "server.probe", payload: {}, headers: [] }),
-    );
-    for (let waited = 0; waited < 10_000; waited += 50) {
-      const answer = messages.find((message) => message.includes(`"requestId":"${id}"`));
-      if (answer) return answer.includes('"Success"');
-      await sleep(50);
-    }
-    return false;
-  };
-  return { socket, closed, probe };
-};
+/** Whether one RPC the web app makes answers with success. */
+const probe = async (socket: Awaited<ReturnType<RealServer["openSocket"]>>) =>
+  (await socket.rpc("server.probe", {})).ok;
 
 beforeAll(async () => {
   baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-extension-session-"));
   port = await freePort();
-  httpUrl = `http://127.0.0.1:${port}/`;
-  await startServer();
+  await start();
 }, 120_000);
 
 afterAll(async () => {
-  await stopServer();
+  await server?.stop();
   NodeFS.rmSync(baseDir, { recursive: true, force: true });
 });
 
@@ -174,9 +93,9 @@ it("2, 3: runs the web app, and the relay routes refuse it", async () => {
 
   assert.equal(await session(grant.token), true);
   assert.equal((await call("GET", "api/orchestration/shell", grant.token)).status, 200);
-  const socket = await openSocket(grant.token);
-  assert.isTrue(await socket.probe("1"));
-  socket.socket.close();
+  const socket = await server.openSocket(grant.token);
+  assert.isTrue(await probe(socket));
+  socket.close();
 
   const relay = { socketPath: NodePath.join(baseDir, "relay.sock"), secret: "s".repeat(32) };
   assert.equal((await call("PUT", ONSHAPE_SESSION_RELAY_PATH, grant.token, relay)).status, 403);
@@ -203,8 +122,8 @@ it("2, 3: runs the web app, and the relay routes refuse it", async () => {
 it("4: a revoked credential works for nothing, and its open websocket closes", async () => {
   const grant = await issue(DESKTOP_TOKEN);
   if (typeof grant === "number") throw new Error(`Issue answered ${grant}.`);
-  const socket = await openSocket(grant.token);
-  assert.isTrue(await socket.probe("1"));
+  const socket = await server.openSocket(grant.token);
+  assert.isTrue(await probe(socket));
 
   // A page cannot revoke, and a body that is no revocation is a 400.
   assert.equal(
@@ -243,8 +162,8 @@ it("5, 6: a server started again knows no credential from before, and logged non
   if (typeof grant === "number") throw new Error(`Issue answered ${grant}.`);
   assert.equal(await session(grant.token), true);
 
-  await stopServer();
-  await startServer();
+  await server.stop();
+  await start();
   assert.equal(await session(grant.token), false);
   assert.equal(await session(DESKTOP_TOKEN), true);
 

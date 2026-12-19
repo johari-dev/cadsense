@@ -93,7 +93,13 @@ import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { requiredScopeForRpcMethod } from "./auth/RpcAuthorization.ts";
+import {
+  authorizationError,
+  makeWorkspaceRootAccess,
+  requiredScopeForCommand,
+  requiredScopeForRpcMethod,
+  requiredScopeForSettingsPatch,
+} from "./auth/RpcAuthorization.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
@@ -460,11 +466,8 @@ const makeWsRpcLayer = (
       const cadComments = yield* CadComments;
       const cadViewing = yield* CadViewing;
       const featureScriptPreviews = yield* Effect.serviceOption(FeatureScriptPreviews);
-      const authorizationError = (requiredScope: AuthEnvironmentScope) =>
-        new EnvironmentAuthorizationError({
-          message: `The authenticated token is missing required scope: ${requiredScope}.`,
-          requiredScope,
-        });
+      // A file RPC's `cwd` must be a project's folder unless the session may reach any folder.
+      const workspaceRootAccess = yield* makeWorkspaceRootAccess(currentSession);
       const authorizeEffect = <A, E, R>(
         requiredScope: AuthEnvironmentScope,
         effect: Effect.Effect<A, E, R>,
@@ -986,9 +989,13 @@ const makeWsRpcLayer = (
             },
           ),
         [WS_METHODS.localCadFilesList]: (input) =>
-          observeRpcEffect(WS_METHODS.localCadFilesList, localCadProjects.listFiles(input), {
-            "rpc.aggregate": "local-cad",
-          }),
+          observeRpcEffect(
+            WS_METHODS.localCadFilesList,
+            workspaceRootAccess(input.workspaceRoot).pipe(
+              Effect.andThen(localCadProjects.listFiles(input)),
+            ),
+            { "rpc.aggregate": "local-cad" },
+          ),
         [WS_METHODS.localCadProjectsCreate]: (input) =>
           observeRpcEffect(WS_METHODS.localCadProjectsCreate, localCadProjects.create(input), {
             "rpc.aggregate": "local-cad",
@@ -1127,6 +1134,7 @@ const makeWsRpcLayer = (
                       cause,
                     }),
               ),
+              (dispatch) => authorizeEffect(requiredScopeForCommand(command), dispatch),
             ),
             { "rpc.aggregate": "orchestration" },
           ),
@@ -1481,9 +1489,12 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverUpdateSettings]: ({ patch }) =>
           observeRpcEffect(
             WS_METHODS.serverUpdateSettings,
-            serverSettings
-              .updateSettings(patch)
-              .pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+            authorizeEffect(
+              requiredScopeForSettingsPatch(patch),
+              serverSettings
+                .updateSettings(patch)
+                .pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+            ),
             {
               "rpc.aggregate": "server",
             },
@@ -1569,6 +1580,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1586,6 +1598,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1601,6 +1614,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1616,6 +1630,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1632,6 +1647,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
