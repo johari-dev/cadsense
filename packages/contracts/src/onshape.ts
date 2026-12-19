@@ -46,21 +46,20 @@ export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
 );
 
 /**
- * Whether a connection reads Onshape through a browser tab's signed-in session, not an API key.
- * Only the server's built-in connection does. Each call travels by its connection: one through
- * an API-key connection is signed and goes straight to Onshape. The server picks the transport
- * with this, and Settings hides the changes that fail.
+ * Whether a connection is the server's built-in browser session connection, not an API key.
+ * Settings hides the changes that fail for it. A project saved on it reads through the browser
+ * only (`onshapeProjectAccess`).
  *
- * Which connection a project's CAD operation uses is another matter: the server decides that at
- * the operation's start (`OnshapeRoute`), whichever connection the project saved.
+ * Which access a project's CAD operation uses is another matter: the server decides that at the
+ * operation's start (`OnshapeRoute`), among those the project's access mode allows.
  */
 export const isBrowserSessionConnectionId = (connectionId: OnshapeConnectionId): boolean =>
   connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
 
 /**
- * How one CAD operation reached Onshape. The server tries the browser's signed-in tab first,
- * which Onshape does not meter, and uses an API key when the tab cannot read the document. One
- * operation stays on one route.
+ * How one CAD operation reached Onshape: through the browser's signed-in tab, which Onshape does
+ * not meter, or with an API key. The project's access mode (`OnshapeAccessMode`) says which it
+ * may use and in what order. One operation stays on one route.
  */
 export const OnshapeRoute = Schema.Literals(["browser-session", "api-key"]);
 export type OnshapeRoute = typeof OnshapeRoute.Type;
