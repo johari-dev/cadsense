@@ -8,7 +8,7 @@ import {
   type ProjectId,
   type ScopedThreadRef,
 } from "@cadsense/contracts";
-import { CaretLeftIcon, CaretRightIcon, PrinterIcon } from "~/lib/icons";
+import { CaretLeftIcon, CaretRightIcon, PlateExportIcon, PrinterIcon } from "~/lib/icons";
 import * as Schema from "effect/Schema";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "../../components/ui/button";
@@ -279,6 +279,18 @@ export function CadDrawingPanel({
           ]}
           onChange={setUnits}
         />
+        {/* A plate is cut from sheet, so its drawing offers the DXF export too. */}
+        {!isGroup && entry && routes?.[entry.geometryKey] === "cnc" && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={openCam}
+            data-testid="cad-drawing-plate-export"
+          >
+            <PlateExportIcon />
+            Export DXF
+          </Button>
+        )}
         <Button variant="outline" size="sm" disabled={!data} onClick={() => void printAll()}>
           <PrinterIcon />
           {sheets.length > 1 ? `Print ${sheets.length}` : "Print"}
@@ -286,17 +298,6 @@ export function CadDrawingPanel({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {!isGroup && entry && routes?.[entry.geometryKey] === "cnc" && (
-          <div
-            className="flex items-center gap-3 border-b border-border px-3 py-2 text-xs text-muted-foreground"
-            data-testid="cad-drawing-plate-hint"
-          >
-            <span className="flex-1">This is a plate, usually cut from sheet from a DXF.</span>
-            <Button size="xs" variant="outline" onClick={openCam}>
-              Export plate
-            </Button>
-          </div>
-        )}
         <div className="bg-[var(--cad-viewport-background)] p-3">
           {data ? (
             <svg

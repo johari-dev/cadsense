@@ -1,11 +1,18 @@
 // The right panel's Plate export section. Each plate's outline, holes, cutouts, and pockets are read
-// from its mesh and shown the way the DXF lays them out, layer by layer. Export DXF downloads the
+// from its mesh and drawn the way the DXF lays them out, coloured by layer. Export DXF downloads the
 // file; Open in Fusion builds the plate there with an empty milling setup. Cadsense makes no
-// toolpaths: tools, feeds, tabs, and cut order are set and checked in the user's CAM program.
+// toolpaths, so the panel's one line of text tells the user to check the file before cutting.
 // A group keeps only its plates.
 import type { ProjectId, ScopedThreadRef } from "@cadsense/contracts";
-import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from "~/lib/icons";
-import { useEffect, useMemo, useState } from "react";
+import {
+  CaretDownIcon,
+  CaretLeftIcon,
+  CaretRightIcon,
+  CheckIcon,
+  WarningIcon,
+  XIcon,
+} from "~/lib/icons";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { cn } from "../../lib/utils";
@@ -19,7 +26,7 @@ import {
   useCadSnapshotAssets,
   useShopRoutes,
 } from "../useCadSnapshotAssets";
-import { download, plateDxf, pocketLayer } from "./dxf";
+import { download, plateDxf } from "./dxf";
 import { bridgeAddinZip, checkBridge, openPlateInFusion, type BridgeStatus } from "./fusion";
 import { plateGeometry, type PlateGeometry } from "./plateGeometry";
 
@@ -154,7 +161,7 @@ export function CadCamPanel({
     }
   };
 
-  // Checks for the add-in first, so a computer without Fusion gets setup steps, not an error per
+  // Checks for the add-in first, so a computer without Fusion gets one prompt, not an error per
   // plate. Then sends plates one at a time, so Fusion builds one document before the next. A part
   // that is not a plate fails on its own; the rest still go.
   const sendToFusion = async (targets: readonly DrawingSheetEntry[]) => {
@@ -203,44 +210,44 @@ export function CadCamPanel({
       title: cam.title,
     });
 
-  if (unavailable)
-    return (
-      <div className="p-4 text-sm text-muted-foreground">The local CAD scene is unavailable.</div>
-    );
-  if (error)
-    return <div className="p-4 text-sm text-destructive">Could not read this part: {error}</div>;
-  if (!manifest || (isGroup && !routes))
-    return (
-      <div className="p-4 text-sm text-muted-foreground">
-        {manifest ? "Sorting the parts…" : "Loading the model…"}
-      </div>
-    );
-  if (parts.length === 0) {
-    const counts = routes ? routeCounts(candidates, routes) : null;
-    return (
-      <div className="space-y-3 p-4 text-sm text-muted-foreground">
-        <p>No plates in {cam.title}.</p>
-        {counts?.drawing ? (
-          <Button size="sm" variant="outline" onClick={openDrawing}>
-            Make shop drawings for its {counts.drawing} parts
-          </Button>
-        ) : null}
-      </div>
-    );
-  }
+  // One layout for every state, so nothing moves while plates load or Fusion answers: a header,
+  // the preview filling the rest, the plate chips for a group, and the warning. State that needs
+  // words (an error, no Fusion) floats over the preview.
+  const showChips = isGroup || parts.length > 1;
+  const loading = !manifest || (isGroup && !routes) || (!!entry && !plate);
+  const emptyNote = unavailable ? (
+    <PreviewNote tone="muted">The CAD scene is unavailable.</PreviewNote>
+  ) : error ? (
+    <PreviewNote tone="error">{error}</PreviewNote>
+  ) : loading ? null : parts.length === 0 ? (
+    <PreviewNote tone="muted">
+      No plates here.
+      {routes && routeCounts(candidates, routes).drawing > 0 && (
+        <Button size="xs" variant="outline" onClick={openDrawing}>
+          Make shop drawings
+        </Button>
+      )}
+    </PreviewNote>
+  ) : plate === "not-a-plate" ? (
+    <PreviewNote tone="muted">
+      Not a flat plate.
+      <Button size="xs" variant="outline" onClick={openDrawing}>
+        Make part drawing
+      </Button>
+    </PreviewNote>
+  ) : plate === "too-detailed" ? (
+    <PreviewNote tone="muted">Too detailed to read.</PreviewNote>
+  ) : plate && "error" in plate ? (
+    <PreviewNote tone="error">{plate.error}</PreviewNote>
+  ) : null;
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="cad-cam-panel">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">{entry?.name}</div>
-          <div className="truncate font-mono text-xs text-muted-foreground tabular-nums">
-            {ready
-              ? `${entry?.material ? `${entry.material} · ` : ""}${ready.thickness.toFixed(3)} × ${ready.width.toFixed(2)} × ${ready.height.toFixed(2)} in · qty ${entry?.qty}`
-              : `qty ${entry?.qty}`}
-          </div>
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3">
+        <div className="min-w-0 flex-1 truncate text-sm font-medium">
+          {entry?.name ?? cam.title}
         </div>
-        {parts.length > 1 && (
+        {showChips && (
           <div className="flex items-center text-xs text-muted-foreground tabular-nums">
             <Button
               variant="ghost"
@@ -251,7 +258,9 @@ export function CadCamPanel({
             >
               <CaretLeftIcon />
             </Button>
-            {index + 1}/{parts.length}
+            <span className="min-w-[3.5ch] text-center">
+              {parts.length ? `${index + 1}/${parts.length}` : ""}
+            </span>
             <Button
               variant="ghost"
               size="icon-sm"
@@ -263,10 +272,10 @@ export function CadCamPanel({
             </Button>
           </div>
         )}
-        {parts.length > 1 ? (
+        {showChips ? (
           <Menu>
-            <MenuTrigger render={<Button size="sm" disabled={zipping} />}>
-              {zipping ? "Exporting…" : "Export DXF"}
+            <MenuTrigger render={<Button size="sm" disabled={zipping || !parts.length} />}>
+              Export DXF
               <CaretDownIcon />
             </MenuTrigger>
             <MenuPopup align="end">
@@ -292,10 +301,13 @@ export function CadCamPanel({
             Export DXF
           </Button>
         )}
-        {parts.length > 1 ? (
+        {showChips ? (
           <Menu>
-            <MenuTrigger render={<Button size="sm" variant="outline" disabled={sending} />}>
-              {sending ? "Opening…" : "Open in Fusion"}
+            <MenuTrigger
+              render={<Button size="sm" variant="outline" disabled={sending || !parts.length} />}
+            >
+              <FusionMark state={sent} />
+              Open in Fusion
               <CaretDownIcon />
             </MenuTrigger>
             <MenuPopup align="end">
@@ -314,86 +326,96 @@ export function CadCamPanel({
             disabled={!ready || sending}
             onClick={() => entry && void sendToFusion([entry])}
           >
-            {sending ? "Opening…" : "Open in Fusion"}
+            <FusionMark state={sent} />
+            Open in Fusion
           </Button>
         )}
       </div>
-      {bridge ? (
-        <BridgeSetup
-          status={bridge.status}
-          zipping={zipping}
-          onDownload={() => void downloadAddin()}
-          onRetry={() => void sendToFusion(bridge.targets)}
-          onDismiss={() => setBridge(null)}
-        />
-      ) : (
-        sent && <FusionStatus state={sent} />
-      )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {plate === "not-a-plate" ? (
-          <div className="space-y-3 p-4 text-sm text-muted-foreground">
-            <p>Not a flat plate, so there is no DXF for it.</p>
-            <Button size="sm" variant="outline" onClick={openDrawing}>
-              Make part drawing
-            </Button>
-          </div>
-        ) : plate === "too-detailed" ? (
-          <p className="p-4 text-sm text-muted-foreground">
-            This plate is too detailed to read yet.
-          </p>
-        ) : plate && "error" in plate ? (
-          <p className="p-4 text-sm text-destructive">Could not read this plate: {plate.error}</p>
-        ) : ready ? (
-          <>
-            <PlatePreview plate={ready} />
-            <LayerTable plate={ready} />
-            {ready.warnings.length > 0 && (
-              <ul className="space-y-1 px-3 pb-3 text-xs text-warning" data-testid="cad-cam-notes">
-                {ready.warnings.map((warning) => (
-                  <li key={warning}>{warning}</li>
-                ))}
-              </ul>
-            )}
-          </>
-        ) : (
-          <div className="flex aspect-[4/3] items-center justify-center text-sm text-muted-foreground">
-            Reading the plate…
-          </div>
-        )}
-        {parts.length > 1 && (
-          <div className="flex gap-1.5 overflow-x-auto border-t border-border px-3 py-2">
-            {parts.map((part, i) => (
-              <button
-                key={part.geometryKey}
-                type="button"
-                onClick={() => setIndex(i)}
-                className={cn(
-                  "flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
-                  i === index
-                    ? "border-ring bg-accent"
-                    : "border-border text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {fusion[part.sha256] && <FusionDot state={fusion[part.sha256]!} />}
-                {part.qty}× {part.name}
-              </button>
-            ))}
-          </div>
-        )}
-        <p className="border-t border-border px-3 py-2.5 text-xs text-muted-foreground">
-          Cadsense draws the plate and makes no toolpaths. Pick tools, feeds, tabs, and cut order in
-          your CAM program, and check the part there before you cut.
-        </p>
+      <div className="relative min-h-0 flex-1 bg-[var(--cad-viewport-background)]">
+        {ready && <PlatePreview plate={ready} />}
+        {emptyNote}
+        {bridge ? (
+          <BridgeSetup
+            status={bridge.status}
+            zipping={zipping}
+            onDownload={() => void downloadAddin()}
+            onRetry={() => void sendToFusion(bridge.targets)}
+            onDismiss={() => setBridge(null)}
+          />
+        ) : sent?.status === "failed" ? (
+          <Overlay tone="error" testId="cad-cam-fusion-error">
+            {sent.error}
+          </Overlay>
+        ) : null}
       </div>
+
+      {showChips && (
+        <div className="flex h-10 shrink-0 items-center gap-1.5 overflow-x-auto border-t border-border px-3">
+          {parts.map((part, i) => (
+            <button
+              key={part.geometryKey}
+              type="button"
+              onClick={() => setIndex(i)}
+              className={cn(
+                "flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
+                i === index
+                  ? "border-ring bg-accent"
+                  : "border-border text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <FusionDot state={fusion[part.sha256]} />
+              {part.qty}× {part.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <p
+        className="flex shrink-0 items-center gap-2 border-t border-border px-3 py-2 text-xs text-warning"
+        data-testid="cad-cam-warning"
+      >
+        <WarningIcon className="size-3.5 shrink-0" aria-hidden />
+        Check the generated file before running it on any machine.
+      </p>
     </div>
   );
 }
 
-/**
- * Shown when Open in Fusion finds no add-in to talk to. Fusion is optional, so this explains the
- * DXF route first, then how to install or update the add-in.
- */
+/** A centred state message inside the preview, with an optional action after it. */
+const PreviewNote = ({ tone, children }: { tone: "muted" | "error"; children: ReactNode }) => (
+  <div
+    className={cn(
+      "absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm",
+      tone === "error" ? "text-destructive" : "text-muted-foreground",
+    )}
+  >
+    {children}
+  </div>
+);
+
+/** A note floating at the bottom of the preview, so it covers the plate instead of moving it. */
+const Overlay = ({
+  tone,
+  testId,
+  children,
+}: {
+  tone: "plain" | "error";
+  testId: string;
+  children: ReactNode;
+}) => (
+  <div
+    role={tone === "error" ? "alert" : "status"}
+    data-testid={testId}
+    className={cn(
+      "absolute inset-x-3 bottom-3 flex flex-wrap items-center gap-2 rounded-lg border bg-popover px-3 py-2 text-xs shadow-lg",
+      tone === "error" ? "border-destructive/40 text-destructive" : "border-border",
+    )}
+  >
+    {children}
+  </div>
+);
+
+/** Shown when Open in Fusion finds no add-in to talk to: get it, or try again. */
 const BridgeSetup = ({
   status,
   zipping,
@@ -407,200 +429,102 @@ const BridgeSetup = ({
   onRetry: () => void;
   onDismiss: () => void;
 }) => (
-  <div
-    role="status"
-    className="shrink-0 space-y-2 border-b border-border bg-muted/40 px-3 py-2.5 text-xs"
-    data-testid="cad-cam-fusion-setup"
-  >
-    <p className="font-medium text-foreground">
-      {status === "outdated"
-        ? "The Cadsense Bridge add-in in Fusion is out of date."
-        : "Cadsense can't reach Fusion on this computer."}
-    </p>
-    {status === "missing" && (
-      <p className="text-muted-foreground">
-        You don't need Fusion: Export DXF works with any CAM, laser, or waterjet program. To open
-        plates in Fusion, it has to run on this computer with the Cadsense Bridge add-in.
-      </p>
-    )}
-    <ol className="list-decimal space-y-0.5 pl-4 text-muted-foreground">
-      <li>
-        Download the add-in and unzip it.
-        {status === "outdated" && " Replace the old CadsenseBridge folder with the new one."}
-      </li>
-      <li>
-        In Fusion, open Utilities &gt; Add-Ins &gt; Scripts and Add-Ins, click + next to My Add-Ins,
-        and pick the CadsenseBridge folder.
-      </li>
-      <li>Select CadsenseBridge, click Run, and tick Run on Startup.</li>
-    </ol>
-    <div className="flex flex-wrap gap-2 pt-0.5">
-      <Button size="xs" variant="outline" disabled={zipping} onClick={onDownload}>
-        Download add-in
-      </Button>
-      <Button size="xs" variant="outline" onClick={onRetry}>
-        Try again
-      </Button>
-      <Button size="xs" variant="ghost" onClick={onDismiss}>
-        Dismiss
-      </Button>
-    </div>
-  </div>
+  <Overlay tone="plain" testId="cad-cam-fusion-setup">
+    <span className="min-w-0 flex-1">
+      {status === "outdated" ? "The Fusion add-in is out of date." : "Fusion isn't reachable."}
+    </span>
+    <Button size="xs" variant="outline" disabled={zipping} onClick={onDownload}>
+      Download add-in
+    </Button>
+    <Button size="xs" variant="outline" onClick={onRetry}>
+      Try again
+    </Button>
+    <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={onDismiss}>
+      <XIcon />
+    </Button>
+  </Overlay>
 );
 
-/** What happened to the plate's last send to Fusion. */
-const FusionStatus = ({ state }: { state: FusionState }) =>
-  state.status === "failed" ? (
-    <p role="alert" className="shrink-0 border-b border-border px-3 py-2 text-xs text-destructive">
-      {state.error}
-    </p>
-  ) : (
-    <p
-      className="shrink-0 border-b border-border px-3 py-2 text-xs text-muted-foreground"
-      data-testid="cad-cam-fusion"
-    >
-      {state.status === "sending"
-        ? "Building the plate in Fusion…"
-        : `${state.replaced ? "Rebuilt" : "Opened"} in Fusion with an empty setup. Add operations there.`}
-    </p>
-  );
+/**
+ * The Open in Fusion button's mark for the current plate: a check once Fusion opened it. Always
+ * takes its space, so the button keeps its width.
+ */
+const FusionMark = ({ state }: { state: FusionState | undefined }) => (
+  <CheckIcon
+    aria-hidden={state?.status !== "sent"}
+    aria-label={state?.status === "sent" ? "Opened in Fusion" : undefined}
+    data-testid={state?.status === "sent" ? "cad-cam-fusion-opened" : undefined}
+    className={cn("size-3.5", state?.status === "sent" ? "text-success" : "invisible")}
+  />
+);
 
-/** A plate chip's Fusion state: sending, opened, or failed. */
-const FusionDot = ({ state }: { state: FusionState }) => (
+/** A plate chip's Fusion state: sending, opened, or failed. Takes its space before any send. */
+const FusionDot = ({ state }: { state: FusionState | undefined }) => (
   <span
     aria-hidden
     className={cn(
       "size-1.5 rounded-full",
-      state.status === "sending"
-        ? "bg-muted-foreground"
-        : state.status === "failed"
-          ? "bg-destructive"
-          : "bg-success",
+      !state
+        ? "invisible"
+        : state.status === "sending"
+          ? "bg-muted-foreground"
+          : state.status === "failed"
+            ? "bg-destructive"
+            : "bg-success",
     )}
   />
 );
 
-/** The plate as the DXF lays it out, each feature in its layer's colour. */
+/** The plate as the DXF lays it out, each feature in its layer's colour, fitted to the box. */
 const PlatePreview = ({ plate }: { plate: PlateGeometry }) => {
   const margin = 0.35;
   return (
-    <div className="bg-[var(--cad-viewport-background)] p-3">
-      <svg
-        className="w-full"
-        viewBox={`${-margin} ${-plate.height - margin} ${plate.width + 2 * margin} ${plate.height + 2 * margin}`}
-        style={{
-          aspectRatio: `${plate.width + 2 * margin} / ${plate.height + 2 * margin}`,
-          maxHeight: 440,
-        }}
-        data-testid="cad-cam-preview"
-      >
-        <path
-          d={svgPath(plate.outline)}
-          fill="#1f2326"
-          stroke={LAYER_COLOR.outline}
-          strokeWidth={0.015}
-        />
-        {plate.features.map((feature, i) =>
-          feature.kind === "hole" ? (
-            <circle
-              key={i}
-              cx={feature.center[0]}
-              cy={-feature.center[1]}
-              r={feature.diameter / 2}
-              fill="#111111"
-              stroke={LAYER_COLOR.hole}
-              strokeWidth={0.015}
-            />
-          ) : feature.kind === "cutout" ? (
-            <path
-              key={i}
-              d={svgPath(feature.polygon)}
-              fill="#111111"
-              stroke={LAYER_COLOR.cutout}
-              strokeWidth={0.015}
-            />
-          ) : (
-            <path
-              key={i}
-              d={[feature.polygon, ...feature.islands].map(svgPath).join("")}
-              fillRule="evenodd"
-              fill={LAYER_COLOR.pocket}
-              fillOpacity={0.12}
-              stroke={LAYER_COLOR.pocket}
-              strokeWidth={0.015}
-            />
-          ),
-        )}
-      </svg>
-    </div>
-  );
-};
-
-/** What each DXF layer holds, so the user knows what to assign in CAM. */
-const LayerTable = ({ plate }: { plate: PlateGeometry }) => {
-  const holes = plate.features.flatMap((f) => (f.kind === "hole" ? [f.diameter] : []));
-  const sizes = [...new Set(holes.map((d) => d.toFixed(3)))]
-    .sort()
-    .map((d) => `${holes.filter((h) => h.toFixed(3) === d).length}× Ø${inches(Number(d))}`);
-  const cutouts = plate.features.filter((f) => f.kind === "cutout").length;
-  const pockets = new Map<string, { depth: number; count: number }>();
-  for (const f of plate.features) {
-    if (f.kind !== "pocket") continue;
-    const depth = plate.thickness - f.floor;
-    const layer = pocketLayer(depth);
-    pockets.set(layer, { depth, count: (pockets.get(layer)?.count ?? 0) + 1 });
-  }
-  const rows: { layer: string; color: string; contents: string }[] = [
-    {
-      layer: "OUTLINE",
-      color: LAYER_COLOR.outline,
-      contents: `Outside profile, ${inches(plate.thickness)} thick`,
-    },
-    ...(holes.length
-      ? [{ layer: "HOLES", color: LAYER_COLOR.hole, contents: sizes.join(", ") }]
-      : []),
-    ...(cutouts
-      ? [
-          {
-            layer: "CUTOUTS",
-            color: LAYER_COLOR.cutout,
-            contents: `${cutouts} through opening${cutouts === 1 ? "" : "s"}`,
-          },
-        ]
-      : []),
-    ...[...pockets].map(([layer, { depth, count }]) => ({
-      layer,
-      color: LAYER_COLOR.pocket,
-      contents: `${count} pocket${count === 1 ? "" : "s"}, floor ${inches(depth)} below the top`,
-    })),
-  ];
-  return (
-    <div className="px-3 py-2.5" data-testid="cad-cam-layers">
-      <div className="mb-1.5 text-xs text-muted-foreground">DXF layers · R12, inches</div>
-      <table className="w-full border-collapse text-xs">
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.layer} className="border-t border-border/60">
-              <td className="py-1.5 pr-3 font-mono whitespace-nowrap">
-                <span
-                  aria-hidden
-                  className="mr-1.5 inline-block size-2 rounded-full"
-                  style={{ background: row.color }}
-                />
-                {row.layer}
-              </td>
-              <td className="py-1.5 text-muted-foreground">{row.contents}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <svg
+      className="absolute inset-0 h-full w-full p-4"
+      viewBox={`${-margin} ${-plate.height - margin} ${plate.width + 2 * margin} ${plate.height + 2 * margin}`}
+      data-testid="cad-cam-preview"
+    >
+      <path
+        d={svgPath(plate.outline)}
+        fill="#1f2326"
+        stroke={LAYER_COLOR.outline}
+        strokeWidth={0.015}
+      />
+      {plate.features.map((feature, i) =>
+        feature.kind === "hole" ? (
+          <circle
+            key={i}
+            cx={feature.center[0]}
+            cy={-feature.center[1]}
+            r={feature.diameter / 2}
+            fill="#111111"
+            stroke={LAYER_COLOR.hole}
+            strokeWidth={0.015}
+          />
+        ) : feature.kind === "cutout" ? (
+          <path
+            key={i}
+            d={svgPath(feature.polygon)}
+            fill="#111111"
+            stroke={LAYER_COLOR.cutout}
+            strokeWidth={0.015}
+          />
+        ) : (
+          <path
+            key={i}
+            d={[feature.polygon, ...feature.islands].map(svgPath).join("")}
+            fillRule="evenodd"
+            fill={LAYER_COLOR.pocket}
+            fillOpacity={0.12}
+            stroke={LAYER_COLOR.pocket}
+            strokeWidth={0.015}
+          />
+        ),
+      )}
+    </svg>
   );
 };
 
 /** A closed SVG path in plate inches, y flipped so the plate reads upright. */
 const svgPath = (path: readonly Vec2[]) =>
   `M${path.map(([x, y]) => `${x.toFixed(4)} ${(-y).toFixed(4)}`).join("L")}Z`;
-
-/** Inches the way a shop writes them: .250", 1.500". */
-const inches = (value: number) => `${value.toFixed(3).replace(/^0\./, ".")}"`;

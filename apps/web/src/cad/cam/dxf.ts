@@ -5,8 +5,7 @@
 import type { Vec2 } from "../drawing/analysis";
 import type { PlateGeometry } from "./plateGeometry";
 
-/** The DXF layer of a pocket whose floor is `depth` inches below the top face. */
-export const pocketLayer = (depth: number) => `POCKET_${Math.round(depth * 1000)}`;
+const pocketLayer = (depth: number) => `POCKET_${Math.round(depth * 1000)}`;
 
 const n = (value: number) => value.toFixed(5);
 
