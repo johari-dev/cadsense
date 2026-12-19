@@ -168,7 +168,11 @@ def build_plate(job):
     body = build_body(design.rootComponent, job["plate"])
     app.userInterface.workspaces.itemById("CAMEnvironment").activate()
     cam = adsk.cam.CAM.cast(doc.products.itemByProductType("CAMProductType"))
-    create_setup(cam, body, job["name"])
+    setup = create_setup(cam, body, job["name"])
+    # Selecting the setup opens it in the Browser, where the user adds operations.
+    selections = app.userInterface.activeSelections
+    selections.clear()
+    selections.add(setup)
     app.activeViewport.fit()
     return {"replaced": replaced}
 

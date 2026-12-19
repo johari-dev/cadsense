@@ -25,7 +25,8 @@ Fusion has to run on the computer whose browser or desktop app shows Cadsense. T
 - **Body**: the plate extruded to its thickness, with pockets cut to their floors and holes and
   cutouts cut through.
 - **Setup**: the plate in a sheet with 0.25" of stock on each side, zeroed at the stock's top corner
-  (`top 1`). Change either in Fusion.
+  (`top 1`). Change either in Fusion. The add-in selects the setup when it finishes, so Fusion
+  shows where to add operations.
 
 Outlines come from the part mesh, so curved edges arrive as short straight segments. Holes are true
 circles.
