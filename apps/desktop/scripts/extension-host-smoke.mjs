@@ -10,7 +10,8 @@
  *    pipes, and a small environment. Chrome's native messaging framing on its stdio: a 4-byte
  *    little-endian length, then JSON.
  * 3. `open_backend` must be answered with the running server, and the server must accept the
- *    credential in the answer. On macOS the host must not show up as an app (a dock icon).
+ *    credential in the answer. That credential is not the runtime file's token, and the server
+ *    refuses it a relay registration. On macOS the host must not show up as an app (a dock icon).
  *
  * Registration writes the user's browser setup. On Linux this run points it at a temporary
  * folder (`XDG_CONFIG_HOME`). On macOS it goes to `~/Library/Application Support/<browser>`, and
@@ -257,6 +258,18 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
     const answer = await host.receive("backend");
     NodeAssert.equal(answer.httpUrl, server.httpUrl, "The host names the running server");
     NodeAssert.ok(await session(answer.httpUrl, answer.token), "The server accepts the answer");
+    // A credential of the pages' own, which cannot give the server a relay.
+    NodeAssert.notEqual(answer.token, server.token, "The browser never gets the desktop's token");
+    const relay = await fetch(new URL("api/onshape/session-relay", server.httpUrl), {
+      method: "PUT",
+      headers: { authorization: `Bearer ${answer.token}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        socketPath: NodePath.join(directory, "x.sock"),
+        secret: "x".repeat(32),
+      }),
+    });
+    seen.relayWithPageCredential = relay.status;
+    NodeAssert.equal(relay.status, 403, "The page's credential cannot register a relay");
     if (platform === "darwin") {
       // An app with a dock icon is one LaunchServices knows. The host must not be one.
       const apps = NodeChildProcess.spawnSync("lsappinfo", ["list"], { encoding: "utf8" }).stdout;

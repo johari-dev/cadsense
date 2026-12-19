@@ -14,19 +14,31 @@ export type ServerAuthSessionMethod = typeof ServerAuthSessionMethod.Type;
 
 export const AuthOrchestrationReadScope = "orchestration:read" as const;
 export const AuthOrchestrationOperateScope = "orchestration:operate" as const;
+/**
+ * The acts of the browser extension's native host, which holds the desktop's own token: giving
+ * the server its Onshape relay and taking it back, and issuing and revoking the credentials the
+ * extension's pages use. Those pages never have it.
+ */
+export const AuthExtensionHostScope = "extension:host" as const;
 export const AuthEnvironmentScope = Schema.Literals([
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
+  AuthExtensionHostScope,
 ]);
 export type AuthEnvironmentScope = typeof AuthEnvironmentScope.Type;
 export const AuthEnvironmentScopes = Schema.Array(AuthEnvironmentScope);
 export type AuthEnvironmentScopes = typeof AuthEnvironmentScopes.Type;
 
+/** What a client that runs the web app needs, the browser extension's pages included. */
 export const AuthStandardClientScopes = [
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
 ] as const;
-export const AuthAdministrativeScopes = AuthStandardClientScopes;
+/** The desktop's own token: everything. */
+export const AuthAdministrativeScopes = [
+  ...AuthStandardClientScopes,
+  AuthExtensionHostScope,
+] as const;
 
 export const AuthTokenExchangeGrantType =
   "urn:ietf:params:oauth:grant-type:token-exchange" as const;

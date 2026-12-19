@@ -47,7 +47,7 @@ const decodeSession = Schema.decodeUnknownOption(Schema.Struct({ authenticated: 
  * null when it gives no such answer. Each call gets two seconds, because a server still starting
  * can accept the connection and not answer.
  */
-const sessionFor = (httpUrl: string, token: string) =>
+export const sessionFor = (httpUrl: string, token: string) =>
   fetch(new URL("api/auth/session", httpUrl), {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(2_000),

@@ -167,7 +167,9 @@ which is the wait for the server's deadline.
   the server's address is read through the Onshape tab, with no API key. When the Onshape tab
   closes, the host takes its relay back and exits.
 - With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
-  running". After the stand-in starts, Try again reaches the app.
+  running". After the stand-in starts, Try again reaches the app. The page runs on a credential
+  the server issued for it, not the runtime file's token, and that credential cannot register a
+  relay.
 - A model and a thread made in a plain browser tab on the server's own address show in the
   extension's toolbar page and in the Onshape sidebar's Threads tab. The extension's API calls go
   to the runtime file's address.
@@ -175,7 +177,8 @@ which is the wait for the server's deadline.
   model the sidebar makes shows in the plain tab. The profile is signed out of Onshape.
 - The stand-in's server stops and starts again on the same port with the same token, as the
   desktop restarts a server process that crashed. The host gives the new server its relay with no
-  page asking, and that server's read of the document goes through the tab.
+  page asking, and that server's read of the document goes through the tab. The new server has
+  forgotten the page's credential, and the page gets a new one.
 - The script holds a read in the tab until the server's deadline of a minute has passed. The
   host logs that the server stopped waiting, and the tab's `fetch` is aborted.
 - The host is killed while a read is in the tab, which the script holds there. The tab's
@@ -187,6 +190,9 @@ which is the wait for the server's deadline.
 - No host has started a process, at the first card and at the end (read from `/proc`).
 - The extension's own page sends the server no request, from start to end. A page left alone for
   20 seconds sends none that asks whether the server is there.
+- No token a stand-in server ran with reached the browser: not in any message a host sent it
+  (`host-to-browser.ndjson`, which the host writes for this run only), and not in any request of
+  the extension's pages or the Onshape tab.
 
 Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-attach/<timestamp>/`, with the
 stand-in's base folder in `base/`.

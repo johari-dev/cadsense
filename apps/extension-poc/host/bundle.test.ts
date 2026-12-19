@@ -12,9 +12,10 @@
  *    it works from `dist-host` and nowhere else.
  * 3. Bundling changes what goes to standard output: a line outside native messaging's framing
  *    breaks the browser's port.
- * 4. It does not answer `open_backend` with the runtime file's server, or does not give that
- *    server its relay.
- * 5. It does not exit when the browser closes the port, or exits without taking the relay back.
+ * 4. It does not answer `open_backend` with the runtime file's server and a credential the
+ *    server issued for the pages, or does not give that server its relay.
+ * 5. It does not exit when the browser closes the port, or exits without taking the relay back
+ *    and revoking the credential.
  * 6. The test runs a bundle left from an earlier build, not one of the source it sits beside.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -86,10 +87,16 @@ describe("the bundled host", () => {
       { script: shipped.script, cwd: shipped.folder },
     );
 
-    expect(await host.ask()).toMatchObject({ type: "backend", httpUrl: server.httpUrl });
+    // With a credential the server issued for the pages, never its own token.
+    expect(await host.ask()).toEqual({
+      type: "backend",
+      httpUrl: server.httpUrl,
+      token: "page-1",
+    });
     expect(server.relayCalls[0]?.method).toBe("PUT");
     expect(await host.end()).toBe(0);
     expect(server.relayCalls.at(-1)?.method).toBe("DELETE");
+    expect(server.revoked).toEqual(["session-1"]);
     // 3: only framed native messages went to standard output, and nothing failed.
     expect(host.stray()).toBe("");
     expect(host.errors()).toBe("");

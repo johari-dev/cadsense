@@ -21,6 +21,7 @@ import { afterEach } from "vite-plus/test";
 import type { ExtensionMessage, HostMessage } from "../src/protocol.ts";
 
 const RELAY_PATH = "/api/onshape/session-relay";
+const CREDENTIAL_PATH = "/api/auth/extension-session";
 
 /** The host's source, which the tests run unless told to run another script. */
 export const HOST_SOURCE = NodePath.join(import.meta.dirname, "host.ts");
@@ -70,13 +71,16 @@ export function useHostTestKit() {
   /**
    * A stand-in for the desktop's server, with `token` as its bearer token. `anyToken` makes it
    * say yes to every token, as a program that is not a Cadsense server might.
-   * `withoutRelayRoutes` makes it a server from before the relay routes.
+   * `withoutRelayRoutes` makes it a server from before the relay routes, and
+   * `withoutCredentialRoute` one that issues the extension's pages no credential. It issues each
+   * page credential as `page-<n>`, and accepts it until it is revoked.
    */
   async function startDesktopServer(
     token: string,
     options: {
       readonly anyToken?: boolean;
       readonly withoutRelayRoutes?: boolean;
+      readonly withoutCredentialRoute?: boolean;
       /** The port to listen on. Any free one without it. */
       readonly port?: number;
       /** Each relay call is answered only once this resolves, to hold a registration on its way. */
@@ -86,12 +90,16 @@ export function useHostTestKit() {
     /**
      * Every token a request carried, and each relay registration and removal that arrived with
      * the right token. `listening` says, for each registration, whether something listened on
-     * the socket it named when it arrived.
+     * the socket it named when it arrived. `issued` and `revoked` are the page credentials'
+     * session ids, and `pageTokens` their tokens, by session id.
      */
     const tokens: string[] = [];
     const relayCalls: Array<{ readonly method: string; readonly body: Record<string, unknown> }> =
       [];
     const listening: boolean[] = [];
+    const pageTokens = new Map<string, string>();
+    const issued: string[] = [];
+    const revoked: string[] = [];
     /** Whether a connection to the local socket `path` can be made now. */
     const listens = (path: unknown) =>
       new Promise<boolean>((resolve) => {
@@ -107,19 +115,41 @@ export function useHostTestKit() {
       const bearer = request.headers.authorization?.replace(/^Bearer /, "") ?? "";
       tokens.push(bearer);
       const authenticated = options.anyToken === true || bearer === token;
+      const isPage = [...pageTokens.values()].includes(bearer);
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", async () => {
         if (request.url === "/api/auth/session")
           return response
             .writeHead(200, { "content-type": "application/json" })
-            .end(JSON.stringify({ authenticated }));
+            .end(JSON.stringify({ authenticated: authenticated || isPage }));
+        const body = () =>
+          JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        if (request.url === CREDENTIAL_PATH && !options.withoutCredentialRoute) {
+          if (!authenticated) return response.writeHead(isPage ? 403 : 401).end();
+          if (request.method === "DELETE") {
+            const { sessionId } = body();
+            if (typeof sessionId === "string" && pageTokens.delete(sessionId))
+              revoked.push(sessionId);
+            return response.writeHead(204).end();
+          }
+          const sessionId = `session-${issued.length + 1}`;
+          pageTokens.set(sessionId, `page-${issued.length + 1}`);
+          issued.push(sessionId);
+          return response.writeHead(200, { "content-type": "application/json" }).end(
+            JSON.stringify({
+              token: pageTokens.get(sessionId),
+              sessionId,
+              idleTimeoutMs: 600_000,
+            }),
+          );
+        }
         if (request.url !== RELAY_PATH || options.withoutRelayRoutes)
           return response.writeHead(404).end();
-        if (!authenticated) return response.writeHead(401).end();
-        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
-        if (request.method === "PUT") listening.push(await listens(body.socketPath));
-        relayCalls.push({ method: request.method ?? "", body });
+        if (!authenticated) return response.writeHead(isPage ? 403 : 401).end();
+        const relay = body();
+        if (request.method === "PUT") listening.push(await listens(relay.socketPath));
+        relayCalls.push({ method: request.method ?? "", body: relay });
         await options.holdRelayCalls;
         response.writeHead(204).end();
       });
@@ -140,6 +170,8 @@ export function useHostTestKit() {
       tokens,
       relayCalls,
       listening,
+      issued,
+      revoked,
       stop,
     };
   }
@@ -224,8 +256,9 @@ export function useHostTestKit() {
       unread: () => received.length,
       errors: () => errors,
       stray: () => stray,
-      ask: () => {
-        send({ type: "open_backend" });
+      /** Sends `open_backend`, with the credential a page already has if given. */
+      ask: (credential?: string) => {
+        send({ type: "open_backend", ...(credential === undefined ? {} : { credential }) });
         return next();
       },
       end: () => {

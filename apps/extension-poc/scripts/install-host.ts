@@ -88,10 +88,14 @@ const hostManifest = (path: string) =>
  *   server does. Only that run passes it.
  * - With `runtimeFile`, attach: the host uses the server of the Cadsense desktop app that
  *   publishes that file, or with null the app at the desktop's default place.
+ *
+ * `e2eWireLog` is for the end-to-end runs only: a file the host copies each message it sends the
+ * browser to (`CADSENSE_POC_E2E_WIRE_LOG`), so the run can check what went to the browser.
  */
-export type HostLaunch =
+export type HostLaunch = (
   | { readonly home: string; readonly e2eRelaySecret?: string }
-  | { readonly runtimeFile: string | null };
+  | { readonly runtimeFile: string | null }
+) & { readonly e2eWireLog?: string };
 
 /** The variables a launcher sets for the host, as `host/host.ts` documents them. */
 function hostEnvironment(launch: HostLaunch) {
@@ -100,6 +104,7 @@ function hostEnvironment(launch: HostLaunch) {
     // Where Playwright keeps the headless Chromium that draws the agent's pictures.
     PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
     CADSENSE_POC_E2E_RELAY_SECRET: "home" in launch ? launch.e2eRelaySecret : undefined,
+    CADSENSE_POC_E2E_WIRE_LOG: launch.e2eWireLog,
   }).flatMap(([name, value]) => (value ? [[name, value] as const] : []));
 }
 

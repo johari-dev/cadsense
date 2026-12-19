@@ -32,6 +32,8 @@
  *    tab. When the Onshape tab closes, the host takes its relay back and exits.
  * 1. With no desktop running, the toolbar page and the Onshape sidebar show the "Cadsense desktop
  *    isn't running" card. After the stand-in starts, Try again reaches the app.
+ *    The page runs on a credential the server issued for it, not the runtime file's token, and
+ *    that credential cannot give the server a relay.
  * 2. A model and a thread made in a plain browser tab on the server's own address (the "desktop")
  *    show in the extension's toolbar page and in the Onshape sidebar's Threads tab. The
  *    extension's API calls go to the runtime file's address.
@@ -41,7 +43,8 @@
  * 4. The desktop's server stops and starts again on the same port with the same token, as the
  *    desktop restarts a server process that crashed. No page asks the host anything, the host
  *    gives the new server its relay because the desktop wrote its file, and the new server's
- *    read of the document goes through the tab.
+ *    read of the document goes through the tab. The new server has forgotten the page's
+ *    credential, and the page gets a new one that works.
  *    Then this script holds a read in the tab until the server's deadline of a minute has
  *    passed: the host hears that the server stopped waiting, and the tab's fetch is aborted.
  *    Then the host is killed while a read is held in the tab. That fetch is aborted too, and no
@@ -53,7 +56,9 @@
  *    From start to end the host has started no process: every server here is the stand-in's.
  * 6. The extension's own page asks the server nothing, idle or not. It learns that the server is
  *    gone from the app it frames. An open page left alone for 20 seconds sends no request that
- *    asks whether the server is there.
+ *    asks whether the server is there. And no token a stand-in desktop ran with reached the
+ *    browser: none is in what the hosts sent it (their e2e wire log) or in any request of its
+ *    pages, but for the plain tabs that stand in for the desktop's own window.
  * 7. Two configurations of one Onshape tab are two models. The tab is opened by a link to each
  *    configuration, and the Cadsense button is pressed after Onshape has taken the configuration
  *    out of the address. The sidebar shows a model of its own for each, the server holds one for
@@ -83,6 +88,7 @@
  *   configuration-other.png   the same tab in the other configuration, with that one's model
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
+ *   host-to-browser.ndjson    each message the main browser's hosts sent it, one per line
  *   base/                     the stand-in desktop's base dir: the server's data, its log
  *                             (`desktop-server.log`), and `runtime/extension-host.log`
  *
@@ -169,6 +175,11 @@ const IDLE_MS = 20_000;
 
 // --- The stand-in desktop -----------------------------------------------------------------------
 
+/** Every token a stand-in desktop's server ran with. None may reach the browser. */
+const desktopTokens = new Set<string>();
+/** Each message the main browser's hosts sent it, one per line (`CADSENSE_POC_E2E_WIRE_LOG`). */
+const wireLog = NodePath.join(out, "host-to-browser.ndjson");
+
 /** A loopback port free right now. */
 const freePort = () =>
   new Promise<number>((resolve, reject) => {
@@ -241,6 +252,7 @@ async function startDesktop(
       throw new Error(`The stand-in desktop's server did not start. See ${baseDir}.`);
     await sleep(250);
   }
+  desktopTokens.add(token);
   // As `DesktopServerRuntimeFile.publish` does: only this user can read it, replaced in one step.
   // This script is the "desktop app" that owns the server, so the file names its process.
   const file: DesktopServerRuntimeFile = { httpUrl, token, pid: process.pid };
@@ -311,6 +323,18 @@ const isNotRunningCard = (shown: Awaited<ReturnType<typeof settled>>) =>
 /** Where an extension page's framed app is served from. */
 const appOrigin = async (page: Page) =>
   new URL((await (await page.$("#app"))?.contentFrame())?.url() ?? "about:blank").origin;
+
+/**
+ * The bearer token the app in an extension page's frame keeps for its server, in that frame's
+ * session storage (`desktopAuth.ts` in the web app), or "" without one.
+ */
+const pageCredentialOf = async (page: Page) => {
+  const frame = await (await page.$("#app"))?.contentFrame();
+  const kept = await frame?.evaluate(() =>
+    window.sessionStorage.getItem("cadsense:primary-bearer-token"),
+  );
+  return kept ?? "";
+};
 
 /** Waits until `text()` matches `pattern`, for at most `limitMs`. The match, or null. */
 async function waitForText(text: () => string, pattern: RegExp, limitMs: number) {
@@ -520,21 +544,49 @@ async function desktopFirst(onshapeUrl: string) {
 await desktopFirst(onshapeUrl);
 
 try {
-  // The host as the desktop app registers it: attached to this base dir's runtime file.
-  browser = await launchWithExtension({ runtimeFile });
+  // The host as the desktop app registers it: attached to this base dir's runtime file. It copies
+  // what it sends the browser to the wire log, so this run can read it.
+  browser = await launchWithExtension({ runtimeFile, e2eWireLog: wireLog });
+  /** The plain tabs on the server, which stand in for the desktop app's own window. */
+  const desktopPages = new Set<Page>();
+  /**
+   * Each request any other page of this browser sent: its address, headers and body. The
+   * desktop's token must be in none of them.
+   */
+  const browserRequests: string[] = [];
+  browser.on("request", (request) => {
+    let page: Page | null = null;
+    try {
+      page = request.frame().page();
+    } catch {
+      // A request with no frame, such as a worker's.
+    }
+    if (page !== null && desktopPages.has(page)) return;
+    browserRequests.push(
+      `${request.url()} ${JSON.stringify(request.headers())} ${request.postData() ?? ""}`,
+    );
+  });
   const toolbar = browser.pages()[0] ?? (await browser.newPage());
   const pageErrors: string[] = [];
   toolbar.on("pageerror", (error) => pageErrors.push(error.message));
-  /** Each call the extension's pages made to a server's API: its origin and what it was. */
-  const apiCalls: Array<{ readonly origin: string; readonly call: string }> = [];
+  /** Each call the extension's pages made to a server's API: its origin, what it was, and when. */
+  const apiCalls: Array<{ readonly origin: string; readonly call: string; readonly at: number }> =
+    [];
   browser.on("response", (response) => {
     const url = new URL(response.url());
     if (url.hostname === "127.0.0.1" && url.pathname.startsWith("/api/"))
       apiCalls.push({
         origin: url.origin,
         call: `${response.status()} ${response.request().method()} ${url.pathname}`,
+        at: Date.now(),
       });
   });
+  /**
+   * From when the server stopped to start again in place, to when the page had a new credential.
+   * A server that starts again knows no credential from before, so the apps' calls in between
+   * may be refused. Set in step 4.
+   */
+  let forgottenCredentials = { from: Number.POSITIVE_INFINITY, to: Number.POSITIVE_INFINITY };
   /**
    * Each request any page of this browser sent to a server on this machine, with when, and whether
    * the extension's own page sent it (its script, not the app it frames, and not the frame's own
@@ -608,9 +660,30 @@ try {
   checks["after the desktop starts, Try again reaches its app in the toolbar page"] =
     (await appOrigin(toolbar)) === new URL(first.httpUrl).origin;
 
+  // The page runs on a credential of its own: what the app keeps for its server is not the
+  // runtime file's token, and it cannot give the server a relay.
+  const pageCredential = await pageCredentialOf(toolbar);
+  const relayWithPageCredential = await fetch(new URL("api/onshape/session-relay", first.httpUrl), {
+    method: "PUT",
+    headers: { authorization: `Bearer ${pageCredential}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      socketPath: NodePath.join(out, "not-a-relay.sock"),
+      secret: "x".repeat(32),
+    }),
+  });
+  seen.pageCredential = {
+    length: pageCredential.length,
+    relayRegistration: relayWithPageCredential.status,
+  };
+  checks["the toolbar page's credential is its own, not the runtime file's token"] =
+    pageCredential.length > 0 && !desktopTokens.has(pageCredential);
+  checks["the page's credential cannot give the server a relay"] =
+    relayWithPageCredential.status === 403;
+
   // 2. The "desktop": a plain tab on the server's own address, as the desktop app's window is.
   // It adds the CAD file as a model through the setup screen, as a person would.
   const desktopTab = await browser.newPage();
+  desktopPages.add(desktopTab);
   await desktopTab.goto(embeddedAppUrl({ server: first.httpUrl, search: "", token: first.token }));
   await desktopTab.getByText("File on this computer").click({ timeout: 120_000 });
   await desktopTab.getByPlaceholder("~/cad/my-robot").fill(modelDir);
@@ -744,12 +817,16 @@ try {
   await desktopTab.screenshot({ path: NodePath.join(out, "desktop-tab-onshape.png") });
   checks["the desktop tab lists the model the Onshape sidebar made"] = inDesktop;
 
-  // 4. The desktop's server process stops and starts again in the same place. The apps in the
-  // open pages reconnect by themselves, and nothing asks the host. The new server knows no
-  // relay until the host, which watches the runtime file, gives it this browser's.
+  // 4. The desktop's server process stops and starts again in the same place. Nothing asks the
+  // host. The new server knows no relay until the host, which watches the runtime file, gives
+  // it this browser's. It knows none of the pages' credentials either: the apps' reconnects are
+  // refused, they tell their pages the server is lost, and each page asks the host again and
+  // starts over with a new credential.
   const restartLogStart = NodeFS.statSync(hostLog).size;
   const sinceRestart = () => NodeFS.readFileSync(hostLog, "utf8").slice(restartLogStart);
   const given = `${first.httpUrl} started, and took this browser's relay`;
+  const credentialBefore = await pageCredentialOf(toolbar);
+  forgottenCredentials = { from: Date.now(), to: Number.POSITIVE_INFINITY };
   await first.close();
   desktop = null;
   desktop = await startDesktop(mainBase, { port: first.port, token: first.token });
@@ -761,6 +838,24 @@ try {
   checks[
     "a server started again on the same port and token gets the host's relay with no page asking"
   ] = unasked.includes(given) && !unasked.includes("server ready at");
+  /** The toolbar page's credential once it is a new one that the new server accepts, or "". */
+  let credentialAfter = "";
+  for (let waited = 0; waited < 90_000 && credentialAfter === ""; waited += 500) {
+    const now = await pageCredentialOf(toolbar).catch(() => "");
+    if (now !== "" && now !== credentialBefore && (await authenticates(first.httpUrl, now)))
+      credentialAfter = now;
+    else await sleep(500);
+  }
+  forgottenCredentials = { ...forgottenCredentials, to: Date.now() };
+  seen.forgottenCredentials = {
+    ms: forgottenCredentials.to - forgottenCredentials.from,
+    replaced: credentialAfter !== "",
+  };
+  checks["the server started again forgot the page's credential, and the page got a new one"] =
+    credentialBefore !== "" &&
+    (await authenticates(first.httpUrl, credentialBefore)) === false &&
+    credentialAfter !== "" &&
+    !desktopTokens.has(credentialAfter);
   await tab.bringToFront();
   const readAgain = await readThroughTab(inTab, documentId, restartLogStart);
   seen.samePlaceRestart = readAgain;
@@ -893,9 +988,15 @@ try {
   seen.apiCalls = { origins, count: apiCalls.length, sample: apiCalls.slice(0, 20) };
   checks["every API call of the extension's pages went to the runtime file's address"] =
     apiCalls.length > 0 && origins.length === 1 && origins[0] === new URL(first.httpUrl).origin;
-  checks["every one of them was authorized"] = apiCalls.every(
-    ({ call }) => !call.startsWith("401") && !call.startsWith("403"),
+  // Except, after the server started again in place, calls with a credential it had forgotten.
+  const refused = apiCalls.filter(
+    ({ call, at }) =>
+      (call.startsWith("401") || call.startsWith("403")) &&
+      !(at >= forgottenCredentials.from && at <= forgottenCredentials.to),
   );
+  seen.refusedApiCalls = refused;
+  checks["every one of them was authorized, but for the credential the restarted server forgot"] =
+    refused.length === 0;
   const logged = NodeFS.readFileSync(hostLog, "utf8");
   checks["the host's log, beside the runtime file, holds no token"] =
     logged.includes(first.httpUrl) && !logged.includes(first.token);
@@ -1106,6 +1207,25 @@ try {
   };
   checks["the extension's own page sent no request to a server, from start to end"] =
     serverRequests.length > 0 && byExtensionPage.length === 0;
+  // The desktop's token never reached the browser: not in what the hosts sent it, and not in any
+  // request of its pages, the extension's and the Onshape tab. Only the stand-in's own plain
+  // tabs, which are the desktop app's window, use it.
+  const wire = NodeFS.existsSync(wireLog) ? NodeFS.readFileSync(wireLog, "utf8") : "";
+  const backendAnswers = wire.split("\n").filter((line) => line.includes('"type":"backend"'));
+  const leaks = [...desktopTokens].flatMap((token) => [
+    ...(wire.includes(token) ? ["the hosts' messages"] : []),
+    ...browserRequests
+      .filter((request) => request.includes(token))
+      .map((request) => request.slice(0, 200)),
+  ]);
+  seen.desktopToken = {
+    tokens: desktopTokens.size,
+    backendAnswers: backendAnswers.length,
+    requestsChecked: browserRequests.length,
+    leaks,
+  };
+  checks["no desktop token reached the browser, on the native port or in a page's request"] =
+    backendAnswers.length > 0 && browserRequests.length > 0 && leaks.length === 0;
 } catch (cause) {
   checks["the run finished"] = false;
   console.error(cause);

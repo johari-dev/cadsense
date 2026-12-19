@@ -169,9 +169,12 @@ window.addEventListener("pagehide", () => {
   if (chrome.runtime?.id) pagePort.disconnect();
 });
 
-/** Asks the background, and through it the host, where the server is now. */
-const openBackend = (): Promise<BackendAnswer> =>
-  chrome.runtime.sendMessage({ type: "open_backend" });
+/**
+ * Asks the background, and through it the host, where the server is now. `credential` is the one
+ * this page has, which the host answers with again while the server still accepts it.
+ */
+const openBackend = (credential?: string): Promise<BackendAnswer> =>
+  chrome.runtime.sendMessage({ type: "open_backend", ...(credential ? { credential } : {}) });
 
 /**
  * How long the app in a loaded frame gets to say it has connected to its server. A working app
@@ -183,15 +186,18 @@ const APP_START_LIMIT_MS = 20_000;
 let rechecking = false;
 /**
  * Asks the host where the server is now, and starts this page over unless the host still proves
- * the server `framed`. Starting over shows the desktop's new server, or the card that says why
- * there is none. The host proves a server before it names it, so an app that only lost its
- * connection for a while, to a server that is still there, is left alone. One check at a time.
+ * the server `framed` and that it still accepts this page's credential. Starting over shows the
+ * desktop's new server, or the card that says why there is none. The host proves a server before
+ * it names it, so an app that only lost its connection for a while, to a server that is still
+ * there, is left alone. A server that started again in the same place has forgotten the
+ * credential, so the host answers with a new one, and the page starts over with it. One check at
+ * a time.
  */
 async function recheckServer(framed: Extract<BackendAnswer, { ok: true }>) {
   if (rechecking) return;
   rechecking = true;
   try {
-    const now = await openBackend();
+    const now = await openBackend(framed.token);
     if (!now.ok || now.httpUrl !== framed.httpUrl || now.token !== framed.token) location.reload();
   } finally {
     rechecking = false;

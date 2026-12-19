@@ -70,6 +70,15 @@
  *     the page waits for an answer that never comes.
  * 24. Other users of the computer can read the log, which names Onshape documents.
  *
+ * And the credential the extension's pages get, which is never the desktop's token:
+ *
+ * 30. The host answers a page with the token in the runtime file, the desktop's full authority
+ *     for its whole run.
+ * 31. A page that checks its server gets a new credential each time, or keeps one the server no
+ *     longer accepts (the server started again and forgot it), or keeps a value it made up.
+ * 32. The host exits and leaves the credentials it issued alive.
+ * 33. A server that issues none (an older one) makes the host fall back to the desktop's token.
+ *
  * And standalone mode, which development and the end-to-end run still use:
  *
  * 14. `CADSENSE_POC_HOME` is set and the host attaches anyway: it reads a runtime file, or keeps
@@ -260,11 +269,8 @@ describe("the host in attach mode", () => {
     writeRuntimeFile(runtimeFile, server);
     const host = startHost(home, ["--runtime-file", runtimeFile]);
 
-    expect(await host.ask()).toEqual({
-      type: "backend",
-      httpUrl: server.httpUrl,
-      token: "desktop-token",
-    });
+    // 30: with a credential of the pages' own, not the desktop's token.
+    expect(await host.ask()).toEqual({ type: "backend", httpUrl: server.httpUrl, token: "page-1" });
 
     // The relay was registered before the answer, so the app's first Onshape read finds it. The
     // host gave it for the ask, and maybe first when it started: the same relay each time.
@@ -361,11 +367,13 @@ describe("the host in attach mode", () => {
     await first.stop();
     const second = await startDesktopServer("second-token");
     writeRuntimeFile(runtimeFile, second);
-    expect(await host.ask()).toEqual({
+    // 31: the page's credential was the first server's, so the new one issues another.
+    expect(await host.ask("page-1")).toEqual({
       type: "backend",
       httpUrl: second.httpUrl,
-      token: "second-token",
+      token: "page-1",
     });
+    expect(second.issued).toEqual(["session-1"]);
     // Given for the ask, and once more if the watch on the file saw the write first.
     expect(second.relayCalls.length).toBeGreaterThan(0);
     for (const call of second.relayCalls) expect(call).toEqual(first.relayCalls[0]);
@@ -509,6 +517,41 @@ describe("the host in attach mode", () => {
     await orphan.ask();
     await server.stop();
     expect(await orphan.end()).toBe(0);
+  });
+});
+
+describe("the extension pages' credential", () => {
+  it("30-32: keeps a page's credential while it works, and revokes what it issued at exit", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token");
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    const first = await host.ask();
+    expect(first).toMatchObject({ type: "backend", token: "page-1" });
+    // 31: a page that checks its server sends what it has, and keeps it.
+    expect(await host.ask("page-1")).toMatchObject({ token: "page-1" });
+    // Something it did not get from this server, or the desktop's own token, is not kept.
+    expect(await host.ask("made-up")).toMatchObject({ token: "page-2" });
+    expect(await host.ask("desktop-token")).toMatchObject({ token: "page-3" });
+    expect(server.issued).toEqual(["session-1", "session-2", "session-3"]);
+
+    // 32: the browser goes. What the host issued is revoked.
+    expect(await host.end()).toBe(0);
+    expect(server.revoked.toSorted()).toEqual(["session-1", "session-2", "session-3"]);
+  });
+
+  it("33: never hands out the desktop's token when the server issues no credential", async () => {
+    const home = makeHome();
+    const server = await startDesktopServer("desktop-token", { withoutCredentialRoute: true });
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    const answer = await host.ask();
+    expect(answer).toMatchObject({ type: "backend_failed" });
+    expect(JSON.stringify(answer)).not.toContain("desktop-token");
   });
 });
 

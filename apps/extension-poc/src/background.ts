@@ -79,7 +79,7 @@ export interface OpenTabRequest {
 // for the app it frames as a sidebar: open the app in a tab of its own, at the same route.
 chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
   // Only the extension's own pages may ask, not a content script in a web page: the answer to
-  // `open_backend` holds the server's token.
+  // `open_backend` holds the pages' credential for the server.
   if (sender.origin !== location.origin) return false;
   if (typeof message !== "object" || message === null || !("type" in message)) return false;
   if (message.type === "open_desktop_tab") {
@@ -91,7 +91,12 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, respond) => {
     return false;
   }
   if (message.type !== "open_backend") return false;
-  broker.openBackend(respond);
+  broker.openBackend(
+    respond,
+    "credential" in message && typeof message.credential === "string"
+      ? message.credential
+      : undefined,
+  );
   // The answer comes later, from the host.
   return true;
 });

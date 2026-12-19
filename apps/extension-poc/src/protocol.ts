@@ -20,8 +20,13 @@ export const ExtensionMessage = Schema.Union([
   /**
    * Asks where the real Cadsense server is. The host answers each one with `backend` or
    * `backend_failed`, and looks again each time: the server may have gone or moved.
+   * `credential` is the one a page already has. The host answers with it again while the server
+   * still accepts it, and otherwise with a new one.
    */
-  Schema.Struct({ type: Schema.Literal("open_backend") }),
+  Schema.Struct({
+    type: Schema.Literal("open_backend"),
+    credential: Schema.optionalKey(Schema.String),
+  }),
   /** The answer to an `onshape_request`. Status 0 means the browser could not make the call. */
   Schema.Struct({
     type: Schema.Literal("onshape_response"),
@@ -58,7 +63,11 @@ export type ExtensionMessage = typeof ExtensionMessage.Type;
 
 /** Host to background. Chrome drops the port if one of these is larger than 1 MB. */
 export const HostMessage = Schema.Union([
-  /** The real Cadsense server: where the desktop's web app loads from, and its bearer token. */
+  /**
+   * The real Cadsense server: where the desktop's web app loads from, and the bearer token the
+   * extension's pages use there. That is a credential the server issued for them
+   * (`host/credential.ts`), never the server's own token.
+   */
   Schema.Struct({ type: Schema.Literal("backend"), httpUrl: Schema.String, token: Schema.String }),
   /**
    * There is no server. With `reason`, the Cadsense desktop app is not running, which the user

@@ -227,12 +227,16 @@ export function makeBroker(options: {
     /**
      * A page asks where the real Cadsense server is. `respond` gets the host's answer, or why
      * there is none. Each ask goes to the host again, because the desktop may have closed or
-     * restarted its server since the last one.
+     * restarted its server since the last one. `credential` is the one the page has, which the
+     * host answers with again while the server still accepts it.
      */
-    openBackend: (respond: (answer: BackendAnswer) => void) => {
+    openBackend: (respond: (answer: BackendAnswer) => void, credential?: string) => {
       waiters.push(respond);
       // Also after the browser found no host: the person may have installed Cadsense since.
-      (host ?? startHost(false)).port.postMessage({ type: "open_backend" });
+      (host ?? startHost(false)).port.postMessage({
+        type: "open_backend",
+        ...(credential === undefined ? {} : { credential }),
+      });
     },
 
     /**

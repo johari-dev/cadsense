@@ -53,6 +53,7 @@ import * as Effect from "effect/Effect";
 
 import { attachToDesktop, DesktopNotRunning, hostMode } from "./attach.ts";
 import { type Backend, startBackend } from "./backend.ts";
+import { pageCredentials } from "./credential.ts";
 import { makeRelay } from "./relay.ts";
 import type { Server } from "./server-lock.ts";
 
@@ -131,12 +132,20 @@ if (homeAccessError) log(`could not close ${logDirectory} to other users: ${home
 // A browser that has gone cannot be told anything. Standard input ending is what shuts the host down.
 process.stdout.on("error", () => {});
 
+/**
+ * For the end-to-end runs only: a file that gets a copy of every message this host sends the
+ * browser, so the run can check that the server's own token is in none of them. A real launcher
+ * never sets it.
+ */
+const e2eWireLog = process.env.CADSENSE_POC_E2E_WIRE_LOG;
+
 /** Writes one native message: a 4-byte little-endian length, then UTF-8 JSON. */
 const send = (message: HostMessage) => {
   const body = Buffer.from(JSON.stringify(message));
   const header = Buffer.alloc(4);
   header.writeUInt32LE(body.length);
   process.stdout.write(Buffer.concat([header, body]));
+  if (e2eWireLog) NodeFS.appendFileSync(e2eWireLog, `${body.toString("utf8")}\n`, { mode: 0o600 });
 };
 
 // --- Onshape through the browser session --------------------------------------------------------
@@ -220,6 +229,9 @@ const standalone = (home: string): Servers => {
 
 const servers = mode.kind === "standalone" ? standalone(mode.home) : attached(mode.runtimeFile);
 
+/** The credentials the extension's pages get, in place of the server's token. */
+const pages = pageCredentials({ log });
+
 // --- The native messaging port ----------------------------------------------------------------
 
 const decodeExtensionMessage = Schema.decodeUnknownSync(Schema.fromJsonString(ExtensionMessage));
@@ -232,21 +244,28 @@ const onExtensionMessage = (message: ExtensionMessage) => {
   // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
   if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
-  servers.open().then(
-    ({ httpUrl, token }) => {
-      log(`server ready at ${httpUrl}`);
-      send({ type: "backend", httpUrl, token });
-    },
-    (cause: unknown) => {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      if (cause instanceof DesktopNotRunning) {
-        log(`the desktop is not running: ${message}`);
-        return send({ type: "backend_failed", reason: "desktop_not_running", message });
-      }
-      log(`server failed to start: ${String(cause)}`);
-      send({ type: "backend_failed", message });
-    },
-  );
+  servers
+    .open()
+    .then(async (server) => {
+      // The pages get a credential of their own, never the server's token this host holds.
+      const token = await pages.forPage(server, message.credential);
+      return { httpUrl: server.httpUrl, token };
+    })
+    .then(
+      ({ httpUrl, token }) => {
+        log(`server ready at ${httpUrl}`);
+        send({ type: "backend", httpUrl, token });
+      },
+      (cause: unknown) => {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        if (cause instanceof DesktopNotRunning) {
+          log(`the desktop is not running: ${message}`);
+          return send({ type: "backend_failed", reason: "desktop_not_running", message });
+        }
+        log(`server failed to start: ${String(cause)}`);
+        send({ type: "backend_failed", message });
+      },
+    );
 };
 
 let stopping = false;
@@ -257,10 +276,12 @@ const shutdown = () => {
   // listening first: a call the server sends while the host lets go below then fails to
   // connect, which the server reads as "never ran" and may try on another browser.
   relay.close();
-  // In attach mode this takes the relay back from the desktop's server, which is a request on
-  // this machine with a short deadline. In standalone mode it stops the server.
-  void servers
-    .close()
+  // The pages' credentials are revoked next, while the server is there. Then, in attach mode,
+  // the relay is taken back from the desktop's server. Both are requests on this machine with a
+  // short deadline. In standalone mode closing stops the server.
+  void pages
+    .revokeAll()
+    .then(() => servers.close())
     .catch((cause: unknown) => report("The host could not let go of its server", cause))
     .finally(() => {
       NodeFS.rmSync(workDir, { recursive: true, force: true });

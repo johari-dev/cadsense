@@ -122,6 +122,35 @@ export const OnshapeSessionRelayStatus = Schema.Struct({
 });
 export type OnshapeSessionRelayStatus = typeof OnshapeSessionRelayStatus.Type;
 
+/**
+ * Where the native host gets the extension's pages a credential of their own, and revokes it.
+ * The pages never get the desktop's token, which the host reads from `server.json` and keeps.
+ *
+ *   POST   <path>                    200 with `BrowserExtensionSessionGrant`
+ *   DELETE <path>  { sessionId }     204, also for a session that has already ended
+ *
+ * Both need the desktop's token, with the `extension:host` scope. A credential issued here has
+ * the web app's scopes and not that one, so it can neither issue another nor give the server a
+ * relay. It lives in the server's memory only, so it ends with the server process. It ends when
+ * it has not been used for `idleTimeoutMs`. A request with it, or a websocket opened with a
+ * ticket it got, is a use, and an open websocket keeps it alive.
+ */
+export const BROWSER_EXTENSION_SESSION_PATH = "/api/auth/extension-session";
+
+export const BrowserExtensionSessionGrant = Schema.Struct({
+  /** The bearer token for the extension's pages. */
+  token: TrimmedNonEmptyString,
+  /** Names the session in the server's view of who is connected, and to revoke it. */
+  sessionId: TrimmedNonEmptyString,
+  idleTimeoutMs: PositiveInt,
+});
+export type BrowserExtensionSessionGrant = typeof BrowserExtensionSessionGrant.Type;
+
+export const BrowserExtensionSessionRevocation = Schema.Struct({
+  sessionId: TrimmedNonEmptyString,
+});
+export type BrowserExtensionSessionRevocation = typeof BrowserExtensionSessionRevocation.Type;
+
 /** What the desktop app tells its settings page about the browser extension. */
 export const DesktopBrowserExtensionStateSchema = Schema.Struct({
   /** True when at least one installed browser has this app's native messaging host manifest. */
