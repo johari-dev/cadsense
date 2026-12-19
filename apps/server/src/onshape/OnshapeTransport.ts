@@ -226,39 +226,33 @@ export const layer = Layer.effect(
  *   yield* session.remove(socket)                 // that host is closing
  *   yield* session.available                      // whether any relay is held now
  *   yield* session.changes                        // a count that grows when the relays change
- *   yield* session.execute(request)               // one call, as `OnshapeTransport.execute`
- *   yield* session.relays                         // the browsers there now, and their users
+ *   yield* session.relays                         // the browsers there now
  *   yield* session.executeOn(target, request)     // one call, in one named browser only
  *
- * The last two are for an operation that must stay in one browser and one Onshape account. See
+ * Every call names its browser: an operation stays in one browser and one Onshape account. See
  * "One browser, one account" at `OnshapeBrowserRelay`.
  *
  * Hidden behind that:
  *
- * - Several browsers can each run a host. The relays are kept most recent first, and a call goes
- *   to the first whose browser has an Onshape tab for it. `register` on a socket already held
- *   replaces that relay and moves it to the front.
+ * - Several browsers can each run a host. The relays are kept most recent first. `register` on
+ *   a socket already held replaces that relay and moves it to the front.
  * - A relay nothing listens on, or one that refuses this server's secret, is dropped when a call
- *   finds it so.
- * - A tab's own answer is the call's answer, whatever its status. A call goes on to the next
- *   relay only when this one provably handed it to no tab: no connection to it could be made, or
- *   it answered so itself (no tab, or it refused the secret).
+ *   or `relays` finds it so.
+ * - A tab's own answer is the call's answer, whatever its status.
  * - A call that may have been delivered is never sent again. When a relay took the connection
- *   and the answer did not come (the connection broke, or the deadline passed), the call fails,
- *   no other relay gets it, and the relay stays. A POST therefore runs in one browser at most.
+ *   and the answer did not come (the connection broke, or the deadline passed), the call fails
+ *   and the relay stays. A POST therefore runs once at most.
  * - Relays live in this process's memory only: never on disk, in the environment or in a log.
  * - `changes` grows with every `register`, `remove` and dropped relay, a new offer of a relay
  *   the session holds included. What a caller learned about the browsers behind one count, such
  *   as that their tab may not read a document, may not hold for the next.
  *
- * `execute` has the limits and metrics of `OnshapeTransport`, with the longer
- * `RELAYED_READ_DEADLINE`. It fails with reason `no-browser-tab` when no relay handed the call
- * to a tab: none is held, none could be reached, or no browser had a tab for it.
+ * A call has the limits and metrics of `OnshapeTransport.execute`, with the longer
+ * `RELAYED_READ_DEADLINE`.
  */
 export class OnshapeBrowserSession extends Context.Service<
   OnshapeBrowserSession,
   {
-    readonly execute: OnshapeTransport["Service"]["execute"];
     readonly available: Effect.Effect<boolean>;
     readonly changes: Effect.Effect<number>;
     readonly register: (relay: OnshapeSessionRelayBootstrap) => Effect.Effect<void>;
@@ -281,19 +275,20 @@ export class OnshapeBrowserSession extends Context.Service<
 >()("@cadsense/server/onshape/OnshapeTransport/OnshapeBrowserSession") {}
 
 /**
- * One browser, one account. `execute` lets each call find a browser by itself, which is right
- * for a read that any signed-in tab may answer. An operation that must stay in the browser it
- * started in, and under the Onshape account it started as, uses these two instead:
+ * One browser, one account. An operation stays in the browser it started in, and under the
+ * Onshape account it started as:
  *
  *   const [browser] = yield* session.relays;                 // who is there now
- *   const target = { relayId: browser.id, userId: browser.userId ?? undefined };
+ *   const target = { relayId: browser.id, userId: account.id };
  *   yield* session.executeOn(target, request);               // each call of the operation
  *
- * - `relays` asks each held relay who it is, the most recent first: its id, which belongs to
- *   one host process for its life, and the Onshape user its browser's tabs last reported (null
- *   when signed out or not known). A relay that has gone is left out, and dropped.
+ * - `relays` asks each held relay its id, the most recent first. The id belongs to one host
+ *   process for its life. A relay that has gone is left out, and dropped. The Onshape user a
+ *   relay also reports is not passed on: who a browser is signed in as is Onshape's own
+ *   `sessioninfo` answer, which the caller asks through `executeOn` (`OnshapeBrowserAccess`).
  * - `executeOn` sends the call to the relay with `target.relayId` and to no other. With
- *   `target.userId`, the tab runs it only while it is signed in to Onshape as that user.
+ *   `target.userId`, the tab runs it only while it is signed in to Onshape as that user: the
+ *   relay holds the call against the user its browser last reported.
  *
  * `executeOn` knows nothing of connections or routes: a caller that has chosen a route names
  * the browser, and this keeps the call there. How it fails:
@@ -309,14 +304,13 @@ export class OnshapeBrowserSession extends Context.Service<
  *   user, as none, or has not learned who. The call ran nowhere.
  * - `OnshapeTransportFailure` with reason `no-browser-tab`: the browser is there and has no
  *   Onshape tab for the call. No other browser is asked.
- * - Any other `OnshapeTransportFailure`, as from `execute`: the call may have run. It is not
- *   sent again, and the relay stays.
+ * - Any other `OnshapeTransportFailure`, as from `OnshapeTransport.execute`: the call may have
+ *   run. It is not sent again, and the relay stays.
  *
  * A tab's own answer, an Onshape 401 or 403 included, is a response with a status, as always.
  */
 export interface OnshapeBrowserRelay {
   readonly id: string;
-  readonly userId: string | null;
 }
 
 /** The browser, and with `userId` the Onshape account, that a call must run in. */
@@ -389,7 +383,7 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
   const attempt = <E, R>(
     relay: OnshapeSessionRelayBootstrap,
     request: OnshapeTransportRequest<E, R>,
-    target?: RelayTarget,
+    target: RelayTarget,
   ) =>
     Effect.suspend(() => {
       // Per attempt, so one relay's verdict never decides another's call.
@@ -410,20 +404,6 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
         Effect.map((exit) => ({ exit, verdict: decided.verdict })),
       );
     });
-  const execute: OnshapeTransport["Service"]["execute"] = Effect.fn(
-    "OnshapeBrowserSession.execute",
-  )(function* <E = never, R = never>(request: OnshapeTransportRequest<E, R>) {
-    for (const relay of relays) {
-      const { exit, verdict } = yield* attempt(relay, request);
-      // No verdict: a tab answered, or the call may have reached one and then failed. Either
-      // way it must not go to another browser.
-      if (verdict === null) return yield* exit;
-      // No call through it can work. A browser with no tab may open one, so its relay stays.
-      if (verdict === "unreachable" || verdict === "unauthorized") yield* drop(relay, verdict);
-    }
-    return yield* new OnshapeTransportFailure({ reason: "no-browser-tab" });
-  });
-
   /**
    * The id each held relay gave when it was last asked who it is. By relay object, so a host
    * that registers again is asked again. A relay's own word decides in the end: a bound call
@@ -447,7 +427,7 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
     const listed: Array<OnshapeBrowserRelay> = [];
     for (const relay of relays) {
       const status = yield* identify(relay);
-      if (status !== null) listed.push({ id: status.id, userId: status.userId });
+      if (status !== null) listed.push({ id: status.id });
     }
     return listed;
   });
@@ -499,7 +479,6 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
     }
   });
   return OnshapeBrowserSession.of({
-    execute,
     available: Effect.sync(() => relays.length > 0),
     changes: Effect.sync(() => changes),
     register: (relay) =>
@@ -517,7 +496,6 @@ export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(functi
 export const layerNoBrowserSession = Layer.succeed(
   OnshapeBrowserSession,
   OnshapeBrowserSession.of({
-    execute: () => Effect.fail(new OnshapeTransportFailure({ reason: "no-browser-tab" })),
     available: Effect.succeed(false),
     changes: Effect.succeed(0),
     register: () => Effect.void,
