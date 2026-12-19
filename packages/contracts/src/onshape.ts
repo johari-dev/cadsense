@@ -370,8 +370,12 @@ export class OnshapeConnectionNotFoundError extends Schema.TaggedErrorClass<Onsh
     connectionId: OnshapeConnectionId,
   },
 ) {
+  // The built-in browser session connection exists only while a browser has given the server a
+  // relay, so its absence means the browser and Cadsense desktop are not linked.
   override get message(): string {
-    return "The Onshape connection was not found.";
+    return this.connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID
+      ? "This browser is not linked to Cadsense desktop. Open Cadsense desktop, then try again."
+      : "The Onshape connection was not found.";
   }
 }
 

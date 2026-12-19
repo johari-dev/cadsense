@@ -521,6 +521,11 @@ it.effect("14: a tab the browser session cannot read gets no project", () =>
         assert.isNull(yield* find(tab));
         const refused = refusal(yield* Effect.flip(open(tab, "No relay")));
         assert.strictEqual(refused.tag, "OnshapeConnectionNotFoundError");
+        // The sidebar shows this text: it names the missing link, not a connection.
+        assert.strictEqual(
+          refused.message,
+          "This browser is not linked to Cadsense desktop. Open Cadsense desktop, then try again.",
+        );
         assert.deepStrictEqual(yield* listed, []);
       }),
     );
