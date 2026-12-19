@@ -80,7 +80,9 @@
  * 32. The host exits and leaves the credentials it issued alive.
  * 33. A server that issues none (an older one) makes the host fall back to the desktop's token.
  * 38. A server that answers nothing holds the host's exit for one wait per step, one after the
- *     other: revoking, then taking the relay back. *
+ *     other: revoking, then taking the relay back.
+ * 39. A credential the server issues as the host starts to exit is handed to the page anyway, and
+ *     is never revoked. *
  * And the handshake, from the host's side:
  *
  * 34. The host does not say what it is, or says it after something else, or without the desktop
@@ -591,6 +593,31 @@ describe("the extension pages' credential", () => {
     expect(server.revocations).toEqual(["session-1"]);
     expect(server.relayCalls.at(-1)?.method).toBe("DELETE");
     expect(took).toBeLessThan(3_500);
+  }, 20_000);
+
+  it("39: revokes a credential issued as it exits, and hands it to no page", async () => {
+    const home = makeHome();
+    const hold = Promise.withResolvers<void>();
+    const server = await startDesktopServer("desktop-token", {
+      holdIssues: hold.promise,
+      hangDeletes: true,
+    });
+    const runtimeFile = NodePath.join(home, "base", "runtime", "server.json");
+    writeRuntimeFile(runtimeFile, server);
+    const host = startHost(home, ["--runtime-file", runtimeFile]);
+
+    // A page asks, and the server takes its time to issue.
+    host.send({ type: "open_backend" });
+    await until(() => server.issuesAsked.length > 0);
+    // The browser goes. The host is letting go (its relay's removal hangs) when the issue lands.
+    const exited = host.end();
+    await until(() => server.relayCalls.some((call) => call.method === "DELETE"));
+    hold.resolve();
+    expect(await exited).toBe(0);
+
+    expect(server.issued).toEqual(["session-1"]);
+    expect(server.revocations).toEqual(["session-1"]);
+    expect(JSON.stringify(host.unreadMessages())).not.toContain("page-1");
   }, 20_000);
 
   it("33: never hands out the desktop's token when the server issues no credential", async () => {

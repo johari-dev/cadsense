@@ -108,6 +108,8 @@ export function useHostTestKit() {
      */
     const tokens: string[] = [];
     const revocations: string[] = [];
+    /** When each issue of a page credential arrived, before it is answered. */
+    const issuesAsked: number[] = [];
     const relayCalls: Array<{ readonly method: string; readonly body: Record<string, unknown> }> =
       [];
     const listening: boolean[] = [];
@@ -154,6 +156,7 @@ export function useHostTestKit() {
               revoked.push(sessionId);
             return response.writeHead(204).end();
           }
+          issuesAsked.push(Date.now());
           await options.holdIssues;
           const sessionId = `session-${issued.length + 1}`;
           pageTokens.set(sessionId, `page-${issued.length + 1}`);
@@ -196,6 +199,7 @@ export function useHostTestKit() {
       issued,
       revoked,
       revocations,
+      issuesAsked,
       stop,
     };
   }
@@ -296,6 +300,8 @@ export function useHostTestKit() {
       /** The host's `hello`, once it has said it. */
       hostHello: () => hello.promise,
       unread: () => received.length,
+      /** The messages the host sent that no one waited for, still unread. */
+      unreadMessages: () => [...received],
       errors: () => errors,
       stray: () => stray,
       /** Sends `open_backend`, with the credential a page already has if given. */

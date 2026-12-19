@@ -260,8 +260,9 @@ That token never goes to the browser.
   own token.
 - When the browser closes the port, the host closes its relay, then at the same time revokes
   every credential it issued (`DELETE` on the same route) and takes its relay back. Each request
-  has 2 seconds, so a server that answers nothing holds the exit for 2 seconds. A host that is
-  killed revokes
+  has 2 seconds, so a server that answers nothing holds the exit for 2 seconds. A credential the
+  server issues once the host has started to exit goes to no page, and is revoked with the rest.
+  A host that is killed revokes
   nothing: those credentials end when they go unused, or with the server. What a credential may
   do and how long it lives is the server's (see "Extension credentials" under "Server").
 
