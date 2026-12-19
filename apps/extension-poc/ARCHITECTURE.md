@@ -64,7 +64,9 @@ Runs in every `https://cad.onshape.com/*` page.
 
 ### Background (`src/background.ts`)
 
-The service worker. It holds the one native messaging port.
+The service worker. It holds the one native messaging port. What it decides is in
+`src/broker.ts`, which knows nothing of Chrome and is tested with stand-ins for the ports.
+`background.ts` gives it Chrome's ports and checks each sender's origin.
 
 - Answers `open_backend` from extension pages with the server's address and token, or with why
   there is none (`not_installed`, `desktop_not_running`, `host_stopped`, `server_failed`). It asks
@@ -76,6 +78,10 @@ The service worker. It holds the one native messaging port.
   `src/onshape-relay.ts`. It picks a tab that shows the called document, else a signed-in tab. With
   neither it answers status 0 with `noTab`. A call that
   names no document goes to any tab, a signed-in one first.
+- Ties each call to the host connection that asked for it and the tab that took it. The answer
+  goes to that connection only, and only from that tab. A tab's late answer for a call whose
+  host has gone is dropped, also when another host has connected since: that host never made
+  the call.
 - Opens a full tab of the app when the sidebar asks (`open_desktop_tab`). The new tab is
   `desktop.html?embed=off&path=<route>`, so it gets the token again.
 - Opens `desktop.html` when the user clicks the toolbar button.
