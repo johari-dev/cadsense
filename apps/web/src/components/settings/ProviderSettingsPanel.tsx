@@ -22,12 +22,12 @@ import {
   SpinnerIcon as LoaderIcon,
   MonitorIcon,
   ArrowsClockwiseIcon as RefreshCwIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { Atom } from "effect/unstable/reactivity";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { readInstanceCustomModels, resolveAppModelSelectionState } from "../../modelSelection";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
@@ -43,11 +43,11 @@ import {
   connectionPhasePingClassName,
 } from "../ConnectionStatusDot";
 import { ProviderSignIn, useProviderSetup } from "../ProviderSignIn";
-import { Button } from "../ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { ScrollArea } from "../ui/scroll-area";
-import { Switch } from "../ui/switch";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Switch } from "@cadsense/ui/switch";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { ProviderCustomModelsDialog } from "./ProviderCustomModelsDialog";
 import { DRIVER_OPTIONS, type DriverOption } from "./providerDriverMeta";
@@ -549,7 +549,7 @@ function ProviderRow({
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    className="size-7 text-muted-foreground hover:text-foreground sm:size-7"
+                    className="size-7 text-muted-foreground hover:text-foreground dense:size-7"
                     aria-label={`More ${option.label} settings`}
                   />
                 }

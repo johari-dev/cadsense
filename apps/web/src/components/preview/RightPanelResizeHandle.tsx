@@ -1,5 +1,5 @@
 import type { ResizableWidthHandlers } from "~/hooks/useResizableWidth";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 interface Props {
   handlers: ResizableWidthHandlers;

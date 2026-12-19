@@ -1,5 +1,5 @@
 import React, { type SVGProps } from "react";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 export type Icon = React.FC<SVGProps<SVGSVGElement>>;
 

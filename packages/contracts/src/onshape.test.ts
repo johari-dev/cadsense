@@ -18,8 +18,8 @@ import {
   OnshapeRateLimitError,
   OnshapeRedirectError,
   OnshapeVerificationThrottledError,
-  onshapeStackOrigin,
 } from "./onshape.ts";
+import { onshapeStackOrigin } from "./onshapeUrls.ts";
 
 const decodeCreateInput = Schema.decodeUnknownSync(OnshapeConnectionCreateInput);
 const decodeRenameInput = Schema.decodeUnknownSync(OnshapeConnectionRenameInput);

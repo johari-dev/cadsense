@@ -1,0 +1,77 @@
+/**
+ * What the desktop app and the browser extension's native messaging host agree on.
+ *
+ * The desktop app can register the native messaging host with the installed browsers (opt-in for
+ * now), and while its server is ready it publishes where that server is in
+ * `<baseDir>/runtime/server.json`. Nothing reads that file yet: the host starts its own server.
+ * The plan is for the host to attach to the desktop's server through it.
+ */
+import * as Schema from "effect/Schema";
+
+import { PositiveInt } from "./baseSchemas.ts";
+import { isAppPath, isSidebarTabUrl } from "./sidebarEmbed.ts";
+
+/**
+ * The native messaging host name. A browser looks the host manifest up by it. Must equal
+ * `HOST_NAME` in `apps/extension-poc/src/protocol.ts`.
+ */
+export const BROWSER_EXTENSION_NATIVE_HOST_NAME = "app.cadsense.extension_poc";
+
+/**
+ * The extension's ID, which Chrome derives from the `key` in `apps/extension-poc/public/manifest.json`.
+ * The host manifest allows only this extension to start the host.
+ */
+export const BROWSER_EXTENSION_ID = "hijgapdckifoollegoihmjnlghhmbjoi";
+
+/** Where the runtime file lives, as path segments under the Cadsense base directory. */
+export const DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS = ["runtime", "server.json"] as const;
+
+/**
+ * The content of `<baseDir>/runtime/server.json`. The file exists only while the desktop app's
+ * server is ready, and only its user can read it.
+ */
+export const DesktopServerRuntimeFile = Schema.Struct({
+  /** The server's HTTP origin, for example `http://127.0.0.1:3773/`. */
+  httpUrl: Schema.String,
+  /** The bearer token the server requires on every call. */
+  token: Schema.String,
+  /** The desktop app's process. A reader checks it still runs before it trusts the file. */
+  pid: PositiveInt,
+});
+export type DesktopServerRuntimeFile = typeof DesktopServerRuntimeFile.Type;
+
+/** What the desktop app tells its settings page about the browser extension. */
+export const DesktopBrowserExtensionStateSchema = Schema.Struct({
+  /** True when at least one installed browser has this app's native messaging host manifest. */
+  nativeHostRegistered: Schema.Boolean,
+});
+export type DesktopBrowserExtensionState = typeof DesktopBrowserExtensionStateSchema.Type;
+
+/**
+ * What the Onshape page knows about its own sign-in, from Onshape's `sessioninfo`: whether the
+ * page is signed in, and the account's name when Onshape gives one.
+ */
+export const OnshapePageSession = Schema.Struct({
+  signedIn: Schema.Boolean,
+  name: Schema.NullOr(Schema.String),
+});
+export type OnshapePageSession = typeof OnshapePageSession.Type;
+
+/**
+ * A message posted between the Onshape page, the extension's `desktop.html` and the web app it
+ * frames as the Onshape sidebar. `sidebarEmbed.ts` says who sends each kind, and holds the
+ * extension's decoder for it, which must give this Schema's answers.
+ */
+export const SidebarEmbedMessage = Schema.Union([
+  Schema.Struct({ cadsensePanel: Schema.Literals(["ready", "close"]) }),
+  Schema.Struct({ cadsenseOpenTab: Schema.String.check(Schema.makeFilter(isAppPath)) }),
+  Schema.Struct({
+    cadsenseTab: Schema.Struct({
+      url: Schema.String.check(Schema.makeFilter(isSidebarTabUrl)),
+      title: Schema.String,
+      opened: Schema.optionalKey(Schema.Boolean),
+      session: Schema.optionalKey(OnshapePageSession),
+    }),
+  }),
+]);
+export type SidebarEmbedMessage = typeof SidebarEmbedMessage.Type;

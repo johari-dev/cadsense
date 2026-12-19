@@ -4,7 +4,7 @@ import {
   type ProviderApprovalOption,
 } from "@cadsense/contracts";
 import { memo } from "react";
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 
 interface ComposerPendingApprovalActionsProps {
   requestId: ApprovalRequestId;

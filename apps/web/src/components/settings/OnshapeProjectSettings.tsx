@@ -11,8 +11,12 @@ import { onshapeProjectUrl } from "../../lib/onshapeProjects";
 import { onshapeProjectEnvironment } from "../../state/onshapeProjects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Project } from "../../types";
-import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Button } from "@cadsense/ui/button";
+import {
+  missingOnshapeProjectConnectionMessage,
+  onshapeConnectionRow,
+} from "./OnshapeConnectionsSettings.logic";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useOnshapeConnectionsController } from "./useOnshapeConnectionsController";
 
@@ -39,6 +43,8 @@ export function OnshapeProjectSettings({
     (connection) => connection.connectionId === (selectedId ?? source.connectionId),
   );
   const unavailable = !catalog.hasListData || catalog.listError !== null;
+  // The built-in browser session connection says how it signs in, as its Settings row does.
+  const selectedNote = selected ? onshapeConnectionRow(selected.connectionId).note : null;
 
   const save = async () => {
     if (busy || !selected || unavailable || pendingRef.current || catalog.pendingKey !== null)
@@ -143,10 +149,10 @@ export function OnshapeProjectSettings({
           </p>
         ) : !current ? (
           <p role="status" className="text-muted-foreground">
-            This project's saved connection is unavailable for its Onshape host. Existing CAD stays
-            available offline. Choose a compatible connection before a future sync.
+            {missingOnshapeProjectConnectionMessage(source.connectionId)}
           </p>
         ) : null}
+        {selectedNote ? <p className="text-muted-foreground">{selectedNote}</p> : null}
         {source.managedWorkspaceReady === false ? (
           <p role="status" className="text-muted-foreground">
             The project workspace is still being prepared.

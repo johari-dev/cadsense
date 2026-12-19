@@ -4,12 +4,16 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Ref from "effect/Ref";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { HttpClient } from "effect/unstable/http";
+import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import * as DesktopServerRuntimeFile from "../extension/DesktopServerRuntimeFile.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
@@ -41,20 +45,37 @@ function makeStubInstance(
   };
 }
 
+/** What a pool test replaces: by default no backend starts and the runtime file does nothing. */
+interface PoolLayerOverrides {
+  readonly fileSystem?: Layer.Layer<FileSystem.FileSystem>;
+  readonly spawner?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
+  readonly httpClient?: Layer.Layer<HttpClient.HttpClient>;
+  readonly resolvePrimary?: DesktopBackendConfiguration.DesktopBackendConfiguration["Service"]["resolvePrimary"];
+  readonly runtimeFile?: DesktopServerRuntimeFile.DesktopServerRuntimeFile["Service"];
+  readonly handleBackendReady?: DesktopWindow.DesktopWindow["Service"]["handleBackendReady"];
+}
+
 function makePoolLayer(
   labelRef: Ref.Ref<string>,
+  overrides: PoolLayerOverrides = {},
 ): Layer.Layer<DesktopBackendPool.DesktopBackendPool> {
   return DesktopBackendPool.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
-        FileSystem.layerNoop({}),
+        overrides.fileSystem ?? FileSystem.layerNoop({}),
+        overrides.spawner ??
+          Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() => Effect.die("unexpected child process spawn")),
+          ),
+        overrides.httpClient ??
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("unexpected HTTP request")),
+          ),
         Layer.succeed(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make(() => Effect.die("unexpected child process spawn")),
-        ),
-        Layer.succeed(
-          HttpClient.HttpClient,
-          HttpClient.make(() => Effect.die("unexpected HTTP request")),
+          DesktopServerRuntimeFile.DesktopServerRuntimeFile,
+          overrides.runtimeFile ?? { publish: () => Effect.void, remove: Effect.void },
         ),
         Layer.succeed(DesktopObservability.DesktopBackendOutputLogFactory, {
           forInstance: () =>
@@ -77,7 +98,8 @@ function makePoolLayer(
         Layer.succeed(DesktopBackendConfiguration.DesktopBackendConfiguration, {
           setPrimaryPort: () => Effect.void,
           primaryPort: Effect.succeed(3773),
-          resolvePrimary: Effect.die("unexpected primary config resolve"),
+          resolvePrimary:
+            overrides.resolvePrimary ?? Effect.die("unexpected primary config resolve"),
           resolvePrimaryLabel: Ref.get(labelRef),
           primaryRunsInWsl: Effect.succeed(false),
           resolveWsl: () => Effect.die("unexpected WSL config resolve"),
@@ -92,7 +114,7 @@ function makePoolLayer(
           activate: Effect.die("unexpected window activate"),
           createMainIfBackendReady: Effect.die("unexpected window create"),
           showConnectingSplash: Effect.void,
-          handleBackendReady: () => Effect.void,
+          handleBackendReady: overrides.handleBackendReady ?? (() => Effect.void),
           handleBackendNotReady: Effect.void,
           flushMainWindowBounds: Effect.void,
           dispatchMenuAction: () => Effect.die("unexpected menu action"),
@@ -148,6 +170,108 @@ describe("DesktopBackendPool", () => {
         yield* Ref.set(labelRef, "WSL (Ubuntu)");
 
         assert.equal(yield* primary.label, "WSL (Ubuntu)");
+      }),
+    ),
+  );
+  /**
+   * How publishing the primary server to the browser extension can fail, written before the code:
+   *
+   * 1. The runtime file is never written, or is written before the server answers.
+   * 2. It carries the wrong url or a token the server does not accept.
+   * 3. The file waits for the main window, which can be slow to open or fail to.
+   * 4. The file stays after the server stops, so the host attaches to a dead server.
+   */
+  it.effect("publishes the primary server when it is ready and withdraws it when it stops", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        // Publishing is opt-in (`extensionCompanionEnabled`).
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            process.env.CADSENSE_REGISTER_EXTENSION_HOST = "1";
+          }),
+          () =>
+            Effect.sync(() => {
+              delete process.env.CADSENSE_REGISTER_EXTENSION_HOST;
+            }),
+        );
+        const labelRef = yield* Ref.make("Windows");
+        const events: Array<string> = [];
+        const windowOpened = yield* Deferred.make<void>();
+        const exit = yield* Deferred.make<void>();
+        const startConfig: DesktopBackendStartConfig = {
+          executablePath: "/electron",
+          args: ["/server/bin.mjs", "--bootstrap-fd", "3"],
+          entryPath: "/server/bin.mjs",
+          cwd: "/server",
+          env: {},
+          bootstrap: { port: 3773, host: "127.0.0.1", desktopBootstrapToken: "the-token" },
+          bootstrapDelivery: "fd3",
+          extendEnv: true,
+          httpBaseUrl: new URL("http://127.0.0.1:3773"),
+          captureOutput: false,
+          preflightFailure: Option.none(),
+        };
+        // Built into the test's scope: the primary lives as long as the pool's layer.
+        const services = yield* Layer.build(
+          makePoolLayer(labelRef, {
+            fileSystem: FileSystem.layerNoop({ exists: () => Effect.succeed(true) }),
+            resolvePrimary: Effect.succeed(startConfig),
+            // The server answers its readiness probe, and runs until it is killed.
+            httpClient: Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.sync(() => {
+                  events.push("probe");
+                  return HttpClientResponse.fromWeb(request, new Response(null, { status: 200 }));
+                }),
+              ),
+            ),
+            spawner: Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make(() =>
+                Effect.gen(function* () {
+                  // The process runs until the run's scope closes, which is how a stop ends it.
+                  yield* Effect.addFinalizer(() => Deferred.succeed(exit, void 0));
+                  return ChildProcessSpawner.makeHandle({
+                    pid: ChildProcessSpawner.ProcessId(123),
+                    stdout: Stream.empty,
+                    stderr: Stream.empty,
+                    all: Stream.empty,
+                    exitCode: Deferred.await(exit).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+                    isRunning: Effect.succeed(true),
+                    kill: () => Effect.void,
+                    stdin: Sink.drain,
+                    getInputFd: () => Sink.drain,
+                    getOutputFd: () => Stream.empty,
+                    unref: Effect.succeed(Effect.void),
+                  });
+                }),
+              ),
+            ),
+            runtimeFile: {
+              publish: (server) =>
+                Effect.sync(() => {
+                  events.push(`publish ${server.httpUrl} ${server.token}`);
+                }),
+              remove: Effect.sync(() => {
+                events.push("remove");
+              }),
+            },
+            handleBackendReady: () =>
+              Effect.sync(() => {
+                events.push("window");
+              }).pipe(Effect.andThen(Deferred.succeed(windowOpened, void 0)), Effect.asVoid),
+          }),
+        );
+        const pool = Context.get(services, DesktopBackendPool.DesktopBackendPool);
+        const primary = yield* pool.primary;
+
+        yield* primary.start;
+        yield* Deferred.await(windowOpened);
+        assert.deepEqual(events, ["probe", "publish http://127.0.0.1:3773/ the-token", "window"]);
+
+        yield* primary.stop();
+        assert.deepEqual(events.slice(3), ["remove"]);
       }),
     ),
   );

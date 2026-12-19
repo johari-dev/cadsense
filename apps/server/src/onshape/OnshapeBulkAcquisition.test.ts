@@ -8,6 +8,7 @@ import {
   ProjectId,
   OnshapeResponseError,
   type OnshapeConnectionError,
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
 } from "@cadsense/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -338,7 +339,11 @@ describe("bulk snapshot acquisition", () => {
     harness(
       (h) =>
         Effect.gen(function* () {
-          yield* h.acquire();
+          const manifest = yield* h.acquire();
+          assert.equal(
+            manifest.root.tessellationProfile,
+            "onshape-3mf-coarse-meters-z-up-opacity-composite-source-v5",
+          );
           assert.lengthOf(
             h.requests.filter((r) => r.method === "POST"),
             1,
@@ -348,6 +353,36 @@ describe("bulk snapshot acquisition", () => {
       5,
       ownStudios,
     ),
+  );
+  it.effect(
+    "reads every studio directly and skips the export for the browser session connection",
+    () =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            const manifest = yield* h.acquire({
+              ...bulkInput,
+              source: { ...bulkInput.source, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID },
+            });
+            const direct = h.requests.filter((r) => r.path.endsWith("/gltf"));
+
+            assert.isFalse(h.requests.some((r) => r.method === "POST"));
+            assert.lengthOf(direct, 5);
+            for (const request of direct) {
+              assert.equal(request.connectionId, BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+              assert.equal(new URLSearchParams(request.query).get("angleTolerance"), "0.2");
+              assert.equal(new URLSearchParams(request.query).get("chordTolerance"), "0.001");
+            }
+            // Assets of the two modes never mix: the profile is part of every geometry key.
+            assert.equal(
+              manifest.root.tessellationProfile,
+              "onshape-source-angle-0.2-chord-1mm-meters-z-up-opacity-v1",
+            );
+            assert.lengthOf(manifest.assets, 5);
+          }),
+        5,
+        ownStudios,
+      ),
   );
   it.effect("splits a large studio into 64-part batches instead of per-part requests", () =>
     harness(

@@ -44,13 +44,13 @@ class TestDomEvent {
   }
 }
 
-vi.mock("../ui/button", () => ({
+vi.mock("@cadsense/ui/button", () => ({
   Button: ({ children, ...props }: ComponentProps<"button">) => (
     <button {...props}>{children}</button>
   ),
 }));
 
-vi.mock("../ui/field", () => ({
+vi.mock("@cadsense/ui/field", () => ({
   Field: ({ children, ...props }: ComponentProps<"div">) => <div {...props}>{children}</div>,
   FieldDescription: ({ children, ...props }: ComponentProps<"p">) => <p {...props}>{children}</p>,
   FieldLabel: ({ children, ...props }: ComponentProps<"label">) => (
@@ -58,7 +58,7 @@ vi.mock("../ui/field", () => ({
   ),
 }));
 
-vi.mock("../ui/input", () => ({
+vi.mock("@cadsense/ui/input", () => ({
   Input: ({
     nativeInput: _nativeInput,
     ...props

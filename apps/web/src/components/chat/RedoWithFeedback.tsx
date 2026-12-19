@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
-import { ArrowClockwiseIcon } from "~/lib/icons";
-import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { ArrowClockwiseIcon } from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 const FEEDBACK_CHIPS = ["Too long", "Wrong approach", "Missed something", "More detail"] as const;
 const ENDS_WITH_PUNCTUATION = /[.!?]$/;

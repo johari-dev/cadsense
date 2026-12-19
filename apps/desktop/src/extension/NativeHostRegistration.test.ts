@@ -1,0 +1,499 @@
+/**
+ * How registering the native messaging host can fail, written before the code:
+ *
+ *  1. A packaged app registers a host that does not ship with it, so the browser starts nothing.
+ *  2. The manifest has the wrong name, type, launcher path or allowed extension, so the browser
+ *     refuses the host, or lets another extension start it.
+ *  3. The launcher is not executable, or does not start the repo's host with a full path to node
+ *     (a browser starts the host without the shell's PATH).
+ *  4. No node is found and a launcher that cannot run is registered anyway.
+ *  5. Folders are created for browsers that are not installed.
+ *  6. A second launch rewrites files or registry values that are already right.
+ *  7. A manifest another app owns (same host name, a launcher that still exists) is overwritten.
+ *  8. A manifest left by a checkout that is gone (its launcher is missing), or one that is not
+ *     JSON, blocks registration for good.
+ *  9. One browser that cannot be written stops the others, or fails the launch.
+ * 10. Windows: a registry value is missing for Chrome, Edge or Chromium, or names the wrong file.
+ * 11. Windows: another app's registry value is replaced, or a stale one is kept.
+ * 12. Windows: a registry that cannot be read fails the launch.
+ * 13. macOS: the manifest goes to the Linux folders.
+ * 14. The host name or extension ID here drifts from the extension's own.
+ * 15. The settings page says "registered" when no browser has this app's manifest.
+ * 16. `reg query` output is misread: a missing key, a localized value name, or a path with spaces.
+ */
+import * as NodeCrypto from "node:crypto";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { BROWSER_EXTENSION_ID, BROWSER_EXTENSION_NATIVE_HOST_NAME } from "@cadsense/contracts";
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import extensionManifest from "../../../extension-poc/public/manifest.json" with { type: "json" };
+import * as DesktopConfig from "../app/DesktopConfig.ts";
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as NativeHostRegistration from "./NativeHostRegistration.ts";
+import * as WindowsRegistry from "./WindowsRegistry.ts";
+
+const MANIFEST_FILE = `${BROWSER_EXTENSION_NATIVE_HOST_NAME}.json`;
+const registryKey = (browser: string) =>
+  `HKCU\\Software\\${browser}\\NativeMessagingHosts\\${BROWSER_EXTENSION_NATIVE_HOST_NAME}`;
+
+interface Machine {
+  readonly platform: "linux" | "darwin" | "win32";
+  readonly isPackaged?: boolean;
+  /** Registry values before the launch. The fake registry writes into the same map. */
+  readonly registry?: Map<string, string>;
+  /** Keys the fake registry refuses to read. */
+  readonly unreadableKeys?: ReadonlyArray<string>;
+  /** Leave node off the search path. */
+  readonly withoutNode?: boolean;
+}
+
+/**
+ * A home folder in a temporary directory, laid out like a real machine: a repo checkout with the
+ * extension's host, a node on the search path, and the app's data folder. Nothing outside it is
+ * read or written, and the registry is a map.
+ */
+const withMachine = <A, E>(
+  machine: Machine,
+  use: (input: {
+    readonly home: string;
+    /** The folder the browsers keep their data in on this platform. */
+    readonly browserData: string;
+    readonly hostDir: string;
+    readonly nodePath: string;
+    readonly hostPath: string;
+    readonly registry: Map<string, string>;
+    readonly registryWrites: Array<string>;
+    readonly registration: NativeHostRegistration.NativeHostRegistration["Service"];
+  }) => Effect.Effect<A, E, FileSystem.FileSystem>,
+) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const home = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "cadsense-native-host-test-",
+    });
+    const hostPath = `${home}/repo/apps/extension-poc/host/host.ts`;
+    yield* fileSystem.makeDirectory(`${home}/repo/apps/extension-poc/host`, { recursive: true });
+    yield* fileSystem.writeFileString(hostPath, "// host\n");
+    const nodePath = `${home}/bin/${machine.platform === "win32" ? "node.exe" : "node"}`;
+    yield* fileSystem.makeDirectory(`${home}/bin`, { recursive: true });
+    if (!machine.withoutNode) yield* fileSystem.writeFileString(nodePath, "");
+
+    const registry = machine.registry ?? new Map<string, string>();
+    const registryWrites: Array<string> = [];
+    const environmentLayer = DesktopEnvironment.layer({
+      dirname: `${home}/repo/apps/desktop/dist-electron`,
+      homeDirectory: home,
+      platform: machine.platform,
+      processArch: "x64",
+      appVersion: "1.2.3",
+      appPath: `${home}/repo`,
+      isPackaged: machine.isPackaged ?? false,
+      resourcesPath: `${home}/resources`,
+      runningUnderArm64Translation: false,
+    }).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          DesktopConfig.layerTest({ CADSENSE_HOME: `${home}/cadsense-home` }),
+        ),
+      ),
+    );
+    const registryLayer = Layer.succeed(WindowsRegistry.WindowsRegistry, {
+      readDefaultValue: (key) =>
+        machine.unreadableKeys?.includes(key)
+          ? Effect.fail(new WindowsRegistry.WindowsRegistryError({ key, reason: "denied" }))
+          : Effect.succeed(Option.fromNullishOr(registry.get(key))),
+      writeDefaultValue: (key, value) =>
+        Effect.sync(() => {
+          registryWrites.push(key);
+          registry.set(key, value);
+        }),
+    });
+    const registration = yield* NativeHostRegistration.NativeHostRegistration.pipe(
+      Effect.provide(
+        NativeHostRegistration.layer({
+          searchPath: Effect.succeed(
+            [`${home}/empty`, `${home}/bin`].join(machine.platform === "win32" ? ";" : ":"),
+          ),
+        }).pipe(Layer.provide(Layer.mergeAll(environmentLayer, registryLayer, NodeServices.layer))),
+      ),
+    );
+    return yield* use({
+      home,
+      browserData:
+        machine.platform === "darwin"
+          ? `${home}/Library/Application Support`
+          : machine.platform === "linux"
+            ? `${home}/.config`
+            : `${home}/AppData/Roaming`,
+      hostDir: `${home}/cadsense-home/userdata/native-host`,
+      nodePath,
+      hostPath,
+      registry,
+      registryWrites,
+      registration,
+    });
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+const JsonText = Schema.fromJsonString(Schema.Unknown);
+const toJson = Schema.encodeSync(JsonText);
+const decodeJson = Schema.decodeEffect(JsonText);
+const readJson = (path: string) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fileSystem) => fileSystem.readFileString(path)),
+    Effect.flatMap(decodeJson),
+  );
+
+describe("NativeHostRegistration", () => {
+  it.effect("uses the extension's own host name and ID", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      // Read as text: the extension is another app, outside this project's sources.
+      const protocol = yield* fileSystem.readFileString(
+        `${import.meta.dirname}/../../../extension-poc/src/protocol.ts`,
+      );
+      assert.include(protocol, `export const HOST_NAME = "${BROWSER_EXTENSION_NATIVE_HOST_NAME}";`);
+      // Chrome derives the ID from the manifest key: SHA-256 of the DER, hex mapped to a-p.
+      const derived = Array.from(
+        NodeCrypto.createHash("sha256")
+          .update(Buffer.from(extensionManifest.key, "base64"))
+          .digest("hex")
+          .slice(0, 32),
+        (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)),
+      ).join("");
+      assert.equal(BROWSER_EXTENSION_ID, derived);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("registers nothing in a packaged app, which has no host to start", () =>
+    withMachine({ platform: "linux", isPackaged: true }, ({ browserData, hostDir, registration }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
+
+        const result = yield* registration.register;
+
+        assert.deepEqual(result, { _tag: "Skipped", reason: "host-not-packaged" });
+        assert.isFalse(yield* registration.registered);
+        assert.isFalse(
+          yield* fileSystem.exists(`${browserData}/google-chrome/NativeMessagingHosts`),
+        );
+        assert.isFalse(yield* fileSystem.exists(hostDir));
+      }),
+    ),
+  );
+
+  it.effect("registers nothing when no node is on the search path", () =>
+    withMachine(
+      { platform: "linux", withoutNode: true },
+      ({ browserData, hostDir, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
+
+          assert.deepEqual(yield* registration.register, {
+            _tag: "Skipped",
+            reason: "node-not-found",
+          });
+          assert.isFalse(yield* registration.registered);
+          assert.isFalse(
+            yield* fileSystem.exists(`${browserData}/google-chrome/NativeMessagingHosts`),
+          );
+          assert.isFalse(yield* fileSystem.exists(hostDir));
+        }),
+    ),
+  );
+
+  it.effect("says not registered before the first launch has run", () =>
+    withMachine({ platform: "linux" }, ({ registration }) =>
+      Effect.gen(function* () {
+        assert.isFalse(yield* registration.registered);
+      }),
+    ),
+  );
+
+  it.effect("on Linux, writes the manifest for each installed browser and a launcher", () =>
+    withMachine(
+      { platform: "linux" },
+      ({ browserData, hostDir, nodePath, hostPath, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
+          yield* fileSystem.makeDirectory(`${browserData}/microsoft-edge`, { recursive: true });
+
+          const result = yield* registration.register;
+
+          assert.deepEqual(result, {
+            _tag: "Completed",
+            browsers: { chrome: "written", edge: "written", chromium: "not-installed" },
+          });
+          assert.isTrue(yield* registration.registered);
+          const launcher = `${hostDir}/run-host.sh`;
+          for (const browser of ["google-chrome", "microsoft-edge"]) {
+            assert.deepEqual(
+              yield* readJson(`${browserData}/${browser}/NativeMessagingHosts/${MANIFEST_FILE}`),
+              {
+                name: BROWSER_EXTENSION_NATIVE_HOST_NAME,
+                description: "Cadsense browser extension host",
+                path: launcher,
+                type: "stdio",
+                allowed_origins: [`chrome-extension://${BROWSER_EXTENSION_ID}/`],
+              },
+            );
+          }
+          // No folder appears for a browser that is not installed.
+          assert.isFalse(yield* fileSystem.exists(`${browserData}/chromium`));
+          assert.equal(
+            yield* fileSystem.readFileString(launcher),
+            `#!/bin/sh\nexec '${nodePath}' '${hostPath}'\n`,
+          );
+          assert.equal((yield* fileSystem.stat(launcher)).mode & 0o777, 0o755);
+        }),
+    ),
+  );
+
+  it.effect("on macOS, uses the browsers' Application Support folders", () =>
+    withMachine({ platform: "darwin" }, ({ browserData, registration }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        for (const browser of ["Google/Chrome", "Microsoft Edge", "Chromium"]) {
+          yield* fileSystem.makeDirectory(`${browserData}/${browser}`, { recursive: true });
+        }
+
+        assert.deepEqual(yield* registration.register, {
+          _tag: "Completed",
+          browsers: { chrome: "written", edge: "written", chromium: "written" },
+        });
+        for (const browser of ["Google/Chrome", "Microsoft Edge", "Chromium"]) {
+          assert.isTrue(
+            yield* fileSystem.exists(
+              `${browserData}/${browser}/NativeMessagingHosts/${MANIFEST_FILE}`,
+            ),
+          );
+        }
+      }),
+    ),
+  );
+
+  it.effect("changes nothing on a second launch", () =>
+    withMachine({ platform: "linux" }, ({ browserData, hostDir, registration }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
+        const manifest = `${browserData}/google-chrome/NativeMessagingHosts/${MANIFEST_FILE}`;
+        const launcher = `${hostDir}/run-host.sh`;
+        yield* registration.register;
+        // A rewrite would move these times forward.
+        const past = 1_577_836_800;
+        yield* fileSystem.utimes(manifest, past, past);
+        yield* fileSystem.utimes(launcher, past, past);
+
+        const result = yield* registration.register;
+
+        assert.deepEqual(result, {
+          _tag: "Completed",
+          browsers: { chrome: "unchanged", edge: "not-installed", chromium: "not-installed" },
+        });
+        assert.isTrue(yield* registration.registered);
+        for (const path of [manifest, launcher]) {
+          const modified = Option.getOrThrow((yield* fileSystem.stat(path)).mtime);
+          assert.equal(modified.getTime(), past * 1000);
+        }
+      }),
+    ),
+  );
+
+  it.effect("leaves a manifest another app owns, and takes over one whose launcher is gone", () =>
+    withMachine({ platform: "linux" }, ({ home, browserData, hostDir, registration }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const manifestIn = (browser: string) =>
+          `${browserData}/${browser}/NativeMessagingHosts/${MANIFEST_FILE}`;
+        for (const browser of ["google-chrome", "microsoft-edge", "chromium"]) {
+          yield* fileSystem.makeDirectory(`${browserData}/${browser}/NativeMessagingHosts`, {
+            recursive: true,
+          });
+        }
+        // Chrome: another app's manifest, and its launcher is still there.
+        yield* fileSystem.writeFileString(`${home}/other-launcher.sh`, "#!/bin/sh\n");
+        const foreign = toJson({
+          name: BROWSER_EXTENSION_NATIVE_HOST_NAME,
+          path: `${home}/other-launcher.sh`,
+        });
+        yield* fileSystem.writeFileString(manifestIn("google-chrome"), foreign);
+        // Edge: a manifest from a checkout that was deleted.
+        yield* fileSystem.writeFileString(
+          manifestIn("microsoft-edge"),
+          toJson({ name: BROWSER_EXTENSION_NATIVE_HOST_NAME, path: `${home}/gone.sh` }),
+        );
+        // Chromium: a file that is not a manifest at all.
+        yield* fileSystem.writeFileString(manifestIn("chromium"), "not json");
+
+        const result = yield* registration.register;
+
+        assert.deepEqual(result, {
+          _tag: "Completed",
+          browsers: { chrome: "foreign", edge: "written", chromium: "written" },
+        });
+        assert.equal(yield* fileSystem.readFileString(manifestIn("google-chrome")), foreign);
+        for (const browser of ["microsoft-edge", "chromium"]) {
+          assert.propertyVal(
+            yield* readJson(manifestIn(browser)),
+            "path",
+            `${hostDir}/run-host.sh`,
+          );
+        }
+      }),
+    ),
+  );
+
+  it.effect("says not registered when every installed browser has another app's manifest", () =>
+    withMachine({ platform: "linux" }, ({ home, browserData, registration }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* fileSystem.makeDirectory(`${browserData}/google-chrome/NativeMessagingHosts`, {
+          recursive: true,
+        });
+        yield* fileSystem.writeFileString(`${home}/other-launcher.sh`, "#!/bin/sh\n");
+        yield* fileSystem.writeFileString(
+          `${browserData}/google-chrome/NativeMessagingHosts/${MANIFEST_FILE}`,
+          toJson({ path: `${home}/other-launcher.sh` }),
+        );
+
+        yield* registration.register;
+
+        assert.isFalse(yield* registration.registered);
+      }),
+    ),
+  );
+
+  it.effect("registers the other browsers when one cannot be written", () =>
+    withMachine({ platform: "linux" }, ({ browserData, registration }) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* fileSystem.makeDirectory(`${browserData}/google-chrome`, { recursive: true });
+        yield* fileSystem.makeDirectory(`${browserData}/chromium`, { recursive: true });
+        // A file where Chrome's manifest folder should be.
+        yield* fileSystem.writeFileString(
+          `${browserData}/google-chrome/NativeMessagingHosts`,
+          "in the way",
+        );
+
+        assert.deepEqual(yield* registration.register, {
+          _tag: "Completed",
+          browsers: { chrome: "failed", edge: "not-installed", chromium: "written" },
+        });
+        assert.isTrue(yield* registration.registered);
+      }),
+    ),
+  );
+
+  it.effect("on Windows, points the three registry values at one manifest", () =>
+    withMachine(
+      { platform: "win32" },
+      ({ hostDir, nodePath, hostPath, registry, registryWrites, registration }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+
+          const result = yield* registration.register;
+
+          assert.deepEqual(result, {
+            _tag: "Completed",
+            browsers: { chrome: "written", edge: "written", chromium: "written" },
+          });
+          const manifest = `${hostDir}/${MANIFEST_FILE}`;
+          assert.deepEqual(
+            Object.fromEntries(registry),
+            Object.fromEntries(
+              ["Google\\Chrome", "Microsoft\\Edge", "Chromium"].map((browser) => [
+                registryKey(browser),
+                manifest,
+              ]),
+            ),
+          );
+          assert.propertyVal(yield* readJson(manifest), "path", `${hostDir}/host.bat`);
+          assert.equal(
+            yield* fileSystem.readFileString(`${hostDir}/host.bat`),
+            `@echo off\r\n"${nodePath}" "${hostPath}"\r\n`,
+          );
+
+          // A second launch reads the registry and writes nothing.
+          registryWrites.length = 0;
+          assert.deepEqual(yield* registration.register, {
+            _tag: "Completed",
+            browsers: { chrome: "unchanged", edge: "unchanged", chromium: "unchanged" },
+          });
+          assert.deepEqual(registryWrites, []);
+        }),
+    ),
+  );
+
+  it.effect(
+    "on Windows, leaves another app's value, replaces a stale one, survives a read error",
+    () =>
+      Effect.gen(function* () {
+        const registry = new Map<string, string>();
+        yield* withMachine(
+          {
+            platform: "win32",
+            registry,
+            unreadableKeys: [registryKey("Chromium")],
+          },
+          ({ home, hostDir, registration }) =>
+            Effect.gen(function* () {
+              const fileSystem = yield* FileSystem.FileSystem;
+              // Chrome: another app's manifest that still exists. Edge: one that is gone.
+              yield* fileSystem.writeFileString(`${home}/other.json`, "{}");
+              registry.set(registryKey("Google\\Chrome"), `${home}/other.json`);
+              registry.set(registryKey("Microsoft\\Edge"), `${home}/gone.json`);
+
+              assert.deepEqual(yield* registration.register, {
+                _tag: "Completed",
+                browsers: { chrome: "foreign", edge: "written", chromium: "failed" },
+              });
+              assert.equal(registry.get(registryKey("Google\\Chrome")), `${home}/other.json`);
+              assert.equal(
+                registry.get(registryKey("Microsoft\\Edge")),
+                `${hostDir}/${MANIFEST_FILE}`,
+              );
+              assert.isFalse(registry.has(registryKey("Chromium")));
+            }),
+        );
+      }),
+  );
+});
+
+describe("WindowsRegistry.parseRegQueryDefaultValue", () => {
+  it("reads the default value, whatever Windows calls it and whatever the path holds", () => {
+    const output = (name: string, value: string) =>
+      `\r\nHKEY_CURRENT_USER\\Software\\Google\\Chrome\\NativeMessagingHosts\\x\r\n    ${name}    REG_SZ    ${value}\r\n\r\n`;
+
+    assert.deepEqual(
+      WindowsRegistry.parseRegQueryDefaultValue(output("(Default)", "C:\\Users\\me\\host.json")),
+      Option.some("C:\\Users\\me\\host.json"),
+    );
+    // German Windows names the value "(Standard)". A profile name can hold spaces.
+    assert.deepEqual(
+      WindowsRegistry.parseRegQueryDefaultValue(
+        output("(Standard)", "C:\\Users\\Jo Smith\\App Data\\host.json"),
+      ),
+      Option.some("C:\\Users\\Jo Smith\\App Data\\host.json"),
+    );
+  });
+
+  it("reads nothing from output with no string value", () => {
+    assert.deepEqual(WindowsRegistry.parseRegQueryDefaultValue(""), Option.none());
+    assert.deepEqual(
+      WindowsRegistry.parseRegQueryDefaultValue(
+        "ERROR: The system was unable to find the specified registry key or value.\r\n",
+      ),
+      Option.none(),
+    );
+  });
+});

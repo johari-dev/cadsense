@@ -1,12 +1,9 @@
 import type { DesktopAppBranding } from "@cadsense/contracts";
 import { formatAppDisplayName } from "./branding.logic";
+import { platform } from "./platform";
 
 function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-
-  return window.desktopBridge?.getAppBranding?.() ?? null;
+  return platform.desktop?.app.getAppBranding?.() ?? null;
 }
 
 const injectedDesktopAppBranding = readInjectedDesktopAppBranding();

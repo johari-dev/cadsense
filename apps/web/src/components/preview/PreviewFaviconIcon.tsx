@@ -2,7 +2,7 @@ import type { ScopedThreadRef } from "@cadsense/contracts";
 import { type ReactNode, useState } from "react";
 
 import { useFaviconForThreadUrl } from "~/browserFaviconStore";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 import { BrowserMockup } from "./BrowserMockup";
 

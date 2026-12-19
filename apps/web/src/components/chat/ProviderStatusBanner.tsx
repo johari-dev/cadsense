@@ -1,10 +1,10 @@
 import { type ServerProvider } from "@cadsense/contracts";
 import { memo } from "react";
-import { InfoIcon, XIcon } from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../ui/button";
+import { InfoIcon, XIcon } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
 import { formatProviderDriverKindLabel } from "../../providerModels";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 export function getProviderStatusBannerKey(status: ServerProvider | null): string | null {
   return !status || status.status === "ready" || status.status === "disabled"

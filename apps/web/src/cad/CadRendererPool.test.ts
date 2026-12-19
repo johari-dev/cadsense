@@ -2,7 +2,7 @@ import { createCadBrowserPool } from "./CadBrowserWorkers";
 import { CadSnapshotManifest, type CadViewState } from "@cadsense/contracts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { CadRendererError } from "./CadSceneModel";
+import { CadRendererError } from "@cadsense/cad-viewer/CadSceneModel";
 import {
   createCadRendererPool,
   type CadRenderJob,

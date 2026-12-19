@@ -1,16 +1,15 @@
 import { settingsLocation } from "./settings/settingsLocation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@cadsense/client-runtime/environment";
 import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime";
 import type { ProjectId } from "@cadsense/contracts";
-import { CaretRightIcon, CubeIcon, FolderIcon } from "~/lib/icons";
+import { CaretRightIcon, CubeIcon, FolderIcon } from "@cadsense/ui/icons";
 import { CAD_FILE_FILTERS } from "../cad/CadFilePrompt";
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
-import { isElectron } from "../env";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { findProjectByPath, inferProjectTitleFromPath } from "../lib/projectPaths";
 import { newProjectId } from "../lib/utils";
 import { resolveDefaultProviderModelSelection } from "../providerInstances";
@@ -27,8 +26,10 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { OnshapeProjectCreateForm } from "./OnshapeProjectCreateForm";
 import { LocalCadProjectCreateForm } from "./LocalCadProjectCreateForm";
-import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "./ui/dialog";
-import { DialogRows } from "./ui/dialog-rows";
+import { Button } from "@cadsense/ui/button";
+import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "@cadsense/ui/dialog";
+import { DialogRows } from "@cadsense/ui/dialog-rows";
+import { Input } from "@cadsense/ui/input";
 
 /** Native folder and file pickers browse the desktop app's local backend, so they need it. */
 function canPickNativelyOn(environment: EnvironmentPresentation | undefined) {
@@ -59,9 +60,9 @@ function pickerOptions(environment: EnvironmentPresentation) {
 export function nativeCadFilePicker(
   environment: EnvironmentPresentation | undefined,
 ): (() => Promise<string | null>) | null {
-  if (!isElectron || !environment || !canPickNativelyOn(environment)) return null;
+  if (platform.kind !== "desktop" || !environment || !canPickNativelyOn(environment)) return null;
   return async () =>
-    (await readLocalApi()?.dialogs.pickFile({
+    (await platform.dialogs.pickFile({
       ...pickerOptions(environment),
       filters: CAD_FILE_FILTERS,
     })) ?? null;
@@ -69,7 +70,7 @@ export function nativeCadFilePicker(
 
 export function AddProjectDialog() {
   const [open, setOpen] = useState(false);
-  const [kind, setKind] = useState<"onshape" | "local-cad" | null>(null);
+  const [kind, setKind] = useState<"onshape" | "local-cad" | "folder" | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -89,6 +90,11 @@ export function AddProjectDialog() {
     reportFailure: false,
   });
   const canPickNatively = canPickNativelyOn(environment);
+  // A browser has no folder dialog, so the folder's path is typed and the server checks it.
+  const typesFolderPath = platform.kind === "browser";
+  const canAddFolder = typesFolderPath
+    ? environment?.connection.phase === "connected"
+    : canPickNatively;
 
   useEffect(
     () =>
@@ -101,11 +107,6 @@ export function AddProjectDialog() {
       }),
     [],
   );
-
-  async function pickFolder() {
-    const api = readLocalApi();
-    return api && environment ? api.dialogs.pickFolder(pickerOptions(environment)) : null;
-  }
 
   /** Opens the project's most recent chat, or a new one when it has none. */
   async function openProject(projectId: ProjectId) {
@@ -126,13 +127,17 @@ export function AddProjectDialog() {
     else await handleNewThread(scopeProjectRef(environment.environmentId, projectId));
   }
 
-  async function addFolder() {
+  /**
+   * Adds the folder a native dialog picks, or the one at `typedPath`. A typed path must already
+   * exist, so a typo fails on the server and does not create a folder.
+   */
+  async function addFolder(typedPath?: string) {
     if (!environment || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
-      const cwd = await pickFolder();
+      const cwd = typedPath ?? (await platform.dialogs.pickFolder(pickerOptions(environment)));
       if (!cwd) return;
       const normalize = (path: string) =>
         environment.serverConfig?.environment.platform.os === "windows" ? path.toLowerCase() : path;
@@ -149,7 +154,7 @@ export function AddProjectDialog() {
             projectId,
             title: inferProjectTitleFromPath(cwd),
             workspaceRoot: cwd,
-            createWorkspaceRootIfMissing: true,
+            createWorkspaceRootIfMissing: typedPath === undefined,
             defaultModelSelection: resolveDefaultProviderModelSelection(
               environment.serverConfig?.providers ?? [],
               null,
@@ -186,7 +191,9 @@ export function AddProjectDialog() {
               ? "New Onshape project"
               : kind === "local-cad"
                 ? "New CAD project"
-                : "Add project"}
+                : kind === "folder"
+                  ? "Add folder"
+                  : "Add project"}
           </DialogTitle>
           {environments.length > 1 && (
             <select
@@ -288,6 +295,23 @@ export function AddProjectDialog() {
               }
             }}
           />
+        ) : kind === "folder" && environment ? (
+          <FolderPathForm
+            key={environment.environmentId}
+            environmentLabel={environment.label}
+            placeholder={
+              environment.serverConfig?.environment.platform.os === "windows"
+                ? "C:\\Users\\me\\robot"
+                : "~/robot"
+            }
+            busy={busy}
+            error={error}
+            onCancel={() => {
+              setError(null);
+              setKind(null);
+            }}
+            onSubmit={(path) => void addFolder(path)}
+          />
         ) : (
           <div className="grid gap-3 px-5 pb-5">
             <DialogRows>
@@ -309,10 +333,15 @@ export function AddProjectDialog() {
                 icon={<FolderIcon className="size-4" />}
                 label="Folder"
                 detail={
-                  canPickNatively ? "Chat about files, with no CAD import" : "Needs the desktop app"
+                  typesFolderPath || canPickNatively
+                    ? "Chat about files, with no CAD import"
+                    : "Needs the desktop app"
                 }
-                disabled={busy || !canPickNatively}
-                onClick={() => void addFolder()}
+                disabled={busy || !canAddFolder}
+                onClick={() => {
+                  if (typesFolderPath) setKind("folder");
+                  else void addFolder();
+                }}
               />
             </DialogRows>
             {error && (
@@ -324,6 +353,64 @@ export function AddProjectDialog() {
         )}
       </DialogPopup>
     </Dialog>
+  );
+}
+
+/**
+ * Takes a folder's path as text, for a host with no folder dialog. The path is on the environment's
+ * machine and the server checks that it exists.
+ */
+function FolderPathForm(props: {
+  environmentLabel: string;
+  placeholder: string;
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onSubmit: (path: string) => void;
+}) {
+  const id = useId();
+  const [path, setPath] = useState("");
+  return (
+    <form
+      className="space-y-4 px-5 pb-5"
+      aria-label="Add folder"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (path.trim() && !props.busy) props.onSubmit(path.trim());
+      }}
+    >
+      <p className="text-sm text-muted-foreground">
+        On {props.environmentLabel}. Chat about the files in a folder, with no CAD import.
+      </p>
+      <div className="space-y-1.5">
+        <label className="text-sm font-medium" htmlFor={`${id}-folder`}>
+          Folder path
+        </label>
+        <Input
+          id={`${id}-folder`}
+          autoFocus
+          value={path}
+          onChange={(event) => setPath(event.target.value)}
+          placeholder={props.placeholder}
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </div>
+      {props.error && (
+        <p role="alert" className="text-sm text-destructive">
+          {props.error}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button type="button" variant="ghost" disabled={props.busy} onClick={props.onCancel}>
+          Back
+        </Button>
+        <Button type="submit" disabled={props.busy || !path.trim()}>
+          {props.busy ? "Adding…" : "Add folder"}
+        </Button>
+      </div>
+    </form>
   );
 }
 

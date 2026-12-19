@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@cadsense/contracts";
-import { XIcon as X } from "~/lib/icons";
+import { XIcon as X } from "@cadsense/ui/icons";
 
 import { isValidHistoryTimestamp, type BrowserHistoryEntry } from "~/browserHistoryStore";
 import { useNowMinute } from "~/hooks/useNowMinute";

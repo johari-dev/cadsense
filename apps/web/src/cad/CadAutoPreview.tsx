@@ -25,6 +25,7 @@ export function CadAutoPreview({
   inPanel,
   panelPresent,
   bottomInset,
+  modelTab = false,
 }: {
   project: Project;
   threadRef: ScopedThreadRef;
@@ -32,6 +33,12 @@ export function CadAutoPreview({
   inPanel: boolean;
   panelPresent: boolean;
   bottomInset: number;
+  /**
+   * The model has a tab of its own (the Onshape sidebar's Model tab). Then a thread's first view
+   * does not open the panel, which would take the user away from the chat, and the agent's CAD
+   * work never floats a view over the chat. The chat's comment cards and the Model tab show it.
+   */
+  modelTab?: boolean;
 }) {
   const state = useAtomValue(
     cadPanelEnvironment.watch({
@@ -45,12 +52,12 @@ export function CadAutoPreview({
   );
   useLayoutEffect(() => {
     const key = scopedThreadKey(threadRef);
-    if (autoOpenedThreads.has(key)) return;
+    if (modelTab || autoOpenedThreads.has(key)) return;
     if (!data?.view || !project.cad?.roots.some((root) => root.current)) return;
     autoOpenedThreads.add(key);
     const panels = useRightPanelStore.getState();
     if (!panels.byThreadKey[key]) panels.open(threadRef, "cad");
-  }, [data?.view, project.cad?.roots, threadRef]);
+  }, [modelTab, data?.view, project.cad?.roots, threadRef]);
   const activityTurn = data?.agentActivityTurnId ?? null;
   const noticeRun = runId ?? activityTurn;
   useLayoutEffect(() => {
@@ -64,7 +71,7 @@ export function CadAutoPreview({
     }
   }, [activityTurn, noticeRun, runId, data?.agentControlling, inPanel, threadRef]);
   const close = () => useCadFloatingStore.getState().dismiss(threadRef, noticeRun);
-  if (!visible || panelPresent || inPanel) return null;
+  if (modelTab || !visible || panelPresent || inPanel) return null;
   return (
     <CadFloatingPreview
       bottomInset={bottomInset}

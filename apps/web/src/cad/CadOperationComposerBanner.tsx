@@ -2,7 +2,7 @@ import { hasCadSource, isSolidWorksFile } from "@cadsense/contracts";
 import { useEffect, useState } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
-import { Button } from "../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import { onshapeProjectEnvironment } from "../state/onshapeProjects";
 import { useAtomCommand } from "../state/use-atom-command";
 import type { Project } from "../types";

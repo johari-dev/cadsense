@@ -5,9 +5,9 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 import { useAssetUrl } from "../assets/assetUrls";
-import { observeCadAppearance } from "../cad/CadAppearance";
-import { CAD_CAMERA_FOV } from "../cad/CadSceneModel";
-import { cn } from "../lib/utils";
+import { observeCadAppearance } from "@cadsense/cad-viewer/CadAppearance";
+import { CAD_CAMERA_FOV } from "@cadsense/cad-viewer/CadSceneModel";
+import { cn } from "@cadsense/ui/cn";
 import type { ModelPoint, PickHit } from "./featureScriptDialog";
 import {
   arcGeometry,

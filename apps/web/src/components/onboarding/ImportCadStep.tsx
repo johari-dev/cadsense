@@ -8,14 +8,14 @@ import {
   type CadUserStartInput,
 } from "@cadsense/contracts";
 import * as Schema from "effect/Schema";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 
 import { ElapsedClock } from "../../cad/CadOperationComposerBanner";
 import { refusedDescription } from "../../cad/CadSyncButton";
 import { onshapeProjectEnvironment } from "../../state/onshapeProjects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Project } from "../../types";
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import { StepRow, type StepMarkKind } from "./Checklist";
 import { firstImportPlan, importCadStage } from "./importCad.logic";
 
@@ -35,8 +35,27 @@ function targetName(project: Project): string | null {
  * the element its link names, the same plan as the CAD panel's Sync button (`firstImportPlan`). When the link names no
  * Assembly or Part Studio, the user picks one from the catalog. A failure shows its reason and a
  * retry. Everything reads from the project's live CAD state, so a reload resumes the same step.
+ *
+ * `before` and `after` are more rows for the same list, each with a divider: the sidebar's import
+ * card adds its Onshape sign-in and AI reviewer steps (`embed/EmbedSetup.tsx`). `failure`
+ * replaces the failed row's reason and its Try again (`retry`); the sidebar uses it to ask a
+ * signed-out tab to sign in. Without it the row shows the server's reason, as onboarding does.
  */
-export function ImportCadStep({ project }: { readonly project: Project }) {
+export function ImportCadStep({
+  project,
+  before,
+  after,
+  failure: Failure,
+}: {
+  readonly project: Project;
+  readonly before?: ReactNode;
+  readonly after?: ReactNode;
+  readonly failure?: ComponentType<{
+    readonly project: Project;
+    readonly reason: string;
+    readonly retry: ReactNode;
+  }>;
+}) {
   const start = useAtomCommand(onshapeProjectEnvironment.startCadOperation, {
     reportFailure: false,
   });
@@ -91,12 +110,14 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
       </p>
     ) : null;
   const failure =
-    stage.kind === "failed" ? (
+    stage.kind !== "failed" ? null : Failure ? (
+      <Failure project={project} reason={stage.reason} retry={retry} />
+    ) : (
       <>
         <p className="mt-1 break-words text-muted-foreground text-xs">{stage.reason}</p>
         {retry}
       </>
-    ) : null;
+    );
 
   const local = project.localCadSource;
   if (local) {
@@ -105,6 +126,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
     return (
       <>
         <div className="rounded-lg border border-border bg-background/40">
+          {before ? (
+            <>
+              {before}
+              <div className="h-px bg-border" />
+            </>
+          ) : null}
           <StepRow mark={mark}>
             <p className="break-all">
               {isSolidWorksFile(local.filePath)
@@ -114,6 +141,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
             {elapsed}
             {failure}
           </StepRow>
+          {after ? (
+            <>
+              <div className="h-px bg-border" />
+              {after}
+            </>
+          ) : null}
         </div>
         <StartError message={startError} retry={stage.kind === "starting" ? retry : null} />
       </>
@@ -137,6 +170,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
   return (
     <>
       <div className="rounded-lg border border-border bg-background/40">
+        {before ? (
+          <>
+            {before}
+            <div className="h-px bg-border" />
+          </>
+        ) : null}
         <StepRow mark={readMark}>
           <p>Read your Onshape document</p>
           {readMark === "waiting" ? elapsed : null}
@@ -163,6 +202,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
           ) : null}
           {failedAt === "sync" ? failure : null}
         </StepRow>
+        {after ? (
+          <>
+            <div className="h-px bg-border" />
+            {after}
+          </>
+        ) : null}
       </div>
       {stage.kind === "choose" ? (
         <ChooseRoot

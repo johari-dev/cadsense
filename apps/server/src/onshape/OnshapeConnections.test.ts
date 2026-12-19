@@ -11,7 +11,7 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient } from "effect/unstable/http";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { OnshapeConnectionId } from "@cadsense/contracts";
+import { BROWSER_SESSION_ONSHAPE_CONNECTION_ID, OnshapeConnectionId } from "@cadsense/contracts";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -34,6 +34,9 @@ class ReserveFailure extends Schema.TaggedErrorClass<ReserveFailure>()("ReserveF
 interface HarnessState {
   readonly requests: Array<Omit<OnshapeTransport.OnshapeTransportRequest, "beforeChunk">>;
   readonly responses: Array<OnshapeTransport.OnshapeTransportResponse>;
+  /** Requests sent through the browser session relay, which answers `relayStatus`. */
+  readonly relayRequests: Array<Omit<OnshapeTransport.OnshapeTransportRequest, "beforeChunk">>;
+  relayStatus: number;
   readonly secrets: Map<string, Uint8Array>;
   status: number;
   retryAfter: string | null;
@@ -53,10 +56,14 @@ interface HarnessState {
 const makeHarness = <E, R>(
   persistence: Layer.Layer<SqlClient.SqlClient, E, R>,
   sharedState?: HarnessState,
+  /** Whether the server has a browser session relay, as the browser extension's server does. */
+  relay = false,
 ) => {
   const state: HarnessState = sharedState ?? {
     requests: [],
     responses: [],
+    relayRequests: [],
+    relayStatus: 200,
     secrets: new Map(),
     status: 200,
     retryAfter: null,
@@ -178,10 +185,35 @@ const makeHarness = <E, R>(
         ),
     }),
   );
+  const relayLayer = Layer.succeed(
+    OnshapeTransport.OnshapeBrowserSessionTransport,
+    relay
+      ? Option.some(
+          OnshapeTransport.OnshapeTransport.of({
+            execute: (request) =>
+              Effect.sync(() => {
+                const { beforeChunk: _guard, ...recorded } = request;
+                state.relayRequests.push(recorded);
+              }).pipe(
+                Effect.andThen(request.onResponse?.(state.relayStatus) ?? Effect.void),
+                Effect.as({
+                  status: state.relayStatus,
+                  retryAfter: null,
+                  ...(request.responseType === "json" ? { body: { via: "relay" } } : {}),
+                  ...(request.responseType === "binary"
+                    ? { bytes: new Uint8Array([9]), contentType: "model/gltf-binary" }
+                    : {}),
+                }),
+              ),
+          }),
+        )
+      : Option.none(),
+  );
   const dependencies = Layer.mergeAll(
     persistence,
     secretStoreLayer,
     transportLayer,
+    relayLayer,
     OnshapeRequestSigner.layer,
   );
   return {
@@ -925,7 +957,7 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
   };
 
   it.effect(
-    "signs an external glTF export as POST and rejects document-writing export options",
+    "signs an external 3MF translation as POST and rejects other exports and document-writing options",
     () => {
       const harness = makeMemoryHarness();
       return Effect.gen(function* () {
@@ -935,12 +967,13 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
         const exportRequest = {
           connectionId: saved.connectionId,
           host: target.host,
-          path: `/api/v17/assemblies/d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}/export/gltf`,
+          path: `/api/v17/assemblies/d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}/translations`,
           query: "",
           method: "POST" as const,
           body: {
             storeInDocument: false,
             notifyUser: false,
+            formatName: "3MF",
             advancedParams: { configuration: "Length=10 mm;Color=Red+Blue" },
           },
         };
@@ -959,16 +992,18 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
           query: "",
         });
         assert.equal(request.headers.Authorization, expected.Authorization);
-        const threeMfRequest = {
-          ...exportRequest,
-          path: exportRequest.path.replace("/export/gltf", "/translations"),
-          body: { storeInDocument: false, notifyUser: false, formatName: "3MF" },
-        };
-        yield* connections.readJson(threeMfRequest);
-        assert.deepEqual(
-          yield* decodeJson(harness.state.requests.at(-1)!.body),
-          threeMfRequest.body,
-        );
+        const threeMfRequest = exportRequest;
+        // The server never starts a glTF export, so the rule refuses one before anything is sent.
+        const beforeGltf = harness.state.requests.length;
+        const gltfExport = yield* connections
+          .readJson({
+            ...exportRequest,
+            path: exportRequest.path.replace("/translations", "/export/gltf"),
+            body: { storeInDocument: false, notifyUser: false },
+          })
+          .pipe(Effect.exit);
+        assert.equal(gltfExport._tag, "Failure");
+        assert.equal(harness.state.requests.length, beforeGltf);
         const beforeRejectedFormat = harness.state.requests.length;
         const rejectedFormat = yield* connections
           .readJson({ ...threeMfRequest, body: { ...threeMfRequest.body, formatName: "STEP" } })
@@ -1407,5 +1442,230 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
       );
       assert.equal(harness.state.requests.length, 2);
     }).pipe(Effect.provide(harness.layer));
+  });
+});
+
+it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape", (it) => {
+  const target = {
+    host: "https://cad.onshape.com",
+    path: "/api/v17/documents/example",
+    query: "",
+  };
+  const browserSession = { ...target, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID };
+
+  it.effect("relays the browser session connection's reads unsigned and counts them", () => {
+    const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+
+      assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
+      assert.deepEqual((yield* connections.readBinary(browserSession)).bytes, new Uint8Array([9]));
+
+      assert.equal(harness.state.requests.length, 0);
+      assert.equal(harness.state.relayRequests.length, 2);
+      assert.equal(
+        harness.state.relayRequests[0]?.url,
+        "https://cad.onshape.com/api/v17/documents/example",
+      );
+      for (const request of harness.state.relayRequests) {
+        assert.isUndefined(request.headers.Authorization);
+        assert.isUndefined(request.headers["On-Nonce"]);
+      }
+      assert.equal(harness.state.secrets.size, 0);
+      assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 2);
+      assert.deepEqual(
+        (yield* connections.list()).connections.map((connection) => connection.connectionId),
+        [BROWSER_SESSION_ONSHAPE_CONNECTION_ID],
+      );
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("sends an API-key connection straight to Onshape, signed, beside a relay", () => {
+    const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const saved = yield* connections.create(createInput);
+      yield* connections.readJson({ ...target, connectionId: saved.connectionId });
+      yield* connections.replaceCredentials({
+        connectionId: saved.connectionId,
+        host: "cad.onshape.com",
+        accessKeyId: NEW_ACCESS_KEY,
+        secretKey: NEW_SECRET_KEY,
+      });
+
+      assert.equal(harness.state.relayRequests.length, 0);
+      assert.equal(harness.state.requests.length, 3);
+      for (const request of harness.state.requests)
+        assert.match(request.headers.Authorization ?? "", /^On /);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("rejects a key Onshape rejects even while the tab is signed in", () => {
+    const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
+    harness.state.status = 401;
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const error = yield* Effect.flip(
+        connections.create({ ...createInput, accessKeyId: "garbage", secretKey: "garbage" }),
+      );
+
+      assert.equal(error._tag, "OnshapeInvalidCredentialsError");
+      assert.equal(harness.state.relayRequests.length, 0);
+      assert.equal(harness.state.requests.length, 1);
+      assert.equal(harness.state.secrets.size, 0);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("reports a signed-out tab as invalid credentials of the browser session", () => {
+    const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
+    harness.state.relayStatus = 401;
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const error = yield* connections.readJson(browserSession).pipe(Effect.asVoid, Effect.flip);
+      assert.equal(error._tag, "OnshapeInvalidCredentialsError");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("never treats the browser session connection as a saved connection", () => {
+    const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const connectionId = BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
+      const errors = [
+        yield* Effect.flip(connections.remove({ connectionId })),
+        yield* Effect.flip(connections.rename({ connectionId, name: "Mine" })),
+        yield* Effect.flip(connections.setApiLimit({ connectionId, limit: 10 })),
+        yield* Effect.flip(
+          connections.replaceCredentials({
+            connectionId,
+            host: "cad.onshape.com",
+            accessKeyId: "garbage",
+            secretKey: "garbage",
+          }),
+        ),
+      ];
+
+      for (const error of errors) assert.equal(error._tag, "OnshapeBuiltInConnectionError");
+      assert.equal(harness.state.requests.length, 0);
+      assert.equal(harness.state.relayRequests.length, 0);
+      assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("has no browser session connection in a server that never had a relay", () => {
+    const harness = makeMemoryHarness();
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const error = yield* connections.readJson(browserSession).pipe(Effect.asVoid, Effect.flip);
+
+      assert.equal(error._tag, "OnshapeConnectionNotFoundError");
+      assert.deepEqual((yield* connections.list()).connections, []);
+      assert.equal(harness.state.requests.length, 0);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("hides and refuses a persisted browser session connection without a relay", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cadsense-onshape-" });
+      const persistence = makeSqlitePersistenceLive(path.join(tempDir, "state.sqlite"));
+      const withRelay = makeHarness(persistence, undefined, true);
+      const saved = yield* Effect.gen(function* () {
+        const connections = yield* OnshapeConnections.OnshapeConnections;
+        yield* connections.readJson(browserSession);
+        return yield* connections.create(createInput);
+      }).pipe(Effect.provide(withRelay.layer));
+
+      // The same base directory, opened by a server that has no relay.
+      const withoutRelay = makeHarness(persistence, withRelay.state);
+      yield* Effect.gen(function* () {
+        const connections = yield* OnshapeConnections.OnshapeConnections;
+        const error = yield* connections.readJson(browserSession).pipe(Effect.asVoid, Effect.flip);
+        const binaryError = yield* connections
+          .readBinary(browserSession)
+          .pipe(Effect.asVoid, Effect.flip);
+
+        assert.equal(error._tag, "OnshapeConnectionNotFoundError");
+        assert.equal(binaryError._tag, "OnshapeConnectionNotFoundError");
+        assert.deepEqual(
+          (yield* connections.list()).connections.map((connection) => connection.connectionId),
+          [saved.connectionId],
+        );
+        // Nothing was signed with a placeholder key or sent anywhere.
+        assert.equal(withRelay.state.requests.length, 1);
+        assert.equal(withRelay.state.relayRequests.length, 1);
+      }).pipe(Effect.provide(withoutRelay.layer));
+
+      // A later server with a relay finds the same connection, through every startup sweep.
+      const again = makeHarness(persistence, withRelay.state, true);
+      yield* Effect.gen(function* () {
+        const connections = yield* OnshapeConnections.OnshapeConnections;
+        assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
+        assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 2);
+        assert.equal((yield* connections.list()).connections.length, 2);
+      }).pipe(Effect.provide(again.layer));
+    }),
+  );
+
+  it.effect("reserves the browser session connection's name, with or without a relay", () => {
+    const harness = makeMemoryHarness();
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const saved = yield* connections.create(createInput);
+      const errors = [
+        yield* Effect.flip(connections.create({ ...createInput, name: "browser SESSION" })),
+        yield* Effect.flip(
+          connections.rename({ connectionId: saved.connectionId, name: "Browser session" }),
+        ),
+      ];
+
+      for (const error of errors) assert.equal(error._tag, "OnshapeConnectionConflictError");
+      // The reserved name is refused before any key is sent to Onshape.
+      assert.equal(harness.state.requests.length, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("creates the browser session connection beside a saved one that holds its name", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cadsense-onshape-" });
+      const persistence = makeSqlitePersistenceLive(path.join(tempDir, "state.sqlite"));
+      // A connection saved before the name was reserved.
+      const before = makeHarness(persistence);
+      yield* Effect.gen(function* () {
+        const connections = yield* OnshapeConnections.OnshapeConnections;
+        const saved = yield* connections.create(createInput);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          UPDATE onshape_connections SET name = 'browser session'
+          WHERE connection_id = ${saved.connectionId}
+        `;
+      }).pipe(Effect.provide(before.layer));
+
+      const withRelay = makeHarness(persistence, before.state, true);
+      yield* Effect.gen(function* () {
+        const connections = yield* OnshapeConnections.OnshapeConnections;
+        assert.deepEqual(
+          (yield* connections.list()).connections.map((connection) => connection.name).sort(),
+          ["Browser session 2", "browser session"],
+        );
+        assert.deepEqual(yield* connections.readJson(browserSession), { via: "relay" });
+      }).pipe(Effect.provide(withRelay.layer));
+    }),
+  );
+
+  it("reads the browser session connection through a tab and every other with its key", () => {
+    assert.equal(
+      OnshapeConnections.onshapeAccessKind(BROWSER_SESSION_ONSHAPE_CONNECTION_ID),
+      "browser-session",
+    );
+    assert.equal(
+      OnshapeConnections.onshapeAccessKind(
+        OnshapeConnectionId.make("11111111-1111-4111-8111-111111111111"),
+      ),
+      "api-key",
+    );
   });
 });

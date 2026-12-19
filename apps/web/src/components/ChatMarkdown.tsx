@@ -5,7 +5,7 @@ import {
   CopyIcon,
   GlobeIcon,
   WarningIcon as TriangleAlertIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import type { EnvironmentId, ScopedThreadRef, ServerProviderSkill } from "@cadsense/contracts";
 import {
   isAtomCommandInterrupted,
@@ -52,11 +52,11 @@ import {
   showExternalLinkContextMenu,
 } from "./chat/externalLinkContextMenu";
 import { hasSpecificPierreIconForFileName, syntheticFileNameForLanguageId } from "../pierre-icons";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
-import { Button } from "./ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "./ui/collapsible";
-import { ScrollArea } from "./ui/scroll-area";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "./ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@cadsense/ui/collapsible";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { recordVisitForThread } from "../browserHistoryStore";
 import {
@@ -75,9 +75,9 @@ import {
   shouldOpenMarkdownFileLinkInBrowserByDefault,
   type MarkdownFileLinkMeta,
 } from "../markdown-links";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { useAssetUrlState } from "../assets/assetUrls";
-import { cn } from "../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore } from "../rightPanelStore";
 import { serverEnvironment } from "../state/server";
 import { shellEnvironment } from "../state/shell";
@@ -1344,11 +1344,8 @@ const MarkdownFileLink = memo(function MarkdownFileLink({
 
   const showFileContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
-      const api = readLocalApi();
-      if (!api) return;
-
       try {
-        const clicked = await api.contextMenu.show(
+        const clicked = await platform.contextMenu.show(
           [
             ...(canOpenInPanel
               ? ([{ id: "open-in-panel", label: "Open in file preview" }] as const)
@@ -1536,8 +1533,9 @@ function ChatMarkdown({
   const openInFileManager = useAtomCommand(shellEnvironment.openInFileManager, {
     reportFailure: false,
   });
+  // Revealing opens a window on the server's machine, which only a desktop shell shares.
   const revealInFileManagerLabel =
-    environmentId !== null && serverConfig
+    environmentId !== null && serverConfig && platform.shell.canOpenPaths
       ? revealInFileExplorerLabelForOs(serverConfig.environment.platform.os)
       : undefined;
   const revealFileInFileManager = useCallback(
@@ -1824,13 +1822,11 @@ function ChatMarkdown({
                 if (!href || !faviconHost) return;
                 event.preventDefault();
                 event.stopPropagation();
-                const api = readLocalApi();
-                if (!api) return;
                 void showExternalLinkContextMenu({
                   href,
                   canOpenInPreview,
                   position: { x: event.clientX, y: event.clientY },
-                  showContextMenu: (items, position) => api.contextMenu.show(items, position),
+                  showContextMenu: (items, position) => platform.contextMenu.show(items, position),
                   openInPreview: async (target) => {
                     const result = await openExternalLinkInPreview(target);
                     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -1840,7 +1836,7 @@ function ChatMarkdown({
                       );
                     }
                   },
-                  openExternal: (target) => api.shell.openExternal(target),
+                  openExternal: (target) => platform.shell.openExternal(target),
                   copyLink: (target) => writeTextToClipboard(target, "link"),
                   reportFailure: (operation, cause) => {
                     reportMarkdownActionFailure({ operation, target: href }, cause);

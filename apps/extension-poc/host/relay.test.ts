@@ -1,0 +1,228 @@
+/**
+ * Ways `relay.ts` could fail, written before the code. Anything that can open the relay's socket
+ * and get a call through acts as the user in Onshape, and the socket's path is easy to guess.
+ *
+ * The secret:
+ *
+ *  1. A call with no secret header reaches a tab.
+ *  2. A call with a wrong secret reaches a tab: one of another length, one of the same length,
+ *     or the right one with something added.
+ *  3. A wrong secret of another length crashes the check (`timingSafeEqual` throws on unequal
+ *     lengths), so the caller gets a dropped socket instead of a refusal, and nothing is logged.
+ *  4. The secret is checked after the call went out, for example once the body has arrived.
+ *  5. Before the host started a server it has no secret, and an empty header matches it.
+ *  6. A refusal is not logged, so a probe goes unseen.
+ *  7. A call with the right secret is refused, so the browser session never works.
+ *
+ * Calls the server gave up on:
+ *
+ *  8. The server stops waiting (its 60 s deadline) and no tab ever answers. The call stays in
+ *     the relay's table forever, and the table grows with every such call.
+ *  9. A tab answers late, after the server stopped waiting. The relay writes to a closed
+ *     response and throws, which would take the host down.
+ * 10. Forgetting a call on close also forgets calls that ended normally, or the next call.
+ *
+ * No Onshape tab:
+ *
+ * 11. A call the browser had no tab for comes back as a bare 502, which the server reads as a
+ *     network failure and tells the user to check their connection.
+ * 12. A tab that failed to make the call, which also answers status 0, is reported as no tab.
+ */
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+
+import type { OnshapeRequest } from "../src/protocol.ts";
+import { makeRelay } from "./relay.ts";
+
+const SECRET = "the-secret-only-the-server-gets";
+const READ = "https://cad.onshape.com/api/v17/documents/" + "a".repeat(24);
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
+
+/** A relay on a real socket, with what it sent on to the background and what it logged. */
+async function startRelay(secret: string | null = SECRET) {
+  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-relay-test-"));
+  // Windows, which has no Unix sockets for Node, is the platform with no `getuid`.
+  const socketPath =
+    typeof process.getuid !== "function"
+      ? `\\\\.\\pipe\\${NodePath.basename(directory)}`
+      : NodePath.join(directory, "relay.sock");
+  const sent: OnshapeRequest[] = [];
+  const logged: string[] = [];
+  const relay = makeRelay({
+    send: (request) => sent.push(request),
+    log: (line) => logged.push(line),
+  });
+  if (secret !== null) relay.useSecret(secret);
+  await new Promise<void>((resolve) => relay.server.listen(socketPath, resolve));
+  cleanups.push(() => {
+    relay.close();
+    NodeFS.rmSync(directory, { recursive: true, force: true });
+  });
+  return { relay, socketPath, sent, logged };
+}
+
+/**
+ * Sends one call as the server does. `answer` resolves with the status, the relay's verdict
+ * header, and the body. `request` is the request, to abort it.
+ */
+function call(socketPath: string, headers: Record<string, string>, url = READ) {
+  let request!: NodeHttp.ClientRequest;
+  const answer = new Promise<{ status: number; verdict: unknown; body: string }>(
+    (resolve, reject) => {
+      request = NodeHttp.request(
+        { socketPath, method: "GET", path: `/?url=${encodeURIComponent(url)}`, headers },
+        (response) => {
+          const chunks: Buffer[] = [];
+          response.on("data", (chunk: Buffer) => chunks.push(chunk));
+          response.on("end", () =>
+            resolve({
+              status: response.statusCode ?? 0,
+              verdict: response.headers["x-cadsense-relay"],
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          );
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    },
+  );
+  return { request, answer };
+}
+
+const waitFor = async (condition: () => boolean) => {
+  for (let tries = 0; !condition(); tries++) {
+    if (tries > 200) throw new Error("Timed out waiting.");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+describe("relay secret", () => {
+  it("refuses a call without the right secret before it goes anywhere, and logs it (1-6)", async () => {
+    const { socketPath, sent, logged } = await startRelay();
+    const wrong = [
+      {},
+      { "x-cadsense-relay-secret": "" },
+      { "x-cadsense-relay-secret": "short" },
+      { "x-cadsense-relay-secret": "X".repeat(SECRET.length) },
+      { "x-cadsense-relay-secret": `${SECRET}x` },
+    ];
+    for (const headers of wrong) {
+      const { status, verdict } = await call(socketPath, headers).answer;
+      expect({ status, verdict }).toEqual({ status: 502, verdict: "unauthorized" });
+    }
+    expect(sent).toEqual([]);
+    expect(logged.filter((line) => line.startsWith("refused relay request"))).toHaveLength(
+      wrong.length,
+    );
+  });
+
+  it("refuses every call before the host has a secret (5)", async () => {
+    const { socketPath, sent } = await startRelay(null);
+    for (const headers of [{}, { "x-cadsense-relay-secret": "" }]) {
+      const { verdict } = await call(socketPath, headers).answer;
+      expect(verdict).toBe("unauthorized");
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it("passes on a call with the right secret and writes the tab's answer back (7)", async () => {
+    const { relay, socketPath, sent } = await startRelay();
+    const { answer } = call(socketPath, { "x-cadsense-relay-secret": SECRET });
+    await waitFor(() => sent.length === 1);
+    expect(sent[0]).toMatchObject({ type: "onshape_request", method: "GET", url: READ });
+    const id = sent[0]!.id;
+    relay.answer({
+      type: "onshape_response",
+      id,
+      status: 200,
+      contentType: "application/json",
+      retryAfter: null,
+    });
+    relay.answer({ type: "onshape_chunk", id, data: btoa('{"ok":true}'), last: true });
+    expect(await answer).toEqual({ status: 200, verdict: undefined, body: '{"ok":true}' });
+  });
+
+  it("still refuses a call the rule does not allow, with the right secret", async () => {
+    const { socketPath, sent } = await startRelay();
+    const { verdict } = await call(
+      socketPath,
+      { "x-cadsense-relay-secret": SECRET },
+      "https://cad.onshape.com/api/../signout",
+    ).answer;
+    expect(verdict).toBe("refused");
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("calls the server gave up on", () => {
+  it("forgets a call the server stopped waiting for, and drops the tab's late answer (8-10)", async () => {
+    const { relay, socketPath, sent, logged } = await startRelay();
+    const abandoned = call(socketPath, { "x-cadsense-relay-secret": SECRET });
+    abandoned.answer.catch(() => {});
+    await waitFor(() => sent.length === 1);
+    const id = sent[0]!.id;
+    // The server's deadline: it destroys its request.
+    abandoned.request.destroy();
+    await waitFor(() => logged.includes(`onshape call ${id} dropped: the server stopped waiting`));
+
+    // The tab answers anyway. Nothing is written, and nothing throws.
+    relay.answer({
+      type: "onshape_response",
+      id,
+      status: 200,
+      contentType: null,
+      retryAfter: null,
+    });
+    relay.answer({ type: "onshape_chunk", id, data: btoa("late"), last: true });
+    expect(logged.filter((line) => line.startsWith(`onshape call ${id} answered`))).toEqual([]);
+
+    // A call that ends normally is not reported as dropped, and the next call still works.
+    const next = call(socketPath, { "x-cadsense-relay-secret": SECRET });
+    await waitFor(() => sent.length === 2);
+    const nextId = sent[1]!.id;
+    expect(nextId).not.toBe(id);
+    relay.answer({
+      type: "onshape_response",
+      id: nextId,
+      status: 204,
+      contentType: null,
+      retryAfter: null,
+    });
+    relay.answer({ type: "onshape_chunk", id: nextId, data: "", last: true });
+    expect((await next.answer).status).toBe(204);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(logged.filter((line) => line.endsWith("dropped: the server stopped waiting"))).toEqual([
+      `onshape call ${id} dropped: the server stopped waiting`,
+    ]);
+  });
+});
+
+describe("no Onshape tab", () => {
+  it("answers 503 no-tab when the browser had no tab, and a bare 502 when a tab failed (11, 12)", async () => {
+    const { relay, socketPath, sent } = await startRelay();
+    const headers = { "x-cadsense-relay-secret": SECRET };
+    // One after the other, so `sent` is in this order.
+    const noTab = call(socketPath, headers);
+    await waitFor(() => sent.length === 1);
+    const failed = call(socketPath, headers);
+    await waitFor(() => sent.length === 2);
+    const answer = {
+      type: "onshape_response",
+      status: 0,
+      contentType: null,
+      retryAfter: null,
+    } as const;
+    relay.answer({ ...answer, id: sent[0]!.id, noTab: true });
+    relay.answer({ ...answer, id: sent[1]!.id });
+    expect(await noTab.answer).toMatchObject({ status: 503, verdict: "no-tab" });
+    expect(await failed.answer).toMatchObject({ status: 502, verdict: undefined });
+  });
+});

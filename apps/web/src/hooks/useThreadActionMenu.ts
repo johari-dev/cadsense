@@ -21,7 +21,7 @@ import {
 } from "../state/entities";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useClientSettings } from "./useSettings";
 import { useThreadActions } from "./useThreadActions";
@@ -72,8 +72,6 @@ export function useThreadActionMenu(input: {
     (position: { x: number; y: number }) => {
       if (threadRef === null) return;
       void (async () => {
-        const api = readLocalApi();
-        if (!api) return;
         const thread = readThreadShell(threadRef);
         if (!thread) return;
 
@@ -88,7 +86,7 @@ export function useThreadActionMenu(input: {
             threadRef.environmentId,
           ),
         });
-        const clicked = await settlePromise(() => api.contextMenu.show(items, position));
+        const clicked = await settlePromise(() => platform.contextMenu.show(items, position));
         if (clicked._tag === "Failure" || clicked.value === null) return;
         const action: ThreadActionMenuId = clicked.value;
         const reportFailure = async (
@@ -182,7 +180,7 @@ export function useThreadActionMenu(input: {
           case "delete": {
             if (confirmThreadDelete) {
               const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(threadDeleteConfirmation(thread)),
+                platform.dialogs.confirm(threadDeleteConfirmation(thread)),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
@@ -212,7 +210,7 @@ export function useThreadActionMenu(input: {
   );
 
   const closeMenu = useCallback(() => {
-    void readLocalApi()?.contextMenu.close();
+    void platform.contextMenu.close();
   }, []);
 
   return { openMenu, closeMenu };

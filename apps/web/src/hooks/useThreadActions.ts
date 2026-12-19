@@ -12,7 +12,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
 import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { readThreadShell } from "../state/entities";
 import { threadEnvironment } from "../state/threads";
 import { resolveThreadRouteRef } from "../threadRoutes";
@@ -200,15 +200,12 @@ export function useThreadActions() {
   const confirmAndDeleteThread = useCallback(
     async (target: ScopedThreadRef) => {
       if (confirmThreadDelete) {
-        const localApi = readLocalApi();
-        if (localApi) {
-          const title = readThreadShell(target)?.title ?? "this thread";
-          const confirmation = await settlePromise(() =>
-            localApi.dialogs.confirm(threadDeleteConfirmation({ title })),
-          );
-          if (confirmation._tag === "Failure") return confirmation;
-          if (!confirmation.value) return AsyncResult.success(undefined);
-        }
+        const title = readThreadShell(target)?.title ?? "this thread";
+        const confirmation = await settlePromise(() =>
+          platform.dialogs.confirm(threadDeleteConfirmation({ title })),
+        );
+        if (confirmation._tag === "Failure") return confirmation;
+        if (!confirmation.value) return AsyncResult.success(undefined);
       }
       return deleteThread(target);
     },

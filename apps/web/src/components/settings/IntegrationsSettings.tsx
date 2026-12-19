@@ -1,5 +1,6 @@
 /**
- * Integrations settings: services Cadsense connects to. Onshape is the only one shown.
+ * Integrations settings: services Cadsense connects to. Onshape is the only one shown, by API
+ * key connections and through the browser extension.
  *
  * The agent browser section (agent access, default viewport, zoom, appearance, and the
  * floating preview) is hidden for now. Those settings keep their stored values, which
@@ -9,6 +10,8 @@
  */
 import type { EnvironmentId } from "@cadsense/contracts";
 
+import { BrowserExtensionSettings } from "./BrowserExtensionSettings";
+import { BROWSER_EXTENSION_OFFERED } from "../../browserExtension";
 import { SettingsPageContainer } from "./settingsLayout";
 import { OnshapeConnectionsSettings } from "./OnshapeConnectionsSettings";
 
@@ -23,6 +26,7 @@ export function IntegrationsSettingsPanel({
         key={JSON.stringify([onshapeEnvironmentId])}
         initialEnvironmentId={onshapeEnvironmentId}
       />
+      {BROWSER_EXTENSION_OFFERED ? <BrowserExtensionSettings /> : null}
     </SettingsPageContainer>
   );
 }

@@ -13,7 +13,7 @@ import {
 import { safeErrorLogAttributes } from "@cadsense/client-runtime/errors";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary";
 import { primaryEnvironmentHttpLayer } from "../environments/primary/httpLayer";
-import { isElectron } from "../env";
+import { platform } from "../platform";
 import { APP_VERSION } from "~/branding";
 
 const DEFAULT_EXPORT_INTERVAL_MS = 1_000;
@@ -21,7 +21,7 @@ const CLIENT_TRACING_RESOURCE = {
   serviceName: "cadsense-web",
   attributes: {
     "service.runtime": "cadsense-web",
-    "service.mode": isElectron ? "electron" : "browser",
+    "service.mode": platform.kind === "desktop" ? "electron" : "browser",
     "service.version": APP_VERSION,
   },
 } as const;
