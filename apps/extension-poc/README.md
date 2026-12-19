@@ -151,6 +151,11 @@ the server with the desktop's bootstrap envelope on a new base folder under `--o
 it, with `--runtime-file`. The server, the web app, the host and the extension are real. No agent
 runs, so it spends nothing of a Claude or Codex plan. It takes about three minutes.
 
+- Desktop first, in a browser and a base folder of its own (`cold-base/`): the stand-in runs,
+  and the browser opens an Onshape document tab and no Cadsense page. The host starts for the
+  tab and gives the server its relay. A model made from the document's link in a plain tab on
+  the server's address is read through the Onshape tab, with no API key. When the Onshape tab
+  closes, the host takes its relay back and exits.
 - With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
   running". After the stand-in starts, Try again reaches the app.
 - A model and a thread made in a plain browser tab on the server's own address show in the
@@ -161,10 +166,14 @@ runs, so it spends nothing of a Claude or Codex plan. It takes about three minut
 - The stand-in's server stops and starts again on the same port with the same token, as the
   desktop restarts a server process that crashed. The host gives the new server its relay with no
   page asking, and that server's read of the document goes through the tab.
+- The host is killed while a read is in the tab, which the script holds there. The browser
+  starts a new host, and its read is held in the tab too. The script then answers the old read
+  with status 418: no host gets that answer. The new read is answered by Onshape, through the
+  new host, under an id the old host never used.
 - The stand-in closes: an open page ends on the card, and so does a page whose frame never got
   the app. It starts again on another port with another token: Try again reaches the new server,
   and that server's read of the document goes through the tab too.
-- The host has started no process, at the first card and at the end (read from `/proc`).
+- No host has started a process, at the first card and at the end (read from `/proc`).
 - The extension's own page sends the server no request, from start to end. A page left alone for
   20 seconds sends none that asks whether the server is there.
 
