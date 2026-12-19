@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 
 import { ElapsedClock } from "../../cad/CadOperationComposerBanner";
-import { refusedDescription } from "../../cad/CadSyncButton";
+import { refusedDescription } from "../../cad/useCadSync";
 import { onshapeProjectEnvironment } from "../../state/onshapeProjects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Project } from "../../types";
