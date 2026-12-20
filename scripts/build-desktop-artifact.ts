@@ -12,6 +12,7 @@ import {
   type DirectoryRecord,
 } from "@electron/asar";
 
+import { BROWSER_EXTENSION_HOST_BUNDLE } from "@cadsense/contracts/browserExtension";
 import { fromYaml } from "@cadsense/shared/schemaYaml";
 import { HostProcessArchitecture, HostProcessPlatform } from "@cadsense/shared/hostProcess";
 import { resolveSpawnCommand } from "@cadsense/shared/shell";
@@ -357,6 +358,7 @@ const DesktopBuildInputArtifact = Schema.Literals([
   "desktop-resources",
   "server-dist",
   "bundled-server-client",
+  "extension-host",
 ]);
 type DesktopBuildInputArtifact = typeof DesktopBuildInputArtifact.Type;
 const desktopBuildInputArtifactNames = {
@@ -364,6 +366,7 @@ const desktopBuildInputArtifactNames = {
   "desktop-resources": "desktopResources",
   "server-dist": "serverDist",
   "bundled-server-client": "bundled server client",
+  "extension-host": "browser extension host bundle",
 } satisfies Record<DesktopBuildInputArtifact, string>;
 
 /**
@@ -867,6 +870,13 @@ export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/resource-monitor",
     to: "resource-monitor",
+  },
+  // The browser extension's native host, one self-contained script that the app runs with its
+  // own runtime (NativeHostRegistration.ts). A real file outside app.asar, which the app copies
+  // beside the launcher it registers.
+  {
+    from: `apps/desktop/prod-resources/${BROWSER_EXTENSION_HOST_BUNDLE.directory}`,
+    to: BROWSER_EXTENSION_HOST_BUNDLE.directory,
   },
 ] as const;
 
@@ -2630,6 +2640,11 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     desktopDist: path.join(repoRoot, "apps/desktop/dist-electron"),
     desktopResources: path.join(repoRoot, "apps/desktop/resources"),
     serverDist: path.join(repoRoot, "apps/server/dist"),
+    extensionHost: path.join(
+      repoRoot,
+      "apps/extension-poc/dist-host",
+      BROWSER_EXTENSION_HOST_BUNDLE.file,
+    ),
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
@@ -2649,6 +2664,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     { artifact: "desktop-dist", artifactPath: distDirs.desktopDist },
     { artifact: "desktop-resources", artifactPath: distDirs.desktopResources },
     { artifact: "server-dist", artifactPath: distDirs.serverDist },
+    { artifact: "extension-host", artifactPath: distDirs.extensionHost },
   ] as const;
   for (const input of requiredBuildInputs) {
     if (!(yield* fs.exists(input.artifactPath))) {
@@ -2758,6 +2774,14 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     arch: options.arch,
     verbose: options.verbose,
   });
+  // Staged like the resource monitor: into the resources, which are copied to prod-resources
+  // below, where DESKTOP_EXTRA_RESOURCES takes it from.
+  const stagedHostDir = path.join(stageResourcesDir, BROWSER_EXTENSION_HOST_BUNDLE.directory);
+  yield* fs.makeDirectory(stagedHostDir, { recursive: true });
+  yield* fs.copyFile(
+    distDirs.extensionHost,
+    path.join(stagedHostDir, BROWSER_EXTENSION_HOST_BUNDLE.file),
+  );
 
   yield* assertPlatformBuildResources(
     options.platform,

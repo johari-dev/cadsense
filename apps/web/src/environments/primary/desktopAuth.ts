@@ -2,10 +2,12 @@
  * The bearer token for the primary environment's server. It has two sources:
  *
  * - The desktop app's Electron bridge, which started the server.
- * - The browser extension, which starts the server through its native host and frames this app
- *   with the token in the URL fragment (`embeddedAppUrl` in contracts). A fragment never reaches the
- *   server or its logs. The token is moved to this frame's session storage at first read, so a
- *   reload keeps it, and the fragment is cleared from the address.
+ * - The browser extension, which frames this app with a token in the URL fragment
+ *   (`embeddedAppUrl` in contracts). That is a credential the server issued for the extension's
+ *   pages, not the desktop's own token: it lacks the `extension:host` scope, and the server ends
+ *   it when it goes unused or is revoked (`EnvironmentAuth.ts` in the server). A fragment never
+ *   reaches the server or its logs. The token is moved to this frame's session storage at first
+ *   read, so a reload keeps it, and the fragment is cleared from the address.
  *
  * Without either, the server needs no token (a development backend on loopback).
  */

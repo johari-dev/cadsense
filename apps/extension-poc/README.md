@@ -11,9 +11,11 @@ The server reads Onshape through the user's signed-in tab when it can, with no A
 - **Attach, the default.** The host starts nothing. It finds the running desktop app's server
   through `<base dir>/runtime/server.json`, proves it, and gives it this browser's relay. With no
   desktop running, the extension says "Cadsense desktop isn't running".
-- **Standalone, exactly when the launcher sets `CADSENSE_POC_HOME`.** The host starts a server of
-  its own on that data folder, apart from the desktop app's. This is for development without a
-  desktop app, and for `scripts/e2e-desktop.ts`.
+- **Standalone, when the launcher sets `CADSENSE_POC_HOME` and names no runtime file.** The host
+  starts a server of its own on that data folder, apart from the desktop app's. This is for
+  development without a desktop app, and for `scripts/e2e-desktop.ts`. The desktop's launcher
+  names a runtime file and unsets the variable, so a user who exported it once still gets the
+  desktop's host.
 
 ## Build
 
@@ -23,9 +25,14 @@ pnpm --filter @cadsense/web build            # the server serves apps/web/dist
 pnpm --filter @cadsense/extension-poc build  # writes apps/extension-poc/dist
 ```
 
-The host runs `host/host.ts` from this checkout with Node, and in standalone mode
-`apps/server/src/bin.ts` too, so it needs the repo's `node_modules`. Rebuild the web app after web
-changes, and the extension after extension changes.
+A host installed for development runs `host/host.ts` from this checkout with Node, and in
+standalone mode `apps/server/src/bin.ts` too, so it needs the repo's `node_modules`. Rebuild the
+web app after web changes, and the extension after extension changes.
+
+`pnpm build:host` bundles the host into one script, `dist-host/extension-host.mjs`, which needs
+no `node_modules`. The desktop build runs it and ships the script in the app's resources. A
+packaged desktop app registers it and runs it with its own runtime (see "Through the desktop
+app").
 
 ## Install the host for development
 
@@ -109,12 +116,16 @@ also runs in WSL: it checks the runtime file's process and its `127.0.0.1` addre
 
 ### Through the desktop app
 
-A desktop app run from this repo (not a packaged build) registers the host for Chrome, Edge and
-Chromium when you start it with `CADSENSE_REGISTER_EXTENSION_HOST=1`. With that variable it also
-publishes `<base dir>/runtime/server.json` while its server runs. Its launcher sets no data
-folder and passes `--runtime-file` with that file's path, so the host attaches to that app's
-server, whichever folder the app keeps its data in. It leaves alone a registration that points at
+A desktop app registers the host for Chrome, Edge and Chromium when you start it with
+`CADSENSE_REGISTER_EXTENSION_HOST=1`. With that variable it also publishes
+`<base dir>/runtime/server.json` while its server runs. Its launcher sets no data folder and
+passes `--runtime-file` with that file's path, so the host attaches to that app's server,
+whichever folder the app keeps its data in. It leaves alone a registration that points at
 another file that still exists, such as one `install-host.ts` wrote.
+
+- A packaged app runs the bundled host (`native-host/extension-host.mjs` in its resources, copied
+  to `<state dir>/native-host`) with its own executable as Node. No Node install is needed.
+- A desktop app run from this repo runs `host/host.ts` with the first `node` on its PATH.
 
 ## Load the extension
 
@@ -158,7 +169,11 @@ which is the wait for the server's deadline.
   the server's address is read through the Onshape tab, with no API key. When the Onshape tab
   closes, the host takes its relay back and exits.
 - With no desktop running, the toolbar page and the Onshape sidebar show "Cadsense desktop isn't
-  running". After the stand-in starts, Try again reaches the app.
+  running". After the stand-in starts, Try again reaches the app. The page runs on a credential
+  the server issued for it, not the runtime file's token, and the relay route refuses that
+  credential. The refusal keeps the pages from that act by mistake and is not a security
+  boundary: anything that can drive the app can act as the user (see "Security model" in
+  ARCHITECTURE.md).
 - A model and a thread made in a plain browser tab on the server's own address show in the
   extension's toolbar page and in the Onshape sidebar's Threads tab. The extension's API calls go
   to the runtime file's address.
@@ -166,7 +181,8 @@ which is the wait for the server's deadline.
   model the sidebar makes shows in the plain tab. The profile is signed out of Onshape.
 - The stand-in's server stops and starts again on the same port with the same token, as the
   desktop restarts a server process that crashed. The host gives the new server its relay with no
-  page asking, and that server's read of the document goes through the tab.
+  page asking, and that server's read of the document goes through the tab. The new server has
+  forgotten the page's credential, and the page gets a new one.
 - The script holds a read in the tab until the server's deadline of a minute has passed. The
   host logs that the server stopped waiting, and the tab's `fetch` is aborted.
 - The host is killed while a read is in the tab, which the script holds there. The tab's
@@ -178,6 +194,14 @@ which is the wait for the server's deadline.
 - No host has started a process, at the first card and at the end (read from `/proc`).
 - The extension's own page sends the server no request, from start to end. A page left alone for
   20 seconds sends none that asks whether the server is there.
+- The extension and a desktop of another release, each in a browser of its own. A host from
+  before the handshake (the last such commit's, written out of git) ends the page on "Cadsense
+  desktop needs an update". A host that needs a newer extension ends it on "The Cadsense
+  extension needs an update". A host that lacks one feature runs the sidebar, which says "Update
+  Cadsense desktop for every feature." until that is dismissed.
+- No token a stand-in server ran with reached the browser: not in any message a host sent it
+  (`host-to-browser.ndjson`, which the host writes for this run only), and not in any request of
+  the extension's pages or the Onshape tab.
 
 Output goes to `--out`, default `apps/extension-poc/.cadsense/e2e-attach/<timestamp>/`, with the
 stand-in's base folder in `base/`.
@@ -258,6 +282,14 @@ Either:
   failed. The card shows the reason, and `host.log` has the server's output. "Another Cadsense
   host ... holds ..." means another browser's host owns the data folder and its server does not
   answer. Close that browser, or delete the lock file the message names.
+- **"Cadsense desktop needs an update".** The desktop's host is older than this extension works
+  with, or from before the handshake (a development install from an older checkout). Update the
+  desktop app, or for development run the desktop from this checkout to register its host again.
+  `extension-host.log` says what the extension sent.
+- **"The Cadsense extension needs an update".** The desktop needs a newer extension. Update it on
+  `chrome://extensions`, or for development build and reload this one.
+- **"Update Cadsense desktop for every feature." in the sidebar.** The desktop works, but lacks
+  something this extension can do. The row stays away for that desktop version once dismissed.
 - **The import fails with "Sign in to Onshape".** Sign in on cad.onshape.com in this browser, then
   click Try again.
 - **A sync in the desktop app says to open the extension or add an API key.** The project was
@@ -302,13 +334,11 @@ settles. It writes a JSON file and a screenshot per zip.
   The desktop release does not wait on it.
 - **Publishing is off.** The `publish_extension` job adds the sideload zip to the GitHub release
   only when the repository variable `RELEASE_BROWSER_EXTENSION` is `true`. Leave it off until the
-  desktop app ships the native host: without the host, an installed extension can only say that
-  Cadsense desktop isn't installed.
+  desktop's side is on by default: without it, an installed extension can only say that Cadsense
+  desktop isn't installed.
 
 ### Before the first store release
 
-- **Ship the host in the desktop app.** Today the host is TypeScript that runs from this repo.
-  Packaged desktop builds register nothing (`host-not-packaged` in `NativeHostRegistration.ts`).
 - **Turn the desktop's side on.** The desktop publishes `runtime/server.json` and registers the
   host only with `CADSENSE_REGISTER_EXTENSION_HOST=1` (`extensionCompanion.ts`). Without both, the
   extension says the desktop isn't running.

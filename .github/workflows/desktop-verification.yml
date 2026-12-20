@@ -71,7 +71,9 @@ jobs:
 
       - name: Install Linux image tools
         if: matrix.platform == 'linux'
-        run: sudo apt-get update && sudo apt-get install -y imagemagick xvfb
+        # libfuse2t64: the smoke's extension host part starts the AppImage file itself, as a
+        # browser starts the host the app registered.
+        run: sudo apt-get update && sudo apt-get install -y imagemagick xvfb libfuse2t64
 
       - name: Build unsigned verification artifact
         shell: bash

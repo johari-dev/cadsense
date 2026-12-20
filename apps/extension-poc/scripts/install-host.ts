@@ -41,6 +41,7 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES } from "@cadsense/contracts/browserExtension";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import { batArgument, batSet, shellWord } from "@cadsense/shared/launcherQuoting";
 import * as Effect from "effect/Effect";
@@ -88,25 +89,42 @@ const hostManifest = (path: string) =>
  *   server does. Only that run passes it.
  * - With `runtimeFile`, attach: the host uses the server of the Cadsense desktop app that
  *   publishes that file, or with null the app at the desktop's default place.
+ *
+ * For the end-to-end runs only:
+ *
+ * - `e2eWireLog`: a file the host copies each message it sends the browser to
+ *   (`CADSENSE_POC_E2E_WIRE_LOG`), so the run can check what went to the browser.
+ * - `e2eHostHello`: a JSON object that changes what the host says in its `hello`
+ *   (`CADSENSE_POC_E2E_HOST_HELLO`), so it stands in for a desktop of another release.
+ * - `e2eScript`: another host script to run in place of `host/host.ts`, such as one from before
+ *   the handshake.
  */
-export type HostLaunch =
+export type HostLaunch = (
   | { readonly home: string; readonly e2eRelaySecret?: string }
-  | { readonly runtimeFile: string | null };
+  | { readonly runtimeFile: string | null }
+) & {
+  readonly e2eWireLog?: string;
+  readonly e2eHostHello?: string;
+  readonly e2eScript?: string;
+};
 
 /** The variables a launcher sets for the host, as `host/host.ts` documents them. */
 function hostEnvironment(launch: HostLaunch) {
+  const names = BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES;
   return Object.entries({
-    CADSENSE_POC_HOME: "home" in launch ? launch.home : undefined,
+    [names.standaloneHome]: "home" in launch ? launch.home : undefined,
     // Where Playwright keeps the headless Chromium that draws the agent's pictures.
     PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
-    CADSENSE_POC_E2E_RELAY_SECRET: "home" in launch ? launch.e2eRelaySecret : undefined,
+    [names.relaySecret]: "home" in launch ? launch.e2eRelaySecret : undefined,
+    [names.wireLog]: launch.e2eWireLog,
+    [names.hostHello]: launch.e2eHostHello,
   }).flatMap(([name, value]) => (value ? [[name, value] as const] : []));
 }
 
 /** The host's command line: node, the host, and in attach mode the runtime file to read. */
 const hostCommand = (launch: HostLaunch) => [
   process.execPath,
-  NodePath.join(packageDir, "host", "host.ts"),
+  launch.e2eScript ?? NodePath.join(packageDir, "host", "host.ts"),
   ...("runtimeFile" in launch && launch.runtimeFile !== null
     ? ["--runtime-file", launch.runtimeFile]
     : []),

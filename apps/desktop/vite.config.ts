@@ -7,7 +7,9 @@ export default defineConfig({
     tasks: {
       build: {
         command: "node scripts/build-preview-annotation-css.mjs && vp pack",
-        dependsOn: ["@cadsense/server#build"],
+        // The browser extension's native host ships in the app's resources
+        // (scripts/build-desktop-artifact.ts stages apps/extension-poc/dist-host).
+        dependsOn: ["@cadsense/server#build", "@cadsense/extension-poc#build:host"],
         cache: false,
       },
       dev: {
