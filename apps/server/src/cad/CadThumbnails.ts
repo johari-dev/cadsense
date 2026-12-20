@@ -7,9 +7,10 @@ import { CAD_THUMBNAIL_EXTENSIONS, CadSnapshotStore } from "./CadSnapshotStore.t
 
 /**
  * Snapshot thumbnails live at `<stateDir>/cad/thumbnails/<snapshotId>.<extension>`, one per
- * snapshot, and the snapshot store removes them with their snapshot. The CAD panel captures
- * each once and saves it with `cad.thumbnail.save`; the sidebar and home preview load it
- * through a `cad-thumbnail` asset URL.
+ * snapshot, and the snapshot store removes them with their snapshot. The client captures each
+ * once (the CAD panel on its first render, or the home preview in a background worker) and saves
+ * it with `cad.thumbnail.save`; the sidebar and home preview load it through a `cad-thumbnail`
+ * asset URL.
  */
 export const cadThumbnailPaths = (path: Path.Path, stateDir: string, snapshotId: string) =>
   CAD_THUMBNAIL_EXTENSIONS.map((extension) =>

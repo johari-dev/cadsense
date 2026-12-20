@@ -205,7 +205,7 @@ export const OnshapeConnectionRenameInput = Schema.Struct({
 });
 export type OnshapeConnectionRenameInput = typeof OnshapeConnectionRenameInput.Type;
 
-/** Sets the yearly API call limit of the account's Onshape plan. Local; contacts no one. */
+/** Sets the yearly call limit cadsense enforces for this connection. */
 export const OnshapeConnectionSetApiLimitInput = Schema.Struct({
   connectionId: OnshapeConnectionId,
   limit: OnshapeApiUsage.fields.limit,
@@ -248,6 +248,20 @@ export class OnshapeAnnualQuotaExceededError extends Schema.TaggedErrorClass<Ons
 ) {
   override get message(): string {
     return "The Onshape API annual quota is exhausted.";
+  }
+}
+
+/** The local connection limit stopped a request before it reached Onshape. */
+export class OnshapeApiBudgetError extends Schema.TaggedErrorClass<OnshapeApiBudgetError>()(
+  "OnshapeApiBudgetError",
+  {
+    connectionId: OnshapeConnectionId,
+    connectionName: OnshapeConnectionName,
+    ...OnshapeApiUsage.fields,
+  },
+) {
+  override get message(): string {
+    return `${this.connectionName} has reached its Onshape API limit for ${this.year} (${this.used} of ${this.limit} calls). Raise the limit in Settings to continue.`;
   }
 }
 
@@ -364,6 +378,7 @@ export const OnshapeConnectionPersistenceOperation = Schema.Literals([
   "create",
   "rename",
   "set-api-limit",
+  "reserve-api-call",
   "replace-credentials",
   "remove",
 ]);
@@ -385,6 +400,7 @@ export const OnshapeConnectionError = Schema.Union([
   OnshapeInvalidCredentialsError,
   OnshapeInsufficientPermissionsError,
   OnshapeAnnualQuotaExceededError,
+  OnshapeApiBudgetError,
   OnshapeRateLimitError,
   OnshapeRedirectError,
   OnshapeVerificationThrottledError,

@@ -34,6 +34,19 @@ export const CadMeasureInput = Schema.Union([
   }),
 ]);
 export type CadMeasureInput = typeof CadMeasureInput.Type;
+/**
+ * cad_measure's input as agents see it: one object, because some MCP clients drop tools whose
+ * input schema is a top-level union. The handler decodes CadMeasureInput, which requires the
+ * chosen mode's fields.
+ */
+export const CadMeasureToolInput = Schema.Struct({
+  ...request,
+  mode: Schema.Literals(["point-distance", "surface-clearance"]),
+  from: Schema.optionalKey(CadMeasurePointInput),
+  to: Schema.optionalKey(CadMeasurePointInput),
+  fromOccurrenceId: Schema.optionalKey(CadHash),
+  toOccurrenceId: Schema.optionalKey(CadHash),
+});
 export const CadMeasureGeometryProvenance = Schema.Struct({
   occurrenceId: CadHash,
   geometryKey: Schema.NullOr(CadHash),
