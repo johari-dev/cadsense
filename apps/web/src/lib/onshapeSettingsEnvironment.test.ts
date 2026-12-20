@@ -9,7 +9,7 @@ const remote = EnvironmentId.make("remote");
 
 describe("Onshape integration environment routing", () => {
   it("preserves a non-primary project device from route search to selected catalog", () => {
-    const search = parseSettingsSearch({ settings: "integrations", onshapeEnvironmentId: remote });
+    const search = parseSettingsSearch({ settings: "connections", onshapeEnvironmentId: remote });
     expect(
       resolveOnshapeSettingsEnvironment(
         [primary, remote],
@@ -25,7 +25,7 @@ describe("Onshape integration environment routing", () => {
   });
 
   it("uses the primary or first available device for untargeted settings", () => {
-    expect(parseSettingsSearch({ settings: "integrations" })).toEqual({ settings: "integrations" });
+    expect(parseSettingsSearch({ settings: "connections" })).toEqual({ settings: "connections" });
     expect(resolveOnshapeSettingsEnvironment([remote, primary], null, primary)).toBe(primary);
     expect(resolveOnshapeSettingsEnvironment([remote], null, primary)).toBe(remote);
     expect(resolveOnshapeSettingsEnvironment([], null, primary)).toBeNull();
@@ -34,7 +34,7 @@ describe("Onshape integration environment routing", () => {
   it.each(["", " ", 42, null, [remote]])(
     "opens nothing for invalid environment search %j",
     (onshapeEnvironmentId) => {
-      expect(parseSettingsSearch({ settings: "integrations", onshapeEnvironmentId })).toEqual({});
+      expect(parseSettingsSearch({ settings: "connections", onshapeEnvironmentId })).toEqual({});
     },
   );
 });

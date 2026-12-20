@@ -17,7 +17,7 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Kbd } from "../ui/kbd";
 import { DiagnosticsSettingsPanel } from "./DiagnosticsSettings";
-import { IntegrationsSettingsPanel } from "./IntegrationsSettings";
+import { ConnectionsSettingsPanel } from "./ConnectionsSettings";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
 import { ProviderSettingsPanel } from "./ProviderSettingsPanel";
 import {
@@ -76,8 +76,8 @@ function SettingsPage({
       return <KeybindingsSettingsPanel />;
     case "providers":
       return <ProviderSettingsPanel />;
-    case "integrations":
-      return <IntegrationsSettingsPanel onshapeEnvironmentId={onshapeEnvironmentId} />;
+    case "connections":
+      return <ConnectionsSettingsPanel onshapeEnvironmentId={onshapeEnvironmentId} />;
     case "archived":
       return <ArchivedThreadsPanel />;
     case "diagnostics":
