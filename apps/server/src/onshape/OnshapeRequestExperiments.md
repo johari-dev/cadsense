@@ -59,6 +59,16 @@ array order never resolve ambiguous source parts.
   tolerances, immutable source revisions, and face appearances.
 - New exports wait 20 seconds before the first status poll. Resumed jobs are
   checked immediately. Polling remains bounded and checkpoints remain resumable.
+- A first sync submits the export before the BOM read, then reads the BOM and downloads
+  composite parts' source geometry while Onshape exports. The requests stay the same, with
+  at most two in flight. A job submitted this way is saved with `metadataPending`, so a
+  sync that resumes it reads the BOM again instead of exporting again. When a previous
+  snapshot's assets could be reused, metadata decides whether to export, so the BOM is
+  read first as before.
+- Source batches for bodies the archive lacks download two studios at a time, and one
+  studio's batches in turn. Which bodies those are is known only after the download. On
+  December 20, 2026, two batches of one 96-part studio took 13.8 s and 20.5 s side by side.
+  One after the other, in an earlier sync, they took 11.2 s and then 1.0 s.
 - Bulk geometry uses two-sided materials, including synchronous fallback geometry.
   Profile `onshape-3mf-coarse-meters-z-up-opacity-v3` distinguishes the changed
   representation from cached older snapshots. Historical snapshots stay immutable.
