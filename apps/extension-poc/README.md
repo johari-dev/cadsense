@@ -320,4 +320,3 @@ settles. It writes a JSON file and a screenshot per zip.
   client secret and refresh token as repository secrets.
 - **Set the install link.** `BROWSER_EXTENSION_INSTALL_URL` in `apps/web/src/browserExtension.ts`
   is a placeholder, and `BROWSER_EXTENSION_OFFERED` hides the offer until it is real.
-
