@@ -10,6 +10,9 @@ import { isSearchWithNoMatches } from "./searchCommand.ts";
 // - The search is the last stage that sets the exit code: `cat a | grep x`,
 //   `cd dir && rg x`, `rg x || grep y`. A separator inside quotes (`rg "a|b"`) must not
 //   split the command.
+// - An earlier stage fails silently and the search never runs: `test -f nope && grep x`,
+//   `cd missing 2>/dev/null && rg x`, `set -e; false; rg x`, or `pipefail` lets a pipe's
+//   first stage set the exit code. Only a plain `cd <path>` may come before the search.
 // - A real failure turns into success: exit 2 (bad regex, missing path), exit 1 with error
 //   text, a non-search command that exits 1 (`false`), a search followed by another stage
 //   (`rg x; false`, `rg x && echo found`), a missing exit code, or a search word used as an
@@ -43,6 +46,11 @@ describe("isSearchWithNoMatches", () => {
     '"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "rg zzz"',
     "pwsh -NoProfile -Command rg zzz",
     "cmd.exe /c findstr zzz a.txt",
+    "cmd /d /s /c findstr zzz a.txt",
+    "cd src && rg x",
+    'cd "my dir" && cd sub && rg x',
+    "cd src; rg x",
+    "test -f nope || grep x a.txt",
   ])("treats `%s` exiting 1 with no output as no matches", (command) => {
     expect(noMatches(command)).toBe(true);
   });
@@ -56,6 +64,14 @@ describe("isSearchWithNoMatches", () => {
     "vp test run",
     "/bin/bash -lc 'grep zzz a.txt | wc -l'",
     "",
+    // An earlier stage can fail silently, so the search may never have run.
+    "test -f nope && grep x nope",
+    "cd missing 2>/dev/null && rg x",
+    "[ -d src ] && rg x src",
+    "set -o pipefail; false | grep -q x",
+    "/bin/bash -lc 'set -euo pipefail; cat a.txt | grep x'",
+    "set -e; false; rg x",
+    "test -f a.txt && cat a.txt | grep x",
   ])("keeps `%s` exiting 1 as a failure", (command) => {
     expect(noMatches(command)).toBe(false);
   });
