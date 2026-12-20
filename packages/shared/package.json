@@ -87,6 +87,10 @@
       "types": "./src/String.ts",
       "import": "./src/String.ts"
     },
+    "./searchCommand": {
+      "types": "./src/searchCommand.ts",
+      "import": "./src/searchCommand.ts"
+    },
     "./cadsenseProjectFile": {
       "types": "./src/cadsenseProjectFile.ts",
       "import": "./src/cadsenseProjectFile.ts"

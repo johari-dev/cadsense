@@ -74,6 +74,7 @@ import {
   formatClaudeResumeCompactionQuestion,
 } from "@cadsense/shared/claudeCompaction";
 import { clip } from "@cadsense/shared/String";
+import { isSearchWithNoMatches, NO_MATCHES_DETAIL } from "@cadsense/shared/searchCommand";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -803,7 +804,7 @@ const ClaudeToolResultTask = Schema.Struct({
   blockedBy: lenientKey(Schema.Array(Schema.Unknown)),
 });
 
-/** `tool_use_result`: the task tools' results and the Workflow tool's run handles. */
+/** `tool_use_result`: the task tools' results, the Workflow tool's run handles, and Bash exit notes. */
 const ClaudeToolUseResult = Schema.Struct({
   task: lenientKey(ClaudeToolResultTask),
   tasks: lenientKey(Schema.Array(lenientEntry(ClaudeToolResultTask, {}))),
@@ -812,6 +813,8 @@ const ClaudeToolUseResult = Schema.Struct({
   scriptPath: lenientKey(Schema.String),
   transcriptDir: lenientKey(Schema.String),
   sessionUrl: lenientKey(Schema.String),
+  // Bash results: "No matches found" when a search exited 1 because nothing matched.
+  returnCodeInterpretation: lenientKey(Schema.String),
 });
 type ClaudeToolUseResult = typeof ClaudeToolUseResult.Type;
 
@@ -1651,6 +1654,26 @@ function toolResultBlocksFromUserMessage(message: SDKMessage): Array<{
   }
 
   return blocks;
+}
+
+/**
+ * True when a Bash call was a search that found nothing. Claude Code usually passes these as
+ * success with `returnCodeInterpretation`. When it flags one as an error instead, the result
+ * text is only "Exit code 1", and the shared rule decides from the command.
+ */
+function bashSearchFoundNothing(
+  tool: { readonly itemType: CanonicalItemType; readonly input: Record<string, unknown> },
+  result: { readonly isError: boolean; readonly text: string },
+  toolUseResult: ClaudeToolUseResult | undefined,
+): boolean {
+  const command = tool.input.command;
+  if (tool.itemType !== "command_execution" || typeof command !== "string") return false;
+  if (!result.isError) return toolUseResult?.returnCodeInterpretation === "No matches found";
+  const exit = /^Exit code (\d+)(?:\n|$)([\s\S]*)$/u.exec(result.text.trim());
+  return (
+    exit !== null &&
+    isSearchWithNoMatches({ command, exitCode: Number(exit[1]), output: exit[2] ?? "" })
+  );
 }
 
 function toSessionError(
@@ -2877,7 +2900,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       }
 
       const [index, tool] = toolEntry;
-      const itemStatus = toolResult.isError ? "failed" : "completed";
+      const noMatches = bashSearchFoundNothing(tool, toolResult, toolUseResult);
+      const failed = toolResult.isError && !noMatches;
+      const detail = noMatches ? NO_MATCHES_DETAIL : tool.detail;
+      const itemStatus = failed ? "failed" : "completed";
       const toolData = {
         toolName: tool.toolName,
         input: tool.input,
@@ -2895,9 +2921,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         itemId: asRuntimeItemId(tool.itemId),
         payload: {
           itemType: tool.itemType,
-          status: toolResult.isError ? "failed" : "inProgress",
+          status: failed ? "failed" : "inProgress",
           title: tool.title,
-          ...(tool.detail ? { detail: tool.detail } : {}),
+          ...(detail ? { detail } : {}),
           ...(tool.agentId ? { agentId: tool.agentId } : {}),
           ...(tool.parentToolUseId ? { parentToolUseId: tool.parentToolUseId } : {}),
           data: toolData,
@@ -2951,7 +2977,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           itemType: tool.itemType,
           status: itemStatus,
           title: tool.title,
-          ...(tool.detail ? { detail: tool.detail } : {}),
+          ...(detail ? { detail } : {}),
           ...(tool.agentId ? { agentId: tool.agentId } : {}),
           ...(tool.parentToolUseId ? { parentToolUseId: tool.parentToolUseId } : {}),
           data: toolData,

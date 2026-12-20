@@ -1,5 +1,6 @@
 import type { ToolCallFacts, ToolCallInputFacts } from "@cadsense/contracts";
 
+import { NO_MATCHES_DETAIL } from "./searchCommand.ts";
 import { clip } from "./String.ts";
 
 /**
@@ -20,11 +21,15 @@ export function toolCallFactsForActivity(
   const data = asRecord(record?.data);
   const item = asRecord(data?.item);
   const status = record?.status ?? item?.status;
-  return deriveToolCallFacts(data, item, {
+  const facts = deriveToolCallFacts(data, item, {
     // Results are read only from the completion; in-progress updates carry truncated previews.
     terminal: kind === "tool.completed",
     failed: status === "failed" || status === "declined" || item?.success === false,
   });
+  // Adapters mark a search that found nothing with this detail; its output states no count.
+  return kind === "tool.completed" && status === "completed" && record?.detail === NO_MATCHES_DETAIL
+    ? { ...facts, resultSummary: NO_MATCHES_DETAIL }
+    : facts;
 }
 
 const LINE_MAX_LENGTH = 160;

@@ -2,6 +2,7 @@ import { EventId, TurnId, type OrchestrationThreadActivity } from "@cadsense/con
 import { toolCallFactsForActivity } from "@cadsense/shared/toolCallFacts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildToolCallCard } from "./components/chat/ToolCallCard.logic";
 import { deriveWorkLogEntries } from "./session-logic";
 
 // Payload shapes are copied from real Claude and Codex runs in the Elevator Cascade fixture.
@@ -122,6 +123,68 @@ describe("tool call lifecycle", () => {
       name: "cad_checks",
       errorText: "Expected a value between 1 and 100",
     });
+  });
+});
+
+describe("searches that find nothing", () => {
+  // Completions as the adapters emit them for a search that exited 1 with no output.
+  const codexSearch = {
+    itemType: "command_execution",
+    toolCallId: "exec-rg",
+    status: "completed",
+    title: "Ran command",
+    detail: "No matches",
+    data: {
+      item: {
+        type: "commandExecution",
+        id: "exec-rg",
+        command: "/bin/bash -lc 'rg -n zzz .'",
+        commandActions: [],
+        cwd: "/tmp",
+        aggregatedOutput: "",
+        exitCode: 1,
+        status: "failed",
+      },
+    },
+  };
+  const claudeSearch = {
+    itemType: "command_execution",
+    toolCallId: "toolu_rg",
+    status: "completed",
+    title: "Command run",
+    detail: "No matches",
+    data: {
+      toolName: "Bash",
+      input: { command: "rg -l zzz && echo found" },
+      // The server's projection copies Claude's `input.command` to `data.command`.
+      command: "rg -l zzz && echo found",
+      result: {
+        type: "tool_result",
+        tool_use_id: "toolu_rg",
+        content: "Exit code 1",
+        is_error: true,
+      },
+    },
+  };
+
+  it.each([
+    ["Codex", codexSearch, "rg -n zzz ."],
+    ["Claude", claudeSearch, "rg -l zzz && echo found"],
+  ])("shows a %s search as done with No matches", (_provider, payload, command) => {
+    const entries = deriveWorkLogEntries([activity("tool.completed", "01.000", payload)]);
+    const card = buildToolCallCard({
+      entries,
+      live: false,
+      runningTurnId: null,
+      pendingApprovals: new Map(),
+    });
+    expect(card?.calls[0]).toMatchObject({
+      status: "done",
+      label: `Ran ${command}`,
+      summary: "No matches",
+      error: null,
+    });
+    expect(card?.failedCount).toBe(0);
   });
 });
 

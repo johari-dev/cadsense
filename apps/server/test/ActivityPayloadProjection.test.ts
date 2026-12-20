@@ -221,6 +221,30 @@ describe("projectActivityPayload", () => {
     }
   });
 
+  it("keeps a Codex search that found nothing completed", () => {
+    // CodexAdapter reports this as completed with "No matches"; Codex's item still says failed.
+    const activity = makeActivity("rg-none", "command_execution", {
+      item: {
+        command: "/bin/bash -lc 'rg -n zzz .'",
+        aggregatedOutput: "",
+        exitCode: 1,
+        status: "failed",
+      },
+    });
+    const noMatches = {
+      ...activity,
+      payload: { ...(activity.payload as object), detail: "No matches" },
+    };
+
+    const projected = projectActivityPayload(noMatches);
+    expect(projected.payload).toMatchObject({
+      status: "completed",
+      toolCall: { resultSummary: "No matches" },
+    });
+    const [webEntry] = deriveWorkLogEntries([projected]);
+    expect(webEntry).toMatchObject({ toolLifecycleStatus: "completed", detail: "No matches" });
+  });
+
   it("projects snapshot and event transports without mutating their sources", () => {
     const activity = fixtures[0]!;
     const thread = makeThread([activity]);
