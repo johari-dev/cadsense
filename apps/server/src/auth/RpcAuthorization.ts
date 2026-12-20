@@ -84,7 +84,6 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.onshapeProjectsCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.onshapeProjectsSetConnection]: AuthOrchestrationOperateScope,
   [WS_METHODS.onshapeProjectsSetAccess]: AuthOrchestrationOperateScope,
-  [WS_METHODS.onshapeProjectsSetSyncBeforeSend]: AuthOrchestrationOperateScope,
   [WS_METHODS.onshapeSourceCheck]: AuthOrchestrationReadScope,
   [WS_METHODS.onshapeProjectsFindForTab]: AuthOrchestrationReadScope,
   [WS_METHODS.onshapeProjectsOpenForTab]: AuthOrchestrationOperateScope,

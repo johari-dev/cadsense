@@ -166,16 +166,6 @@ export const onshapeAccessModeUsesBrowser = (mode: OnshapeAccessMode): boolean =
   ONSHAPE_ACCESS_MODE_KINDS[mode].some((kind) => kind === "browser-session");
 
 /**
- * What the browser extension's sidebar does before it sends a message when the project's Onshape
- * document changed since its last sync. The desktop app never checks, whatever this says.
- *
- * - "ask": asks "Do you want to sync the CAD?", with Yes, No and Always.
- * - "always": syncs without asking. The user's "Always" sets it.
- */
-export const OnshapeSyncBeforeSend = Schema.Literals(["ask", "always"]);
-export type OnshapeSyncBeforeSend = typeof OnshapeSyncBeforeSend.Type;
-
-/**
  * The name of a kind of access, as the server's adapters name theirs (`OnshapeAccessKind.kind`):
  * one of `OnshapeRoute` for the kinds the product has.
  */
@@ -197,16 +187,8 @@ export const OnshapeProjectSource = Schema.Struct({
   // How operations reach Onshape (`onshapeProjectAccess`). Absent on sources saved before the
   // user could choose, and on new ones until the user does: then it follows the connection.
   accessMode: Schema.optionalKey(OnshapeAccessMode),
-  // What the sidebar does before a message when the document changed (`onshapeSyncBeforeSend`).
-  // Absent on sources saved before the choice existed, and until the user makes it: "ask".
-  syncBeforeSend: Schema.optionalKey(OnshapeSyncBeforeSend),
 });
 export type OnshapeProjectSource = typeof OnshapeProjectSource.Type;
-
-/** A project's choice of what the sidebar does before a message. Old projects ask. */
-export const onshapeSyncBeforeSend = (
-  source: Pick<OnshapeProjectSource, "syncBeforeSend">,
-): OnshapeSyncBeforeSend => source.syncBeforeSend ?? "ask";
 
 /**
  * A project's choice of how its operations reach Onshape: a mode, and for a mode that reads with
@@ -284,13 +266,6 @@ export const OnshapeProjectSetAccessInput = Schema.Struct({
   access: OnshapeProjectAccess,
 });
 export type OnshapeProjectSetAccessInput = typeof OnshapeProjectSetAccessInput.Type;
-
-/** Sets what the sidebar does before a message when the document changed. Local; contacts no one. */
-export const OnshapeProjectSetSyncBeforeSendInput = Schema.Struct({
-  projectId: ProjectId,
-  syncBeforeSend: OnshapeSyncBeforeSend,
-});
-export type OnshapeProjectSetSyncBeforeSendInput = typeof OnshapeProjectSetSyncBeforeSendInput.Type;
 
 export const OnshapeProjectMutationResult = Schema.Struct({
   projectId: ProjectId,
@@ -712,7 +687,6 @@ export const OnshapeProjectOperation = Schema.Literals([
   "create",
   "set-connection",
   "set-access",
-  "set-sync-before-send",
   "find",
 ]);
 export type OnshapeProjectOperation = typeof OnshapeProjectOperation.Type;

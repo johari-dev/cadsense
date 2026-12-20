@@ -13,7 +13,6 @@ import {
   OnshapeProjectOperationError,
   type OnshapeProjectSetAccessInput,
   type OnshapeProjectSetConnectionInput,
-  type OnshapeProjectSetSyncBeforeSendInput,
   type OnshapeSourceCheckInput,
   type OnshapeSourceCheckResult,
   isBrowserSessionConnectionId,
@@ -92,14 +91,6 @@ export interface OnshapeProjectsShape {
    */
   readonly openForTab: (
     input: OnshapeTabProjectOpenOptions,
-  ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
-  /**
-   * Sets what the sidebar does before a message when the document changed
-   * (`OnshapeProjectSource.syncBeforeSend`). Fails with `OnshapeProjectNotFoundError` for a
-   * project that is gone or is no Onshape project. Contacts no one.
-   */
-  readonly setSyncBeforeSend: (
-    input: OnshapeProjectSetSyncBeforeSendInput,
   ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
   /**
    * Whether the project's document changed since `root`'s current snapshot, through a browser
@@ -272,29 +263,6 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const setSyncBeforeSend: OnshapeProjectsShape["setSyncBeforeSend"] = Effect.fn(
-    "OnshapeProjects.setSyncBeforeSend",
-  )(function* (input) {
-    const project = yield* snapshots
-      .getProjectShellById(input.projectId)
-      .pipe(Effect.mapError(() => operationError("set-sync-before-send")));
-    if (Option.isNone(project) || project.value.onshapeSource === undefined) {
-      return yield* new OnshapeProjectNotFoundError({ projectId: input.projectId });
-    }
-    yield* Effect.uninterruptible(
-      orchestration.dispatch({
-        type: "project.onshape.sync-before-send.set",
-        commandId: yield* nextCommandId(
-          "onshape-project-set-sync-before-send",
-          "set-sync-before-send",
-        ),
-        projectId: input.projectId,
-        syncBeforeSend: input.syncBeforeSend,
-      }),
-    ).pipe(Effect.mapError(() => operationError("set-sync-before-send")));
-    return { projectId: input.projectId };
-  });
-
   const checkSource: OnshapeProjectsShape["checkSource"] = Effect.fn("OnshapeProjects.checkSource")(
     function* (input) {
       const project = yield* snapshots
@@ -320,7 +288,6 @@ export const make = Effect.gen(function* () {
     create,
     setConnection,
     setAccess,
-    setSyncBeforeSend,
     checkSource,
     findForTab,
     openForTab,

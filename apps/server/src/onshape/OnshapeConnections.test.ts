@@ -216,10 +216,9 @@ const makeHarness = <E, R>(
       changes: Effect.succeed(0),
       register: () => Effect.void,
       remove: () => Effect.void,
-      relays: Effect.succeed(relay ? [{ id: "the-relay", userId: null }] : []),
+      relays: Effect.succeed(relay ? [{ id: "the-relay" }] : []),
       executeOn: ({ relayId }, request) =>
         relay ? relayed(request) : Effect.fail(new OnshapeTransport.OnshapeRelayGone({ relayId })),
-      execute: relayed,
     }),
   );
   const dependencies = Layer.mergeAll(
@@ -1462,36 +1461,6 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
   const browserSession = Effect.flatMap(OnshapeConnections.OnshapeConnections, (connections) =>
     connections.begin({ ...target, order: [{ kind: "browser-session" }] }),
   );
-  const read = { path: target.path, query: target.query };
-
-  it.effect("relays the browser session connection's reads unsigned and counts them", () => {
-    const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
-    return Effect.gen(function* () {
-      const connections = yield* OnshapeConnections.OnshapeConnections;
-
-      const operation = yield* browserSession;
-      assert.deepEqual(operation.body, { via: "relay" });
-      assert.deepEqual((yield* operation.readBinary(read)).bytes, new Uint8Array([9]));
-
-      assert.equal(harness.state.requests.length, 0);
-      // The sign-in check, the first read, the binary read.
-      assert.equal(harness.state.relayRequests.length, 3);
-      assert.equal(
-        harness.state.relayRequests[1]?.url,
-        "https://cad.onshape.com/api/v17/documents/example",
-      );
-      for (const request of harness.state.relayRequests) {
-        assert.isUndefined(request.headers.Authorization);
-        assert.isUndefined(request.headers["On-Nonce"]);
-      }
-      assert.equal(harness.state.secrets.size, 0);
-      assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 3);
-      assert.deepEqual(
-        (yield* connections.list()).connections.map((connection) => connection.connectionId),
-        [BROWSER_SESSION_ONSHAPE_CONNECTION_ID],
-      );
-    }).pipe(Effect.provide(harness.layer));
-  });
 
   it.effect("sends an API-key connection straight to Onshape, signed, beside a relay", () => {
     const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
@@ -1526,15 +1495,6 @@ it.layer(NodeServices.layer)("the connection decides how its calls reach Onshape
       assert.equal(harness.state.relayRequests.length, 0);
       assert.equal(harness.state.requests.length, 1);
       assert.equal(harness.state.secrets.size, 0);
-    }).pipe(Effect.provide(harness.layer));
-  });
-
-  it.effect("reports a signed-out tab as the browser's refusal, not a key's", () => {
-    const harness = makeHarness(SqlitePersistenceMemory, undefined, true);
-    harness.state.relayStatus = 401;
-    return Effect.gen(function* () {
-      const error = yield* browserSession.pipe(Effect.asVoid, Effect.flip);
-      assert.equal(error._tag, "OnshapeBrowserRefusedError");
     }).pipe(Effect.provide(harness.layer));
   });
 

@@ -114,10 +114,6 @@ function makeServerLayer(baseDir: string, options: ServerOptions) {
         Layer.succeed(
           OnshapeTransport.OnshapeBrowserSession,
           OnshapeTransport.OnshapeBrowserSession.of({
-            execute: () =>
-              Effect.fail(
-                new OnshapeTransport.OnshapeTransportFailure({ reason: "no-browser-tab" }),
-              ),
             available: Effect.succeed(options.relay ?? true),
             changes: Effect.succeed(0),
             register: () => Effect.void,

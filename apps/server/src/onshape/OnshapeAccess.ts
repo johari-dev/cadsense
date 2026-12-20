@@ -61,6 +61,13 @@ export interface OnshapeAccess {
   readonly kind: string;
   /** The Onshape account the access acts as, when known. The outcome records it. */
   readonly account: OnshapeAccount | null;
+  /**
+   * Who Onshape answers through this access, as one string: for a browser its relay and the
+   * account signed in there, for a key its connection. A refusal part way is remembered for
+   * this holder only (`BROWSER_REFUSAL_MEMORY_MS`), so another account, or another browser, is
+   * asked again.
+   */
+  readonly holder: string;
   /** Where its calls are counted, and whether that is an enforced budget. Null: nowhere. */
   readonly meter: OnshapeAccessMeter | null;
   /** How the importer should read geometry through it. */

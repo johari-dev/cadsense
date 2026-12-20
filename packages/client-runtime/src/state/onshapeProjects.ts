@@ -67,13 +67,6 @@ export function createOnshapeProjectAtoms<R, E>(
       scheduler,
       concurrency,
     }),
-    /** What the sidebar does before a message when the document changed: ask, or always sync. */
-    setSyncBeforeSend: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:onshape-projects:set-sync-before-send",
-      tag: WS_METHODS.onshapeProjectsSetSyncBeforeSend,
-      scheduler,
-      concurrency,
-    }),
     /**
      * Whether the document changed since a root's snapshot, read through a browser only. Not
      * queued behind the project's other commands: a message waits on it.

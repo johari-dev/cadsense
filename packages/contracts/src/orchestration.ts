@@ -53,7 +53,6 @@ import {
   OnshapeConnectionId,
   OnshapeProjectAccess,
   OnshapeProjectSource,
-  OnshapeSyncBeforeSend,
 } from "./onshape.ts";
 import { LocalCadProjectSource } from "./localCad.ts";
 import {
@@ -1056,14 +1055,6 @@ export const OnshapeProjectSetAccessCommand = Schema.Struct({
   access: OnshapeProjectAccess,
 });
 
-/** Server-only command: what the sidebar does before a message when the document changed. */
-export const OnshapeProjectSetSyncBeforeSendCommand = Schema.Struct({
-  type: Schema.Literal("project.onshape.sync-before-send.set"),
-  commandId: CommandId,
-  projectId: ProjectId,
-  syncBeforeSend: OnshapeSyncBeforeSend,
-});
-
 /**
  * Server-only command that creates a local CAD project with its file in one step, so the decider
  * can check the file against other projects in the folder. Produced after resolving the file.
@@ -1192,7 +1183,6 @@ const InternalOrchestrationCommand = Schema.Union([
   OnshapeProjectCreateCommand,
   OnshapeProjectSetConnectionCommand,
   OnshapeProjectSetAccessCommand,
-  OnshapeProjectSetSyncBeforeSendCommand,
   OnshapeProjectWorkspaceReadyCommand,
   LocalCadProjectCreateCommand,
   LocalCadProjectSetCommand,
@@ -1257,8 +1247,6 @@ export const ProjectMetaUpdatedPayload = Schema.Struct({
   // Written with the connection by every change of either since modes existed. Events from
   // before carry none, and the source keeps no mode: it follows its connection.
   onshapeAccessMode: Schema.optional(OnshapeAccessMode),
-  // What the sidebar does before a message (`OnshapeProjectSource.syncBeforeSend`).
-  onshapeSyncBeforeSend: Schema.optional(OnshapeSyncBeforeSend),
   onshapeManagedWorkspaceReady: Schema.optional(Schema.Boolean),
   localCadSource: Schema.optional(LocalCadProjectSource),
   updatedAt: IsoDateTime,
