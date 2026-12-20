@@ -1,11 +1,7 @@
 // Composer model picker: one trigger pill (provider icon, model, effort) that opens a single
 // panel with provider tabs, search, model rows, and the selected model's trait rows.
 import { settingsLocation } from "../settings/settingsLocation";
-import type {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ResolvedKeybindingsConfig,
-} from "@cadsense/contracts";
+import type { ProviderInstanceId, ResolvedKeybindingsConfig } from "@cadsense/contracts";
 import { resolveSelectableModel } from "@cadsense/shared/model";
 import {
   CaretDownIcon,
@@ -57,9 +53,6 @@ export const ComposerModelPicker = memo(function ComposerModelPicker(props: {
   /** The instance currently selected in the composer. */
   activeInstanceId: ProviderInstanceId;
   model: string;
-  /** Set once a thread has started: only instances of this driver stay pickable. */
-  lockedProvider: ProviderDriverKind | null;
-  lockedContinuationGroupKey?: string | null;
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   keybindings?: ResolvedKeybindingsConfig;
@@ -96,13 +89,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker(props: {
         : [...favorites, { provider: instanceId, model: slug }],
     });
 
-  const entries = props.instanceEntries.filter(
-    (entry) =>
-      !props.lockedProvider ||
-      (entry.driverKind === props.lockedProvider &&
-        (!props.lockedContinuationGroupKey ||
-          entry.continuationGroupKey === props.lockedContinuationGroupKey)),
-  );
+  const entries = props.instanceEntries;
   const readyEntries = entries.filter(isProviderInstancePickerReady);
   const activeEntry = props.instanceEntries.find(
     (entry) => entry.instanceId === props.activeInstanceId,
@@ -207,7 +194,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker(props: {
   };
 
   const modelName = activeModel ? getTriggerDisplayModelName(activeModel) : props.model;
-  const unavailable = activeModel?.isUnavailable ?? false;
+  const unavailable =
+    !activeEntry?.enabled || !activeEntry.isAvailable || activeModel?.isUnavailable;
   const fullModelName = activeModel ? getTriggerDisplayModelLabel(activeModel) : props.model;
   const triggerTitle = [fullModelName, unavailable ? "Unavailable" : null, props.traits?.label]
     .filter(Boolean)
