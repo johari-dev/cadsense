@@ -351,9 +351,3 @@ settles. It writes a JSON file and a screenshot per zip.
 - **Set the install link.** `BROWSER_EXTENSION_INSTALL_URL` in `apps/web/src/browserExtension.ts`
   is a placeholder, and `BROWSER_EXTENSION_OFFERED` hides the offer until it is real.
 
-## Other scripts
-
-- `scripts/demo-video.ts` records the toolbar flow in headless Chromium with a drawn cursor, to
-  `.cadsense/demos/<label>/`.
-- `scripts/capture-window.ps1` saves pictures of one browser window on Windows, to make a
-  time-lapse of a hand run.
