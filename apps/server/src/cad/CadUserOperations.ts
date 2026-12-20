@@ -209,6 +209,7 @@ const failureReason = (
       case "OnshapeNetworkError":
         detail = "Could not reach Onshape. Check your network connection.";
         break;
+      case "OnshapeApiBudgetError":
       case "OnshapeResponseError":
         // Its message says what to do. For `no-browser-tab`, a browser session call that found no
         // Onshape tab, that is to open the document in this browser, not to check the network.
@@ -229,6 +230,7 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeConnectionNotFoundError: "cad_import_errors_onshape_auth",
   OnshapeApiKeyRequiredError: "cad_import_errors_onshape_auth",
   OnshapeInvalidHostError: "cad_import_errors_onshape_auth",
+  OnshapeApiBudgetError: "cad_import_errors_onshape_limit",
   OnshapeAnnualQuotaExceededError: "cad_import_errors_onshape_limit",
   OnshapeRateLimitError: "cad_import_errors_onshape_limit",
   OnshapeVerificationThrottledError: "cad_import_errors_onshape_limit",

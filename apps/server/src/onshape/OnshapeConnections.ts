@@ -1,5 +1,6 @@
 import {
   OnshapeAnnualQuotaExceededError,
+  OnshapeApiBudgetError,
   OnshapeAccessKeyId,
   OnshapeSecretKey,
   OnshapeConnectionConflictError,
@@ -612,23 +613,40 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Records one call Onshape bills: in the connection's yearly count, and in the running CAD
-   * operation's progress. A connection still being created has no row yet, so `create` counts its
-   * verification call itself.
+   * Claim a call in one write so concurrent syncs cannot both spend the last one.
+   * Refund unbilled requests even when interrupted, but only in the year of the reservation.
    */
-  const countApiCall = Effect.fn("OnshapeConnections.countApiCall")(function* (
+  const reserveCall = Effect.fn("OnshapeConnections.reserveCall")(function* (
     connectionId: OnshapeConnectionId | null,
   ) {
-    yield* (yield* CadProgressReporter).apiCall;
-    if (connectionId === null) return;
+    // A new connection has no row yet. Creation counts its verification as call one.
+    if (connectionId === null) return null;
     const year = yield* currentYear;
-    // A failed count must not fail the Onshape read it describes, which was already paid for.
-    yield* sql`
+    const reserved = yield* sql`
       UPDATE onshape_connections
       SET api_calls_used = CASE WHEN api_calls_year = ${year} THEN api_calls_used + 1 ELSE 1 END,
           api_calls_year = ${year}
       WHERE connection_id = ${connectionId}
-    `.pipe(Effect.catch(() => Effect.logWarning("Could not count an Onshape API call.")));
+        AND (api_calls_year <> ${year} OR api_calls_used < api_call_limit)
+      RETURNING connection_id
+    `.pipe(Effect.mapError(() => persistenceError("reserve-api-call")));
+    if (reserved.length === 0) {
+      const row = yield* getRow(connectionId, "reserve-api-call");
+      if (Option.isNone(row)) return yield* new OnshapeConnectionNotFoundError({ connectionId });
+      return yield* new OnshapeApiBudgetError({
+        connectionId,
+        connectionName: row.value.name,
+        ...apiUsageOf(row.value, year),
+      });
+    }
+    const refund = sql`
+      UPDATE onshape_connections SET api_calls_used = api_calls_used - 1
+      WHERE connection_id = ${connectionId} AND api_calls_year = ${year} AND api_calls_used > 0
+    `.pipe(
+      Effect.asVoid,
+      Effect.catch(() => Effect.logWarning("Could not refund an unbilled Onshape API call.")),
+    );
+    return { refund };
   });
 
   /** Remembers that a tab was refused the documents of a read. See `BROWSER_REFUSAL_MEMORY_MS`. */
@@ -690,8 +708,9 @@ export const make = Effect.gen(function* () {
             path,
             query,
           });
-    const response = yield* (access.kind === "browser-session" ? browserSession : transport)
-      .execute({
+    let billed = false;
+    const send = () =>
+      (access.kind === "browser-session" ? browserSession : transport).execute({
         method: body === undefined ? "GET" : "POST",
         ...(body === undefined ? {} : { body }),
         url: `${host}${path}${query ? `?${query}` : ""}`,
@@ -706,8 +725,12 @@ export const make = Effect.gen(function* () {
         ...(bulkExport ? { bulkExport } : {}),
         // Onshape bills every 2xx and 3xx response, including download redirects, even when
         // reading its body fails afterward.
-        onResponse: (status: number) =>
-          status >= 200 && status < 400 ? countApiCall(connectionId) : Effect.void,
+        onResponse: (status) => {
+          billed = status >= 200 && status < 400;
+          return billed
+            ? Effect.flatMap(CadProgressReporter, (reporter) => reporter.apiCall)
+            : Effect.void;
+        },
         ...(beforeChunk
           ? {
               beforeChunk: (receivedBytes: number) =>
@@ -719,16 +742,21 @@ export const make = Effect.gen(function* () {
                 ),
             }
           : {}),
-      })
-      .pipe(
-        Effect.mapError((error) =>
-          Option.isSome(guardFailure)
-            ? guardFailure.value
-            : error.reason
-              ? new OnshapeResponseError({ reason: error.reason })
-              : new OnshapeNetworkError(),
+      });
+    const response = yield* Effect.acquireUseRelease(
+      reserveCall(connectionId),
+      () =>
+        send().pipe(
+          Effect.mapError((error) =>
+            Option.isSome(guardFailure)
+              ? guardFailure.value
+              : error.reason
+                ? new OnshapeResponseError({ reason: error.reason })
+                : new OnshapeNetworkError(),
+          ),
         ),
-      );
+      (reservation) => (billed || !reservation ? Effect.void : reservation.refund),
+    );
     // Onshape refused the tab's user this document. See `BROWSER_REFUSAL_MEMORY_MS`.
     if (access.kind === "browser-session" && (response.status === 401 || response.status === 403))
       yield* rememberBrowserRefusal(path, query);
