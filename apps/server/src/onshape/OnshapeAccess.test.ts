@@ -95,6 +95,7 @@ const appKind = (
             access: {
               kind: APP_KIND,
               account: { id: "app-user", name: "App User" },
+              holder: "app-user",
               meter: null,
               fetchProfile: "unmetered",
               send: (request) =>
@@ -198,14 +199,14 @@ describe("what an access that cannot serve means", () => {
     { why: "over-budget", withNext: "fail", last: "fail" },
   ];
   for (const { why, withNext, last } of table)
-    it(`${why}: ${withNext} with an access after it, ${last} with none (8-12)`, () => {
+    it(`${why}: ${withNext} with an access after it, ${last} with none`, () => {
       assert.equal(decideAccess(why, true), withNext);
       assert.equal(decideAccess(why, false), last);
     });
 });
 
 it.layer(NodeServices.layer)("a third kind of access, registered only here", (it) => {
-  it.effect("is chosen by the project's order, over a key after it (1, 2, 4, 7)", () => {
+  it.effect("is chosen by the project's order, over a key after it", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
@@ -231,7 +232,7 @@ it.layer(NodeServices.layer)("a third kind of access, registered only here", (it
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is not chosen when the project puts a key before it (2)", () => {
+  it.effect("is not chosen when the project puts a key before it", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
@@ -247,7 +248,7 @@ it.layer(NodeServices.layer)("a third kind of access, registered only here", (it
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is recorded when it is passed over for a key (13)", () => {
+  it.effect("is recorded when it is passed over for a key", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
@@ -266,7 +267,7 @@ it.layer(NodeServices.layer)("a third kind of access, registered only here", (it
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is tried after a browser that is not there (3)", () => {
+  it.effect("is tried after a browser that is not there", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
@@ -283,7 +284,7 @@ it.layer(NodeServices.layer)("a third kind of access, registered only here", (it
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("runs a sync through the importer, with the unmetered profile (5, 6)", () => {
+  it.effect("runs a sync through the importer, with the unmetered profile", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const connections = yield* OnshapeConnections.OnshapeConnections;
