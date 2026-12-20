@@ -1134,7 +1134,12 @@ const makeWsRpcLayer = (
                       cause,
                     }),
               ),
-              (dispatch) => authorizeEffect(requiredScopeForCommand(command), dispatch),
+              (dispatch) => {
+                const { scope, reason } = requiredScopeForCommand(command);
+                return currentSession.scopes.includes(scope)
+                  ? dispatch
+                  : Effect.fail(authorizationError(scope, reason)).pipe(Effect.andThen(dispatch));
+              },
             ),
             { "rpc.aggregate": "orchestration" },
           ),
