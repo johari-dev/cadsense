@@ -1752,8 +1752,23 @@ function LiveActivityRow({
   failed?: boolean;
 }) {
   return (
-    <div className="min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed">
-      <LiveActivityContent label={label} iconName={iconName} failed={failed} />
+    <div className="relative min-h-6 w-fit max-w-full min-w-0 overflow-hidden rounded-md text-sm leading-relaxed">
+      <LiveActivityContent
+        label={label}
+        iconName={iconName}
+        failed={failed}
+        announceFailure={failed}
+      />
+      <div
+        aria-hidden
+        className="live-activity-focus pointer-events-none absolute inset-y-0 select-none"
+      >
+        <div className="live-activity-focus-counter">
+          <div className="live-activity-focus-aligned">
+            <LiveActivityContent label={label} iconName={iconName} failed={failed} highlighted />
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1766,29 +1781,37 @@ function LiveActivityContent({
   label,
   iconName,
   failed = false,
+  announceFailure = false,
+  highlighted = false,
 }: {
   label: string;
   iconName: WorkEntryIconName | undefined;
   failed?: boolean;
+  announceFailure?: boolean;
+  highlighted?: boolean;
 }) {
   const resolvedIconName = failed ? "x" : iconName;
 
   return (
     <div
       className={cn(
-        "flex min-h-6 min-w-0 items-center gap-1.5 py-0.5 text-secondary-label",
+        "flex min-h-6 min-w-0 items-center gap-1.5 py-0.5",
         resolvedIconName ? "px-0.5" : "px-1",
+        highlighted ? "text-foreground" : "text-secondary-label",
       )}
     >
       {resolvedIconName ? (
         <span
-          className="flex size-6 shrink-0 items-center justify-center text-icon-muted"
-          role={failed ? "img" : undefined}
-          aria-label={failed ? "Tool call failed" : undefined}
+          className={cn(
+            "flex size-6 shrink-0 items-center justify-center",
+            highlighted ? "text-foreground" : "text-icon-muted",
+          )}
+          role={announceFailure ? "img" : undefined}
+          aria-label={announceFailure ? "Tool call failed" : undefined}
         >
           <WorkEntryIconSvg
             name={resolvedIconName}
-            className="block size-4 shrink-0 stroke-[1.8] opacity-70"
+            className={cn("block size-4 shrink-0 stroke-[1.8]", !highlighted && "opacity-70")}
           />
         </span>
       ) : null}
