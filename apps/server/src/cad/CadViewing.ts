@@ -792,7 +792,7 @@ export const make = Effect.gen(function* () {
                     opened: true,
                     title,
                     plates: card.sheets,
-                    note: "The plates are open in the user's DXF panel: a preview of each plate's outline, holes, cutouts, and pockets, and a DXF download with each feature type on its own layer. Cadsense makes no toolpaths or G-code: the user picks tools, feeds, and cut order in their own CAM or laser program and checks the part there before cutting. Reply in two or three sentences: what you opened and anything to check before cutting, such as features open only on the bottom face. Do not describe the card or panel.",
+                    note: "The plates are open in the user's DXF panel: a preview of each plate's outline, holes, cutouts, and pockets, and a DXF download with each feature type on its own layer. Cadsense makes no toolpaths or G-code: the user picks tools, feeds, and cut order in their own CAM or laser program and checks the part there before cutting. Reply in two or three sentences: what you opened, and that the panel lists anything the DXF leaves out. Do not describe the card or panel.",
                   }
                 : {
                     opened: true,

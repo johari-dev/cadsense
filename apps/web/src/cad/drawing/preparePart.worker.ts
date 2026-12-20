@@ -1,5 +1,6 @@
-// Prepares part drawings off the main thread. The drawing panel posts a part's GLB bytes and gets
-// back what runPartJob made of them, one part at a time.
+// Reads part meshes off the main thread. useCadSnapshotAssets posts a part's GLB bytes with a job
+// kind (a full drawing analysis, or only its oriented size) and gets back what runPartJob made of
+// them, one part at a time.
 import { runPartJob, type PrepareReply, type PrepareRequest } from "./preparePart";
 
 // Dedicated workers post to their owner; this API has no target origin argument.

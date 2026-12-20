@@ -1,5 +1,5 @@
 // Everything a sheet needs from one part's mesh: its analysis and the four projected views.
-// It takes about a second of CPU per part, so the drawing panel runs it in preparePart.worker.ts.
+// It takes about a second of CPU per part, so useCadSnapshotAssets runs it in preparePart.worker.ts.
 import { partFrame } from "@cadsense/shared/cadPartFrame";
 import {
   analyzePart,
@@ -39,7 +39,7 @@ export const runPartJob = async ({ bytes, kind }: PrepareRequest) => {
 
 export type PartResult = Awaited<ReturnType<typeof runPartJob>>;
 
-/** What the drawing panel posts to the worker, and what the worker posts back under the same id. */
+/** What useCadSnapshotAssets posts to the worker, and what the worker posts back under the same id. */
 export interface PrepareRequest {
   readonly id: number;
   readonly kind: "drawing" | "size";

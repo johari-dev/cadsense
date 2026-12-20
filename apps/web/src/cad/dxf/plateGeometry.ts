@@ -9,21 +9,17 @@ export type PlateFeature =
       readonly kind: "hole";
       readonly center: Vec2;
       readonly diameter: number;
-      readonly top: number;
-      readonly bottom: number;
     }
   | {
       readonly kind: "cutout";
       readonly polygon: readonly Vec2[];
-      readonly top: number;
-      readonly bottom: number;
     }
   | {
       readonly kind: "pocket";
       readonly polygon: readonly Vec2[];
       /** Bosses standing up from the floor; the tool clears around them. */
       readonly islands: readonly (readonly Vec2[])[];
-      readonly top: number;
+      /** Height of the pocket's floor above the bottom face; the DXF layer names its depth. */
       readonly floor: number;
     };
 
@@ -409,11 +405,8 @@ const readFace = (part: PartAnalysis, frame: PartFrame): PlateGeometry | null =>
         kind: "hole",
         center: circle.center,
         diameter: 2 * circle.radius,
-        top: rim.z,
-        bottom: 0,
       });
-    else if (through)
-      features.push({ kind: "cutout", polygon: wall.points, top: rim.z, bottom: 0 });
+    else if (through) features.push({ kind: "cutout", polygon: wall.points });
     else {
       // Islands standing up through this pocket's floor, including ones that rise from a deeper
       // pocket inside it.
@@ -431,7 +424,6 @@ const readFace = (part: PartAnalysis, frame: PartFrame): PlateGeometry | null =>
         kind: "pocket",
         polygon: wall.points,
         islands: own.map((island) => island.points),
-        top: rim.z,
         floor: end.z,
       });
     }
@@ -462,14 +454,8 @@ const readFace = (part: PartAnalysis, frame: PartFrame): PlateGeometry | null =>
     const circle = circleOf(exit.points);
     features.push(
       circle
-        ? {
-            kind: "hole",
-            center: circle.center,
-            diameter: 2 * circle.radius,
-            top: thickness,
-            bottom: 0,
-          }
-        : { kind: "cutout", polygon: exit.points, top: thickness, bottom: 0 },
+        ? { kind: "hole", center: circle.center, diameter: 2 * circle.radius }
+        : { kind: "cutout", polygon: exit.points },
     );
   }
   if (edgeBreaks > 0)
