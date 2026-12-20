@@ -411,6 +411,12 @@ export const OrchestrationThreadActivity = Schema.Struct({
 });
 export type OrchestrationThreadActivity = typeof OrchestrationThreadActivity.Type;
 
+/**
+ * The activity the server records when the user stops a running turn. It carries the stopped
+ * turn's id, so the thread keeps a "You stopped this response" marker after later turns run.
+ */
+export const TURN_INTERRUPTED_ACTIVITY = "turn.interrupted";
+
 const OrchestrationLatestTurnState = Schema.Literals([
   "running",
   "interrupted",
