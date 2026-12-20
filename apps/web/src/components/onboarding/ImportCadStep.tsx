@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ElapsedClock } from "../../cad/CadOperationComposerBanner";
 import { refusedDescription } from "../../cad/CadSyncButton";
+import { cadStorageEnvironment } from "../../state/cadStorage";
 import { onshapeProjectEnvironment } from "../../state/onshapeProjects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Project } from "../../types";
@@ -33,14 +34,18 @@ function targetName(project: Project): string | null {
  * Step 3 of onboarding: the project's first import. It moves along by itself. A local file's
  * import starts when the project is created. An Onshape project refreshes its catalog, then syncs
  * the element its link names, the same plan as the CAD panel's Sync button (`firstImportPlan`). When the link names no
- * Assembly or Part Studio, the user picks one from the catalog. A failure shows its reason and a
- * retry. Everything reads from the project's live CAD state, so a reload resumes the same step.
+ * Assembly or Part Studio, the user picks one from the catalog. A failure shows its reason, a
+ * retry, and a way back to step 2: removing the project, as Remove project does, leaves onboarding
+ * with no project, so step 2 opens again and reuses the saved Onshape connection. Everything reads
+ * from the project's live CAD state, so a reload resumes the same step.
  */
 export function ImportCadStep({ project }: { readonly project: Project }) {
   const start = useAtomCommand(onshapeProjectEnvironment.startCadOperation, {
     reportFailure: false,
   });
+  const removeProject = useAtomCommand(cadStorageEnvironment.run, { reportFailure: false });
   const [startError, setStartError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
   const stage = importCadStage(project);
   const cad = project.cad;
 
@@ -78,9 +83,28 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
     runPlan(true);
   }, [autoStartKey]);
 
+  // Nothing was imported, so there are no chats or CAD to keep. The defaults of the removal
+  // dialog apply without asking: delete CAD data, keep the folder.
+  const changeSource = async () => {
+    setRemoving(true);
+    setStartError(null);
+    const result = await removeProject({
+      environmentId: project.environmentId,
+      input: { kind: "remove", projectId: project.id, deleteCad: true, deleteWorkspace: false },
+    });
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    setRemoving(false);
+    const cause = squashAtomCommandFailure(result);
+    setStartError(
+      cause instanceof Error && cause.message
+        ? cause.message
+        : "Cadsense could not remove this CAD.",
+    );
+  };
+
   const failedAt = stage.kind === "failed" ? (cad?.lastOutcome?.kind ?? "sync") : null;
   const retry = (
-    <Button size="sm" className="mt-3" onClick={() => runPlan()}>
+    <Button size="sm" className="mt-3" disabled={removing} onClick={() => runPlan()}>
       Try again
     </Button>
   );
@@ -94,7 +118,18 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
     stage.kind === "failed" ? (
       <>
         <p className="mt-1 break-words text-muted-foreground text-xs">{stage.reason}</p>
-        {retry}
+        <div className="flex gap-2">
+          {retry}
+          <Button
+            size="sm"
+            variant="outline"
+            className="mt-3"
+            disabled={removing}
+            onClick={() => void changeSource()}
+          >
+            {project.localCadSource ? "Choose a different file" : "Use a different link"}
+          </Button>
+        </div>
       </>
     ) : null;
 

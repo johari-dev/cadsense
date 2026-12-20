@@ -75,9 +75,17 @@ const isCadGeometryError = Schema.is(CadGeometryError);
 const isOnshapeExportError = Schema.is(OnshapeExportError);
 const isLocalCadError = Schema.is(LocalCadError);
 const isLocalCadImportError = Schema.is(LocalCadImportError);
+/** Whether an earlier import left CAD in place, which a failed operation does not touch. */
+const hasSnapshot = (project: {
+  readonly cad?: { readonly roots: ReadonlyArray<{ readonly current: unknown }> } | null;
+}) => project.cad?.roots.some((root) => root.current !== null) ?? false;
 /** `CadOperationOutcome.reason`'s maximum length. */
 const MAX_OUTCOME_REASON_LENGTH = 256;
-const failureReason = (error: unknown, source: "onshape" | "local"): string => {
+/**
+ * The outcome reason for a failed operation. `hasCad` says whether the project has CAD from an
+ * earlier import, which a failure leaves in place; a first import has none to mention.
+ */
+const failureReason = (error: unknown, source: "onshape" | "local", hasCad: boolean): string => {
   let detail = "CAD operation failed.";
   if (isLocalCadError(error)) {
     switch (error.reason) {
@@ -179,7 +187,11 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
         detail = "Check this connection's credentials in Settings.";
         break;
       case "OnshapeInsufficientPermissionsError":
-        detail = "This Onshape connection does not have the required read access.";
+        // A refused document read names what to do; a key without read scope fails verification.
+        detail =
+          error.refused === "document"
+            ? error.message
+            : "This Onshape connection does not have the required read access.";
         break;
       case "OnshapeConnectionNotFoundError":
         detail = "Choose an available Onshape connection in project settings.";
@@ -194,7 +206,9 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
     }
   } else if (isCadUserOperationError(error) && error.reason === "busy")
     detail = "Native agent shutdown could not be confirmed. Stop active runs before trying again.";
-  const suffix = ` Existing ${source === "local" ? "imported" : "downloaded"} CAD is unchanged.`;
+  const suffix = hasCad
+    ? ` Existing ${source === "local" ? "imported" : "downloaded"} CAD is unchanged.`
+    : "";
   // The outcome schema caps reasons, and a reason that does not fit cannot be recorded at all.
   const room = MAX_OUTCOME_REASON_LENGTH - suffix.length;
   return `${detail.length > room ? `${clip(detail, room - 1).trimEnd()}…` : detail}${suffix}`;
@@ -496,7 +510,7 @@ export const make = Effect.gen(function* () {
                     : {}),
                   reason: cancelled
                     ? "CAD operation cancelled."
-                    : failureReason(error, source.kind),
+                    : failureReason(error, source.kind, hasSnapshot(project)),
                   ...(yield* apiCalls),
                 })
                 .pipe(
@@ -553,7 +567,9 @@ export const make = Effect.gen(function* () {
           projectId: project.id,
           operationId: operation.operationId,
           status: "interrupted",
-          reason: "CAD operation was interrupted. Existing downloaded CAD is unchanged.",
+          reason: hasSnapshot(project)
+            ? "CAD operation was interrupted. Existing downloaded CAD is unchanged."
+            : "CAD operation was interrupted.",
         })
         .pipe(Effect.mapError(failed));
     }

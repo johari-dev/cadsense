@@ -283,12 +283,21 @@ export class OnshapeRateLimitError extends Schema.TaggedErrorClass<OnshapeRateLi
   }
 }
 
+/**
+ * Onshape answered 403. Without `refused`, the key itself lacks read access (connection
+ * verification failed). `refused: "document"` means the key works but this account cannot read
+ * the document it asked for, like another team's public document that only allows export.
+ */
 export class OnshapeInsufficientPermissionsError extends Schema.TaggedErrorClass<OnshapeInsufficientPermissionsError>()(
   "OnshapeInsufficientPermissionsError",
-  {},
+  {
+    refused: Schema.optionalKey(Schema.Literal("document")),
+  },
 ) {
   override get message(): string {
-    return "These Onshape credentials do not grant the required read access.";
+    return this.refused === "document"
+      ? "Your Onshape account can't open this document. If it is another team's public document, open it in Onshape, choose Make a copy, and use the copy's link."
+      : "These Onshape credentials do not grant the required read access.";
   }
 }
 
