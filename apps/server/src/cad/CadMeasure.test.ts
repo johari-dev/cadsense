@@ -254,6 +254,29 @@ it.effect("rejects stale snapshots, stale revisions, and nonfinite input before 
     );
   }),
 );
+// The tool schema is one object with every mode's fields optional, so measureCad checks that the
+// chosen mode's fields are present and names the missing one.
+it.effect("rejects a mode without its fields, and fields without a mode, as invalid input", () =>
+  Effect.gen(function* () {
+    for (const [input, missing] of [
+      [{ ...request, mode: "point-distance", from: { space: "world", point: [0, 0, 0] } }, '"to"'],
+      [{ ...request, mode: "surface-clearance", fromOccurrenceId: first }, '"toOccurrenceId"'],
+      [
+        { ...request, mode: "point-distance", fromOccurrenceId: first, toOccurrenceId: second },
+        '"from"',
+      ],
+      [{ ...request, fromOccurrenceId: first, toOccurrenceId: second }, "surface-clearance"],
+      [
+        { ...request, mode: "volume", fromOccurrenceId: first, toOccurrenceId: second },
+        "surface-clearance",
+      ],
+    ] as const) {
+      const error = yield* measureCad(snapshot, state, input, unused).pipe(Effect.flip);
+      assert.equal(error.reason, "invalid-operation");
+      assert.include(error.details, missing);
+    }
+  }),
+);
 it.effect("registers the typed provider tool and dispatches a measurement", () =>
   Effect.gen(function* () {
     const definition = cadToolDefinitions.find((tool) => tool.name === "cad_measure");
