@@ -16,7 +16,7 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
   {
     id: "network-access",
     title: "Network access",
-    tab: "integrations",
+    tab: "connections",
   },
   {
     id: "providers",
