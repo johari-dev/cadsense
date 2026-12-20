@@ -207,6 +207,7 @@ import {
   totalShift,
   type LayoutShiftRecording,
 } from "./layout-shifts.ts";
+import { agentEnvironment, agentGateway } from "./stand-in-agent.ts";
 import {
   authenticates,
   baseAt,
@@ -255,6 +256,8 @@ const mainBase = baseAt(NodePath.join(out, "base"));
 const coldBase = baseAt(NodePath.join(out, "cold-base"));
 const { dir: baseDir, runtimeFile, hostLog } = mainBase;
 const toolbarUrl = `chrome-extension://${extensionId}/desktop.html`;
+/** Claude Code talks to a stand-in API (`stand-in-agent.ts`): no account, nothing spent. */
+const gateway = await agentGateway(NodePath.join(out, "gateway.ndjson"), "ATTACH-E2E");
 
 // The model's folder holds only the one file, so the setup screen lists only it.
 const modelDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-attach-model-"));
@@ -316,9 +319,12 @@ const desktopTokens = new Set<string>();
 /** Each message the main browser's hosts sent it, one per line (`CADSENSE_POC_E2E_WIRE_LOG`). */
 const wireLog = NodePath.join(out, "host-to-browser.ndjson");
 
-/** Starts a stand-in desktop (`stand-in-desktop.ts`), and keeps its token. */
-const startDesktop = async (...args: Parameters<typeof startStandIn>) => {
-  const started = await startStandIn(...args);
+/** Starts a stand-in desktop (`stand-in-desktop.ts`) with Claude Code on the stand-in API, and keeps its token. */
+const startDesktop = async (...[base, place, env]: Parameters<typeof startStandIn>) => {
+  const started = await startStandIn(base, place, {
+    ...agentEnvironment(out, gateway.url),
+    ...env,
+  });
   desktopTokens.add(started.token);
   return started;
 };
@@ -1510,6 +1516,7 @@ function report() {
     console.log(passed ? "pass" : "FAIL", check);
   console.log(out);
   process.exitCode = Object.values(checks).every(Boolean) ? 0 : 1;
+  void gateway.close();
 }
 
 /**
