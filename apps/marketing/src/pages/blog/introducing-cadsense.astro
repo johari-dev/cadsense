@@ -1,18 +1,20 @@
 ---
-// "Introducing Cadsense", written for the team's internal Slack. It follows the pitch deck: why design
-// reviews are the bottleneck, the code review precedent, the gap between Onshape's checks and a
-// mentor's, then each feature with a clip. Clips come from local copies of real reviews (an elevator,
-// a telescoping arm, a disc transfer, a full robot), recorded frame by frame and composed with
-// tooling outside the repo. The SolidWorks clip is the demo from PR #159.
+// "Introducing Cadsense", the 1.0 announcement. It follows the pitch deck: why design reviews are the
+// bottleneck, the code review precedent, the gap between CAD tools' checks and a human reviewer's,
+// then each feature with a clip. Clips that describe our own reviews come from local copies
+// of them (a telescoping arm, an elevator cascade, a disc transfer, a full robot); the other feature
+// demos use Robonauts mechanisms. All are recorded frame by frame on the current app and composed
+// with tooling outside the repo.
 import PostLayout from "../../layouts/PostLayout.astro";
 import LoopVideo from "../../components/blog/LoopVideo.astro";
 import ProviderSwitch from "../../components/blog/ProviderSwitch.astro";
 import Scoreboard from "../../components/blog/Scoreboard.astro";
 import Toc from "../../components/blog/Toc.astro";
+import FrcRagAnswer from "../../components/FrcRagAnswer.astro";
 
 const title = "Introducing Cadsense";
 const description =
-  "Automated CAD review for robot CAD, the way CodeRabbit reviews code. Claude or Codex reviews Onshape and SolidWorks models and pins what it finds to the parts.";
+  "Accelerating CAD review for robot CAD, the way CodeRabbit reviews code. Claude or Codex reviews Onshape and SolidWorks models and pins what it finds to the parts.";
 const img = (name: string) => `/blog/introducing-cadsense/${name}`;
 
 
@@ -32,20 +34,20 @@ const gap = {
   <Toc />
   <article class="post">
     <header class="post-head">
-      <p class="kicker">October 2026</p>
+      <p class="kicker">December 2026</p>
       <h1 id="intro">{title}</h1>
       <p class="dek">
-        Automated CAD review.
+        Accelerating CAD review.
       </p>
       <p class="byline">Advait Johari</p>
     </header>
 
     <p>
-      Cadsense is almost ready for you to use on your own CAD. Here's how it works and what you'll need to try it.
+      Cadsense 1.0 is out now and is ready for you to try. Here's how it works and what it enables in your workflows.
     </p>
     <p>
       Point it at an Onshape document or a SolidWorks file and ask for a review. Claude or Codex works through the
-      model the way a mentor would and pins comments to the parts they're about.
+      model, cuts sections, measures gaps, and pins comments to the parts they're about.
     </p>
 
     <figure class="wide">
@@ -53,25 +55,28 @@ const gap = {
       <figcaption>A review of a telescoping arm. Each comment opens in the view the agent found it in.</figcaption>
     </figure>
 
-    <h2 id="why" data-toc-label="The Bottleneck">Design reviews are the bottleneck</h2>
+    <h2 id="why">The Problem</h2>
+    <p>Design reviews are usually the bottleneck.</p>
     <p>
-      Before final approval, a mechanism usually goes through five major revisions. Each one means sitting down
-      with a mentor to review it by hand, and that has a few problems:
+      Before getting the final go-ahead to start manufacturing of a mechanism, it typically goes through several major
+      revisions. Each one means sitting down with someone else to go through it by hand, and that comes with a few
+      problems:
     </p>
     <ul>
-      <li>Mentors aren't always available.</li>
-      <li>Each review takes hours of a mentor's time.</li>
-      <li>Small mistakes, like bad clearances or overlapping parts, are easy to miss in a visual review.</li>
+      <li>People aren't always available.</li>
+      <li>Each review can take up to hours of everyone's time.</li>
+      <li>Small mistakes, like tight clearances or overlapping parts, are easy to miss in a visual review.</li>
     </ul>
     <figure class="wide">
-      <LoopVideo src={img("robot")} poster={img("robot-poster.webp")} width={1920} height={1200} label="A full competition robot with 1,362 components turning slowly in the Cadsense viewer." />
+      <LoopVideo src={img("robot")} poster={img("robot-poster.webp")} width={1920} height={1200} label="A full competition robot with 1,269 parts turning slowly in the Cadsense viewer." />
     </figure>
 
-    <h2 id="precedent" data-toc-skip>Code already solved this</h2>
+    <h2 id="precedent" data-toc-skip>Code already has a few remedies for this</h2>
     <p>
-      Software teams had the same bottleneck. Every change waited on a senior engineer to read it. Since 2023, tools
-      like CodeRabbit and Greptile review every change automatically. They flag real bugs within minutes, and a human
-      only steps in to make the final call.
+      Software teams have a similar bottleneck. Major changes in production codebases need to be reviewed by senior
+      engineers before merging. Since 2023, tools like CodeRabbit and Greptile review every change automatically. They
+      flag real bugs in minutes, and combined with a human reviewer, get changes more thoroughly reviewed and merged
+      quicker than with just humans alone.
     </p>
     <figure class="wide-sm">
       <div class="reviews">
@@ -79,7 +84,6 @@ const gap = {
         <img src={img("greptile.webp")} alt="A Greptile review comment on the same pull request: old tokens skip objects, rated P1" width="1548" height="558" loading="lazy" />
       </div>
     </figure>
-    <p>CAD has nothing like it yet.</p>
 
     <h2 id="gap" data-toc-skip>The gap</h2>
     <div class="gap">
@@ -93,178 +97,185 @@ const gap = {
       </div>
     </div>
     <p>
-      CAD tools catch what you tell them to look for. Mentors catch what you didn't think to ask about. Cadsense is
-      built to do both.
+      CAD tools catch what you ask them to look for, while human reviewers catch what you didn't think to look for
+      beforehand. Cadsense is aiming to do both.
     </p>
 
     <h2 id="solution" data-toc-label="Reviewing CAD like code">Cadsense reviews CAD like code</h2>
     <p>
-      Open up a project and Cadsense flags problems before a mentor ever sees them: interference, missing fasteners, bad
-      clearances. Mentors still sign off on the final design. They just stop spending meetings on mistakes a tool
-      could catch, so you and they can focus on what really matters, the design.
+      Cadsense reviews a mechanism the way CodeRabbit reviews a pull request. It goes through the model part by part,
+      and when it finds a problem, it leaves a comment on that part. Someone still signs off on the design, but they
+      get to spend that time on the design itself instead of on things a tool could have caught.
     </p>
     <p>
-      I ran it on an elevator cascade before its design review. On the 361-part model, one of its blockers was easy
-      to miss. The 40T gear sticks out about 1.5 mm past the carriage tube and grinds into a newly added cable clamp
-      plate. Nobody had checked the plate against the gear, because the
-      gear hadn't changed.
+      I ran it on one of our designer's elevators before its design review. It left 13 comments, and the most serious one was easy to
+      miss. A gear stuck out about 1.5 mm past the tube next to it, right where we had just added a plate to clamp the
+      cable. The gear would have ground into that plate as soon as the elevator ran. Nobody had checked the two against
+      each other, because the gear hadn't changed.
     </p>
     <figure class="wide">
       <LoopVideo src={img("comments")} poster={img("comments-poster.webp")} width={1920} height={1200} label="Clicking through comments in the Cadsense viewer on an elevator. Each one moves the camera to the view the agent found it in." />
-      <figcaption>Comments from the cascade review, including two blockers from a second pass.</figcaption>
+      <figcaption>Comments from the cascade review, starting with the 40T gear blocker.</figcaption>
     </figure>
 
     <h2 id="comments" data-toc-skip>Comments land on the part</h2>
     <p>
-      The reviewer pins each comment to the exact part it's about. Click a comment and the view jumps there, with any
-      parts in the way ghosted out. Each one is rated blocker, concern, question, or nit, so you know what to fix
-      first.
+      Cadsense pins each comment onto the exact part it's about. Each one is rated a blocker, concern, question, or
+      nitpick.
     </p>
     <figure class="wide">
-      <LoopVideo src={img("transfer")} poster={img("transfer-poster.webp")} width={1920} height={1200} label="Clicking through three comments on a disc transfer: belts in the disc's path, a hidden duplicate plate, and a bellypan inside the frame tubes." />
-      <figcaption>A disc transfer. The first comment: the 11 in disc won't fit when between the belts (10.1 in apart).</figcaption>
+      <LoopVideo src={img("transfer")} poster={img("transfer-poster.webp")} width={1920} height={1200} label="Clicking through three comments on a disc transfer: roller screw heads in the disc's path, a duplicate side plate, and a bellypan inside the frame tubes." />
     </figure>
 
     <h2 id="revisions" data-toc-skip>It checks what changed</h2>
     <p>
-      Each time you sync a new revision, the reviewer compares it to the last one. It checks whether you fixed what it
-      flagged, and it only reviews what changed. Comments on parts that moved, changed shape, or got deleted are marked
-      outdated, and it can propose resolving the ones you fixed.
+      Each time a new revision is synced, the agent has the ability to compare it to the last one. It checks if what
+      had been flagged previously had gotten fixed, and reviews with the context of the direction you chose.
     </p>
-    <p>Mentors work the same way. They remember what they asked you to fix, and they check that first.</p>
+    <p>
+      A human reviewer works the same way. They remember what they marked as needed to fix, and start the follow up
+      with those items first.
+    </p>
 
     <h2 id="learns" data-toc-skip>Push back, and it learns</h2>
     <p>
-      You resolve, discuss, or dismiss each comment. Discuss starts a chat message about that comment so you can argue
-      with it. A dismiss reason becomes a learning that every later review reads, so the same false alarm
-      doesn't come back.
+      Each comment can be resolved, discussed, or dismissed. Discuss starts a thread about that comment so you can
+      start a back-and-forth on it. Dismissing creates a learning that every later review reads, so that the same
+      false alarm doesn't keep resurfacing.
     </p>
     <figure class="wide">
-      <LoopVideo src={img("triage")} poster={img("triage-poster.webp")} width={1920} height={1200} label="Dismissing a comment with a typed reason, then pressing Discuss on another, which drops a message about it into the chat." />
+      <LoopVideo src={img("triage")} poster={img("triage-poster.webp")} width={1920} height={1200} label="On a flywheel shooter, dismissing a question with a typed reason, then pressing Discuss on another comment, which drops a message about it into the chat." />
     </figure>
 
     <h2 id="providers" data-toc-skip>Claude or Codex</h2>
     <p>
-      Reviews run on Claude Code or Codex, on whichever plan you already have, including ChatGPT's free tier. Pick the
-      model per chat.
+      Reviews run on Claude Code or Codex, on whichever plan you already have, including ChatGPT's free tier.
     </p>
     <figure>
       <ProviderSwitch />
     </figure>
 
-    <h2 id="platforms" data-toc-skip>Onshape, SolidWorks, or a STEP file</h2>
+    <h2 id="platforms" data-toc-sub data-toc-label="Onshape, SolidWorks, STEP">Onshape, SolidWorks, or a STEP file</h2>
     <p>
-      Onshape documents sync through the Onshape API. SolidWorks parts and assemblies open through the SolidWorks
-      installed on your computer.
+      Onshape documents sync through the Onshape API. SolidWorks parts and assemblies open
+      through the SolidWorks install on your computer.
     </p>
     <figure class="wide">
-      <LoopVideo src={img("solidworks")} poster={img("solidworks-poster.webp")} width={1920} height={1200} label="Adding a project from a SolidWorks assembly on Windows. Cadsense converts it with SolidWorks and opens the model." />
+      <LoopVideo src={img("solidworks")} poster={img("solidworks-poster.webp")} width={1920} height={1200} label="Adding a project from a SolidWorks drivebase assembly. Cadsense converts its 181 parts with the SolidWorks installed on Windows and opens the model." />
     </figure>
 
     <section class="soon-section">
       <span class="soon-tag">Coming soon</span>
-      <h2 id="rag" data-toc-skip>Grounded in what other teams built</h2>
+      <h2 id="extension" data-toc-sub data-toc-label="Browser extension">Right inside Onshape</h2>
       <p>
-        The reviewer will be integrated with FRC RAG, so it can draw on 64 technical binders from 10+ years of FRC. Most
-        mechanisms aren't new. When it flags a problem, it will show you how other teams already solved it. That way the feedback is grounded in what real teams built, not what an AI guesses should
-        work.
+        The browser extension will add a Cadsense sidebar to your Onshape tab in Chrome, Edge, or Helium. It will connect to the
+        desktop app on the same computer, so the chats and models in the sidebar are the same ones you see there.
       </p>
-      <figure class="narrow">
-          <img src={img("frc-rag.webp")} alt="An FRC RAG answer about how teams transfer game pieces from an intake to a shooter, citing a team's 2020 design" width="636" height="706" loading="lazy" />
-        <figcaption>FRC RAG on its own today, answering how teams transfer game pieces from an intake to a shooter.</figcaption>
+      <p>
+        You'll be able to export Cadsense comments as native Onshape comments. For small problems, like a sketch
+        dimension or a spacer gap, the agent will suggest a fix that you can apply in Onshape with one click.
+      </p>
+      <figure>
+        <LoopVideo src={img("extension")} poster={img("extension-poster.webp")} width={1920} height={1200} label="An elevator open in Onshape with the Cadsense sidebar beside it. A question about how the carriage is driven goes into the sidebar, and the agent answers after reading the model." />
+      </figure>
+    </section>
+
+    <section class="soon-section">
+      <span class="soon-tag">Coming soon</span>
+      <h2 id="rag" data-toc-sub data-toc-label="FRC RAG">Grounded in what other teams built</h2>
+      <p>
+        FRC RAG is a chat for FRC design questions. You ask it something like how teams move game pieces from an intake
+        to a shooter, and it answers from 64 technical binders that teams have published over 10+ years of FRC. Each
+        answer points to the binder it came from.
+      </p>
+      <p>
+        The reviewer will soon have support for an integration with FRC RAG 2.0. Most mechanisms aren't new, so when it
+        flags a problem, it will show you how other teams already solved it. That way the feedback is grounded in what
+        real teams built, not what an AI guesses should work.
+      </p>
+      <figure>
+        <FrcRagAnswer />
+        <figcaption>FRC RAG on its own today, answering from team 694&rsquo;s 2020 binder.</figcaption>
       </figure>
 
     </section>
 
     <h2 id="how">How it works</h2>
+    <h3 id="viewer" data-toc-label="Working the viewer">It works the viewer like you do</h3>
     <p>
-      The agent works the viewer the way you would. It finds parts, ghosts and isolates them, cuts sections, explodes
-      the assembly, and measures gaps. It checks each part against the design standards and your comments from
-      earlier reviews, then reports what it found on the parts themselves.
+      The agent drives the view the same way you do. It finds parts, ghosts and isolates them, explodes the assembly,
+      and measures gaps. It checks each part against the guidelines you manually saved and your comments from earlier
+      reviews.
     </p>
     <figure class="wide">
-      <LoopVideo src={img("tools")} poster={img("tools-poster.webp")} width={1920} height={1200} label="In the viewer, ghosting the whole assembly, highlighting the gearbox block, then exploding the assembly and putting it back." />
+      <LoopVideo src={img("tools")} poster={img("tools-poster.webp")} width={1920} height={1200} label="In the viewer, ghosting a whole algae intake, highlighting its 100T tilt gear, then exploding the assembly and putting it back." />
     </figure>
+    <h3 id="notes">Notes while it works</h3>
     <p>While it works, the chat shows short notes and a thumbnail of every view it checked.</p>
     <figure class="wide">
-      <LoopVideo src={img("timelapse")} poster={img("timelapse-poster.webp")} width={1920} height={1200} label="Timelapse of the agent reviewing the elevator: the chat on the left, the agent's current view on the right." />
+      <LoopVideo src={img("timelapse")} poster={img("timelapse-poster.webp")} width={1920} height={1200} label="Timelapse of the agent reviewing a cargo intake: the chat on the left, the agent's current view on the right." />
     </figure>
 
     <h2 id="trust" data-toc-label="Does the model matter?">How much does the model matter?</h2>
     <p>
-      The test was a disc transfer with eight known problems, like a drive that never reaches the rollers and a plate modeled
-      twice. I ran the same review on it three times with each of seven models.
+      The benchmark was a disc transfer with eight known problems (ex. a drive that never reaches the rollers and a
+      plate modeled twice). I ran the same review on it three times with each of eight models.
     </p>
     <Scoreboard />
     <p>
-      The models differ in what they find past the checks and how they explain it. Opus 5.5 wrote the clearest
-      comments and found about four more real problems per run, like roller spacers pushing into their bearings. Luna and Astra
-      found nothing beyond the eight obvious ones.
+      The models differ in what they find past the checks and how they explain it. GPT 6.2 Sol found the most, about
+      five more real problems per run. However, Opus 5.5 wrote the clearest comments and found about four more, like
+      roller spacers pushing into their bearings.
+    </p>
+    <p>
+      Models from different families also catch different things, so a second review on the other provider can turn up
+      problems the first one missed.
     </p>
 
-    <h2 id="next" data-toc-label="Writing CAD">Beyond review: writing CAD</h2>
-    <p>Review reads CAD. Cadsense also writes it.</p>
+    <h2 id="next">Other features</h2>
 
-    <h3>FeatureScript the agent can run</h3>
+    <h3 id="featurescript" data-toc-label="Runnable FeatureScript">FeatureScript the agent can run</h3>
     <p>
-      An AI-written FeatureScript normally goes through a slow loop. You paste it into Onshape, wait for it to fail,
-      and copy the error back. Cadsense runs FeatureScript locally on Onshape's own standard library, so the agent can
-      test what it writes and show you the result before anything touches Onshape.
+      An AI-written FeatureScript normally goes through a slow loop. You get it from ChatGPT, paste it into Onshape,
+      wait for it to fail, and copy the error back. Cadsense allows the agent to test what it writes and show you the
+      result before anything touches Onshape.
     </p>
     <p>
       As a test, I had Claude merge two scripts which were being stitched together to model wire runs into one
-      feature, then ran it on a test plate with a motor, a Spark MAX, a PDH, and a breaker.
+      feature, and then ran it on a test plate with a motor, a Spark MAX, a PDH, and a breaker.
     </p>
     <figure class="wide-sm">
       <LoopVideo src={img("harness")} poster={img("harness-poster.webp")} width={1920} height={1200} label="Three wire runs on a test plate: motor to Spark MAX, Spark MAX to PDH, and breaker to PDH." />
-      <figcaption>Three runs from one feature: motor to Spark MAX, Spark MAX to PDH, and breaker to PDH.</figcaption>
     </figure>
     <p>
-      Any <code>.fs</code> file in a project gets a live preview with Onshape-style inputs, and it updates right away. You can build a wire by clicking points on the model.
+      Any <code>.fs</code> file in a project gets a live preview with Onshape-style inputs, and it updates right away.
+      In this example, you can build a wire by clicking points on the model.
     </p>
     <figure class="wide">
       <LoopVideo src={img("fspanel")} poster={img("fspanel-poster.webp")} width={1920} height={1200} label="Building a wire in the FeatureScript preview by clicking two waypoints on the plate, then changing the wire count and gauge." />
     </figure>
 
-    <h3>Manufacturing part drawings</h3>
+    <h3 id="drawings" data-toc-label="Part drawings">Manufacturing part drawings</h3>
     <p>
-      Pick any part in a synced assembly and Cadsense lays out a drawing sheet with views, dimensions, and hole
-      callouts.
+      Pick any part and Cadsense lays out a drawing sheet with views, dimensions, and hole callouts.
     </p>
     <figure class="wide">
-      <LoopVideo src={img("drawings")} poster={img("drawings-poster.webp")} width={1920} height={1200} label="Part drawings: a shaft as a shop sheet, a formal drawing, and a traveler, then a tube and a plate, then switching to millimeters." />
+      <LoopVideo src={img("drawings")} poster={img("drawings-poster.webp")} width={1920} height={1200} label="Part drawings from an algae intake: a jack shaft, switched to millimeters, then a tilt motor plate with its hole callouts." />
     </figure>
 
-    <h3>CAM for plates</h3>
+    <h3 id="dxf">DXF for plates</h3>
     <p>
-      Right-click a plate in the parts list and Cadsense plans its router cuts. The cuts show up as an operations table
-      and a timeline you can play, so you can see the order before anything gets cut. Then export the plate as a DXF.
+      Right-click a plate in the parts list and Cadsense plans its router cuts. The cuts show up as a table and a
+      timeline you can play, so you can see the order before anything gets cut. Then export the plate as a DXF.
     </p>
     <figure class="wide">
       <LoopVideo src={img("cam")} poster={img("cam-poster.webp")} width={1920} height={1200} label="Right-clicking a plate in the parts list, opening it in CAM, and playing the router cuts: bores first, then the profile with tabs." />
     </figure>
 
-    <h2 id="ideas">What might come next</h2>
-    <p>None of these are built yet. They're ideas I'd like to try, and I want to hear which ones you'd use.</p>
-    <ul>
-      <li>
-        <b>Gear and belt math with ReCalc.</b> The reviewer could check gear ratios, center distances, and belt
-        lengths against ReCalc instead of working them out itself.
-      </li>
-      <li>
-        <b>Folder cleanup.</b> The agent could sort a messy document into folders by how each part gets made, like
-        router plates, 3D prints, and COTS hardware, so parts are easy to find.
-      </li>
-      <li>
-        <b>Crayola CAD.</b> The agent could sketch a first rough layout of a mechanism from a description, with
-        blocks for the motors, shafts, and game piece, so you can check packaging before you CAD the real thing.
-      </li>
-    </ul>
-
     <h2 id="try">Try it</h2>
     <p>
-      Message me and I'll help you get set up when I release the initial beta version in the coming weeks. Before you
-      do, have these ready:
+      Download the desktop builds <a href="/download">here</a>. To get started you will
+      need:
     </p>
     <ul>
       <li>The Claude Code CLI or the Codex CLI, signed in on any plan.</li>
@@ -272,8 +283,12 @@ const gap = {
       <li>For SolidWorks, SolidWorks installed on the same computer.</li>
     </ul>
     <figure class="wide">
-      <LoopVideo src={img("link")} poster={img("link-poster.webp")} width={1920} height={1200} label="Adding an Onshape project from a link, then typing a review request in the chat and opening the model picker." />
+      <img src={img("review-still.webp")} alt="A Cadsense review of a flywheel shooter: the agent's summary in the chat on the left, and its three comments pinned on the model on the right." width="2560" height="1600" loading="lazy" />
     </figure>
+
+    <p class="credits">
+      Thanks to 118 for publicly releasing the CAD used in some of these clips.
+    </p>
 
   </article>
 </PostLayout>
@@ -347,6 +362,20 @@ const gap = {
     font-weight: 500;
   }
 
+  /* Links in the text read as links: full-strength text with an underline that firms up on hover. */
+  .post p a {
+    color: var(--text);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklab, var(--text) 55%, transparent);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 3px;
+    transition: text-decoration-color 150ms ease;
+  }
+
+  .post p a:hover {
+    text-decoration-color: var(--text);
+  }
+
   h2 {
     margin: 72px 0 16px;
     font-size: 28px;
@@ -364,6 +393,12 @@ const gap = {
     line-height: 1.2;
     letter-spacing: -0.03em;
     color: var(--text);
+    scroll-margin-top: 72px;
+  }
+
+  /* A section that opens straight into a subsection. */
+  h2 + h3 {
+    margin-top: 24px;
   }
 
   code {
@@ -386,6 +421,15 @@ const gap = {
     background: var(--elev);
   }
 
+  /* Credits for the CAD in the clips: one centred line under the last figure, in caption type. */
+  .post > .credits {
+    margin: 24px 0 0;
+    font-size: 13px;
+    line-height: 1.6;
+    text-align: center;
+    color: var(--text-2);
+  }
+
   figcaption {
     margin-top: 12px;
     font-size: 13px;
@@ -405,14 +449,27 @@ const gap = {
     width: min(860px, calc(100vw - 32px));
   }
 
-  /* The one feature that is not built yet, set apart as a card. The card reaches past the column so
-     its text lines up with the body text around it. */
+  /* Features that are not out yet, each set apart as a card a little narrower than the wide figures.
+     The card's text keeps the reading column's width and position, so it lines up with the body text
+     around it, and its figure fills the card. */
   .soon-section {
-    margin: 64px -25px 24px;
+    width: min(1020px, calc(100vw - 32px));
+    margin: 64px 0 24px 50%;
+    transform: translateX(-50%);
     padding: 26px 24px 8px;
     border: 1px solid var(--divide);
     border-radius: var(--round-card);
     background: var(--elev);
+  }
+
+  .soon-section > :not(figure) {
+    max-width: 640px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .soon-section > figure {
+    margin: 28px 0 24px;
   }
 
   .soon-section > h2 {
@@ -425,11 +482,6 @@ const gap = {
     font-size: 14px;
     font-weight: 500;
     color: var(--accent);
-  }
-
-  .narrow {
-    max-width: 480px;
-    margin-inline: auto;
   }
 
   /* Screenshots of GitHub review comments, stacked in one card with GitHub's dark background. */
@@ -484,8 +536,7 @@ const gap = {
 
   @media (max-width: 760px) {
     .soon-section {
-      margin-inline: -12px;
-      padding-inline: 11px;
+      padding-inline: 12px;
     }
 
     .gap {

@@ -155,6 +155,10 @@
       "types": "./src/claudeCompaction.ts",
       "import": "./src/claudeCompaction.ts"
     },
+    "./cadPartFrame": {
+      "types": "./src/cadPartFrame.ts",
+      "import": "./src/cadPartFrame.ts"
+    },
     "./cadDrawing": {
       "types": "./src/cadDrawing.ts",
       "import": "./src/cadDrawing.ts"
