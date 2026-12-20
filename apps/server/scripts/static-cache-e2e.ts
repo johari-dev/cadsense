@@ -212,6 +212,21 @@ await runE2e(out, async (run) => {
     },
   );
 
+  const fallback = await rawRequest(port, "/threads/example");
+  run.check(
+    "only the app's own origin may frame its HTML, including after revalidation",
+    [index, fallback, revalidated].every(
+      (response) => response?.headers["content-security-policy"] === "frame-ancestors 'self'",
+    ),
+  );
+  const refused = await rawRequest(port, "/", { host: "untrusted.example" });
+  const forwarded = await rawRequest(port, "/", { host: "100.64.0.1" });
+  run.check(
+    "the loopback server refuses external DNS names and accepts forwarded IP addresses",
+    refused.status === 421 && forwarded.status === 200,
+    { refused: refused.status, forwarded: forwarded.status },
+  );
+
   const asset = await rawRequest(port, `/${entryScript}`, identity);
   run.check(
     "the hashed entry script is cached as immutable",

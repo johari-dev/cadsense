@@ -187,6 +187,7 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
       case "OnshapeNetworkError":
         detail = "Could not reach Onshape. Check your network connection.";
         break;
+      case "OnshapeApiBudgetError":
       case "OnshapeResponseError":
         detail = error.message;
         break;
@@ -204,6 +205,7 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeInsufficientPermissionsError: "cad_import_errors_onshape_auth",
   OnshapeConnectionNotFoundError: "cad_import_errors_onshape_auth",
   OnshapeInvalidHostError: "cad_import_errors_onshape_auth",
+  OnshapeApiBudgetError: "cad_import_errors_onshape_limit",
   OnshapeAnnualQuotaExceededError: "cad_import_errors_onshape_limit",
   OnshapeRateLimitError: "cad_import_errors_onshape_limit",
   OnshapeVerificationThrottledError: "cad_import_errors_onshape_limit",
