@@ -115,6 +115,17 @@ export const cadDrivetrainRole = (rawName: string): CadDrivetrainRole | null => 
   return null;
 };
 
+/**
+ * Internal (ring gear) tooth count from a name that marks it: "196T int", "84T Internal", "60 tooth
+ * internal". A custom ring that is a pulley outside and a gear inside ("Ring Pulley Quadrant (192T +
+ * 196T int)") keeps its pulley role and gets these teeth as well. See "Internal gears" in
+ * CadDrivetrain.md.
+ */
+export const cadInternalTeeth = (name: string) => {
+  const match = /(\d{1,3})\s*(?:t|tooth|teeth)\s+int(?:ernal)?\b/i.exec(name);
+  return match ? Number(match[1]) : null;
+};
+
 /** A rotation axis in world meters: the line through `center` along unit `axis`. */
 export interface CadAxis {
   readonly center: Vector3;
@@ -574,17 +585,23 @@ const cubicInches = (cubicMeters: number) =>
  * should clear, such as a gear cutting into a frame tube or a jackshaft through a motor controller.
  * Intended fits are left out: anything coaxial with the spinning part (its shaft, hub, or spacer),
  * a pin or spacer parallel to it and wholly inside its radius (bolted to it, so it turns with it),
- * bearings, belts and chains, two gears (the mesh check covers them), game pieces, fasteners, and
- * overlaps inside one vendor subassembly. The spinning part comes first in each finding. Geometry
- * alone cannot see mates, so a part bolted on at an angle still reads as a collision.
+ * bearings, belts and chains, gears `analysis` reads as meshing (its `gear-mesh` findings judge
+ * their spacing), gear pairs without a pitch to judge, game pieces, fasteners, and overlaps inside
+ * one vendor subassembly. Gears that overlap without meshing are a collision. The spinning part
+ * comes first in each finding. Geometry alone cannot see mates, so a part bolted on at an angle
+ * still reads as a collision.
  */
 export const rotatingCollisions = (
   parts: readonly CadDrivetrainPart[],
   overlaps: readonly CadOverlap[],
+  analysis: readonly CadDrivetrainFinding[],
 ): CadDrivetrainFinding[] => {
   const recognized = new Map(parts.map((part) => [part.occurrenceId, part]));
+  const meshing = meshingPairs(analysis);
   return overlaps.flatMap((overlap): CadDrivetrainFinding[] => {
     if (overlap.withinSubassembly) return [];
+    if (meshing(overlap.occurrences[0].occurrenceId, overlap.occurrences[1].occurrenceId))
+      return [];
     if (overlap.occurrences.some((side) => GAME_PIECE.test(side.name) || FASTENER.test(side.name)))
       return [];
     const [first, second] = overlap.occurrences.map((side) => ({
@@ -598,12 +615,21 @@ export const rotatingCollisions = (
     if (!subject?.part || !other) return [];
     const otherKind = other.part?.role.kind;
     if (otherKind === "bearing" || otherKind === "loop") return [];
-    if (otherKind === "gear" && subject.part.role.kind === "gear") return [];
+    // Gears the mesh check cannot judge, for want of a pitch, are left to it as before.
+    const otherRole = other.part?.role;
+    if (
+      otherRole?.kind === "gear" &&
+      subject.part.role.kind === "gear" &&
+      (!otherRole.diametralPitch || !subject.part.role.diametralPitch)
+    )
+      return [];
     const otherAxis = other.part?.fit ?? other.side.fit;
     if (otherAxis && coaxialAxes(subject.part.fit, otherAxis, 0.002)) return [];
     // A pin or spacer parallel to the spinning part and wholly inside its radius is bolted to it.
+    // A gear is never one: inside a ring, it is the ring's pinion.
     if (
       otherAxis &&
+      otherKind !== "gear" &&
       Math.abs(dot(subject.part.fit.axis, otherAxis.axis)) >= PARALLEL &&
       lineDistance(otherAxis.center, subject.part.fit.center, subject.part.fit.axis) +
         otherAxis.radius <=
@@ -684,58 +710,180 @@ export const rollerCompression = (
   return pieces.flatMap((piece) => {
     const mesh = meshes.get(piece.geometryKey);
     if (!mesh || rollers.length === 0) return [];
-    const { positions, indices } = mesh;
-    const world: Vector3[] = [];
-    const low = [Infinity, Infinity, Infinity];
-    const high = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < positions.length; i += 3) {
-      const point = applyPoint(
-        piece.transform,
-        positions[i]!,
-        positions[i + 1]!,
-        positions[i + 2]!,
-      );
-      world.push(point);
-      for (const k of [0, 1, 2] as const) {
-        low[k] = Math.min(low[k]!, point[k]);
-        high[k] = Math.max(high[k]!, point[k]);
-      }
-    }
+    const placed = placeMesh(mesh, piece.transform);
     return rollers.flatMap((roller): CadRollerCompression[] => {
-      const { center, axis, halfLength, radius } = roller.fit;
-      const ends = [scale(axis, -halfLength), scale(axis, halfLength)].map(
-        (offset): Vector3 => [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]],
-      ) as [Vector3, Vector3];
-      // The roller's box, grown by the gap, must meet the piece's box before triangles are read.
-      const reach = [0, 1, 2].map((k) => halfLength * Math.abs(axis[k]!) + radius + gap);
-      if (
-        [0, 1, 2].some((k) => center[k]! + reach[k]! < low[k]! || center[k]! - reach[k]! > high[k]!)
-      )
-        return [];
-      // The axis segment as a collapsed triangle, which keeps its edge as geometry.
-      const segment = [ends[0], ends[1], ends[1]] as const;
-      const forward = (point: Vector3) => dot(sub(point, center), axis);
-      const backward = (point: Vector3) => -forward(point);
-      let distance = Infinity;
-      for (let i = 0; i < indices.length && distance > 0; i += 3) {
-        const triangle = [world[indices[i]!]!, world[indices[i + 1]!]!, world[indices[i + 2]!]!];
-        const offsets = triangle.map(forward);
-        if (offsets.every((offset) => offset > halfLength)) continue;
-        if (offsets.every((offset) => offset < -halfLength)) continue;
-        // Inside the slab, the nearest point of the axis line is always on the segment.
-        const within = offsets.every((offset) => Math.abs(offset) <= halfLength)
-          ? triangle
-          : clipPolygon(clipPolygon(triangle, forward, halfLength), backward, halfLength);
-        for (let k = 1; k + 1 < within.length; k++)
-          distance = Math.min(
-            distance,
-            cadTriangleDistance(segment, [within[0]!, within[k]!, within[k + 1]!]).distance,
-          );
-      }
-      const depth = radius - distance;
+      const distance = axisReach(roller.fit, placed, gap);
+      if (distance === null) return [];
+      const depth = roller.fit.radius - distance;
       return depth >= -gap ? [{ roller, piece, depth }] : [];
     });
   });
+};
+
+/** A mesh's vertices in world meters, with their box, for `axisReach`. */
+interface PlacedMesh {
+  readonly world: readonly Vector3[];
+  readonly indices: CadTriangleMesh["indices"];
+  readonly low: Vector3;
+  readonly high: Vector3;
+}
+const placeMesh = ({ positions, indices }: CadTriangleMesh, transform: Matrix): PlacedMesh => {
+  const world: Vector3[] = [];
+  const low: [number, number, number] = [Infinity, Infinity, Infinity];
+  const high: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3) {
+    const point = applyPoint(transform, positions[i]!, positions[i + 1]!, positions[i + 2]!);
+    world.push(point);
+    for (const k of [0, 1, 2] as const) {
+      low[k] = Math.min(low[k], point[k]);
+      high[k] = Math.max(high[k], point[k]);
+    }
+  }
+  return { world, indices, low, high };
+};
+/**
+ * Distance from a fitted axis to a placed mesh's triangles, counting only what lies between the
+ * axis's end planes, or null when the mesh's box is farther than `radius + gap` from the axis's
+ * box. Each triangle is cut to that slab first: a part past the end of a roller or gear is near
+ * the end of its axis but not along it.
+ */
+const axisReach = (fit: CadAxis, placed: PlacedMesh, gap: number): number | null => {
+  const { center, axis, halfLength, radius } = fit;
+  const { world, indices, low, high } = placed;
+  const ends = [scale(axis, -halfLength), scale(axis, halfLength)].map(
+    (offset): Vector3 => [center[0] + offset[0], center[1] + offset[1], center[2] + offset[2]],
+  ) as [Vector3, Vector3];
+  // The axis's box, grown by its radius and the gap, must meet the mesh's box first.
+  const reach = [0, 1, 2].map((k) => halfLength * Math.abs(axis[k]!) + radius + gap);
+  if ([0, 1, 2].some((k) => center[k]! + reach[k]! < low[k]! || center[k]! - reach[k]! > high[k]!))
+    return null;
+  // The axis segment as a collapsed triangle, which keeps its edge as geometry.
+  const segment = [ends[0], ends[1], ends[1]] as const;
+  const forward = (point: Vector3) => dot(sub(point, center), axis);
+  const backward = (point: Vector3) => -forward(point);
+  let distance = Infinity;
+  for (let i = 0; i < indices.length && distance > 0; i += 3) {
+    const triangle = [world[indices[i]!]!, world[indices[i + 1]!]!, world[indices[i + 2]!]!];
+    const offsets = triangle.map(forward);
+    if (offsets.every((offset) => offset > halfLength)) continue;
+    if (offsets.every((offset) => offset < -halfLength)) continue;
+    // Inside the slab, the nearest point of the axis line is always on the segment.
+    const within = offsets.every((offset) => Math.abs(offset) <= halfLength)
+      ? triangle
+      : clipPolygon(clipPolygon(triangle, forward, halfLength), backward, halfLength);
+    for (let k = 1; k + 1 < within.length; k++)
+      distance = Math.min(
+        distance,
+        cadTriangleDistance(segment, [within[0]!, within[k]!, within[k + 1]!]).distance,
+      );
+  }
+  return distance;
+};
+
+/**
+ * Pinions meshing with internal gears, as `gear-mesh` findings: the pinion first, then every piece
+ * of the ring it reaches, nearest first. A ring split into pieces has no fittable axis, so the
+ * spacing is read from the pinion: at the exact `(Ti - Tp) / (2 DP)` centers, the ring's tooth tips
+ * reach `(Tp - 2) / (2 DP)` from the pinion's axis. A pinion whose nearest ring surface is more
+ * than one addendum off that is not meshing and gets no finding, so its overlap stays a collision.
+ * See "Internal gears" in CadDrivetrain.md.
+ */
+export const internalGearMeshes = (
+  parts: readonly CadDrivetrainPart[],
+  occurrences: readonly PartOccurrence[],
+  meshes: ReadonlyMap<string, CadTriangleMesh | null>,
+): CadDrivetrainFinding[] => {
+  const rings = occurrences.flatMap((occurrence) => {
+    const teeth = cadInternalTeeth(occurrence.name);
+    const mesh = meshes.get(occurrence.geometryKey);
+    const role = cadDrivetrainRole(occurrence.name);
+    const pitch = role?.kind === "gear" ? role.diametralPitch : null;
+    return teeth && mesh
+      ? [{ occurrence, teeth, pitch, placed: placeMesh(mesh, occurrence.transform) }]
+      : [];
+  });
+  if (rings.length === 0) return [];
+  return parts.filter(ofKind("gear")).flatMap((pinion): CadDrivetrainFinding[] => {
+    const pitch = pinion.role.diametralPitch;
+    if (!pitch) return [];
+    const reached = rings
+      .flatMap((ring) => {
+        if (
+          ring.occurrence.occurrenceId === pinion.occurrenceId ||
+          ring.teeth <= pinion.role.teeth ||
+          (ring.pitch !== null && ring.pitch !== pitch)
+        )
+          return [];
+        const distance = axisReach(pinion.fit, ring.placed, 0);
+        return distance !== null && distance < pinion.fit.radius ? [{ ...ring, distance }] : [];
+      })
+      .sort(
+        (a, b) =>
+          a.distance - b.distance ||
+          (a.occurrence.occurrenceId < b.occurrence.occurrenceId ? -1 : 1),
+      );
+    const nearest = reached[0];
+    if (!nearest) return [];
+    const ringTeeth = nearest.teeth;
+    const exact = ((pinion.role.meshTeeth - 2) / (2 * pitch)) * INCH;
+    // Negative: the pinion sits too deep in the ring's teeth.
+    const error = nearest.distance - exact;
+    if (Math.abs(error) > INCH / pitch) return [];
+    const centers = ((ringTeeth - pinion.role.meshTeeth) / (2 * pitch)) * INCH;
+    // The nearest ring tooth can sit half a pitch off the line of centers, which reads farther.
+    const tips = ((ringTeeth - 2) / (2 * pitch)) * INCH;
+    const offLine =
+      Math.sqrt((tips - centers) ** 2 + 2 * tips * centers * (1 - Math.cos(Math.PI / ringTeeth))) -
+      (tips - centers);
+    const tooDeep = error < -MESH_TOO_CLOSE;
+    const tooShallow = error > MESH_TOO_FAR + offLine;
+    const ring = nearest.occurrence;
+    const members = reached.filter((piece) => piece.teeth === ringTeeth);
+    const teeth = `the ${ringTeeth}T internal teeth of`;
+    const stage = ratio(ringTeeth / pinion.role.teeth);
+    const miss = `${inches(Math.abs(error))} too ${tooDeep ? "deep" : "shallow"}`;
+    return [
+      {
+        kind: "gear-mesh",
+        problem: tooDeep || tooShallow,
+        summary:
+          tooDeep || tooShallow
+            ? `${pinion.name} sits ${miss} in ${teeth} ${ring.name} and will ${tooDeep ? "bind" : "skip"}: its centers are about ${inches(centers - error)} apart, where ${pitch} DP needs ${inches(centers)}. The stage would be ${stage}.`
+            : `${pinion.name} meshes with ${teeth} ${ring.name} at about ${inches(centers - error)} center distance (${inches(centers)} exact for ${pitch} DP), a ${stage} stage.`,
+        ...(tooDeep || tooShallow
+          ? {
+              comment: {
+                title: `${partLabel(pinion.name)} sits too ${tooDeep ? "deep" : "shallow"} in the ${ringTeeth}T internal gear`,
+                body: `${upperFirst(partPhrase(pinion.name))} sits ${miss} in ${teeth} ${partPhrase(ring.name)}, so they will ${tooDeep ? "bind" : "skip"}. Move its shaft ${inches(Math.abs(error))} ${tooDeep ? "toward" : "away from"} the ring's center, so the centers are ${inches(centers)} apart.`,
+              },
+            }
+          : {}),
+        occurrences: [
+          ref(pinion),
+          ...members.map(({ occurrence }) => ({
+            occurrenceId: occurrence.occurrenceId,
+            name: occurrence.name,
+          })),
+        ],
+      },
+    ];
+  });
+};
+
+/**
+ * Whether two occurrences mesh, from `gear-mesh` findings: outside gear pairs from
+ * `analyzeCadDrivetrain` and internal ones from `internalGearMeshes`. A pair set at the wrong
+ * spacing still meshes; its finding reports the spacing.
+ */
+export const meshingPairs = (findings: readonly CadDrivetrainFinding[]) => {
+  const key = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+  const pairs = new Set<string>();
+  for (const finding of findings) {
+    if (finding.kind !== "gear-mesh") continue;
+    const [first, ...rest] = finding.occurrences;
+    for (const other of rest) pairs.add(key(first!.occurrenceId, other.occurrenceId));
+  }
+  return (a: string, b: string) => pairs.has(key(a, b));
 };
 
 /**

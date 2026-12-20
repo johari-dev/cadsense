@@ -22,7 +22,15 @@ of views. Smaller models skip them and write generic advice, so `CadDrivetrain.t
    and faces in line are checked against `(T1 + T2) / (2 DP)`. A loop wraps the wheels inside its
    plane, and its length is checked against the two-wheel belt formula. Bearings on a group
    support it.
-4. **Power.** A breadth-first search from each motor (through its planetary stack) follows meshes,
+4. **Internal gears.** A part whose name gives internal teeth (`DR-03 Ring Pulley Quadrant (192T +
+196T int)`, `84T internal`) is an internal gear, whatever else it is. Rings are often split into
+   pieces, so no axis can be fitted to one piece. `internalGearMeshes` measures from the pinion
+   instead: the nearest ring surface inside the pinion's face reaches `(Tp - 2) / (2 DP)` from the
+   pinion's axis when the pair sits at `(Ti - Tp) / (2 DP)`. Every ring piece the pinion reaches
+   belongs to the mesh, and the nearest one sets the center distance. A pinion whose nearest ring
+   surface is more than one addendum (`1 / DP`) off that radius is not meshing, so its overlap
+   stays a collision.
+5. **Power.** A breadth-first search from each motor (through its planetary stack) follows meshes,
    belts, and chains. Motors that reach the same groups are reported together.
 
 A motor controller (SPARK Flex, SPARK MAX, Talon, Victor) on a motor's axis in front of the face its shaft
@@ -32,8 +40,11 @@ comes out of sits between the motor and its mount, so the motor is not held.
 found and reports a `collision` when a recognized gear, pulley, sprocket, shaft, or roller runs into
 a part it should clear, such as the transfer's 40T gear cutting into its frame tube. Intended fits
 are skipped: parts coaxial with the spinning part (its shaft, hub, spacer), a pin or spacer parallel
-to it and wholly inside its radius (bolted to it), bearings, belts and chains, gear pairs (the mesh
-check covers them), game pieces, fasteners, and overlaps inside one vendor subassembly. Geometry
+to it and wholly inside its radius (bolted to it), bearings, belts and chains, gears the mesh check
+reads as meshing (outside or internal, at any spacing, since a wrong spacing is a `gear-mesh`
+problem), gear pairs without a diametral pitch to judge, game pieces, fasteners, and overlaps inside
+one vendor subassembly. Two gears that overlap without meshing (different pitches, crossed axes,
+or 15% off the mesh distance) are a collision. Geometry
 cannot see mates, so a part bolted on at an angle, or a tight spline fit tessellated into a sliver,
 still reads as a collision.
 
@@ -63,6 +74,12 @@ for problems but never for `loop-length`, whose fix depends on parts it cannot s
 - A shaft carried only by a custom-named bushing or a bearing block is reported unsupported. Bushings
   with `bushing` in their name count as bearings; agents decline such a draft after inspecting it.
 - It does not check mates. A motor mated in the wrong place shows up only through interference.
+- An internal gear's axis is never fitted, so a ring tilted against its pinion is not caught, and
+  a pinion pressed into a lip or flange at the ring's tooth radius reads as meshing. Power is not
+  traced through an internal mesh.
+- A pinion measured against a ring tooth just off the line of centers reads up to a few
+  thousandths farther than it is (0.003 in for 34T in 196T at 20 DP), so too far is judged with
+  that much more room than too close.
 
 ## Results on stored models
 
@@ -91,12 +108,28 @@ for problems but never for `loop-length`, whose fix depends on parts it cannot s
 - A controller docked on the back of its motor, where it belongs, is reported.
 - A gear on its shaft, a shaft in its bearing or spacer, a belt on its pulley, two meshing gears, a game piece, a fastener, or two parts inside one vendor subassembly is reported as a collision.
 - A pin or spacer bolted through a spinning part is reported as a collision.
+- A gear inside a large ring's radius is taken for a pin bolted to the ring, so its collision is hidden.
+- A pinion meshing with an internal gear at the right spacing is reported as a collision, including
+  the second ring piece it reaches where a split ring's pieces meet.
+- A pinion set too deep or too shallow in an internal gear is not reported, or is reported with the
+  wrong direction or numbers.
+- A pinion pushed into the ring well past its teeth, or a gear running into a part that is not a
+  gear, is hidden as a mesh instead of reported as a collision.
+- Two gears that overlap but do not mesh (different pitches, or far off the mesh distance) are
+  skipped as a gear pair.
+- A tooth count in a name followed by a word that starts with "int" (`24T Intake Pulley`) is read
+  as an internal gear.
 - A bare-belt marker lands on the end that has a pulley, or is viewed edge-on.
 - A standoff, a spline or hex adapter, or a shaft coupler is read as a shaft, so it is reported unsupported or stacked on a real shaft; a bushing is read as a shaft instead of a bearing.
 - A roller left out while others are driven, such as an idler, is reported as a proven problem.
 - Chain slack, or a loop around an idler or tensioner, is reported as a proven length problem.
 - A loop around three wheels links only two of them, so a motor on the third reaches nothing.
 - A problem's draft wording uses raw CAD names or catalog names for motors and controllers ("SPARK Flex Brushless Motor Controller"), gives a generic title where the check knows a specific one, lists rollers by CAD name instead of saying where power stops, starts lowercase, calls two gears with one tooth count "the 40T gear and the 40T gear", drops the spacing, needed spacing, ratio, or belt length the student acts on, states only one error for gears set at the wrong spacing whose faces also miss, or has no next step; or the agent's `summary` loses the exact names it uses to find parts.
+
+The disc transfer (`Dye Rotor v2 Assembly`, 399 parts) drives a split ring, `DR-03 Ring Pulley
+Quadrant (192T + 196T int)`, with two 34T 20 DP pinions. Each pinion's nearest ring surface sits
+0.7987 in and 0.8011 in from its axis, against 0.800 in exact, so both read as meshing at 4.050 in
+and neither is a collision.
 
 Collisions on stored models: the transfer reports exactly its three (the 40T gear into the 1x1
 tube, both jackshafts into the SPARK Flex). The arm reports the 16.5 in MAXSpline running into two

@@ -32,9 +32,11 @@ import {
   fitCadAxis,
   fullName,
   GAME_PIECE,
+  internalGearMeshes,
   isGamePiece,
   isPlacementCube,
   lineDistance,
+  meshingPairs,
   norm,
   PARALLEL,
   partLabel,
@@ -630,8 +632,8 @@ const cubicInches = (cubicMeters: number) =>
 /**
  * Ranks an exact overlap and says what it usually means, so an agent can triage a long list
  * without decoding volumes: cross-subassembly duplicates and collisions first, then overlaps inside
- * one subassembly, then a squeezed game piece, then fastener threads. Ranking only orders the
- * list; every overlap stays in it.
+ * one subassembly, then a squeezed game piece, then fastener threads, then gears the drivetrain
+ * analysis reads as meshing (`meshing`). Ranking only orders the list; every overlap stays in it.
  */
 export const readOverlap = (
   smaller: string,
@@ -639,8 +641,14 @@ export const readOverlap = (
   volume: number,
   fraction: number,
   withinSubassembly: boolean,
+  meshing = false,
 ): { rank: number; reading: string } => {
   const amount = `${cubicInches(volume)} (${Math.round(fraction * 100)}% of ${smaller})`;
+  if (meshing)
+    return {
+      rank: 4,
+      reading: `${smaller} and ${larger} share ${amount} where their teeth mesh. Modeled gear teeth overlap at every mesh, so this is not a collision; the drivetrain check judges their spacing.`,
+    };
   if (GAME_PIECE.test(smaller) || GAME_PIECE.test(larger))
     return {
       rank: 2,
@@ -744,6 +752,7 @@ const meshInterference = (
   occurrences: readonly PartOccurrence[],
   pairs: readonly BoxPair[],
   solids: CadCheckSolids | undefined,
+  meshing: (a: string, b: string) => boolean,
 ) => {
   const cache = solidCache(solids);
   try {
@@ -775,6 +784,7 @@ const meshInterference = (
           intersectionVolume,
           intersectionFraction,
           withinSubassembly,
+          meshing(a.occurrence.occurrenceId, b.occurrence.occurrenceId),
         );
         return [
           {
@@ -1625,13 +1635,19 @@ export const runCadChecks = (
     checks.has("overlapping-bounds") || checks.has("mesh-interference")
       ? overlappingBoxes(boxes, pairBudget)
       : { pairs: [], pairsEvaluated: 0, budgetExhausted: false };
-  const interference = checks.has("mesh-interference")
-    ? meshInterference(manifest, occurrences, broad.pairs, solids)
-    : { findings: [], meshUnknown: 0 };
   const parts =
-    (checks.has("drivetrain") || checks.has("compression")) && solids
+    (checks.has("drivetrain") || checks.has("compression") || checks.has("mesh-interference")) &&
+    solids
       ? recognizeDrivetrainParts(occurrences, solids.meshes)
       : [];
+  // Gear meshes come first: mesh-interference and the collision check both leave them out.
+  const analysis =
+    (checks.has("drivetrain") || checks.has("mesh-interference")) && solids
+      ? [...analyzeCadDrivetrain(parts), ...internalGearMeshes(parts, occurrences, solids.meshes)]
+      : [];
+  const interference = checks.has("mesh-interference")
+    ? meshInterference(manifest, occurrences, broad.pairs, solids, meshingPairs(analysis))
+    : { findings: [], meshUnknown: 0 };
   const pieces = checks.has("compression")
     ? occurrences.filter((occurrence) => isGamePiece(occurrence.name))
     : [];
@@ -1672,7 +1688,7 @@ export const runCadChecks = (
   const comments = new Map<CadCheckFinding, CadDrivetrainComment>();
   const drivetrain =
     checks.has("drivetrain") && solids
-      ? [...analyzeCadDrivetrain(parts), ...rotatingCollisions(parts, overlaps)]
+      ? [...analysis, ...rotatingCollisions(parts, overlaps, analysis)]
           // Problems first; the sort is stable, so each group keeps occurrence order.
           .sort((a, b) => Number(b.problem) - Number(a.problem))
           .map(({ comment, ...finding }) => {
@@ -1973,7 +1989,8 @@ export const draftCadComments = (
     occurrenceId: occurrence.occurrenceId,
     name: occurrence.name,
   });
-  const drafts: CadCheckDraft[] = [];
+  // Each draft with the kind its key names.
+  const drafts: { kind: string; draft: CadCheckDraft }[] = [];
   const merged = new Map<
     string,
     { kind: MergedKind; draft: CadCheckDraft; findings: DrivetrainFinding[] }
@@ -2036,7 +2053,7 @@ export const draftCadComments = (
       finding.kind === "collision"
     )
       merged.set(key!, { kind: finding.kind, draft, findings: [finding] });
-    else drafts.push(draft);
+    else drafts.push({ kind: finding.kind, draft });
   }
   // A merged draft is worded once, after every instance. A collision's title names its parts.
   for (const { kind, draft, findings: group } of merged.values()) {
@@ -2052,10 +2069,13 @@ export const draftCadComments = (
           )
         : draft.title;
     drafts.push({
-      ...draft,
-      title,
-      publicationKey: draftKey(kind, snapshotId, draft.targets),
-      body: mergedBody(kind, group),
+      kind,
+      draft: {
+        ...draft,
+        title,
+        publicationKey: draftKey(kind, snapshotId, draft.targets),
+        body: mergedBody(kind, group),
+      },
     });
   }
   // Copies of one part form stacks: one draft per stack, not one per pair. Same-named parts that
@@ -2103,14 +2123,17 @@ export const draftCadComments = (
   const duplicateDraft = (parts: readonly DraftPart[]) => {
     const targets = parts.slice(0, 20).map(target);
     drafts.push({
-      kind: "new",
-      publicationKey: draftKey("duplicate", snapshotId, targets),
-      inspectedSnapshotId: snapshotId,
-      title: "Duplicate part",
-      body: duplicateBody(parts),
-      severity: "concern",
-      category: "assembly",
-      targets,
+      kind: "duplicate",
+      draft: {
+        kind: "new",
+        publicationKey: draftKey("duplicate", snapshotId, targets),
+        inspectedSnapshotId: snapshotId,
+        title: "Duplicate part",
+        body: duplicateBody(parts),
+        severity: "concern",
+        category: "assembly",
+        targets,
+      },
     });
   };
   for (const group of groups.values())
@@ -2124,10 +2147,43 @@ export const draftCadComments = (
       stacked.get(a.occurrenceId) !== stacked.get(b.occurrenceId)
     )
       duplicateDraft([a, b]);
+  // Drafts that read the same word for word and share no part are one problem in several places,
+  // such as one finding repeated in each instance of a subassembly. Apart, they read as one comment
+  // posted twice. Drafts that share a part (a spacer inside two copies) stay apart.
+  const targetId = (target: CadCheckDraft["targets"][number]) =>
+    target.kind === "part" ? target.occurrenceId : target.label;
+  const repeats: { kind: string; wording: string; group: CadCheckDraft[]; ids: Set<string> }[] = [];
+  for (const { kind, draft } of drafts) {
+    const wording = [kind, draft.title, draft.body, draft.severity, draft.category].join("\u0000");
+    const ids = draft.targets.map(targetId);
+    const prior = repeats.find(
+      (repeat) => repeat.wording === wording && ids.every((id) => !repeat.ids.has(id)),
+    );
+    if (prior) {
+      prior.group.push(draft);
+      for (const id of ids) prior.ids.add(id);
+    } else repeats.push({ kind, wording, group: [draft], ids: new Set(ids) });
+  }
+  const combined = repeats.map(({ kind, group }) => {
+    const [first, ...others] = group;
+    if (others.length === 0) return first!;
+    const targets = group.flatMap((draft) => draft.targets).slice(0, 20);
+    const placements = group.flatMap((draft) => draft.placements ?? []).slice(0, 20);
+    const lead = first!.body.startsWith("The ") ? `the ${first!.body.slice(4)}` : first!.body;
+    const body = `In ${group.length} places, ${lead}`;
+    return {
+      ...first!,
+      publicationKey: draftKey(kind, snapshotId, targets),
+      // Never at the cost of the next step at the end of the body.
+      body: body.length <= DRAFT_BODY_LIMIT ? body : first!.body,
+      targets,
+      ...(placements.length > 0 ? { placements } : {}),
+    };
+  });
   // Target labels use the names the body uses ("40T gear"). Different parts whose labels match
   // keep their specs, and copies of one part are numbered ("(2 of 3)"): each roller's rounded hex
   // is instance <1> of its own roller kit, so instance tags would not tell them apart.
-  return drafts.map((draft) => {
+  return combined.map((draft) => {
     const labels = distinctLabels(
       draft.targets.map((target) =>
         target.kind === "part" ? (names.get(target.occurrenceId) ?? target.label) : target.label,
