@@ -13,7 +13,7 @@ export const SETTINGS_TAB_LABELS = {
   general: "General",
   appearance: "Appearance",
   providers: "Providers",
-  integrations: "Integrations",
+  connections: "Connections",
   keybindings: "Keybindings",
   archived: "Archive",
 } as const;
@@ -26,7 +26,7 @@ export type SettingsTab = keyof typeof SETTINGS_TAB_LABELS | "diagnostics";
 
 export interface SettingsSearchParams {
   readonly settings?: SettingsTab;
-  /** Integrations only: the device whose Onshape connections to show. */
+  /** Connections only: the device whose Onshape connections to show. */
   readonly onshapeEnvironmentId?: EnvironmentId;
 }
 
