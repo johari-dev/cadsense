@@ -451,6 +451,58 @@ jobs:
           path: release-publish/*
           if-no-files-found: error
 
+  # The browser extension at this release's version: one zip for the Chrome Web Store and one to
+  # load unpacked. Each is loaded in a real Chromium before it is kept. The desktop release does
+  # not wait on this job. The zips ship only through `publish_extension` below.
+  extension:
+    name: Build browser extension
+    needs: [preflight]
+    if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.preflight.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: false
+
+      - name: Install extension dependencies
+        run: vp install --filter=@cadsense/extension-poc...
+
+      - name: Build
+        run: vp run --filter @cadsense/extension-poc build
+
+      - name: Package
+        run: node apps/extension-poc/scripts/package.ts --release "${{ needs.preflight.outputs.version }}" --out release-extension/zips
+
+      - name: Install Chromium
+        run: node apps/extension-poc/node_modules/playwright-core/cli.js install --with-deps chromium
+
+      - name: Load each package in Chromium
+        run: |
+          for zip in release-extension/zips/*.zip; do
+            node apps/extension-poc/scripts/verify-package.ts --zip "$zip" --out release-extension/evidence
+          done
+
+      - name: Upload packages and evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-extension
+          path: release-extension
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     needs: [preflight, quality, build]
@@ -541,6 +593,31 @@ jobs:
             release-assets/*.yml
           fail_on_unmatched_files: true
           token: ${{ github.token }}
+
+  # Adds the extension's load-unpacked zip to the GitHub release. Off until the desktop app ships
+  # the extension's native host: without it an installed extension can only say that Cadsense
+  # desktop isn't installed. Turn it on with the repository variable RELEASE_BROWSER_EXTENSION=true.
+  # The store zip stays in the run's `browser-extension` artifact, for the Chrome Web Store upload.
+  publish_extension:
+    name: Publish browser extension
+    needs: [preflight, release, extension]
+    if: ${{ !failure() && !cancelled() && vars.RELEASE_BROWSER_EXTENSION == 'true' && needs.release.result == 'success' && needs.extension.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download extension packages
+        uses: actions/download-artifact@v8
+        with:
+          name: browser-extension
+          path: release-extension
+
+      - name: Add the extension to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "${{ needs.preflight.outputs.tag }}" release-extension/zips/*-sideload.zip --clobber
 
   # Disabled while releases ship no Linux AppImage; the AUR packages wrap it.
   # publish_aur:

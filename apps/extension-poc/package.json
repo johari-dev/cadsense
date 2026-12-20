@@ -8,8 +8,10 @@
     "build": "vp build && vp build --config vite.content.config.ts",
     "e2e": "node scripts/e2e-desktop.ts",
     "install-host": "node scripts/install-host.ts",
+    "package": "node scripts/package.ts",
     "test": "vp test run",
-    "typecheck": "tsgo --noEmit"
+    "typecheck": "tsgo --noEmit",
+    "verify-package": "node scripts/verify-package.ts"
   },
   "dependencies": {
     "@cadsense/contracts": "workspace:*",
@@ -19,6 +21,7 @@
   "devDependencies": {
     "@types/chrome": "^0.1.4",
     "@types/node": "catalog:",
+    "fflate": "0.8.3",
     "playwright-core": "1.60.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"
