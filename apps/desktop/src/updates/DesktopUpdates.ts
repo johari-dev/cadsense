@@ -44,6 +44,9 @@ import {
 
 const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
 const AUTO_UPDATE_POLL_INTERVAL = "4 minutes";
+// Checks the app starts on its own. A failed one is logged but kept out of the update state, since
+// the next poll retries it and the person never asked for it.
+const BACKGROUND_CHECK_REASONS: ReadonlySet<string> = new Set(["startup", "poll"]);
 
 type UpdateAction = "check" | "download" | "install" | "channel";
 
@@ -380,14 +383,22 @@ export const make = Effect.gen(function* () {
           ElectronUpdaterCheckForUpdatesError: Effect.fn(
             "desktop.updates.handleCheckForUpdatesFailure",
           )(function* (error) {
+            const annotations = {
+              errorTag: error._tag,
+              channel: error.channel,
+              cause: ElectronUpdater.summarizeElectronUpdaterCause(error.cause),
+            };
+            if (BACKGROUND_CHECK_REASONS.has(reason)) {
+              // Back to the state before this check, unless an updater event moved it on meanwhile.
+              yield* updateState((current) => (current.status === "checking" ? state : current));
+              yield* logUpdaterWarning(error.message, annotations);
+              return true;
+            }
             const failedAt = yield* currentIsoTimestamp;
             yield* updateState((current) =>
               reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
             );
-            yield* logUpdaterError(error.message, {
-              errorTag: error._tag,
-              channel: error.channel,
-            });
+            yield* logUpdaterError(error.message, annotations);
             return true;
           }),
         }),
@@ -427,6 +438,7 @@ export const make = Effect.gen(function* () {
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,
               channel: error.channel,
+              cause: ElectronUpdater.summarizeElectronUpdaterCause(error.cause),
             });
             return { accepted: true, completed: false };
           },
@@ -517,6 +529,7 @@ export const make = Effect.gen(function* () {
               channel: error.channel,
               isSilent: error.isSilent,
               isForceRunAfter: error.isForceRunAfter,
+              cause: ElectronUpdater.summarizeElectronUpdaterCause(error.cause),
             });
             return { accepted: true, completed: false };
           },
@@ -642,6 +655,7 @@ export const make = Effect.gen(function* () {
       yield* logUpdaterError(error.message, {
         errorTag: error._tag,
         operation: error.operation,
+        cause: ElectronUpdater.summarizeElectronUpdaterCause(error.cause),
       });
       return;
     }
@@ -662,6 +676,7 @@ export const make = Effect.gen(function* () {
     yield* logUpdaterError(error.message, {
       errorTag: error._tag,
       operation: error.operation,
+      cause: ElectronUpdater.summarizeElectronUpdaterCause(error.cause),
     });
   });
 

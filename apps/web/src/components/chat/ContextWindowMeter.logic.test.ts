@@ -31,7 +31,7 @@ function claudeProvider(input: {
 describe("hasAvailableClaudeCompactionProvider", () => {
   const originalInstanceId = ProviderInstanceId.make("claude_original");
 
-  it("rejects a fallback in a different locked continuation group", () => {
+  it("rejects a fallback in a different continuation group from the bound session", () => {
     const providers = deriveProviderInstanceEntries([
       claudeProvider({
         instanceId: originalInstanceId,
@@ -48,12 +48,12 @@ describe("hasAvailableClaudeCompactionProvider", () => {
       hasAvailableClaudeCompactionProvider({
         providers,
         instanceId: originalInstanceId,
-        lockedInstanceId: originalInstanceId,
+        boundInstanceId: originalInstanceId,
       }),
     ).toBe(false);
   });
 
-  it("accepts an enabled fallback in the locked continuation group", () => {
+  it("accepts an enabled fallback in the bound session's continuation group", () => {
     const providers = deriveProviderInstanceEntries([
       claudeProvider({
         instanceId: originalInstanceId,
@@ -70,7 +70,7 @@ describe("hasAvailableClaudeCompactionProvider", () => {
       hasAvailableClaudeCompactionProvider({
         providers,
         instanceId: originalInstanceId,
-        lockedInstanceId: originalInstanceId,
+        boundInstanceId: originalInstanceId,
       }),
     ).toBe(true);
   });
