@@ -278,9 +278,17 @@ const program = Effect.gen(function* () {
   const connection = yield* connections.create(createInput);
   const source = yield* SourceUrl.parse({ url: sourceUrl, connection });
   if (!source.elementId) return yield* Effect.die("Source URL must include an element.");
+  // The experiments below read with this key and nothing else: one operation on it, whose first
+  // read (in the "setup" phase) is the source's current revision.
+  const keyOperation = connections.begin({
+    host: source.host,
+    order: [{ kind: Connections.API_KEY_ACCESS_KIND, connectionId: connection.connectionId }],
+    path: `/api/v17/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/currentmicroversion`,
+    query: "",
+  });
   if (process.env.ONSHAPE_EXPERIMENT_MODE === "archive") {
+    const operation = yield* keyOperation;
     phase = "archive";
-    const auth = { connectionId: connection.connectionId, host: source.host };
     const Translation = Schema.Struct({
       id: Schema.String,
       requestState: Schema.String,
@@ -288,9 +296,8 @@ const program = Effect.gen(function* () {
       resultExternalDataIds: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
     });
     const decodeTranslation = Schema.decodeUnknownEffect(Translation);
-    let status = yield* connections
+    let status = yield* operation
       .readJson({
-        ...auth,
         path: `/api/v17/assemblies/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/e/${source.elementId}/translations`,
         query: "",
         method: "POST",
@@ -312,14 +319,13 @@ const program = Effect.gen(function* () {
       .pipe(Effect.flatMap(decodeTranslation));
     for (let attempt = 0; status.requestState === "ACTIVE" && attempt < 10; attempt++) {
       yield* Effect.sleep("10 seconds");
-      status = yield* connections
-        .readJson({ ...auth, path: `/api/v17/translations/${status.id}`, query: "" })
+      status = yield* operation
+        .readJson({ path: `/api/v17/translations/${status.id}`, query: "" })
         .pipe(Effect.flatMap(decodeTranslation));
     }
     if (status.requestState !== "DONE" || status.resultExternalDataIds?.length !== 1)
       return yield* Effect.die("Archive experiment did not complete.");
-    const download = yield* connections.readBinary({
-      ...auth,
+    const download = yield* operation.readBinary({
       path: `/api/v17/documents/d/${status.resultDocumentId ?? source.documentId}/externaldata/${status.resultExternalDataIds[0]}`,
       query: "",
       bulkExport: true,
@@ -337,7 +343,7 @@ const program = Effect.gen(function* () {
     return;
   }
   if (baseline && process.env.ONSHAPE_EXPERIMENT_MODE) {
-    const auth = { connectionId: connection.connectionId, host: source.host };
+    const operation = yield* keyOperation;
     if (process.env.ONSHAPE_EXPERIMENT_MODE === "metadata") {
       phase = "document-metadata";
       const batches = new Map<string, ReturnType<typeof snapshotPartStudioGroups>>();
@@ -362,8 +368,8 @@ const program = Effect.gen(function* () {
       for (const [key, groups] of batches) {
         if (groups.length < 2) continue;
         const [requestPath, query] = yield* decodeRequestKey(key);
-        const rows = yield* connections
-          .readJson({ ...auth, path: requestPath, query })
+        const rows = yield* operation
+          .readJson({ path: requestPath, query })
           .pipe(Effect.flatMap(decodeMetadataRows));
         const enriched = yield* enrichSnapshotMetadata(
           baseline,
@@ -455,8 +461,7 @@ const program = Effect.gen(function* () {
         request.query.set("outputSeparateFaceNodes", "false");
         request.query.set("outputFaceAppearances", "true");
         for (const part of parts) request.query.append("partId", part.source.partId);
-        const downloaded = yield* connections.readBinary({
-          ...auth,
+        const downloaded = yield* operation.readBinary({
           path: request.path.replace("/parts/", "/partstudios/") + "/gltf",
           query: request.query.toString(),
         });
@@ -498,16 +503,15 @@ const program = Effect.gen(function* () {
     return yield* Effect.die("Unknown experiment mode");
   }
   if (process.env.ONSHAPE_PROBE_PATH) {
+    const operation = yield* keyOperation;
     phase = "probe";
     const base = {
-      connectionId: connection.connectionId,
-      host: source.host,
       path: process.env.ONSHAPE_PROBE_PATH,
       query: process.env.ONSHAPE_PROBE_QUERY ?? "",
     };
     const response = yield* process.env.ONSHAPE_PROBE_BINARY === "1"
-      ? connections.readBinary({ ...base, bulkExport: true })
-      : connections.readJson(
+      ? operation.readBinary({ ...base, bulkExport: true })
+      : operation.readJson(
           process.env.ONSHAPE_PROBE_BODY
             ? { ...base, method: "POST", body: JSON.parse(process.env.ONSHAPE_PROBE_BODY) }
             : base,

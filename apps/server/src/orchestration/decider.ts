@@ -1,8 +1,12 @@
 import { decideCadComments } from "./cadComments.ts";
 import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   EventId,
   initialCadProjectState,
+  isBrowserSessionConnectionId,
   isCadThreadRunActive,
+  onshapeProjectAccess,
+  type OnshapeProjectAccess,
   projectSource,
   TURN_INTERRUPTED_ACTIVITY,
   type OrchestrationCommand,
@@ -518,7 +522,8 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       };
     }
 
-    case "project.onshape.connection.set": {
+    case "project.onshape.connection.set":
+    case "project.onshape.access.set": {
       yield* requireProjectCadIdle({ readModel, command, projectId: command.projectId });
       const project = yield* requireActiveProject({
         readModel,
@@ -531,6 +536,21 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           detail: `Project '${command.projectId}' is not an Onshape project.`,
         });
       }
+      // The connection and the mode are written together, so a source never holds a key mode
+      // with the built-in connection. Choosing a connection alone keeps a key mode the project
+      // has, and otherwise means what a project saved on that connection always meant.
+      const access: OnshapeProjectAccess =
+        command.type === "project.onshape.access.set"
+          ? command.access
+          : isBrowserSessionConnectionId(command.connectionId)
+            ? { mode: "browser-only" }
+            : {
+                mode:
+                  onshapeProjectAccess(project.onshapeSource).mode === "key-only"
+                    ? "key-only"
+                    : "browser-then-key",
+                connectionId: command.connectionId,
+              };
       const occurredAt = yield* nowIso;
       return {
         ...(yield* withEventBase({
@@ -542,7 +562,10 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         type: "project.meta-updated",
         payload: {
           projectId: command.projectId,
-          onshapeConnectionId: command.connectionId,
+          // A mode that reads with no saved connection keeps the built-in browser one.
+          onshapeConnectionId:
+            "connectionId" in access ? access.connectionId : BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+          onshapeAccessMode: access.mode,
           updatedAt: occurredAt,
         },
       };

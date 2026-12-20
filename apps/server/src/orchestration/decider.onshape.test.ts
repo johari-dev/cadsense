@@ -1,8 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   CommandId,
   EventId,
+  onshapeProjectAccess,
   OnshapeConnectionId,
+  type OnshapeProjectAccess,
   OnshapeDocumentId,
   OnshapeElementId,
   OnshapeProjectSource,
@@ -161,10 +164,166 @@ it.layer(NodeServices.layer)("Onshape project decider", (it) => {
       );
 
       const projected = yield* projectEvent(seeded, { ...event, sequence: 2 });
+      // The mode a key means is written with it: the browser first, then that key.
       assert.deepStrictEqual(projected.projects[0]?.onshapeSource, {
         ...source,
         connectionId: replacementConnectionId,
+        accessMode: "browser-then-key",
       });
+    }),
+  );
+
+  /**
+   * A project's access mode, decided by the user. Ways it can fail:
+   *
+   * 1. A source or event saved before modes existed no longer decodes, or decodes to another
+   *    access than it had: a key project must still try the browser, then its key, and a project
+   *    made in the sidebar must read through the browser only.
+   * 2. Choosing "browser only" leaves a key on the source, or a key mode the built-in connection.
+   * 3. Choosing a connection alone undoes a "key only" choice, or keeps "browser only" with a key.
+   */
+  const created = (onshapeSource: typeof source) =>
+    projectEvent(createEmptyReadModel(now), {
+      sequence: 1,
+      eventId: EventId.make("event-onshape-project-created-for-access"),
+      aggregateKind: "project",
+      aggregateId: projectId,
+      type: "project.created",
+      occurredAt: now,
+      commandId: CommandId.make("server:onshape-project-create:access"),
+      causationEventId: null,
+      correlationId: CommandId.make("server:onshape-project-create:access"),
+      metadata: {},
+      payload: {
+        projectId,
+        title: "FRC intake",
+        workspaceRoot: "/managed/project-hash",
+        defaultModelSelection: null,
+        onshapeSource,
+        createdAt: now,
+        updatedAt: now,
+      },
+    });
+  const decided = Effect.fn(function* (
+    readModel: Effect.Success<ReturnType<typeof created>>,
+    command:
+      | {
+          readonly type: "project.onshape.connection.set";
+          readonly connectionId: OnshapeConnectionId;
+        }
+      | {
+          readonly type: "project.onshape.access.set";
+          readonly access: OnshapeProjectAccess;
+        },
+    sequence: number,
+  ) {
+    const event = eventOfType(
+      yield* decideOrchestrationCommand({
+        command: {
+          ...command,
+          commandId: CommandId.make(`server:onshape-project-access:${sequence}`),
+          projectId,
+        },
+        readModel,
+      }),
+      "project.meta-updated",
+    );
+    return yield* projectEvent(readModel, { ...event, sequence });
+  });
+  const accessOf = (readModel: Effect.Success<ReturnType<typeof created>>) =>
+    onshapeProjectAccess(readModel.projects[0]!.onshapeSource!);
+
+  it.effect("reads sources and events saved before modes as they behaved (1)", () =>
+    Effect.gen(function* () {
+      // As stored before: a created event whose source has no mode, and a connection change
+      // that carries none.
+      const sidebar = yield* created({
+        ...source,
+        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+      });
+      assert.deepStrictEqual(accessOf(sidebar), { mode: "browser-only" });
+      const withKey = yield* created(source);
+      assert.deepStrictEqual(accessOf(withKey), { mode: "browser-then-key", connectionId });
+      const rebound = yield* projectEvent(sidebar, {
+        sequence: 2,
+        eventId: EventId.make("event-onshape-connection-before-modes"),
+        aggregateKind: "project",
+        aggregateId: projectId,
+        type: "project.meta-updated",
+        occurredAt: now,
+        commandId: CommandId.make("server:onshape-project-set-connection:before-modes"),
+        causationEventId: null,
+        correlationId: CommandId.make("server:onshape-project-set-connection:before-modes"),
+        metadata: {},
+        payload: { projectId, onshapeConnectionId: replacementConnectionId, updatedAt: now },
+      });
+      assert.isUndefined(rebound.projects[0]?.onshapeSource?.accessMode);
+      assert.deepStrictEqual(accessOf(rebound), {
+        mode: "browser-then-key",
+        connectionId: replacementConnectionId,
+      });
+    }),
+  );
+
+  it.effect("writes the mode and its connection together (2)", () =>
+    Effect.gen(function* () {
+      const project = yield* created(source);
+      const browserOnly = yield* decided(
+        project,
+        { type: "project.onshape.access.set", access: { mode: "browser-only" } },
+        2,
+      );
+      assert.strictEqual(
+        browserOnly.projects[0]?.onshapeSource?.connectionId,
+        BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+      );
+      assert.deepStrictEqual(accessOf(browserOnly), { mode: "browser-only" });
+      const keyOnly = yield* decided(
+        browserOnly,
+        {
+          type: "project.onshape.access.set",
+          access: { mode: "key-only", connectionId: replacementConnectionId },
+        },
+        3,
+      );
+      assert.deepStrictEqual(accessOf(keyOnly), {
+        mode: "key-only",
+        connectionId: replacementConnectionId,
+      });
+    }),
+  );
+
+  it.effect("keeps a key-only choice when only the connection changes (3)", () =>
+    Effect.gen(function* () {
+      const keyOnly = yield* decided(
+        yield* created(source),
+        { type: "project.onshape.access.set", access: { mode: "key-only", connectionId } },
+        2,
+      );
+      const otherKey = yield* decided(
+        keyOnly,
+        { type: "project.onshape.connection.set", connectionId: replacementConnectionId },
+        3,
+      );
+      assert.deepStrictEqual(accessOf(otherKey), {
+        mode: "key-only",
+        connectionId: replacementConnectionId,
+      });
+      const builtIn = yield* decided(
+        otherKey,
+        {
+          type: "project.onshape.connection.set",
+          connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+        },
+        4,
+      );
+      assert.deepStrictEqual(accessOf(builtIn), { mode: "browser-only" });
+      const keyAgain = yield* decided(
+        builtIn,
+        { type: "project.onshape.connection.set", connectionId },
+        5,
+      );
+      assert.deepStrictEqual(accessOf(keyAgain), { mode: "browser-then-key", connectionId });
     }),
   );
 

@@ -74,6 +74,9 @@ export const decideCadState = Effect.fn("decideCadState")(function* (
       ? { retryAt: command.retryAt }
       : {}),
     ...(command.apiCalls ? { apiCalls: command.apiCalls } : {}),
+    ...(command.type === "project.cad.operation.end" && command.onshapeFailure
+      ? { onshapeFailure: command.onshapeFailure }
+      : {}),
   };
   let roots = cad.roots;
   let catalog = cad.catalog;

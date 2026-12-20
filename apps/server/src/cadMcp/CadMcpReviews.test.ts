@@ -109,8 +109,6 @@ const store = Layer.effect(CadSnapshotStore, makeStore).pipe(
 const onshape = Layer.mergeAll(
   Layer.succeed(OnshapeConnections, {
     begin: onshapeUnused,
-    readBinary: onshapeUnused,
-    readJson: onshapeUnused,
     list: onshapeUnused,
     create: onshapeUnused,
     rename: onshapeUnused,
@@ -122,6 +120,7 @@ const onshape = Layer.mergeAll(
   Layer.succeed(OnshapeProjects, {
     create: onshapeUnused,
     setConnection: onshapeUnused,
+    setAccess: onshapeUnused,
     findForTab: onshapeUnused,
     openForTab: onshapeUnused,
   }),
