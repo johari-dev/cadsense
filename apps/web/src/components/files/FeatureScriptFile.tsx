@@ -157,7 +157,8 @@ export function FeatureScriptFile(props: {
   /** Opens an earlier step's file as the agent ran it: its inputs, after the steps before it. */
   const openStep = (index: number) => {
     const step = earlier[index];
-    if (!step) return;
+    // One of Onshape's own features has no workspace file to open.
+    if (step?.path === undefined) return;
     useFeatureScriptPanelStore
       .getState()
       .update(featureScriptFileKey(props.environmentId, props.cwd, step.path), (current) =>

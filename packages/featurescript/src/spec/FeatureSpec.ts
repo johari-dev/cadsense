@@ -139,6 +139,31 @@ function withItemDefaults(list: FeatureInput, value: FsValue): FsValue {
   });
 }
 
+/**
+ * An enum member as Onshape's dialog names it: the "Name" annotation on the member where the enum
+ * is declared (`ChamferType.TWO_OFFSETS` is "Two distances"), or the member's own name without one.
+ * `modules` are the loaded modules, one of which declares the enum.
+ */
+export function enumMemberLabel(
+  interpreter: Interpreter,
+  modules: Iterable<ModuleInstance>,
+  type: TypeDef,
+  member: string,
+): string {
+  for (const module of modules) {
+    if (module.path !== type.module) continue;
+    for (const declaration of module.ast.declarations) {
+      if (declaration.kind !== "Enum" || declaration.name !== type.name) continue;
+      const annotations = declaration.members.find(({ name }) => name === member)?.annotations;
+      const label = untag(
+        evaluateAnnotations(interpreter, module, annotations ?? []).getField("Name"),
+      );
+      if (typeof label === "string") return label;
+    }
+  }
+  return member;
+}
+
 /** Annotation keys Onshape parses itself rather than evaluating; `Filter` uses `&&` on enum values. */
 const UNEVALUATED = new Set(["Filter"]);
 

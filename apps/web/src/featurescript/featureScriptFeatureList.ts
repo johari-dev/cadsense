@@ -1,4 +1,8 @@
-import type { CadFeatureScriptPreviewStep, FeatureScriptPanelPreview } from "@cadsense/contracts";
+import {
+  featureScriptStepPath,
+  type CadFeatureScriptPreviewStep,
+  type FeatureScriptPanelPreview,
+} from "@cadsense/contracts";
 
 /**
  * Where the rail's rollback bar sits, as the panel run's `rollback`: after the first `n` earlier
@@ -44,7 +48,10 @@ export function featureList(input: {
   const { before, rollback } = input;
   const ranSteps = input.run?.steps ?? [];
   const sent: readonly { readonly path: string; readonly feature?: string }[] = [
-    ...before,
+    ...before.map((step) => ({
+      path: featureScriptStepPath(step),
+      ...(step.feature === undefined ? {} : { feature: step.feature }),
+    })),
     { path: input.path },
   ];
   const matches =
@@ -59,7 +66,12 @@ export function featureList(input: {
   const steps = before.map((step, index) => ({
     index,
     step,
-    name: ran(index)?.typeName ?? step.feature ?? step.path.split("/").at(-1) ?? step.path,
+    name:
+      ran(index)?.typeName ??
+      step.native ??
+      step.feature ??
+      featureScriptStepPath(step).split("/").at(-1) ??
+      featureScriptStepPath(step),
     status: ran(index)?.status ?? null,
     message: ran(index)?.message ?? null,
     rolledBack: below(index),

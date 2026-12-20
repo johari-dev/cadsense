@@ -9,10 +9,12 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { ThreadId } from "@cadsense/contracts";
 import { resolveAttachmentPathById } from "../attachmentStore.ts";
 import { ServerConfig, layerTest } from "../config.ts";
+import { FeatureScriptPreviewRun } from "./FeatureScriptPreviewRuns.ts";
 import { make, type FeatureScriptPreviewOptions } from "./FeatureScriptPreviews.ts";
 import { AnalyticsService } from "../telemetry/AnalyticsService.ts";
 
@@ -99,6 +101,8 @@ const run = <A, E>(
       ),
     ),
   );
+
+const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(FeatureScriptPreviewRun));
 
 describe("FeatureScriptPreviews", () => {
   it.live("previews a feature on a workspace STEP base and returns the image", () =>
@@ -604,12 +608,14 @@ export function block(context is Context, id is Id)
         const h = yield* harness({ "bolt.fs": boltCircle, "plate.step": plateStep });
         const threadId = ThreadId.make("thread-fs-card");
         const { result, card } = yield* h.preview(
-          { path: "bolt.fs", base: "plate.step", parameters: { face: FACE, count: "4" } },
+          { path: "./bolt.fs", base: "plate.step", parameters: { face: FACE, count: "4" } },
           threadId,
         );
         assert.equal(result.status, "OK");
         assert.equal(result.changes!.createdFaces, 4);
         assert.equal(card!.status, "OK");
+        // The path as the workspace reads it, which is the file panel's key for the file.
+        assert.equal(card!.path, "bolt.fs");
         assert.equal(card!.feature, "boltCircle");
         assert.equal(card!.typeName, "Bolt circle");
         assert.equal(card!.base, "plate.step");
@@ -637,10 +643,108 @@ export function block(context is Context, id is Id)
           threadId,
         );
         assert.deepEqual(stacked.card!.before, [earlier]);
+        // The run's record carries each step's dialog fields, for a fix to show the student.
+        const fillet = yield* h.preview(
+          {
+            native: "fillet",
+            parameters: {
+              entities:
+                'qContainsPoint(qCreatedBy(makeId("Base"), EntityType.EDGE), vector(100, 30, 10) * millimeter)',
+              radius: "4 * millimeter",
+            },
+            base: "plate.step",
+            before: [earlier],
+          },
+          threadId,
+        );
+        assert.equal(fillet.result.status, "OK");
+        const record = yield* decodeRun(
+          NodeFS.readFileSync(NodePath.join(h.runsDir, fillet.result.runId!, "run.json"), "utf8"),
+        );
+        assert.deepEqual(
+          record.steps.map((step) => step.inputs),
+          [
+            [
+              { label: "Face", value: "1 face", pick: null },
+              { label: "Hole count", value: "3", pick: null },
+              // Lengths and angles left alone: Onshape's defaults follow the document's units.
+              { label: "Circle diameter", value: "50 mm", pick: null },
+              { label: "Hole diameter", value: "5 mm", pick: null },
+              { label: "Start angle", value: "0°", pick: null },
+            ],
+            [
+              { label: "Entities to fillet", value: "1 edge", pick: "a" },
+              { label: "Tangent propagation", value: "on", pick: null },
+              { label: "Measurement", value: "Radius", pick: null },
+              { label: "Control", value: "Distance", pick: null },
+              { label: "Radius", value: "4 mm", pick: null },
+            ],
+          ],
+        );
+        // The card shows the previewed step's fields, not an earlier step's.
+        assert.deepEqual(fillet.card!.inputs, record.steps[1]!.inputs);
+        assert.deepEqual(invalid.card!.inputs, []);
         const noCard = yield* h.preview({ path: "bolt.fs" });
         assert.isUndefined(noCard.card);
         const failed = yield* h.preview({ path: "missing-face.fs" }, threadId).pipe(Effect.flip);
         assert.equal(failed.reason, "invalid-operation");
+      }),
+    ),
+  );
+
+  it.live("measure: reads checks once on a STEP model, in a native or a script's scope", () =>
+    run(
+      Effect.gen(function* () {
+        const previews = yield* make();
+        // The plate's top face: 100 x 60 mm, and no feature has run.
+        const area = {
+          label: "Top face area",
+          measure: `evArea(context, { "entities" : ${FACE} })`,
+          atLeast: "6000 * millimeter^2",
+        };
+        const native = yield* previews.measure({
+          base: plateStep,
+          checks: [
+            area,
+            {
+              label: "Nothing there",
+              measure:
+                'evDistance(context, { "side0" : qNothing(), "side1" : qNothing() }).distance',
+            },
+          ],
+          scope: { kind: "native" },
+        });
+        assert.deepEqual(native, [
+          { label: "Top face area", reading: "6000 mm²", passed: true },
+          { label: "Nothing there", reading: null, passed: false },
+        ]);
+        // A script's scope reads its own constants, as its preview's checks did.
+        const script = yield* previews.measure({
+          base: plateStep,
+          checks: [{ ...area, atLeast: "LIMIT" }],
+          scope: {
+            kind: "custom",
+            path: "limit.fs",
+            source: `${cube(1)}\nexport const LIMIT = 7000 * millimeter^2;\n`,
+          },
+        });
+        assert.deepEqual(script, [{ label: "Top face area", reading: "6000 mm²", passed: false }]);
+        const unparsed = yield* previews
+          .measure({
+            base: plateStep,
+            checks: [{ label: "Bad", measure: "(" }],
+            scope: { kind: "native" },
+          })
+          .pipe(Effect.flip);
+        assert.include(unparsed.details ?? "", 'Check "Bad" doesn\'t parse');
+        const notStep = yield* previews
+          .measure({
+            base: new TextEncoder().encode("not a step"),
+            checks: [area],
+            scope: { kind: "native" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(notStep.reason, "invalid-operation");
       }),
     ),
   );

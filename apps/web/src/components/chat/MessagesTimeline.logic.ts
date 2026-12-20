@@ -492,9 +492,10 @@ function omitSupersededLifecycleMarkers<T>(
 
 /**
  * Merges each turn's comment publications into the turn's last publication entry, keyed by that
- * timeline entry id. Agents publish incrementally and retry rejected findings, so a rejection is
- * dropped only when a later publication in the same turn publishes its key or title. Same-call and
- * earlier matches stay visible: they are different findings or conflicts, not fixed retries.
+ * timeline entry id. Agents publish incrementally and retry rejected items, so a rejection is
+ * dropped only when a later publication in the same turn publishes its key or a finding's title, or
+ * attaches a fix or resolution proposal under its key. Same-call and earlier matches stay visible:
+ * they are different items or conflicts, not fixed retries.
  */
 function mergeCadCommentCards(
   entries: ReadonlyArray<TimelineEntry>,
@@ -513,8 +514,13 @@ function mergeCadCommentCards(
       ).values(),
     ];
     const rejected = publications.flatMap(({ card }, index) => {
-      const later = publications.slice(index + 1).flatMap(({ card: next }) => next.published);
-      const fixed = new Set(later.flatMap((c) => [c.publicationKey, c.title.trim()]));
+      const later = publications.slice(index + 1).map(({ card: next }) => next);
+      const fixed = new Set([
+        ...later.flatMap((next) =>
+          next.published.flatMap((c) => [c.publicationKey, c.title.trim()]),
+        ),
+        ...later.flatMap((next) => [...next.proposed, ...next.fixes].map((c) => c.publicationKey)),
+      ]);
       return card.rejected.filter(
         (r) => !fixed.has(r.publicationKey) && (r.title === null || !fixed.has(r.title.trim())),
       );
@@ -526,8 +532,24 @@ function mergeCadCommentCards(
         publications.flatMap(({ card }) => card.proposed).map((p) => [p.commentId, p]),
       ).values(),
     ];
-    if (published.length > 0 || latestRejected.length > 0 || proposed.length > 0)
-      merged.set(publications.at(-1)!.id, { published, rejected: latestRejected, proposed });
+    // A finding fixed again in a later call keeps only the latest fix.
+    const fixes = [
+      ...new Map(
+        publications.flatMap(({ card }) => card.fixes).map((f) => [f.commentId, f]),
+      ).values(),
+    ];
+    if (
+      published.length > 0 ||
+      latestRejected.length > 0 ||
+      proposed.length > 0 ||
+      fixes.length > 0
+    )
+      merged.set(publications.at(-1)!.id, {
+        published,
+        rejected: latestRejected,
+        proposed,
+        fixes,
+      });
   }
   return merged;
 }

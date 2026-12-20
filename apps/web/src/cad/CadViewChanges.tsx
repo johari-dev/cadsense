@@ -136,6 +136,9 @@ export function CadViewChanges({
         // Spans down to 16px above the camera toolbar (16px inset, 38px tall), so the card can
         // grow or shrink to fit.
         "pointer-events-none absolute bottom-[70px] left-3 z-20 flex w-[min(300px,calc(100%-72px))] flex-col items-start gap-2",
+        // A fix preview's banner (CadFixPreview, in the comments layer before this one) sits in
+        // that same corner, up to 114px tall: the list ends 8px above it while it's mounted.
+        "[:has([data-cad-fix-banner])~&]:bottom-[192px]",
         belowRevisionNotice ? "top-14" : "top-3",
       )}
     >

@@ -32,6 +32,7 @@ import type { Project } from "../types";
 import type { CadSceneRenderer } from "./CadSceneRenderer";
 import { loadCadAssetDelivery } from "./CadAssetDelivery";
 import { cadVisibleViewer } from "./CadVisibleViewer";
+import { carriedOnto } from "./CadCommentFix";
 import { CadViewChanges } from "./CadViewChanges";
 import { cadPanelLockStatus, findCadThreadRunBlocker } from "./CadProjectState";
 import { CadLockStatusBar } from "./CadLockStatusBar";
@@ -814,9 +815,12 @@ export function CadPanel({
       selection: { id: comment.id, target, request: (current.selection?.request ?? 0) + 1 },
     }));
     const manifest = view ? cadVisibleViewer.peek(threadRef.environmentId, view.snapshotId) : null;
+    // A comment on this revision, or one carried onto it to show whether its fix landed, is shown
+    // on the model on screen; any other is shown on its own revision.
     if (
       (manifest && cadCommentModelDescriptor(manifest) === comment.modelDescriptor) ||
-      (!manifest && comment.snapshotId === view?.snapshotId)
+      (!manifest && comment.snapshotId === view?.snapshotId) ||
+      carriedOnto(comment, view?.snapshotId)
     )
       return;
     if (!savedCurrent && currentView) {

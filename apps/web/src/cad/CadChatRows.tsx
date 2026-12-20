@@ -15,6 +15,7 @@ import {
 import { useEffect, useMemo, type ReactNode } from "react";
 import { useAssetUrls } from "../assets/assetUrls";
 import { Button } from "../components/ui/button";
+import { cn } from "../lib/utils";
 import type { ExpandedImagePreview } from "../components/chat/ExpandedImagePreview";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useCadCommentReviewStore } from "./cadCommentReviewStore";
@@ -101,7 +102,8 @@ export function CadFilmstrip({
   );
 }
 
-const REJECTION_REASONS: Readonly<Record<string, string>> = {
+/** Why the server rejected a new finding. */
+const FINDING_REJECTIONS: Readonly<Record<string, string>> = {
   "invalid-input": "the finding was incomplete",
   "candidate-expired": "its marker expired before publishing",
   "inspection-required": "its marker was never checked",
@@ -111,32 +113,93 @@ const REJECTION_REASONS: Readonly<Record<string, string>> = {
   "model-equivalence-unverified": "the model changed since the original comment",
   "invalid-comment-link": "it links to a comment that does not exist",
   "idempotency-conflict": "it reused the key of a different finding",
-  "comment-unavailable": "the comment it refers to is not in this chat",
-  "comment-not-open": "the comment it refers to is already reviewed",
+};
+
+/** Why the server refused a suggested fix (`propose-fix`); the finding itself is untouched. */
+const FIX_REFUSALS: Readonly<Record<string, string>> = {
+  "question-required": "it offered several options without saying what to choose",
+  "tradeoff-required": "it offered several options without saying what each costs",
+  "recommendation-required": "it offered several options without saying which it would choose",
+  "duplicate-option": "it offered the same option twice",
+  "preview-unavailable": "its preview is not from this chat or is gone",
+  "preview-failed": "its preview did not run",
+  "checks-required": "it has no checks",
+  "checks-failing": "it failed one of its checks",
+  "checks-prove-nothing": "its checks already passed before the fix, so they do not show it works",
+  "script-imports-workspace": "its script imports other files, and a fix keeps only its own",
+  "script-too-large": "its script is too large to keep",
+  "fix-too-large": "its steps and readings are too large to keep",
+  "snapshot-other-root": "it was made on another model",
+};
+
+/** Why the server refused a change to an existing comment: a fix or a resolution proposal. */
+const COMMENT_REFUSALS: Readonly<Record<string, string>> = {
+  "comment-unavailable": "the comment is not in this chat",
+  "comment-not-open": "the comment is already reviewed",
   "snapshot-not-newer": "its evidence is not from a newer model revision",
 };
 
-/** Plain wording for why the server rejected a finding. */
-export function describeCadCommentRejection(rejection: {
-  readonly title: string | null;
-  readonly reason: string;
-}): string {
-  const reason =
-    REJECTION_REASONS[rejection.reason] ??
-    (rejection.reason.startsWith("render-")
+/** Reasons any item can be refused for, worded for a change to a comment. */
+const ITEM_REFUSALS: Readonly<Record<string, string>> = {
+  "invalid-input": "it was incomplete",
+  "catalog-changed": "other comments changed while it was publishing",
+  "idempotency-conflict": "it reused the key of a different item",
+};
+
+export interface CadCommentRejectionNote {
+  /**
+   * What was turned away: a new finding, which is lost unless the agent retries it, or a fix or
+   * other change to a comment that stays as it was.
+   */
+  readonly kind: "finding" | "fix" | "comment";
+  readonly text: string;
+}
+
+/**
+ * Plain wording for an item the server turned away, and which kind of item it was. Cards record
+ * the item's kind; on older cards without it, a reason only fixes or comment changes have decides.
+ */
+export function describeCadCommentRejection(
+  rejection: Pick<CadCommentsPublishedCard["rejected"][number], "kind" | "title" | "reason">,
+): CadCommentRejectionNote {
+  const { kind, reason } = rejection;
+  const change = (outcome: string, wording: string | undefined) =>
+    `${outcome}: ${wording ?? ITEM_REFUSALS[reason] ?? "the server rejected it"}.`;
+  if (kind === "propose-fix" || (kind === null && FIX_REFUSALS[reason] !== undefined))
+    return {
+      kind: "fix",
+      text: change("A fix was not attached", FIX_REFUSALS[reason] ?? COMMENT_REFUSALS[reason]),
+    };
+  if (kind === "propose-resolve")
+    return {
+      kind: "comment",
+      text: change("A resolution proposal was not saved", COMMENT_REFUSALS[reason]),
+    };
+  if (kind === null && COMMENT_REFUSALS[reason] !== undefined)
+    return {
+      kind: "comment",
+      text: change("A change to a comment was not saved", COMMENT_REFUSALS[reason]),
+    };
+  const why =
+    FINDING_REJECTIONS[reason] ??
+    (reason.startsWith("render-")
       ? "the CAD view could not be rendered"
       : "the server rejected it");
-  return rejection.title
-    ? `"${rejection.title}" was not published: ${reason}.`
-    : `A finding was not published: ${reason}.`;
+  return {
+    kind: "finding",
+    text: rejection.title
+      ? `"${rejection.title}" was not published: ${why}.`
+      : `A finding was not published: ${why}.`,
+  };
 }
 
 /** "Wrote 2 comments, proposed 1 resolution", or the fallback when nothing was published. */
 export function describeCadCommentsPublished(card: CadCommentsPublishedCard): string {
-  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  const count = (n: number, noun: string, plural = `${noun}s`) => `${n} ${n === 1 ? noun : plural}`;
   const summary = [
     card.published.length ? `wrote ${count(card.published.length, "comment")}` : "",
     card.proposed.length ? `proposed ${count(card.proposed.length, "resolution")}` : "",
+    card.fixes.length ? `suggested ${count(card.fixes.length, "fix", "fixes")}` : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -145,16 +208,19 @@ export function describeCadCommentsPublished(card: CadCommentsPublishedCard): st
 
 /**
  * The card's heading: "11 review comments" when the turn only wrote comments, otherwise the
- * full summary so resolution proposals stay named.
+ * full summary so resolution proposals and fixes stay named.
  */
 export function describeCadCommentsHeading(card: CadCommentsPublishedCard): string {
   const count = card.published.length;
-  return count > 0 && card.proposed.length === 0
+  return count > 0 && card.proposed.length === 0 && card.fixes.length === 0
     ? `${count} review comment${count === 1 ? "" : "s"}`
     : describeCadCommentsPublished(card);
 }
 
-/** Comments one turn published or proposed to resolve, each opening its location in the CAD panel. */
+/**
+ * Comments one turn published, proposed to resolve, or suggested a fix for, each opening its
+ * location in the CAD panel.
+ */
 export function CadPublishedComments({
   card,
   threadRef,
@@ -208,8 +274,18 @@ export function CadPublishedComments({
             detail: "Resolution proposed",
           }),
         )}
+        {card.fixes.map((fix) =>
+          commentRow({
+            key: `fix-${fix.commentId}`,
+            number: fix.number,
+            title: fix.title,
+            severity: null,
+            onOpen: () => openCadComments(threadRef, fix.commentId),
+            detail: "Fix suggested",
+          }),
+        )}
       </div>
-      {count > 0 || card.proposed.length > 0 ? (
+      {count > 0 || card.proposed.length > 0 || card.fixes.length > 0 ? (
         <Button
           variant="outline"
           className="mt-3 h-8.5 w-full bg-transparent text-[0.8667rem] dark:bg-transparent sm:h-8.5 sm:text-[0.8667rem]"
@@ -219,15 +295,27 @@ export function CadPublishedComments({
           <ArrowRightIcon aria-hidden />
         </Button>
       ) : null}
-      {card.rejected.map((rejection) => (
-        <p
-          key={rejection.publicationKey}
-          className="flex items-baseline gap-2 px-1 pt-1.5 pb-0.5 text-destructive"
-        >
-          <CircleAlertIcon className="size-3.5 shrink-0 translate-y-0.5" aria-hidden />
-          <span className="min-w-0 flex-1">{describeCadCommentRejection(rejection)}</span>
-        </p>
-      ))}
+      {card.rejected.map((rejection) => {
+        const note = describeCadCommentRejection(rejection);
+        // Only a lost finding is an error. A refused fix or change leaves its comment as it was,
+        // and the agent often attaches a corrected one in the same turn, so it reads as a note.
+        const lost = note.kind === "finding";
+        return (
+          <p
+            key={rejection.publicationKey}
+            data-rejection={note.kind}
+            className={cn(
+              "flex items-baseline gap-2 px-1 pt-1.5 pb-0.5",
+              lost ? "text-destructive" : "text-[0.8rem] text-muted-foreground",
+            )}
+          >
+            {lost ? (
+              <CircleAlertIcon className="size-3.5 shrink-0 translate-y-0.5" aria-hidden />
+            ) : null}
+            <span className="min-w-0 flex-1">{note.text}</span>
+          </p>
+        );
+      })}
     </section>
   );
 }

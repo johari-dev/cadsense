@@ -57,6 +57,16 @@ import {
 } from "./CadCommentGeometry";
 import { CommentBadge, SEVERITY_FILL } from "./CadCommentBadge";
 import { useDiscussCadComment } from "./useDiscussCadComment";
+import { useSeedComposer } from "../hooks/useSeedComposer";
+import {
+  CadCommentFix,
+  carriedOnto,
+  defaultFixOption,
+  fixChangeLabel,
+  fixLinesUpWith,
+  fixRecheckOutcome,
+} from "./CadCommentFix";
+import { CadFixPreview } from "./CadFixPreview";
 
 /** How long the card animates when it opens or closes; matches the transitions in CadPanel.css. */
 const CARD_ANIMATION_MS = 240;
@@ -189,6 +199,71 @@ export function CadCommentsCard({
   const [hiddenSeverities, setHiddenSeverities] = useState<ReadonlySet<CadCommentSeverity>>(
     () => new Set(),
   );
+  // The fix option shown in a comment, whether it's drawn on the model, and while it is, whether
+  // the viewport's switch shows the fix or the model as it is. Only the expanded comment's fix can
+  // be previewed; leaving it, or closing the card, ends the preview.
+  // The option is kept by its run, not its place in the list: the agent can replace a fix with
+  // fewer options. A run that's gone takes the choice and its preview with it: the card falls back
+  // to the option it opens on (see `shownFix`), and never draws a fix nobody asked to see.
+  const [storedFixView, setFixView] = useState<{
+    id: string;
+    runId: string | null;
+    previewing: boolean;
+    showing: "fix" | "current";
+  } | null>(null);
+  const storedFix = storedFixView && comments.find((c) => c.id === storedFixView.id)?.fix;
+  const runGone =
+    !!storedFix && !storedFix.options.some((option) => option.runId === storedFixView.runId);
+  if (runGone) setFixView(null);
+  const fixView = runGone ? null : storedFixView;
+  // What the view on screen does that a fix preview can't follow (see `fixPreviewView`).
+  const [modelView, setModelView] = useState({ exploded: false, partial: false });
+  useEffect(() => {
+    if (!open) return;
+    const read = () => {
+      const next = renderer.current?.fixPreviewView();
+      if (next)
+        setModelView((current) =>
+          current.exploded === next.exploded && current.partial === next.partial ? current : next,
+        );
+    };
+    read();
+    return renderer.current?.subscribeFrames(read);
+  }, [open, renderer, manifest]);
+  // Exploding the view ends the preview, so turning Explode off doesn't draw a fix by itself.
+  useEffect(() => {
+    if (modelView.exploded)
+      setFixView((current) => (current?.previewing ? { ...current, previewing: false } : current));
+  }, [modelView.exploded]);
+  // Comments whose "fix is in your new revision" block the student closed with Keep open, by
+  // comment and the revision that re-measured it (see `keptKey`): a later revision asks again.
+  const [keptOpen, setKeptOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const keptKey = (comment: CadComment) => `${comment.id}:${comment.outdated?.snapshotId ?? ""}`;
+  /**
+   * The option of `comment`'s fix the card shows, its place among the options, and what a newer
+   * revision says of the fix (see `fixRecheckOutcome`). Until the student picks one, it opens on
+   * the option the new revision shows landed, else the recommended one.
+   */
+  const shownFix = (fix: NonNullable<CadComment["fix"]>, comment: CadComment) => {
+    const found =
+      fixView?.id === comment.id
+        ? fix.options.findIndex((option) => option.runId === fixView.runId)
+        : -1;
+    const opening = defaultFixOption(fix);
+    const landed = fixRecheckOutcome(fix, comment.outdated, opening, manifest);
+    const index = found >= 0 ? found : landed?.kind === "landed" ? landed.index : opening;
+    const outcome =
+      comment.state !== "open"
+        ? null
+        : index === opening
+          ? landed
+          : fixRecheckOutcome(fix, comment.outdated, index, manifest);
+    return {
+      index,
+      option: fix.options[index]!,
+      outcome: outcome?.kind === "landed" && keptOpen.has(keptKey(comment)) ? null : outcome,
+    };
+  };
   // The pin group fanned out around its count marker, by the key of its first pin.
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const collapseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -250,6 +325,7 @@ export function CadCommentsCard({
   };
   const review = useAtomCommand(cadPanelEnvironment.review, { reportFailure: false });
   const discussComment = useDiscussCadComment(threadRef);
+  const seedComposer = useSeedComposer(threadRef);
   const descriptor = useMemo(
     () => (manifest ? cadCommentModelDescriptor(manifest) : null),
     [manifest],
@@ -257,8 +333,14 @@ export function CadCommentsCard({
   const displayed = comments.filter((c) =>
     descriptor ? c.modelDescriptor === descriptor : c.snapshotId === displayedSnapshotId,
   );
+  // Comments from an earlier revision that belong in Open here (see `carriedOnto`).
+  const carried = comments.filter(
+    (c) => carriedOnto(c, displayedSnapshotId) && !displayed.includes(c),
+  );
+  const isCarried = (c: CadComment) => carried.includes(c);
   const selected = comments.find((c) => c.id === selection?.id);
-  const openComments = displayed.filter((c) => c.state === "open");
+  const selectedCarried = selected !== undefined && isCarried(selected);
+  const openComments = [...displayed.filter((c) => c.state === "open"), ...carried];
   const openCount = openComments.length;
   const blockerCount = openComments.filter((c) => c.severity === "blocker").length;
   // The tooltip spells out what the chip's count means.
@@ -268,7 +350,10 @@ export function CadCommentsCard({
     // Severity shows as each number badge's color.
     open: openComments.sort((a, b) => a.number - b.number),
     reviewed: displayed.filter((c) => c.state !== "open"),
-    history: comments.filter((c) => c.modelDescriptor !== descriptor || historical),
+    // A carried comment shows in Open only; resolved, it's back here.
+    history: comments.filter(
+      (c) => (c.modelDescriptor !== descriptor || historical) && !isCarried(c),
+    ),
   };
   /** Whether the legend filter shows `comment`: only open findings of a hidden severity drop. */
   const severityShown = (comment: CadComment) =>
@@ -294,15 +379,21 @@ export function CadCommentsCard({
       setHiddenSeverities((hidden) => new Set([...hidden].filter((s) => s !== severity)));
     if (selected)
       setFilter(
-        selected.modelDescriptor !== descriptor || historical
-          ? "history"
-          : selected.state === "open"
-            ? "open"
-            : "reviewed",
+        selectedCarried
+          ? "open"
+          : selected.modelDescriptor !== descriptor || historical
+            ? "history"
+            : selected.state === "open"
+              ? "open"
+              : "reviewed",
       );
   }, [selection?.id, descriptor, historical]);
   useEffect(() => {
+    setFixView((current) => (current?.id === selection?.id ? current : null));
+  }, [selection?.id]);
+  useEffect(() => {
     if (!open) {
+      setFixView(null);
       renderer.current?.endCommentReview();
       setHoverReady(false);
       lastFocus.current = "";
@@ -317,12 +408,13 @@ export function CadCommentsCard({
     return () => window.removeEventListener("keydown", key);
   }, [open, renderer, setOpen]);
   useEffect(() => {
-    // Leaving a focus (clicking empty space, resolving) eases back to the pre-focus camera.
-    if (open && !selection)
+    // Leaving a focus (clicking empty space, resolving, or a carried comment, which has nothing
+    // to frame here) eases back to the pre-focus camera.
+    if (open && (!selection || selectedCarried))
       renderer.current?.endCommentReview({
         reducedMotion: window.matchMedia("(prefers-reduced-motion: reduce)").matches,
       });
-  }, [open, selection, renderer]);
+  }, [open, selection, renderer, selectedCarried]);
   useEffect(() => {
     if (!open || !host.current) return;
     // Re-frame only when the free area really changes (a panel resize, a narrow layout's card
@@ -342,6 +434,17 @@ export function CadCommentsCard({
     if (card.current) observer.observe(card.current);
     return () => observer.disconnect();
   }, [open, docked]);
+  /**
+   * Scrolls the expanded row into the list's view, then its fix's revision block: whether a fix
+   * landed, when a newer revision measured it, is what the student opened it for.
+   */
+  const revealExpanded = () => {
+    const row = content.current?.querySelector('[aria-expanded="true"]');
+    row?.scrollIntoView({ block: "nearest" });
+    row?.closest("article")?.querySelector("[data-cad-fix-revision]")?.scrollIntoView({
+      block: "nearest",
+    });
+  };
   useEffect(() => {
     if (
       !open ||
@@ -372,8 +475,12 @@ export function CadCommentsCard({
             target.kind === "point" ? captureViews[target.captureId] : undefined,
           );
     setFocusNotice(notice ?? COMMENT_FOCUS_UNAVAILABLE);
-    content.current?.querySelector('[aria-expanded="true"]')?.scrollIntoView({ block: "nearest" });
+    revealExpanded();
   }, [selection, descriptor, open, layoutVersion, settling, docked]);
+  // A carried comment frames nothing on this revision, but its row and fix outcome still show.
+  useEffect(() => {
+    if (open && selectedCarried) revealExpanded();
+  }, [open, selection, selectedCarried]);
   useEffect(() => {
     let frame = 0;
     const current = renderer.current;
@@ -559,8 +666,15 @@ export function CadCommentsCard({
     const timer = setTimeout(() => setReviewNotice(null), 3000);
     return () => clearTimeout(timer);
   }, [reviewNotice]);
+  /** Selects `c` from its row; `choose` keeps a carried comment on the revision on screen. */
+  const select = (c: CadComment) => choose(c, "all");
   const discuss = (c: CadComment) => {
     discussComment(c);
+    if (floating) setOpen(false);
+  };
+  /** Asks the agent, through the composer, whether `c`'s fix made it into the current model. */
+  const askToRecheck = (c: CadComment) => {
+    seedComposer(`Check whether the fix for comment #${c.number} worked on the current model.`);
     if (floating) setOpen(false);
   };
   // The open card's tabs and list, floating in the viewport's corner or docked beside it.
@@ -690,8 +804,12 @@ export function CadCommentsCard({
             const location = selection?.id === c.id ? locationOf(c, selection.target) : null;
             const expanded = location !== null;
             const previousRevision = c.modelDescriptor !== descriptor;
+            const carriedHere = isCarried(c);
+            // A carried row's locations are on the previous revision, not on the model shown.
+            const partLine = carriedHere ? "From the previous revision" : partSummary(c);
+            // A carried comment was outdated by the revision on screen.
             const outdated = c.outdated
-              ? `Outdated: ${OUTDATED_REASONS[c.outdated.reason]} in a newer revision`
+              ? `Outdated: ${OUTDATED_REASONS[c.outdated.reason]} in ${carriedHere ? "this" : "a newer"} revision`
               : null;
             // The expanded finding's metadata line: "Concern · Interference · 2 parts".
             const metadata = [
@@ -723,7 +841,7 @@ export function CadCommentsCard({
                     expanded ? "pt-4 pb-3" : "py-[10px]",
                   )}
                   aria-expanded={expanded}
-                  onClick={() => choose(c, "all")}
+                  onClick={() => select(c)}
                 >
                   {/* Fixed slot so one- and two-digit badges keep titles aligned. */}
                   <span className="flex w-5 shrink-0 pt-px">
@@ -738,14 +856,14 @@ export function CadCommentsCard({
                     >
                       {c.title}
                     </span>
-                    {(expanded ? metadata : partSummary(c)) && (
+                    {(expanded ? metadata : partLine) && (
                       <span
                         className={cn(
                           "mt-0.5 block text-[12px] leading-[18px]",
                           expanded ? "text-foreground/70" : "truncate text-muted-foreground",
                         )}
                       >
-                        {expanded ? metadata : partSummary(c)}
+                        {expanded ? metadata : partLine}
                       </span>
                     )}
                   </span>
@@ -795,6 +913,56 @@ export function CadCommentsCard({
                         Proposed resolution: {c.proposal.explanation}
                       </p>
                     )}
+                    {c.fix &&
+                      (() => {
+                        const fix = c.fix;
+                        const { index, option, outcome } = shownFix(fix, c);
+                        return (
+                          <CadCommentFix
+                            fix={fix}
+                            selected={index}
+                            onSelect={(chosen) =>
+                              // Choosing an option shows it, even from the model as it is.
+                              setFixView((current) => ({
+                                id: c.id,
+                                runId: fix.options[chosen]?.runId ?? null,
+                                previewing: current?.id === c.id && current.previewing,
+                                showing: "fix",
+                              }))
+                            }
+                            previewable={
+                              (!previousRevision || carriedHere) && fixLinesUpWith(option, manifest)
+                            }
+                            previewing={
+                              fixView?.id === c.id && fixView.previewing && !modelView.exploded
+                            }
+                            // The fix's model has its parts where the file puts them.
+                            previewBlocked={
+                              modelView.exploded
+                                ? "Preview needs the parts in place. Turn off Explode to preview."
+                                : null
+                            }
+                            onPreview={(on) =>
+                              setFixView({
+                                id: c.id,
+                                runId: option.runId,
+                                previewing: on,
+                                showing: "fix",
+                              })
+                            }
+                            revision={
+                              outcome && {
+                                outcome,
+                                onResolve: () => void change(c, "resolved"),
+                                resolving: pendingReviews.has(c.id),
+                                onKeepOpen: () =>
+                                  setKeptOpen((kept) => new Set(kept).add(keptKey(c))),
+                                onCheck: () => askToRecheck(c),
+                              }
+                            }
+                          />
+                        );
+                      })()}
                     {c.state === "dismissed" && c.reviewReason && (
                       <p className="text-[12px] text-muted-foreground">
                         Dismissed: {c.reviewReason}
@@ -804,7 +972,19 @@ export function CadCommentsCard({
                         chip (the tooltip holds the full name). Every location is one click away,
                         so there is no pager. */}
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {c.targets.length > 1 && (
+                      {/* A carried comment's locations are on the previous revision: one chip
+                          opens it there. */}
+                      {carriedHere && (
+                        <LocationChip
+                          label="Show on the previous revision"
+                          icon={ClockCounterClockwiseIcon}
+                          selected={false}
+                          notice=""
+                          wholePartNote={undefined}
+                          onClick={() => choose(c, "all")}
+                        />
+                      )}
+                      {!carriedHere && c.targets.length > 1 && (
                         <LocationChip
                           label="All locations"
                           icon={StackIcon}
@@ -814,18 +994,19 @@ export function CadCommentsCard({
                           onClick={() => choose(c, "all")}
                         />
                       )}
-                      {c.targets.map((t, i) => (
-                        <LocationChip
-                          key={i}
-                          label={t.label}
-                          selected={location === i}
-                          notice={location === i ? focusNotice : ""}
-                          wholePartNote={
-                            t.kind === "part" ? t.preciseLocationLimitation : undefined
-                          }
-                          onClick={() => choose(c, i)}
-                        />
-                      ))}
+                      {!carriedHere &&
+                        c.targets.map((t, i) => (
+                          <LocationChip
+                            key={i}
+                            label={t.label}
+                            selected={location === i}
+                            notice={location === i ? focusNotice : ""}
+                            wholePartNote={
+                              t.kind === "part" ? t.preciseLocationLimitation : undefined
+                            }
+                            onClick={() => choose(c, i)}
+                          />
+                        ))}
                     </div>
                     {/* Named review actions on their own row, below the locations. Dismiss
                         lives in the trailing overflow menu. */}
@@ -1016,6 +1197,43 @@ export function CadCommentsCard({
           </Button>
         </div>
       )}
+      {(() => {
+        // The expanded comment's previewed option, when it lines up with the model shown.
+        const previewed = fixView?.previewing
+          ? [...displayed, ...carried].find((c) => c.id === fixView.id)
+          : null;
+        const option = previewed?.fix ? shownFix(previewed.fix, previewed).option : null;
+        if (
+          !open ||
+          !fixView ||
+          modelView.exploded ||
+          !option?.model ||
+          !fixLinesUpWith(option, manifest)
+        )
+          return null;
+        return (
+          <CadFixPreview
+            key={option.model}
+            renderer={renderer}
+            environmentId={threadRef.environmentId}
+            model={option.model}
+            title={option.title}
+            showing={fixView.showing}
+            onShow={(showing) => setFixView({ ...fixView, showing })}
+            label={fixChangeLabel(option)}
+            onHide={() => {
+              setFixView({ ...fixView, previewing: false });
+              // The banner's button goes with the preview: keep focus on the card's toggle.
+              requestAnimationFrame(() =>
+                document
+                  .querySelector<HTMLElement>("[data-cad-fix-preview-toggle]")
+                  ?.focus({ preventScroll: true }),
+              );
+            }}
+            everyPart={modelView.partial}
+          />
+        );
+      })()}
       {/* Docked, the card stays in its column while the column closes, then unmounts. */}
       {docked && (open || settling) && createPortal(panel, dock)}
       {/* Docked, the surface is only ever the chip; it fades out while the column is open. */}

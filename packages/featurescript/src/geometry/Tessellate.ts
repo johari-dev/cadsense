@@ -6,7 +6,7 @@ import {
   type Entity,
   type GeometryState,
 } from "./Model.ts";
-import { curveKind, subShapes, type Oc, type Shape } from "./occt.ts";
+import { curveKind, ShapeSet, subShapes, type Oc, type Shape } from "./occt.ts";
 
 /** 0 is the plain material, 1 the highlight (the feature's faces), 2 errors (`setErrorEntities`). */
 export type MeshMaterial = 0 | 1 | 2;
@@ -179,6 +179,42 @@ export function tessellate(
   });
 }
 
+/** Triangles in meters: three vertex indices each, wound counterclockwise seen from outside. */
+export interface ShapeMesh {
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
+  readonly indices: Uint32Array;
+}
+
+/**
+ * The faces of `shapes` as one mesh, for drawing shapes that aren't bodies of the model, such as
+ * the material a feature added. Null when they have no triangles.
+ */
+export function meshShapes(
+  oc: Oc,
+  shapes: readonly Shape[],
+  deflection = DEFLECTION,
+): ShapeMesh | null {
+  const faces = bucket();
+  const placed = placements(oc);
+  try {
+    let face = 0;
+    for (const shape of shapes) {
+      mesh(oc, shape, deflection);
+      for (const faceShape of subShapes(oc, shape, "FACE"))
+        appendFace(oc, faceShape, faces, placed, face++);
+    }
+  } finally {
+    placed.delete();
+  }
+  if (faces.triangles === 0) return null;
+  return {
+    positions: faces.positions.slice(0, faces.vertices * 3),
+    normals: faces.normals.slice(0, faces.vertices * 3),
+    indices: faces.indices.slice(0, faces.triangles * 3),
+  };
+}
+
 /** A meshed body's {@link BodyMesh.outline}, from its EDGE and VERTEX entities. */
 function outlineOf(
   oc: Oc,
@@ -188,23 +224,37 @@ function outlineOf(
   const outline = outlineOfEdges(
     oc,
     owned.EDGE.map((edge) => edge.shape),
+    owned.FACE.map((face) => face.shape),
     placed,
   );
   const vertices = owned.VERTEX.flatMap((vertex) => pointOf(oc, vertex.shape));
   return { ...outline, vertices: new Float32Array(vertices) };
 }
 
-/** The outline of `edges` of meshed faces: their segments, which edge each draws, their middles. */
-function outlineOfEdges(oc: Oc, edges: readonly Shape[], placed: Placements) {
+/**
+ * The outline of `edges` of the meshed `faces`: their segments, which edge each draws, their
+ * middles.
+ */
+function outlineOfEdges(
+  oc: Oc,
+  edges: readonly Shape[],
+  faces: readonly Shape[],
+  placed: Placements,
+) {
   const segments: number[] = [];
   const edgeOf: number[] = [];
-  const midpoints = edges.map((edge, i) => {
-    const drawn = meshedSegments(oc, edge, placed);
-    segments.push(...drawn);
-    for (let end = 0; end < drawn.length / 3; end++) edgeOf.push(i);
-    return middleOf(oc, edge);
-  });
-  return { edges: new Float32Array(segments), edgeOf: new Float32Array(edgeOf), midpoints };
+  const meshes = edgeMeshes(oc, faces);
+  try {
+    const midpoints = edges.map((edge, i) => {
+      const drawn = meshedSegments(oc, edge, meshes.of(edge), placed);
+      segments.push(...drawn);
+      for (let end = 0; end < drawn.length / 3; end++) edgeOf.push(i);
+      return middleOf(oc, edge);
+    });
+    return { edges: new Float32Array(segments), edgeOf: new Float32Array(edgeOf), midpoints };
+  } finally {
+    meshes.delete();
+  }
 }
 
 /**
@@ -223,6 +273,7 @@ export function errorOverlay(
   const faces = bucket();
   let faceCount = 0;
   const outlined: Shape[] = [];
+  const outlinedFaces: Shape[] = [];
   const edges: number[] = [];
   const vertices: number[] = [];
   let drawn = 0;
@@ -237,6 +288,7 @@ export function errorOverlay(
       mesh(oc, entity.shape, deflection);
       for (const face of bodyFaces) appendFace(oc, face, faces, placed, faceCount++);
       outlined.push(...topology(oc, entity.shape).edges);
+      outlinedFaces.push(...bodyFaces);
     } else if (entity.type === "EDGE") edges.push(...segments(oc, entity.shape));
     else if (entity.type === "VERTEX") addVertex(entity.shape);
     else if (entity.type === "BODY") {
@@ -247,7 +299,10 @@ export function errorOverlay(
     }
     if (faces.triangles + edges.length + vertices.length > before) drawn++;
   }
-  const outline = { ...outlineOfEdges(oc, outlined, placed), vertices: new Float32Array(0) };
+  const outline = {
+    ...outlineOfEdges(oc, outlined, outlinedFaces, placed),
+    vertices: new Float32Array(0),
+  };
   placed.delete();
   if (drawn === 0) return { mesh: null, drawn };
   return {
@@ -282,26 +337,76 @@ function pointOf(oc: Oc, vertex: Shape): [number, number, number] {
   return xyz;
 }
 
+/** A drawn face's triangulation and the location it is placed at. */
+interface FaceMesh {
+  readonly triangulation: InstanceType<Oc["Poly_Triangulation"]>;
+  readonly location: Location;
+}
+
 /**
- * Segments along an edge of a meshed face, through the nodes the face's triangulation has on it,
- * so they lie on the drawn triangles; {@link segments} if no triangulation has the edge.
+ * The mesh each edge of the meshed `faces` is drawn through: that of the first of them it bounds.
+ * An edge can carry polygons on other triangulations too, ones the faces being drawn don't have
+ * (a face edit meshes faces coarsely to pick points on them, and a new face can share an edge
+ * with one). The kernel hands out whichever comes first, so the edge is asked for the polygon on
+ * this one. `delete` frees the triangulations.
  */
-function meshedSegments(oc: Oc, edge: Shape, placed: Placements): number[] {
-  const location = new oc.TopLoc_Location();
+function edgeMeshes(oc: Oc, faces: readonly Shape[]) {
+  const byEdge = new ShapeSet<FaceMesh>(oc);
+  const meshes: FaceMesh[] = [];
+  for (const face of faces) {
+    const location = new oc.TopLoc_Location();
+    const topoFace = oc.TopoDS.Face(face);
+    // Plain null when the face has none, though the binding's types don't say so.
+    const triangulation: FaceMesh["triangulation"] | null = oc.BRep_Tool.Triangulation(
+      topoFace,
+      location,
+      0,
+    );
+    topoFace.delete();
+    if (triangulation === null || triangulation.isNull()) {
+      triangulation?.delete();
+      location.delete();
+      continue;
+    }
+    const mesh = { triangulation, location };
+    meshes.push(mesh);
+    for (const edge of subShapes(oc, face, "EDGE")) if (!byEdge.has(edge)) byEdge.set(edge, mesh);
+  }
+  return {
+    of: (edge: Shape) => byEdge.get(edge),
+    delete() {
+      for (const { triangulation, location } of meshes.splice(0)) {
+        triangulation.delete();
+        location.delete();
+      }
+    },
+  };
+}
+
+/**
+ * Segments along an edge of a meshed face, through the nodes that face's triangulation `mesh` has
+ * on it, so they lie on the drawn triangles; {@link segments} if the triangulation doesn't have
+ * the edge, or no face was meshed.
+ */
+function meshedSegments(
+  oc: Oc,
+  edge: Shape,
+  mesh: FaceMesh | undefined,
+  placed: Placements,
+): number[] {
+  if (!mesh) return segments(oc, edge);
+  const { triangulation, location } = mesh;
   const topoEdge = oc.TopoDS.Edge(edge);
-  const found = oc.BRep_Tool.PolygonOnTriangulation(topoEdge, location);
+  // Plain null when the triangulation doesn't have the edge, though the binding's types don't say
+  // so.
+  const polygon: InstanceType<Oc["Poly_PolygonOnTriangulation"]> | null =
+    oc.BRep_Tool.PolygonOnTriangulation(topoEdge, triangulation, location);
   topoEdge.delete();
-  // Plain null when no triangulation has the edge, though the binding's types don't say so.
-  const polygon: InstanceType<Oc["Poly_PolygonOnTriangulation"]> | null = found.P;
-  const triangulation: InstanceType<Oc["Poly_Triangulation"]> | null = found.T;
-  if (polygon === null || triangulation === null || polygon.isNull() || triangulation.isNull()) {
+  if (polygon === null || polygon.isNull()) {
     polygon?.delete();
-    triangulation?.delete();
-    location.delete();
     return segments(oc, edge);
   }
   const matrix = placed.matrixOf(location);
-  location.delete();
   const points = Array.from({ length: polygon.NbNodes() }, (_, i) => {
     const node = triangulation.Node(polygon.Node(i + 1));
     const [x, y, z] = [node.X(), node.Y(), node.Z()];
@@ -315,7 +420,6 @@ function meshedSegments(oc: Oc, edge: Shape, placed: Placements): number[] {
       : [x, y, z];
   });
   polygon.delete();
-  triangulation.delete();
   return points.slice(1).flatMap((point, i) => [...points[i]!, ...point]);
 }
 

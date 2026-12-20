@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodePerfHooks from "node:perf_hooks";
+import { changeOverlay, type ChangeOverlay, type PickedInput } from "../geometry/Change.ts";
 import { toGlb } from "../geometry/Glb.ts";
 import {
   emptyGeometry,
@@ -13,11 +14,21 @@ import {
 } from "../geometry/Model.ts";
 import type { Oc, Shape } from "../geometry/occt.ts";
 import { errorOverlay, isDrawnBody, tessellate, type BodyMesh } from "../geometry/Tessellate.ts";
-import type { FeatureRun, FeatureScriptRuntime, PickedConnector } from "../Runtime.ts";
-import type { FsFrame } from "../runtime/Errors.ts";
+import {
+  thrownMessage,
+  type FeatureRun,
+  type FeatureScriptRuntime,
+  type PickedConnector,
+} from "../Runtime.ts";
+import { FsFault, FsThrow, type FsFrame } from "../runtime/Errors.ts";
 import { STD_PREFIX, type ModuleInstance } from "../runtime/Modules.ts";
 import { formatValue, FsMap, FsTagged, untag, type FsValue } from "../runtime/Value.ts";
-import { defaultDefinition, featureSpecs, type FeatureSpec } from "../spec/FeatureSpec.ts";
+import {
+  defaultDefinition,
+  enumMemberLabel,
+  featureSpecs,
+  type FeatureSpec,
+} from "../spec/FeatureSpec.ts";
 import { positionAt } from "../syntax/Source.ts";
 import {
   changedParameters,
@@ -28,15 +39,20 @@ import {
   plainValue,
   standingEdits,
   valueExpression,
+  variableReferences,
   type DialogEditing,
   type EditingState,
   type ManipulatorChange,
   type PlainValue,
 } from "./Dialog.ts";
+import { dialogInputs } from "./Inputs.ts";
 import { renderPng, type View } from "./Render.ts";
 
-/** One feature to run: a module's source, which feature in it, and parameters as FeatureScript expressions. */
-export interface PreviewStep {
+/** One feature to run: a script or one of Onshape's own features. */
+export type PreviewStep = ScriptPreviewStep | NativePreviewStep;
+
+/** A feature from a script: the module's source, which feature in it, and its inputs. */
+export interface ScriptPreviewStep {
   readonly path: string;
   readonly source: string;
   /** The `defineFeature` constant; defaults to the module's first feature. */
@@ -49,6 +65,67 @@ export interface PreviewStep {
    */
   readonly fallbackToFirst?: boolean;
 }
+
+/**
+ * One of Onshape's own features by its std name (`fillet`, `chamfer`, `moveFace`, ...), the feature
+ * a person adds from Onshape's toolbar. Its inputs, and checks after it, are expressions with std's
+ * geometry in scope (`qContainsPoint`, `vector`, `millimeter`), as in a Part Studio script.
+ */
+export interface NativePreviewStep {
+  readonly native: string;
+  /** Input id to a FeatureScript expression. Unset inputs take Onshape's defaults. */
+  readonly parameters?: Readonly<Record<string, string>>;
+}
+
+/** Where std defines the native feature `name`: Onshape names each feature's file after it. */
+export const nativeFeaturePath = (name: string) => `${STD_PREFIX}${name}.fs`;
+
+/**
+ * The scope native steps' inputs and checks evaluate in: std's own feature files don't import all of
+ * its geometry. Not a workspace file (`<` and `>` aren't valid in one on Windows).
+ */
+export const NATIVE_SCOPE = {
+  path: "<cadsense native features>.fs",
+  source: `FeatureScript 3083;\nimport(path : "onshape/std/geometry.fs", version : "3083.0");\n`,
+};
+
+/**
+ * A requirement the previewed feature must meet, read from the model before and after it.
+ * `measure` is a FeatureScript expression in the previewed file's scope with `context` bound, such
+ * as `evDistance(context, {...}).distance`. With `atLeast` or `atMost` (expressions in the same
+ * units) it passes when the reading is inside them; without either, the reading must be `true`.
+ */
+export interface PreviewCheck {
+  readonly label: string;
+  readonly measure: string;
+  readonly atLeast?: string;
+  readonly atMost?: string;
+}
+
+/**
+ * A check's readings as a person would type them (`17 mm`), null where the measure had no value
+ * (it threw, or the feature didn't run). `passed` judges the reading after the feature and
+ * `passedBefore` the one before it by the same test (false with no reading), so the two say whether
+ * the feature is what made the check pass. `failure` says why a check didn't pass, other than its
+ * reading being out of bounds. Readings and failures are at most {@link CHECK_TEXT_LIMIT} characters.
+ */
+export interface CheckResult {
+  readonly label: string;
+  readonly before: string | null;
+  readonly after: string | null;
+  readonly passed: boolean;
+  readonly passedBefore: boolean;
+  readonly failure: string | null;
+}
+
+/** The longest reading or failure a check reports; longer text is cut and ends in `…`. */
+export const CHECK_TEXT_LIMIT = 200;
+
+/**
+ * Interpreter steps one evaluation of a check's measure or bound may take, a hundredth of a
+ * feature's: a measure reads the model, and a preview has many checks to read twice each.
+ */
+const CHECK_MAX_STEPS = 2e6;
 
 export interface SolidSummary {
   readonly id: string;
@@ -78,6 +155,8 @@ export interface PreviewResult {
     readonly definition: FsMap;
     /** The inputs it was given, as expressions. */
     readonly parameters: Readonly<Record<string, string>>;
+    /** What a person sets in Onshape's dialog to add it there by hand; see `stepInputs`. */
+    readonly inputs: readonly StepInput[];
     /**
      * The inputs whose expression the dialog shows as typed (`#width`; see `dialogInputs`): its
      * parameters, less any the editing logic replaced with a value.
@@ -114,6 +193,15 @@ export interface PreviewResult {
   readonly meshesBefore: readonly BodyMesh[] | null;
   /** What the last feature did to the model; null without a kernel or when it didn't run. */
   readonly changes: PreviewChanges | null;
+  /**
+   * What the last feature changed, for a viewer to draw over `meshes`, when asked for: edges that
+   * are gone, edges it made, material it added. With `inputs` too, its `picks` draw what to select
+   * for each lettered input (see {@link StepInput.pick}). Null when it failed or changed nothing to
+   * draw.
+   */
+  readonly change: ChangeOverlay | null;
+  /** The `checks` it was given, in order, read before and after the last feature. */
+  readonly checks: readonly CheckResult[];
   readonly elapsedMs: number;
 }
 
@@ -164,6 +252,15 @@ export interface PreviewOptions {
    * still counts, so the panel's unsaved text wins for an earlier step of the same file.
    */
   readonly rollback?: number;
+  /** Also work out what the last feature changed; see {@link PreviewResult.change}. */
+  readonly change?: boolean;
+  /**
+   * Also describe each step's dialog fields in Onshape's words (`features[].inputs`), which costs a
+   * few query evaluations per selection input; without it every step's `inputs` is empty.
+   */
+  readonly inputs?: boolean;
+  /** Requirements read before and after the last feature. A rollback reads none. */
+  readonly checks?: readonly PreviewCheck[];
 }
 
 /**
@@ -207,10 +304,13 @@ function runSteps(
   runtime.loader.unloadUserModules();
   // A step's source is that file's text for the whole run, imports included, and a later step's
   // wins: the panel's unsaved text for its file over the copy an earlier step read from disk.
-  const sources = new Map(steps.map((step) => [step.path, step.source]));
+  const sources = new Map(
+    steps.flatMap((step) => ("native" in step ? [] : [[step.path, step.source] as const])),
+  );
   runtime.loader.useSources(sources);
   const running = options.rollback === undefined ? steps : steps.slice(0, options.rollback);
   const prepared = running.map((step) => {
+    if ("native" in step) return prepareNative(runtime, step);
     const module = runtime.load(step.path, sources.get(step.path));
     const specs = featureSpecs(runtime.interpreter, module);
     const named = step.feature
@@ -230,6 +330,7 @@ function runSteps(
     return {
       path: step.path,
       module,
+      scope: module,
       spec,
       parameters,
       lazy,
@@ -251,6 +352,14 @@ function runSteps(
         : {},
     ),
   );
+  // Compiled before anything runs, so a check that doesn't parse stops the preview by name.
+  const checkModule = prepared.at(-1)?.scope;
+  const checks =
+    options.rollback === undefined && checkModule
+      ? (options.checks ?? []).map((check) => compileCheck(runtime, checkModule, check))
+      : [];
+  const readings: { before: CheckReading[]; after: CheckReading[] } = { before: [], after: [] };
+  const picked = options.inputs ? pickCounter(runtime, prepared) : null;
   const started = NodePerfHooks.performance.now();
   const run = runtime.runFeatures(
     prepared.map(
@@ -259,16 +368,400 @@ function runSteps(
     {
       ...(base ? { base } : {}),
       ...(options.connectors ? { connectors: options.connectors } : {}),
+      ...(picked ? { beforeStep: picked.read } : {}),
+      ...(checks.length
+        ? {
+            inspect: (context, stage, isolated) => {
+              readings[stage] = checks.map((check) =>
+                isolated(() => readCheck(runtime, check, context)),
+              );
+            },
+          }
+        : {}),
     },
   );
   const elapsedMs = NodePerfHooks.performance.now() - started;
-  return { prepared, dialogs, run, elapsedMs };
+  return { prepared, dialogs, run, elapsedMs, readings, picked };
 }
+
+/**
+ * Prepares one of Onshape's own features. Only a feature std defines in its own file runs, so a
+ * name can't reach another file or a std function that isn't a feature.
+ */
+function prepareNative(runtime: FeatureScriptRuntime, step: NativePreviewStep) {
+  const path = nativeFeaturePath(step.native);
+  const unknown = () => new Error(`${step.native} is not one of Onshape's features.`);
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(step.native)) throw unknown();
+  let module: ModuleInstance;
+  try {
+    module = runtime.load(path);
+  } catch (error) {
+    throw new Error(`${step.native} is not one of Onshape's features.`, { cause: error });
+  }
+  const spec = featureSpecs(runtime.interpreter, module).find(
+    (candidate) => candidate.name === step.native,
+  );
+  if (!spec) throw unknown();
+  const scope = runtime.load(NATIVE_SCOPE.path, NATIVE_SCOPE.source);
+  const parameters = step.parameters ?? {};
+  const { values, lazy } = evaluateInputs(runtime, scope, parameters);
+  return {
+    path,
+    module,
+    scope,
+    spec,
+    parameters,
+    lazy,
+    values,
+    definition: defaultDefinition(spec, values),
+  };
+}
+
+/**
+ * A dialog field a person sets to add a step in Onshape, in the dialog's own words: the field's
+ * label and its value as the dialog shows it (`Radius`, `4 mm`; `Hollow`, `on`).
+ */
+export interface StepInput {
+  readonly label: string;
+  readonly value: string;
+  /**
+   * On the last step, a selection that picked at least one face or edge of the model before it:
+   * its letter (`a`, `b`, ... in the dialog's order), which `PreviewResult.change.picks` draws on
+   * those faces and edges. Null for other inputs and steps.
+   */
+  readonly pick: string | null;
+}
+
+const PICKED = [
+  ["EDGE", "edge", "edges"],
+  ["FACE", "face", "faces"],
+  ["VERTEX", "vertex", "vertices"],
+  ["BODY", "body", "bodies"],
+] as const;
+
+/**
+ * What a pick means in a direction input (`QueryFilterCompound.ALLOWS_DIRECTION`, read by std's
+ * `extractDirection`): a plane gives its normal, a line its direction, the round ones their axis.
+ */
+const DIRECTIONS = [
+  ["PLANE", "normal to", "face", "faces"],
+  ["LINE", "along", "edge", "edges"],
+  ["CYLINDER", "axis of", "cylinder", "cylinders"],
+  ["CIRCLE", "axis of", "circle", "circles"],
+  ["ARC", "axis of", "arc", "arcs"],
+] as const;
+
+/**
+ * Counts what each step's query inputs resolve to, for {@link stepInputs}: `read` is
+ * `runFeatures`' `beforeStep`, and fills `picks[index]` with input id to `4 edges` or
+ * `1 edge, 2 faces`. A direction input reads as what the pick means, `normal to 1 face` or
+ * `along 1 edge`. A query that reads a variable, or that doesn't evaluate, has no entry. For the
+ * last step it also fills `entities` with input id to the ids of the faces and edges it picked (an
+ * empty list when it picked none), so the preview can draw them.
+ */
+function pickCounter(
+  runtime: FeatureScriptRuntime,
+  prepared: readonly {
+    readonly spec: FeatureSpec;
+    readonly definition: FsMap;
+    readonly lazy: FsMap;
+  }[],
+) {
+  const picks = prepared.map(() => new Map<string, string>());
+  const entities = new Map<string, readonly string[]>();
+  // A lambda of (context, query), compiled when first called.
+  const lambda = (body: string) => {
+    let compiled: FsValue;
+    return (context: FsValue, query: FsValue) => {
+      compiled ??= runtime.evaluate(
+        runtime.load(NATIVE_SCOPE.path, NATIVE_SCOPE.source),
+        `function(context, query) { return ${body}; }`,
+      );
+      return untag(runtime.interpreter.callFunction(compiled, [context, query]));
+    };
+  };
+  // A lambda of (context, query) returning how many entities each of `filters` keeps.
+  const tally = (filters: readonly string[]) => {
+    const count = lambda(
+      `[${filters.map((filter) => `size(evaluateQuery(context, ${filter}))`).join(", ")}]`,
+    );
+    return (context: FsValue, query: FsValue): readonly FsValue[] => {
+      const counts = count(context, query);
+      return Array.isArray(counts) ? counts.map(untag) : [];
+    };
+  };
+  const facesAndEdges = lambda(
+    "evaluateQuery(context, qUnion([qEntityFilter(query, EntityType.FACE), qEntityFilter(query, EntityType.EDGE)]))",
+  );
+  // The transient ids of the faces and edges a query picks.
+  const pickedIds = (context: FsValue, query: FsValue): readonly string[] => {
+    const found = facesAndEdges(context, query);
+    return (Array.isArray(found) ? found : []).flatMap((transient) => {
+      const fields = untag(transient);
+      const id = fields instanceof FsMap ? untag(fields.getField("transientId")) : undefined;
+      return typeof id === "string" ? [id] : [];
+    });
+  };
+  const byEntity = tally(PICKED.map(([type]) => `qEntityFilter(query, EntityType.${type})`));
+  const byGeometry = tally(DIRECTIONS.map(([type]) => `qGeometry(query, GeometryType.${type})`));
+  const some = (count: FsValue, one: string, many: string) =>
+    typeof count === "number" && count > 0 ? [`${count} ${count === 1 ? one : many}`] : [];
+  const read = (context: FsValue, index: number) => {
+    const step = prepared[index];
+    if (!step) return;
+    for (const input of step.spec.inputs) {
+      const query = step.definition.get(input.id);
+      if (
+        input.kind !== "query" ||
+        step.lazy.get(input.id) !== undefined ||
+        !(query instanceof FsTagged) ||
+        query.tag.name !== "Query"
+      )
+        continue;
+      try {
+        const directions = input.filter?.includes("ALLOWS_DIRECTION")
+          ? byGeometry(context, query).flatMap((count, i) => {
+              const [, means, one, many] = DIRECTIONS[i] ?? DIRECTIONS[0];
+              return some(count, one, many).map((picked) => `${means} ${picked}`);
+            })
+          : [];
+        // A direction pick of another kind (a mate connector) falls back to the plain count.
+        const found = directions.length
+          ? directions
+          : byEntity(context, query).flatMap((count, i) => {
+              const [, one, many] = PICKED[i] ?? PICKED[0];
+              return some(count, one, many);
+            });
+        picks[index]?.set(input.id, found.length ? found.join(", ") : "nothing");
+        if (index === prepared.length - 1) entities.set(input.id, pickedIds(context, query));
+      } catch (error) {
+        // The feature reports a query it can't use; the card then has no count for it.
+        if (!(error instanceof FsThrow || error instanceof FsFault)) throw error;
+      }
+    }
+  };
+  return { picks, entities, read };
+}
+
+/** An input's "UIHint" annotation: one hint or a list, as enum values or their names. */
+const uiHints = (annotation: FsMap): readonly FsValue[] => {
+  const hints = untag(annotation.getField("UIHint"));
+  return (Array.isArray(hints) ? hints : [hints]).map(untag);
+};
+
+/**
+ * What a person sets in Onshape's dialog to add `step` there by hand, in the dialog's order and
+ * words, given the `definition` it ran with and its `picks` (see {@link pickCounter}). Of the inputs
+ * the dialog shows for that definition, it lists:
+ * - every input the step set, except a checkbox or arrow set to off that starts off;
+ * - inputs Onshape opens at the person's last choice (`UIHint.REMEMBER_PREVIOUS_VALUE`: fillet's
+ *   "Measurement" and "Control", chamfer's "Chamfer type"), since another choice makes other
+ *   geometry;
+ * - lengths and angles left at their default, since Onshape's default depends on the document's
+ *   units and the run used the millimeter and degree ones;
+ * - "Tangent propagation" (fillet, chamfer), which starts on: it is why picking `1 edge`
+ *   highlights the whole tangent chain.
+ *
+ * Lengths read `4 mm`, angles `30°`, checkboxes `on` or `off`, enums by their member's "Name",
+ * selections as what they resolved to (`4 edges`), and an input that reads a variable as typed
+ * (`#width`). `UIHint.OPPOSITE_DIRECTION` and `OPPOSITE_DIRECTION_CIRCULAR` draw an arrow
+ * button, not a checkbox, so it reads `flipped (click the arrow)`, or `not flipped (click the
+ * arrow)` for one that starts flipped. Labels are std's even where the dialog shows none beside a
+ * dropdown (move face's "Move face type"): the value names the choice to pick.
+ *
+ * A listed selection with faces or edges in `entities` (the last step's; see `pickCounter`) gets
+ * the next letter, and `picked` lists those with their faces and edges, to draw.
+ */
+function stepInputs(
+  runtime: FeatureScriptRuntime,
+  step: {
+    readonly module: ModuleInstance;
+    readonly spec: FeatureSpec;
+    readonly parameters: Readonly<Record<string, string>>;
+  },
+  definition: FsMap,
+  picks: ReadonlyMap<string, string> | undefined,
+  entities: ReadonlyMap<string, readonly string[]>,
+): { readonly inputs: StepInput[]; readonly picked: PickedInput[] } {
+  const rows = dialogInputs(runtime, step.module, step.spec, definition);
+  const picked: PickedInput[] = [];
+  const inputs = step.spec.inputs.flatMap((input, i): StepInput[] => {
+    const hints = uiHints(input.annotation);
+    if (rows[i]?.visible !== true || hints.includes("ALWAYS_HIDDEN")) return [];
+    const value = definition.getField(input.id) ?? input.defaultValue;
+    const inner = untag(value);
+    const source = step.parameters[input.id];
+    const starts = untag(input.defaultValue);
+    const set =
+      source !== undefined && !(input.kind === "boolean" && inner === false && starts !== true);
+    const quantity = input.kind === "length" || input.kind === "angle";
+    if (
+      !set &&
+      !quantity &&
+      !hints.includes("REMEMBER_PREVIOUS_VALUE") &&
+      input.id !== "tangentPropagation"
+    )
+      return [];
+    const arrow =
+      hints.includes("OPPOSITE_DIRECTION") || hints.includes("OPPOSITE_DIRECTION_CIRCULAR");
+    const shown = () => {
+      if (source !== undefined && variableReferences(source) !== null) return source.trim();
+      if (input.kind === "query") return picks?.get(input.id) ?? formatInput(value);
+      if (input.kind === "boolean" && arrow)
+        return `${inner === true ? "flipped" : "not flipped"} (click the arrow)`;
+      if (input.kind === "boolean") return inner === true ? "on" : "off";
+      if (input.kind === "angle") return formatInput(value).replace(/ deg$/, "°");
+      if (input.kind === "array" && Array.isArray(inner))
+        return `${inner.length} ${inner.length === 1 ? "item" : "items"}`;
+      if (value instanceof FsTagged && value.tag.kind === "enum" && typeof inner === "string")
+        return enumMemberLabel(runtime.interpreter, runtime.loader.loaded, value.tag, inner);
+      return formatInput(value);
+    };
+    const ids = input.kind === "query" ? (entities.get(input.id) ?? []) : [];
+    const pick = ids.length > 0 ? String.fromCharCode(97 + picked.length) : null;
+    if (pick !== null) picked.push({ letter: pick, label: input.label, entities: ids });
+    return [{ label: input.label, value: shown(), pick }];
+  });
+  return { inputs, picked };
+}
+
+/**
+ * A check's measure and bounds, each its own lambda of `context`, so a bound's text is one value
+ * and can't change the comparison or the measure. `holds` is the bound's test, a lambda of the
+ * reading and the bound's value.
+ */
+interface CompiledCheck {
+  readonly check: PreviewCheck;
+  readonly measure: FsValue;
+  readonly bounds: readonly {
+    readonly name: "atLeast" | "atMost";
+    readonly value: FsValue;
+    readonly holds: FsValue;
+  }[];
+}
+interface CheckReading {
+  readonly value: string | null;
+  readonly passed: boolean;
+  readonly failure: string | null;
+}
+
+const BOUND_TESTS = { atLeast: ">=", atMost: "<=" } as const;
+
+/**
+ * Compiles `check` in `module`'s scope (the previewed feature's), so a check that doesn't parse
+ * stops the preview before anything runs, naming the check.
+ */
+export function compileCheck(
+  runtime: FeatureScriptRuntime,
+  module: ModuleInstance,
+  check: PreviewCheck,
+): CompiledCheck {
+  // Each expression parses alone: one that closes the lambda's parenthesis early doesn't parse.
+  const lambda = (expression: string) =>
+    runtime.evaluate(module, `function(context) { return (${expression}); }`);
+  try {
+    return {
+      check,
+      measure: lambda(check.measure),
+      bounds: (["atLeast", "atMost"] as const).flatMap((name) => {
+        const bound = check[name];
+        return bound === undefined
+          ? []
+          : [
+              {
+                name,
+                value: lambda(bound),
+                // In the file's scope, so std's unit comparison is the one the file imports.
+                holds: runtime.evaluate(
+                  module,
+                  `function(value, bound) { return value ${BOUND_TESTS[name]} bound; }`,
+                ),
+              },
+            ];
+      }),
+    };
+  } catch (error) {
+    throw new Error(`Check "${check.label}" doesn't parse: ${errorMessage(error)}`, {
+      cause: error,
+    });
+  }
+}
+
+/**
+ * Reads one check on `context`. A measure that throws reads as no value and doesn't pass. A bound
+ * that throws, or doesn't compare with the reading (other units), fails the check and keeps the
+ * reading. Each evaluation gets {@link CHECK_MAX_STEPS} steps.
+ */
+export function readCheck(
+  runtime: FeatureScriptRuntime,
+  { check, measure, bounds }: CompiledCheck,
+  context: FsValue,
+): CheckReading {
+  const { interpreter } = runtime;
+  const explain = (error: unknown) =>
+    error instanceof FsFault && error.reason === "limit"
+      ? `Check "${check.label}" took too long to read. ${error.message}`
+      : errorMessage(error);
+  return interpreter.withMaxSteps(CHECK_MAX_STEPS, () => {
+    let value: FsValue;
+    try {
+      value = interpreter.callFunction(measure, [context]);
+    } catch (error) {
+      return { value: null, passed: false, failure: clip(explain(error)) };
+    }
+    if (value === undefined) return { value: null, passed: false, failure: "No reading." };
+    const reading = clip(formatReading(value));
+    if (bounds.length === 0)
+      return typeof untag(value) === "boolean"
+        ? { value: reading, passed: untag(value) === true, failure: null }
+        : {
+            value: reading,
+            passed: false,
+            failure: "A check without atLeast or atMost must be true or false.",
+          };
+    for (const bound of bounds) {
+      try {
+        const limit = interpreter.callFunction(bound.value, [context]);
+        if (untag(interpreter.callFunction(bound.holds, [value, limit])) !== true)
+          return { value: reading, passed: false, failure: null };
+      } catch (error) {
+        return { value: reading, passed: false, failure: clip(`${bound.name}: ${explain(error)}`) };
+      }
+    }
+    return { value: reading, passed: true, failure: null };
+  });
+}
+
+// Cut by code points, so a cut never leaves half an emoji (this package can't use @cadsense/shared).
+const clip = (text: string) => {
+  const points = Array.from(text);
+  return points.length > CHECK_TEXT_LIMIT
+    ? `${points.slice(0, CHECK_TEXT_LIMIT - 1).join("")}…`
+    : text;
+};
+
+/**
+ * A check's reading as a person reads it: `formatInput` to 6 significant digits, with a vector's
+ * components each formatted (`(80 mm, 30 mm, 0 mm)`).
+ */
+function formatReading(value: FsValue): string {
+  const inner = untag(value);
+  if (typeof inner === "number") return formatValue(+inner.toPrecision(6));
+  if (Array.isArray(inner)) return `(${inner.map(formatReading).join(", ")})`;
+  return formatInput(value, 6);
+}
+
+const errorMessage = (error: unknown) =>
+  error instanceof FsThrow
+    ? thrownMessage(error.value)
+    : error instanceof Error
+      ? error.message
+      : String(error);
 
 /** The result of steps `runSteps` ran: models, solids, changes, and each feature's dialog. */
 function summarize(
   runtime: FeatureScriptRuntime,
-  { prepared, dialogs, run, elapsedMs }: ReturnType<typeof runSteps>,
+  { prepared, dialogs, run, elapsedMs, readings, picked }: ReturnType<typeof runSteps>,
   options: PreviewOptions,
 ): PreviewResult {
   const { oc, geometry, geometryBeforeLast } = run;
@@ -307,10 +800,13 @@ function summarize(
   const volumes = new Map<Shape, number>();
   const entitiesOf = entitiesByBody(geometry ?? emptyGeometry);
   const solids = oc && geometry ? summarizeSolids(oc, geometry, volumes, entitiesOf) : [];
-  // A body the last feature left alone is the same mesh before it, unless the feature marked it
-  // as an error: in a model of many bodies (a STEP assembly) that is nearly all of them.
+  // The model before the last feature is drawn for the panel's Before view, and to work out what
+  // the feature changed. A body the feature left alone is the same mesh before it, unless the
+  // feature marked it as an error: in a model of many bodies (a STEP assembly) that is nearly all
+  // of them.
+  const wantsBefore = options.before === true || options.change === true;
   const unchanged =
-    options.before && geometry && geometryBeforeLast
+    wantsBefore && geometry && geometryBeforeLast
       ? unchangedBodies(geometryBeforeLast, geometry)
       : new Set<string>();
   const plain = new Map(
@@ -320,9 +816,43 @@ function summarize(
         : [],
     ),
   );
-  const meshesBefore =
-    options.before && oc && geometryBeforeLast
+  const drawnBefore =
+    wantsBefore && oc && geometryBeforeLast
       ? tessellate(oc, geometryBeforeLast, { meshed: (body) => plain.get(body.id) })
+      : null;
+  const meshesBefore = options.before ? drawnBefore : null;
+  // The definition each dialog step ran its feature with, or had before that failed.
+  const ranWith = (i: number) => {
+    const resolved = untag(dialogs[i]?.resolved.value);
+    return resolved instanceof FsMap ? resolved : dialogs[i]?.unresolved;
+  };
+  // Each step's dialog fields, when asked for; the last step's lettered selections are drawn below.
+  const stepped = prepared.map(({ module, spec, definition, parameters }, i) =>
+    picked
+      ? stepInputs(
+          runtime,
+          { module, spec, parameters },
+          ranWith(i) ?? definition,
+          picked.picks[i],
+          i === prepared.length - 1 ? picked.entities : new Map(),
+        )
+      : null,
+  );
+  // A feature that failed was rolled back: the model is as it was.
+  const change =
+    options.change &&
+    previewed &&
+    oc &&
+    geometry &&
+    geometryBeforeLast &&
+    drawnBefore &&
+    run.features.at(-1)?.status !== "ERROR"
+      ? changeOverlay(
+          oc,
+          { state: geometryBeforeLast, meshes: drawnBefore },
+          { state: geometry, meshes: bodyMeshes },
+          stepped.at(-1)?.picked,
+        )
       : null;
   // Only when the previewed (last) feature ran; a fault earlier stops the run before it.
   const changes =
@@ -338,11 +868,6 @@ function summarize(
           ),
         }
       : null;
-  // The definition each dialog step ran its feature with, or had before that failed.
-  const ranWith = (i: number) => {
-    const resolved = untag(dialogs[i]?.resolved.value);
-    return resolved instanceof FsMap ? resolved : dialogs[i]?.unresolved;
-  };
   const evaluated = untag(dialog?.evaluated.value);
   const returned = untag(dialog?.resolved.value);
   // Onshape's UI spec lets editing logic return a quantity as an expression string. Locally a string
@@ -399,6 +924,7 @@ function summarize(
       spec,
       definition: ranWith(i) ?? definition,
       parameters,
+      inputs: stepped[i]?.inputs ?? [],
       // The logic's values replace the expressions it overrode, as Onshape's dialog shows them.
       shown:
         i === prepared.length - 1
@@ -422,6 +948,34 @@ function summarize(
     parameters: null,
     meshesBefore,
     changes,
+    change,
+    // A feature that failed was rolled back, so its checks would read the model it didn't change.
+    checks:
+      options.rollback === undefined
+        ? (options.checks ?? []).map((check, i): CheckResult => {
+            const before = readings.before[i]?.value ?? null;
+            const passedBefore = readings.before[i]?.passed ?? false;
+            const after =
+              runOf(prepared.length - 1)?.status === "ERROR" ? undefined : readings.after[i];
+            return after
+              ? {
+                  label: check.label,
+                  before,
+                  after: after.value,
+                  passed: after.passed,
+                  passedBefore,
+                  failure: after.failure,
+                }
+              : {
+                  label: check.label,
+                  before,
+                  after: null,
+                  passed: false,
+                  passedBefore,
+                  failure: "The feature didn't run, so this wasn't checked.",
+                };
+          })
+        : [],
     elapsedMs,
   };
 }
@@ -523,8 +1077,14 @@ export function userLocation(
   stack: readonly FsFrame[],
 ): SourceLocation | null {
   for (const frame of stack) {
-    // The dialog's step is ours, not the user's; a failure in it is located in std or not at all.
-    if (frame.file.startsWith(STD_PREFIX) || frame.file === DIALOG_MODULE) continue;
+    // The dialog's step and the native scope are ours, not the user's; a failure in them is located
+    // in std or not at all.
+    if (
+      frame.file.startsWith(STD_PREFIX) ||
+      frame.file === DIALOG_MODULE ||
+      frame.file === NATIVE_SCOPE.path
+    )
+      continue;
     const module = [...runtime.loader.loaded].find((candidate) => candidate.path === frame.file);
     if (!module) continue;
     return { path: frame.file, ...positionAt(module.file, frame.span.start) };
@@ -609,7 +1169,7 @@ export function writePreview(
     files.push(path);
   };
   for (const view of VIEWS) write(`${view}.png`, renderPng(result.meshes, view));
-  write("result.glb", toGlb(result.meshes));
+  write("result.glb", toGlb(result.meshes, result.change));
   write(
     "report.json",
     `${JSON.stringify(
@@ -627,6 +1187,7 @@ export function writePreview(
         })),
         solids: result.solids,
         changes: result.changes,
+        checks: result.checks,
       },
       null,
       2,
@@ -643,22 +1204,48 @@ export function locateFrame(runtime: FeatureScriptRuntime, frame: FsFrame): stri
   return `${frame.file}:${line}:${column} in ${frame.function}: ${module.file.text.split("\n")[line - 1]?.trim() ?? ""}`;
 }
 
-/** A parameter value as a person would type it: lengths in mm, angles in degrees, enum names, queries summarized. */
-export function formatInput(value: FsValue): string {
+/**
+ * A parameter value as a person would type it: lengths in mm (areas mm², volumes mm³), angles in
+ * degrees, other quantities in std's base units (`7850 kilogram meter^-3`), enum names, queries
+ * summarized. Quantities are rounded to `digits` significant digits.
+ */
+export function formatInput(value: FsValue, digits = 12): string {
   const inner = untag(value);
   if (value instanceof FsTagged && value.tag.kind === "enum")
     return `${value.tag.name}.${String(inner)}`;
   if (inner instanceof FsMap) {
     const magnitude = inner.getField("value");
     const unit = untag(inner.getField("unit"));
-    if (typeof magnitude === "number" && unit instanceof FsMap && unit.size === 1) {
-      if (unit.getField("meter") === 1) return `${+(magnitude * 1000).toPrecision(12)} mm`;
-      if (unit.getField("radian") === 1)
-        return `${+((magnitude * 180) / Math.PI).toPrecision(12)} deg`;
+    if (typeof magnitude === "number" && unit instanceof FsMap) {
+      const quantity = formatQuantity(magnitude, unit, digits);
+      if (quantity !== null) return quantity;
     }
     if (inner.getField("queryType") !== undefined) return describeQuery(inner);
   }
   return formatValue(value);
+}
+
+const SUPERSCRIPTS: Readonly<Record<number, string>> = { 1: "", 2: "²", 3: "³" };
+
+/**
+ * `magnitude` in std's base units (`unit` maps each to its power) as text, or null when a power
+ * isn't a number. Any power of a length shows in millimeters, and an angle in degrees.
+ */
+function formatQuantity(magnitude: number, unit: FsMap, digits: number): string | null {
+  const powers: (readonly [string, number])[] = [];
+  for (const [name, power] of unit.entries()) {
+    if (typeof name !== "string" || typeof power !== "number") return null;
+    if (power !== 0) powers.push([name, power]);
+  }
+  const rounded = (n: number) => formatValue(+n.toPrecision(digits));
+  const raised = (name: string, power: number) => `${name}${SUPERSCRIPTS[power] ?? `^${power}`}`;
+  const [only] = powers;
+  if (only === undefined) return rounded(magnitude);
+  if (powers.length === 1 && only[0] === "meter")
+    return `${rounded(magnitude * 1000 ** only[1])} ${raised("mm", only[1])}`;
+  if (powers.length === 1 && only[0] === "radian" && only[1] === 1)
+    return `${rounded((magnitude * 180) / Math.PI)} deg`;
+  return `${rounded(magnitude)} ${powers.map(([name, power]) => (power === 1 ? name : `${name}^${power}`)).join(" ")}`;
 }
 
 /** A query as a short phrase: `created by Feature1.port`, `closest to (10, 0, 5) mm`. */
@@ -702,7 +1289,7 @@ export function describePreview(runtime: FeatureScriptRuntime, result: PreviewRe
     );
     for (const input of spec.inputs)
       lines.push(
-        `  input ${input.id} (${input.kind}) default ${formatInput(input.defaultValue).slice(0, 80)}${input.conditions.length ? ` when ${input.conditions.join(" && ")}` : ""}`,
+        `  input ${input.id} (${input.kind}) default ${formatInput(input.defaultValue).slice(0, 80)}${input.conditions.length ? ` when ${input.conditions.map((condition) => condition.replace(/\s+/g, " ").trim()).join(" && ")}` : ""}`,
       );
     if (run?.fault) {
       lines.push(`  stopped: ${run.fault.message}`);

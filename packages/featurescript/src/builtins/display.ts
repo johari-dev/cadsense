@@ -35,6 +35,20 @@ const displays = new WeakMap<ModelContext, Map<string, FeatureDisplay>>();
 export const featureDisplay = (model: ModelContext, id: FsValue): FeatureDisplay =>
   displays.get(model)?.get(keyOf(untag(id))) ?? EMPTY;
 
+/**
+ * Every feature's display in `model`'s context now, to put back with `restoreDisplays`. Rollback
+ * keeps display, so a reading that mustn't change the features (a preview check) restores it.
+ */
+export const snapshotDisplays = (model: ModelContext): ReadonlyMap<string, FeatureDisplay> =>
+  new Map(displays.get(model));
+/** Puts back every feature's display as `snapshotDisplays` read it, dropping any added since. */
+export const restoreDisplays = (
+  model: ModelContext,
+  snapshot: ReadonlyMap<string, FeatureDisplay>,
+) => {
+  displays.set(model, new Map(snapshot));
+};
+
 const update = (
   model: ModelContext,
   id: FsValue,
