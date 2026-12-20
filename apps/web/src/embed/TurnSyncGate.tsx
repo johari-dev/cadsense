@@ -6,7 +6,9 @@
  *
  * 1. Checking: nothing for the first half second, then "Checking Onshape for changes".
  * 2. The question, "Do you want to sync the CAD?", with Yes and No. Enter means Yes, and Escape
- *    returns to editing with nothing sent. It asks every time: no sync starts without a click.
+ *    returns to editing with nothing sent, unless focus is in another input of the page or an IME
+ *    composition takes the key (`turnSyncKeyAnswer`). It asks every time: no sync starts without
+ *    a click or that Enter.
  * 3. Syncing, with the sync's step, until the message sends on its own. Past 10 seconds "Send
  *    now" cancels the sync, and the message sends once it stopped: the server starts no turn
  *    while a sync holds the project. A cancel that fails says so and offers "Send now" again;
@@ -48,33 +50,19 @@ import type { Project } from "../types";
 import {
   turnSyncFlow,
   turnSyncHoldOf,
+  turnSyncKeyAnswer,
   type TurnSyncHold,
   type TurnSyncView,
 } from "./turnSync.logic";
 
-export type { TurnSyncHold } from "./turnSync.logic";
+import type { TurnSyncGateHandle } from "./turnSyncGateSlot";
 
-/** What `ChatView` asks of the gate: hold a message's send until the check settles. */
-export interface TurnSyncGateHandle {
-  /**
-   * Holds `send` while the gate checks Onshape, asks and syncs, and calls it at most once: never
-   * after the gate is gone. `steering`: the message joins a reply that runs, so it is never
-   * checked. While a question is open, a second Send means Yes; while a check or sync runs, it
-   * does nothing.
-   */
-  readonly hold: (send: () => void, steering: boolean) => void;
-}
+export type { TurnSyncHold } from "./turnSync.logic";
 
 /** Whether the person asked for less motion: then the drawer closes at once. */
 const reducedMotion = () =>
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-/** Whether a key event came from a button, whose own Enter presses it. */
-const fromButton = (event: KeyboardEvent) =>
-  typeof Element !== "undefined" &&
-  event.target instanceof Element &&
-  event.target.closest("button") !== null;
 
 export default function TurnSyncGate({
   project,
@@ -142,13 +130,22 @@ export default function TurnSyncGate({
   }, [held]);
   // Another thread's gate starts with nothing held.
   useEffect(() => () => onHoldChange("none"), []);
-  // The question takes Enter as Yes and Escape as back to editing.
+  // The question takes Enter as Yes and Escape as back to editing, not from another input of the
+  // page (`turnSyncKeyAnswer`).
   const asking = view.kind === "asking";
   useEffect(() => {
     if (!asking) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") flow.answer("escape");
-      else if (event.key === "Enter" && !event.shiftKey && !fromButton(event)) flow.answer("yes");
+      const choice = turnSyncKeyAnswer({
+        key: event.key,
+        shiftKey: event.shiftKey,
+        isComposing: event.isComposing,
+        keyCode: event.keyCode,
+        // The body is nothing focused.
+        target:
+          event.target instanceof Element && event.target !== document.body ? event.target : null,
+      });
+      if (choice !== null) flow.answer(choice);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

@@ -36,13 +36,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { CadOperationOutcome, CadOperationStart } from "../cad/useCadSync";
 import {
+  COMPOSER_FORM,
   declinedRevision,
   rememberDeclined,
   turnSyncCheck,
   turnSyncFlow,
   turnSyncHoldOf,
+  turnSyncKeyAnswer,
   turnSyncStep,
 } from "./turnSync.logic";
+import { turnSyncGateSlot } from "./turnSyncGateSlot";
 
 const decodeProject = Schema.decodeUnknownSync(OrchestrationProjectShell);
 const element = "e".repeat(24);
@@ -518,5 +521,121 @@ describe("the flow that holds a message", () => {
     answers({ status: "unchanged", revision: SNAPSHOT });
     await holdAndSettle();
     expect(send).toHaveBeenCalledOnce();
+  });
+});
+
+/**
+ * The question's keys (`turnSyncKeyAnswer`). Ways this could fail, written before the code: an
+ * IME user's Enter that confirms a word (`isComposing`, or Safari's key code 229) starts a sync;
+ * Enter in another input on the page starts one; Enter on a button presses it and answers Yes as
+ * well; Shift+Enter, a new line, answers Yes; and the fix stops Enter from meaning Yes in the
+ * composer, in the drawer, or with nothing focused, where focus is once the held composer's
+ * editor is disabled.
+ */
+describe("turnSyncKeyAnswer", () => {
+  /** An element inside the composer's form (the drawer is in it too), on a button, or neither. */
+  const at = (where: "composer" | "button" | "elsewhere") => ({
+    closest: (selector: string) =>
+      (where === "composer" && selector === COMPOSER_FORM) ||
+      (where === "button" && (selector === "button" || selector === COMPOSER_FORM))
+        ? {}
+        : null,
+  });
+  const key = (
+    fields: Partial<Parameters<typeof turnSyncKeyAnswer>[0]> = {},
+  ): Parameters<typeof turnSyncKeyAnswer>[0] => ({
+    key: "Enter",
+    shiftKey: false,
+    isComposing: false,
+    keyCode: 13,
+    target: at("composer"),
+    ...fields,
+  });
+
+  it("answers Yes to Enter and goes back to editing on Escape, in the composer or with nothing focused", () => {
+    expect(turnSyncKeyAnswer(key())).toBe("yes");
+    expect(turnSyncKeyAnswer(key({ key: "Escape", keyCode: 27 }))).toBe("escape");
+    expect(turnSyncKeyAnswer(key({ target: null }))).toBe("yes");
+    expect(turnSyncKeyAnswer(key({ key: "Escape", target: null }))).toBe("escape");
+  });
+
+  it("ignores an Enter or Escape that ends an IME composition", () => {
+    expect(turnSyncKeyAnswer(key({ isComposing: true }))).toBeNull();
+    expect(turnSyncKeyAnswer(key({ keyCode: 229 }))).toBeNull();
+    expect(turnSyncKeyAnswer(key({ key: "Escape", isComposing: true }))).toBeNull();
+  });
+
+  it("ignores keys in another input of the page", () => {
+    expect(turnSyncKeyAnswer(key({ target: at("elsewhere") }))).toBeNull();
+    expect(turnSyncKeyAnswer(key({ key: "Escape", target: at("elsewhere") }))).toBeNull();
+  });
+
+  it("leaves Enter on a button to the button, and Shift+Enter to the editor", () => {
+    expect(turnSyncKeyAnswer(key({ target: at("button") }))).toBeNull();
+    expect(turnSyncKeyAnswer(key({ shiftKey: true }))).toBeNull();
+  });
+});
+
+/**
+ * Where `ChatView` hands a turn to the gate (`turnSyncGateSlot`). Ways this could fail, written
+ * before the code: a second Send before the gate's lazy chunk loads replaces the first, so the
+ * first message is lost; or both go through, so two messages send; a turn queued in one thread
+ * goes through another thread's gate; a turn after the route moved on is dropped for the old
+ * thread's queued one; a hold once the gate is there skips it.
+ */
+describe("turnSyncGateSlot", () => {
+  /** A gate that holds what it is given, in order. */
+  const gate = () => {
+    const held: Array<() => void> = [];
+    return { held, handle: { hold: (send: () => void) => void held.push(send) } };
+  };
+
+  it("keeps the first of two Sends made before the gate mounts, and holds only it", () => {
+    const slot = turnSyncGateSlot(() => "thread-a");
+    const first = vi.fn();
+    const second = vi.fn();
+    slot.hold(first, false, "thread-a");
+    slot.hold(second, false, "thread-a");
+    const { held, handle } = gate();
+    slot.register(handle);
+    expect(held).toEqual([first]);
+  });
+
+  it("holds a turn of the thread shown now, not one queued in a thread left before", () => {
+    let route = "thread-a";
+    const slot = turnSyncGateSlot(() => route);
+    const left = vi.fn();
+    const shown = vi.fn();
+    slot.hold(left, false, "thread-a");
+    route = "thread-b";
+    slot.hold(shown, false, "thread-b");
+    const { held, handle } = gate();
+    slot.register(handle);
+    expect(held).toEqual([shown]);
+  });
+
+  it("drops a queued turn when the gate that mounts is another thread's", () => {
+    let route = "thread-a";
+    const slot = turnSyncGateSlot(() => route);
+    slot.hold(vi.fn(), false, "thread-a");
+    route = "thread-b";
+    const { held, handle } = gate();
+    slot.register(handle);
+    expect(held).toEqual([]);
+  });
+
+  it("hands a turn straight to a mounted gate, and queues again once it is gone", () => {
+    const slot = turnSyncGateSlot(() => "thread-a");
+    const { held, handle } = gate();
+    slot.register(handle);
+    const first = vi.fn();
+    slot.hold(first, false, "thread-a");
+    expect(held).toEqual([first]);
+    slot.register(null);
+    const second = vi.fn();
+    slot.hold(second, false, "thread-a");
+    expect(held).toEqual([first]);
+    slot.register(handle);
+    expect(held).toEqual([first, second]);
   });
 });

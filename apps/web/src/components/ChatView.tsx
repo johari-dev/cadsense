@@ -253,7 +253,8 @@ import {
 import { sanitizeThreadErrorMessage } from "~/rpc/transportError";
 import { RightPanelSheet } from "./RightPanelSheet";
 import { isSidebarEmbed } from "../embed/embedMode";
-import type { TurnSyncGateHandle, TurnSyncHold } from "../embed/TurnSyncGate";
+import type { TurnSyncHold } from "../embed/TurnSyncGate";
+import { turnSyncGateSlot } from "../embed/turnSyncGateSlot";
 import { useEmbedPanelSlot } from "../embed/EmbedPanelSlot";
 import { previewEnvironment } from "../state/preview";
 import { clampFileAttachmentUploadBytes } from "@cadsense/client-runtime/state/attachments";
@@ -767,33 +768,12 @@ function ChatViewContent(props: ChatViewProps) {
   const attachmentPreviewHandoffByMessageIdRef = useRef<Record<string, string[]>>({});
   const attachmentPreviewPromotionInFlightByMessageIdRef = useRef<Record<string, true>>({});
   const sendInFlightRef = useRef(false);
-  // In the sidebar, the gate that holds a message while it checks Onshape (`TurnSyncGate`), and
-  // what it holds the composer for.
-  const turnSyncGateRef = useRef<TurnSyncGateHandle | null>(null);
+  // In the sidebar, the gate that holds a message while it checks Onshape (`TurnSyncGate`), or a
+  // turn waiting for it to mount (`turnSyncGateSlot`), and what it holds the composer for.
+  const [turnSyncGate] = useState(() => turnSyncGateSlot(() => routeThreadKeyRef.current));
   const [turnSyncHold, setTurnSyncHold] = useState<TurnSyncHold>("none");
-  // A turn sent before the gate was mounted (its chunk loads lazily), and the thread it was sent
-  // in. It goes through the gate as soon as the gate is there, so no turn skips the check, and
-  // only through that thread's gate.
-  const turnSyncQueuedRef = useRef<{
-    readonly threadKey: string;
-    readonly hold: (gate: TurnSyncGateHandle) => void;
-  } | null>(null);
-  const registerTurnSyncGate = useCallback((handle: TurnSyncGateHandle | null) => {
-    turnSyncGateRef.current = handle;
-    const queued = turnSyncQueuedRef.current;
-    if (handle === null || queued === null) return;
-    turnSyncQueuedRef.current = null;
-    if (queued.threadKey === routeThreadKeyRef.current) queued.hold(handle);
-  }, []);
-  /**
-   * Holds a sidebar turn's `send` in the gate, or until the gate of thread `threadKey` mounts. A
-   * gate that goes away (another thread or project, or this view closing) never calls `send`.
-   */
-  const holdForTurnSync = useCallback((send: () => void, steering: boolean, threadKey: string) => {
-    const gate = turnSyncGateRef.current;
-    if (gate) gate.hold(send, steering);
-    else turnSyncQueuedRef.current = { threadKey, hold: (ready) => ready.hold(send, steering) };
-  }, []);
+  const registerTurnSyncGate = turnSyncGate.register;
+  const holdForTurnSync = turnSyncGate.hold;
   const feedbackUploadsInFlightRef = useRef(new Set<string>());
   const fallbackDraftProjectRef = draftThread
     ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
