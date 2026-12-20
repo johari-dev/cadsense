@@ -4190,6 +4190,7 @@ function ChatViewContent(props: ChatViewProps) {
                       <div className="pb-8 group-has-[.chat-composer-shoulder-tab]/composer-stack:pb-4">
                         <DraftHeroHeadline
                           activeProjectRef={activeProjectRef}
+                          activeThreadId={activeThreadRef?.threadId ?? null}
                           activeProjectTitle={activeProject?.title ?? null}
                           onChooseTask={(prompt) => {
                             setComposerDraftPrompt(composerDraftTarget, prompt);

@@ -78,6 +78,8 @@ const describeConnectionError = (error: OnshapeConnectionError) => {
       return "Onshape rejected ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY. Check both values.";
     case "OnshapeInsufficientPermissionsError":
       return "This Onshape API key lacks read access to documents.";
+    case "OnshapeApiBudgetError":
+      return error.message;
     case "OnshapeRateLimitError":
     case "OnshapeVerificationThrottledError":
     case "OnshapeAnnualQuotaExceededError":

@@ -25,11 +25,13 @@ import {
 export const BROWSER_SESSION_ACCESS_KIND = "browser-session";
 
 /**
- * The browser an operation was started from: the id of the relay recorded on the extension
- * page's credential when its host asked for it (`extensionSessionHttp.ts`). `ws.ts` provides it
- * for each request of that page's socket, and the jobs those requests start inherit it, so a
- * sync that runs on after its request answered is still bound to it. Null: the operation was
- * started from the desktop app, or by a page whose relay is not known.
+ * The browser an operation was started from, as the id of its relay. A job inherits it from the
+ * request that started it, so a sync that runs on after its request answered is still bound to it.
+ * Null: no starting browser is known, and `open` asks every relay, most recent first.
+ *
+ * Nothing in the request path provides it yet, so every operation runs with null. Only tests set
+ * it. Binding a page's requests to its own relay comes with the page credential that records the
+ * relay of the host that asked for it.
  */
 export const OnshapeInitiatingBrowser = Context.Reference<string | null>(
   "@cadsense/server/onshape/OnshapeInitiatingBrowser",
@@ -75,7 +77,7 @@ const doubt = (
  * is only what the relay holds a bound call against. Which browsers `open` asks:
  *
  * - The operation was started from an extension page whose browser is known
- *   (`OnshapeInitiatingBrowser`): that browser alone. Whatever it answers, no other browser is
+ *   (`OnshapeInitiatingBrowser`, which nothing in the request path sets yet): that browser alone. Whatever it answers, no other browser is
  *   asked, so the operation never runs as another browser's account. Its doubts go to
  *   `decideAccess` like any other, and the project's mode says what follows.
  * - Else (the desktop app, or a page whose browser is not known): the browsers there now
