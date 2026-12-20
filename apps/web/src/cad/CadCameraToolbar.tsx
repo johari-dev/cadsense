@@ -86,19 +86,16 @@ export function CadCameraToolbar({
     (view.highlightedOccurrenceIds?.length ?? 0) > 0 ||
     (view.ghost?.occurrenceIds.length ?? 0) > 0;
   return (
-    // Sized to the viewport, so a narrow one (under 480px, as in the browser sidebar) can make
-    // room: the centered bar would run under the cube's home button there. The cube stacks its
-    // home button above it, and the bar centers in the width left of the cube (its 76px box
-    // plus 16px). Wider viewports keep the cube and the bar side by side. A size
-    // container is its own stacking context, so it carries the z-30 its children had.
-    <div className="@container/cad-overlay pointer-events-none absolute inset-0 z-30">
-      {/* Bottom-right of the viewport, 16px in, clear of the parts chip, the comments card,
-          and the toolbar. */}
-      <div className="pointer-events-none absolute right-4 bottom-4 z-30">
-        <CadViewCube renderer={renderer} view={view} disabled={disabled} onChange={onChange} />
+    // Equal space on either side centers the toolbar until the cube needs more room.
+    // Keep both in the same row so the cube also clears a wider toolbar with Reset or Local.
+    // Under 480px (as in the browser sidebar) the cube stacks its home button above it.
+    <div className="@container/cad-overlay pointer-events-none absolute inset-x-2 bottom-4 z-30 flex items-end gap-2 before:flex-1">
+      <div className="order-last flex flex-1 justify-end">
+        <div className="me-2">
+          <CadViewCube renderer={renderer} view={view} disabled={disabled} onChange={onChange} />
+        </div>
       </div>
-      {/* Above the comment marker layer (z-20) and opaque, so markers never show through it. */}
-      <div className="@container pointer-events-none absolute inset-x-2 bottom-4 z-30 flex justify-center @max-[480px]/cad-overlay:pe-23">
+      <div className="min-w-0">
         {status ?? (
           <div role="toolbar" aria-label="CAD camera views" className={toolbarShell}>
             {localView && (
