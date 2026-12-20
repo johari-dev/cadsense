@@ -143,7 +143,9 @@ export function CadProjectSettings({
         setError(
           isCadUserOperationError(cause) && cause.reason === "busy"
             ? "CAD is busy. Wait for agent runs and the current operation to finish."
-            : `The CAD action could not be completed. ${copy.unchanged}`,
+            : cad?.roots.some((root) => root.current !== null)
+              ? `The CAD action could not be completed. ${copy.unchanged}`
+              : "The CAD action could not be completed.",
         );
       }
     } finally {

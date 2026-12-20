@@ -1445,7 +1445,7 @@ it.layer(layer, { timeout: 120_000, excludeTestServices: true })("local CAD proj
       // so reaching this message shows SolidWorks never opened them.
       assert.strictEqual(
         missing.cad?.lastOutcome?.reason,
-        "This assembly uses files that are not in the project folder: Plate & Rib.SLDPRT. Add them, then Sync. Existing imported CAD is unchanged.",
+        "This assembly uses files that are not in the project folder: Plate & Rib.SLDPRT. Add them, then Sync.",
       );
 
       const legacy = yield* sync(missing, "cad/Legacy.SLDASM");
@@ -1458,14 +1458,14 @@ it.layer(layer, { timeout: 120_000, excludeTestServices: true })("local CAD proj
       const reason = many.cad?.lastOutcome?.reason ?? "";
       assert.isAtMost(reason.length, 256);
       assert.match(reason, /^This assembly uses files that are not in the project folder: Vendor/);
-      assert.match(reason, /… Existing imported CAD is unchanged\.$/);
+      assert.match(reason, /…$/);
 
       // Virtual components live inside the assembly, so only the real Hinge pin that the virtual
       // Joint uses is missing.
       const arm = yield* sync(many, "cad/Arm.SLDASM");
       assert.strictEqual(
         arm.cad?.lastOutcome?.reason,
-        "This assembly uses files that are not in the project folder: Hinge pin.SLDPRT. Add them, then Sync. Existing imported CAD is unchanged.",
+        "This assembly uses files that are not in the project folder: Hinge pin.SLDPRT. Add them, then Sync.",
       );
     }).pipe(Effect.scoped),
   );
@@ -1986,7 +1986,7 @@ it.layer(noSolidWorksLayer, { timeout: 120_000, excludeTestServices: true })(
         assert.strictEqual(assembly.cad?.lastOutcome?.status, "failed");
         assert.strictEqual(
           assembly.cad?.lastOutcome?.reason,
-          "Opening SolidWorks files needs SolidWorks installed on this computer. Install it, or save a STEP copy from SolidWorks and pick that. Existing imported CAD is unchanged.",
+          "Opening SolidWorks files needs SolidWorks installed on this computer. Install it, or save a STEP copy from SolidWorks and pick that.",
         );
         const part = yield* sync(assembly, "cad/Bracket.SLDPRT");
         assert.match(part.cad?.lastOutcome?.reason ?? "", /needs SolidWorks installed/);
@@ -2015,7 +2015,7 @@ it.layer(noSolidWorksLayer, { timeout: 120_000, excludeTestServices: true })(
         const project = yield* settle(projectId);
         assert.strictEqual(
           project.cad?.lastOutcome?.reason,
-          "This CAD file is over the 512 MiB import limit. Existing imported CAD is unchanged.",
+          "This CAD file is over the 512 MiB import limit.",
         );
       }).pipe(Effect.scoped),
     );

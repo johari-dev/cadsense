@@ -426,12 +426,21 @@ export const make = Effect.gen(function* () {
     remoteBlockedUntilMs = 0;
   });
 
+  /**
+   * Maps a non-2xx response to its typed error. `verifying` marks the connection check (`verify`,
+   * the only request to VERIFY_PATH with VERIFY_QUERY), where a 403 means the key lacks read
+   * access. On any other read a 403 means this account cannot open the document the read names.
+   */
   const checkResponse = Effect.fn("OnshapeConnections.checkResponse")(function* (
     response: OnshapeTransport.OnshapeTransportResponse,
+    verifying: boolean,
   ) {
     if (response.status >= 200 && response.status < 300) return;
     if (response.status === 401) return yield* new OnshapeInvalidCredentialsError();
-    if (response.status === 403) return yield* new OnshapeInsufficientPermissionsError();
+    if (response.status === 403)
+      return yield* new OnshapeInsufficientPermissionsError(
+        verifying ? {} : { refused: "document" },
+      );
     if (response.status === 402) return yield* new OnshapeAnnualQuotaExceededError();
     if (response.status >= 300 && response.status < 400) return yield* new OnshapeRedirectError();
     if (response.status === 429) {
@@ -563,7 +572,8 @@ export const make = Effect.gen(function* () {
         ),
       (reservation) => (billed || !reservation ? Effect.void : reservation.refund),
     );
-    if (responseType !== "binary" || response.status !== 307) yield* checkResponse(response);
+    if (responseType !== "binary" || response.status !== 307)
+      yield* checkResponse(response, path === VERIFY_PATH && query === VERIFY_QUERY);
     return response;
   });
 
