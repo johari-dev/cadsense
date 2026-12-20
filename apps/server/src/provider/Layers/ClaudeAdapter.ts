@@ -1420,6 +1420,9 @@ const buildUserMessageEffect = Effect.fn("buildUserMessageEffect")(function* (
 ) {
   const text = buildPromptText(input, dependencies.boundInstanceId, dependencies.modelCatalog);
   const sdkContent: Array<Record<string, unknown>> = [];
+  if (input.contextHandoff) {
+    sdkContent.push({ type: "text", text: input.contextHandoff });
+  }
   if (dependencies.guidanceUpdate) {
     sdkContent.push({ type: "text", text: dependencies.guidanceUpdate });
   }

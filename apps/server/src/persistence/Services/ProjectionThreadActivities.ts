@@ -17,6 +17,7 @@ import {
 import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
 
 import type { ProjectionRepositoryError } from "../Errors.ts";
 
@@ -44,6 +45,13 @@ export const ListProjectionThreadActivitiesByKindsInput = Schema.Struct({
 });
 export type ListProjectionThreadActivitiesByKindsInput =
   typeof ListProjectionThreadActivitiesByKindsInput.Type;
+
+export const GetLatestProjectionThreadTaskActivityInput = Schema.Struct({
+  threadId: ThreadId,
+  taskId: Schema.String,
+});
+export type GetLatestProjectionThreadTaskActivityInput =
+  typeof GetLatestProjectionThreadTaskActivityInput.Type;
 
 export const DeleteProjectionThreadActivitiesInput = Schema.Struct({
   threadId: ThreadId,
@@ -84,6 +92,15 @@ export interface ProjectionThreadActivityRepositoryShape {
   readonly listByThreadIdAndKinds: (
     input: ListProjectionThreadActivitiesByKindsInput,
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadActivity>, ProjectionRepositoryError>;
+
+  /**
+   * Read the thread's newest `task.started` or `task.progress` activity for a
+   * task whose payload carries a non-blank title (`title`, or `detail` on a
+   * start). Recovers a task's name without reading the thread's tool activity.
+   */
+  readonly getLatestTaskActivity: (
+    input: GetLatestProjectionThreadTaskActivityInput,
+  ) => Effect.Effect<Option.Option<ProjectionThreadActivity>, ProjectionRepositoryError>;
 
   /**
    * Delete projected thread activity rows by thread.

@@ -108,7 +108,7 @@ describe("draft hero submission transition", () => {
     expect(
       resolveDraftPromotionNavigationTarget({
         serverThreadRef: { environmentId, threadId },
-        serverThreadStarted: true,
+        serverTookSend: true,
         backgroundSubmissionPending: true,
       }),
     ).toBeNull();

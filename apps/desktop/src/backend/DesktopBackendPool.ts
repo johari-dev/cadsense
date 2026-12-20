@@ -200,6 +200,30 @@ export const layer = Layer.effect(
       },
     );
 
+    // Another Cadsense server (a second copy of the app, or `cadsense` from a
+    // terminal) holds this app's data folder, so the backend refused to start.
+    // The main window only opens once a backend is ready, so without this the
+    // app would sit with no window. The manager keeps retrying, so the app
+    // connects by itself once the other server stops.
+    const handlePrimaryStoreLocked = () =>
+      electronDialog
+        .showMessageBox({
+          type: "warning",
+          title: "Cadsense is already running",
+          message: "Another Cadsense server is using this app's data folder.",
+          detail:
+            "Two servers on one data folder corrupt it, so Cadsense waits for the other one to stop. Quit the other Cadsense app, or stop the cadsense server you started from a terminal. Cadsense connects by itself once it has stopped.",
+          buttons: ["OK"],
+        })
+        .pipe(
+          Effect.asVoid,
+          Effect.catch((error) =>
+            logBackendPoolWarning("failed to show the data folder in use dialog", {
+              error: error.message,
+            }),
+          ),
+        );
+
     const primary = yield* DesktopBackendManager.makeBackendInstance({
       id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
       // Keep this lazy. The pool layer is initialized before startup loads
@@ -224,6 +248,7 @@ export const layer = Layer.effect(
         ),
       onShutdown: () => desktopWindow.handleBackendNotReady,
       onPreflightFailed: handlePrimaryPreflightFailure,
+      onStoreLocked: handlePrimaryStoreLocked,
     });
 
     const instancesRef = yield* SynchronizedRef.make<

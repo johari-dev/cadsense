@@ -18,7 +18,7 @@ const rows = [
     body: "Resolve, discuss or dismiss each comment. Discuss starts a chat about it. A dismiss reason becomes a rule every later review reads, so the same false alarm doesn't come back.",
     link: { label: "What happens to a wrong comment", href: "#faq-wrong" },
     captures: [
-      { name: "triage", width: 338, height: 488, alt: "Comment 7, a nit about a beam break sensor overlapping its mount, with a dismiss reason being typed" },
+      { name: "triage", width: 338, height: 548, alt: "Comment 2, a question about belts missing from the model, with the dismiss reason \"Belts come in the next revision\" being typed" },
       { name: "ask", width: 724, height: 110, alt: "The chat box: ask about this model or describe a change" },
     ],
   },
@@ -167,10 +167,11 @@ const rows = [
     width: 43%;
   }
 
+  /* Narrow and high enough that its Confirm row clears the chat box below it. */
   .triage {
     left: 8%;
-    top: 8%;
-    width: 46%;
+    top: 4%;
+    width: 42%;
   }
 
   /* Below the triage card, so the card's Confirm row stays visible. */

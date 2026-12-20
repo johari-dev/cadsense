@@ -279,6 +279,7 @@ import { proposedPlanTitle } from "../../proposedPlan";
 import {
   applyProviderInstanceSettings,
   deriveProviderInstanceEntries,
+  isProviderInstancePickerReady,
   NO_PROVIDER_MODEL_SELECTION,
   resolveProviderDriverKindForInstanceSelection,
   resolveSelectableProviderInstanceEntry,
@@ -585,7 +586,6 @@ export interface ChatComposerProps {
   runtimeMode: RuntimeMode;
 
   // Provider / model
-  lockedProvider: ProviderDriverKind | null;
   providerStatuses: ServerProvider[];
   activeProjectDefaultModelSelection: ModelSelection | null | undefined;
   activeThreadModelSelection: ModelSelection | null | undefined;
@@ -674,7 +674,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeTasksProgress,
     activeTaskSteps,
     runtimeMode,
-    lockedProvider,
     providerStatuses,
     activeProjectDefaultModelSelection,
     activeThreadModelSelection,
@@ -872,7 +871,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     null;
   const explicitSelectedInstanceId = selectedProviderByThreadId ?? threadProvider;
 
-  const unlockedSelectedProvider =
+  const requestedDriverKind: ProviderDriverKind =
     resolveProviderDriverKindForInstanceSelection(
       providerInstanceEntries,
       providerStatuses,
@@ -880,37 +879,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ) ??
     providerInstanceEntries[0]?.driverKind ??
     ProviderDriverKind.make("unconfigured");
-  const requestedDriverKind: ProviderDriverKind = lockedProvider ?? unlockedSelectedProvider;
-  const lockedContinuationGroupKey = useMemo((): string | null => {
-    if (!lockedProvider || !activeThread) return null;
-    const lockedInstanceId =
-      activeThread.session?.providerInstanceId ?? activeThreadModelSelection?.instanceId;
-    if (!lockedInstanceId) return null;
-    return (
-      providerInstanceEntries.find((entry) => entry.instanceId === lockedInstanceId)
-        ?.continuationGroupKey ?? null
-    );
-  }, [
-    activeThread,
-    activeThreadModelSelection?.instanceId,
-    lockedProvider,
-    providerInstanceEntries,
-  ]);
 
-  // Resolve which configured instance the composer is currently targeting.
-  // Priority:
-  //   1. The composer draft's `activeProvider` — the user's unsaved pick
-  //      from the model picker (must win, otherwise the UI appears to
-  //      ignore picker selections).
-  //   2. Thread's persisted instance id (server-side saved selection).
-  //   3. Project default's instance id.
-  //   4. First enabled entry matching the current driver kind.
-  //   5. First enabled entry overall / default instance for the kind.
-  //
+  // Once a session exists, only an explicit pick can send the conversation to another
+  // instance. Project defaults and sticky selections are for new chats.
   const selectedInstanceId = useMemo<ProviderInstanceId>(() => {
+    if (activeThread?.session) {
+      const picked = composerDraft.modelSelectionExplicit ? composerDraft.activeProvider : null;
+      return (
+        picked ??
+        activeThread.session.providerInstanceId ??
+        activeThreadModelSelection?.instanceId ??
+        NO_PROVIDER_MODEL_SELECTION.instanceId
+      );
+    }
     const candidates: Array<string | null | undefined> = [
       composerDraft.activeProvider,
-      activeThread?.session?.providerInstanceId,
       activeThreadModelSelection?.instanceId,
       activeProjectDefaultModelSelection?.instanceId,
     ];
@@ -920,38 +903,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         (entry) => entry.instanceId === candidate && entry.enabled && entry.isAvailable,
       );
       if (match) {
-        // When locked to a specific driver kind, ignore persisted instance
-        // ids from a different kind or continuation group.
-        if (lockedProvider && match.driverKind !== lockedProvider) continue;
-        if (
-          lockedContinuationGroupKey &&
-          match.continuationGroupKey !== lockedContinuationGroupKey
-        ) {
-          continue;
-        }
         return match.instanceId;
       }
     }
-    const compatibleEntries = providerInstanceEntries.filter(
-      (entry) =>
-        (!lockedProvider || entry.driverKind === lockedProvider) &&
-        (!lockedContinuationGroupKey || entry.continuationGroupKey === lockedContinuationGroupKey),
-    );
-    const requestedDriverEntries = compatibleEntries.filter(
+    const requestedDriverEntries = providerInstanceEntries.filter(
       (entry) => entry.driverKind === requestedDriverKind,
     );
     return (
       resolveSelectableProviderInstanceEntry(requestedDriverEntries, undefined)?.instanceId ??
-      resolveSelectableProviderInstanceEntry(compatibleEntries, undefined)?.instanceId ??
+      resolveSelectableProviderInstanceEntry(providerInstanceEntries, undefined)?.instanceId ??
       NO_PROVIDER_MODEL_SELECTION.instanceId
     );
   }, [
     activeProjectDefaultModelSelection?.instanceId,
-    activeThread?.session?.providerInstanceId,
+    activeThread?.session,
     activeThreadModelSelection?.instanceId,
     composerDraft.activeProvider,
-    lockedContinuationGroupKey,
-    lockedProvider,
+    composerDraft.modelSelectionExplicit,
     providerInstanceEntries,
     requestedDriverKind,
   ]);
@@ -963,7 +931,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     () => providerInstanceEntries.find((entry) => entry.instanceId === selectedInstanceId),
     [providerInstanceEntries, selectedInstanceId],
   );
-  const noProviderAvailable = selectedProviderEntry === undefined;
+  const noProviderAvailable = !selectedProviderEntry?.enabled || !selectedProviderEntry.isAvailable;
   const resolvedCompactDisabledReason =
     compactDisabledReason ?? (noProviderAvailable ? "Compacting is unavailable right now" : null);
   // The driver kind follows the instance that will actually run the turn,
@@ -3140,7 +3108,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     edge sits as far from the composer edge as send's or stop's right edge
                     (COMPOSER_ICON_ACTION_CLASS_NAME). It truncates before send gives up width. */}
                 <div className="-ms-px flex min-w-0 flex-1 items-center gap-1">
-                  {noProviderAvailable ? (
+                  {noProviderAvailable &&
+                  !providerInstanceEntries.some(isProviderInstancePickerReady) ? (
                     <Button
                       type="button"
                       size="sm"
@@ -3157,8 +3126,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       compact={isComposerFooterCompact}
                       activeInstanceId={selectedInstanceId}
                       model={selectedModelForPickerWithCustomFallback}
-                      lockedProvider={lockedProvider}
-                      lockedContinuationGroupKey={lockedContinuationGroupKey}
                       instanceEntries={providerInstanceEntries}
                       keybindings={keybindings}
                       modelOptionsByInstance={modelOptionsByInstance}

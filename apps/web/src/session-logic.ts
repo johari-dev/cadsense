@@ -5,6 +5,7 @@ import { isBackgroundTaskActivity } from "@cadsense/client-runtime/state/subagen
 import {
   CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY,
   CAD_BRIEF_PROPOSED_ACTIVITY,
+  TURN_INTERRUPTED_ACTIVITY,
   CadBriefProposalCard,
   CadBriefProposalResolved,
   type CadBriefProposalOutcome,
@@ -200,7 +201,32 @@ export type TimelineEntry =
       kind: "work";
       createdAt: string;
       entry: WorkLogEntry;
-    };
+    }
+  | TurnStopEntry;
+
+/** A turn the user stopped. It renders as a "You stopped this response" note at the turn's end. */
+export interface TurnStopEntry {
+  id: string;
+  kind: "turn-stopped";
+  createdAt: string;
+  turnId: TurnId;
+}
+
+/** The turn an entry belongs to. User messages belong to no turn. */
+export function timelineEntryTurnId(entry: TimelineEntry): TurnId | null {
+  switch (entry.kind) {
+    case "message":
+      return entry.message.role === "assistant" ? (entry.message.turnId ?? null) : null;
+    case "turn-plan":
+      return entry.turnPlan.turnId;
+    case "proposed-plan":
+      return entry.proposedPlan.turnId;
+    case "work":
+      return entry.entry.turnId ?? null;
+    case "turn-stopped":
+      return entry.turnId;
+  }
+}
 
 export function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
   if (entry.tone === "tool" || entry.tone === "thinking" || entry.tone === "error") {
@@ -400,6 +426,10 @@ export function deriveActiveWorkStartedAt(
   sendStartedAt: string | null,
   latestUserMessageAt: string | null = null,
 ): string | null {
+  // A starting session is starting the latest message's turn, even for a view that did not send it.
+  if (session?.status === "starting") {
+    return sendStartedAt ?? latestUserMessageAt;
+  }
   const runningTurnId = session?.status === "running" ? session.activeTurnId : null;
   if (runningTurnId !== null) {
     if (latestTurn?.turnId === runningTurnId) {
@@ -900,6 +930,8 @@ export function deriveWorkLogEntries(
   const entries: DerivedWorkLogEntry[] = [];
   for (const activity of ordered) {
     if (activity.kind === CAD_BRIEF_PROPOSAL_RESOLVED_ACTIVITY) continue;
+    // Stops render as their own timeline entries (deriveTurnStops), not as log rows.
+    if (activity.kind === TURN_INTERRUPTED_ACTIVITY) continue;
     // A start shows a call while it runs (Codex sends nothing else until completion), so it is
     // kept only when its call id lets the completion merge into the same row.
     if (activity.kind === "tool.started" && extractToolCallId(asRecord(activity.payload)) === null)
@@ -1918,11 +1950,58 @@ function compareActivityLifecycleRank(kind: string): number {
   return 1;
 }
 
+/** One entry per turn the user stopped, from the server's `turn.interrupted` activities. */
+export function deriveTurnStops(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+): TurnStopEntry[] {
+  const stops = new Map<TurnId, TurnStopEntry>();
+  for (const activity of [...activities].toSorted(compareActivitiesByOrder)) {
+    // A second press of Stop on the same turn adds nothing.
+    if (activity.kind !== TURN_INTERRUPTED_ACTIVITY || !activity.turnId) continue;
+    if (stops.has(activity.turnId)) continue;
+    stops.set(activity.turnId, {
+      id: activity.id,
+      kind: "turn-stopped",
+      createdAt: activity.createdAt,
+      turnId: activity.turnId,
+    });
+  }
+  return [...stops.values()];
+}
+
+/**
+ * Moves each stop entry to just after the last entry of its turn. A provider settles a stopped
+ * turn after the stop request (the partial reply, the cut-off tool call), and that output must
+ * sit above the note. A stop whose turn has no output keeps its own place in time.
+ */
+function placeTurnStopsAtTurnEnd(entries: ReadonlyArray<TimelineEntry>): TimelineEntry[] {
+  const lastIndexByTurnId = new Map<TurnId, number>();
+  entries.forEach((entry, index) => {
+    const turnId = timelineEntryTurnId(entry);
+    if (turnId !== null && entry.kind !== "turn-stopped") lastIndexByTurnId.set(turnId, index);
+  });
+  const stopsAfterIndex = new Map<number, TimelineEntry[]>();
+  const placed: TimelineEntry[] = [];
+  entries.forEach((entry, index) => {
+    if (entry.kind === "turn-stopped") {
+      const turnEnd = lastIndexByTurnId.get(entry.turnId);
+      if (turnEnd !== undefined && turnEnd > index) {
+        stopsAfterIndex.set(turnEnd, [...(stopsAfterIndex.get(turnEnd) ?? []), entry]);
+        return;
+      }
+    }
+    placed.push(entry);
+    placed.push(...(stopsAfterIndex.get(index) ?? []));
+  });
+  return placed;
+}
+
 export function deriveTimelineEntries(
   messages: ReadonlyArray<ChatMessage>,
   proposedPlans: ReadonlyArray<ProposedPlan>,
   workEntries: ReadonlyArray<WorkLogEntry>,
   turnPlans: ReadonlyArray<TurnPlanEntry> = [],
+  turnStops: ReadonlyArray<TurnStopEntry> = [],
 ): TimelineEntry[] {
   const messageRows: TimelineEntry[] = messages.map((message) => ({
     id: message.id,
@@ -1948,8 +2027,10 @@ export function deriveTimelineEntries(
     createdAt: entry.createdAt,
     entry,
   }));
-  return [...messageRows, ...proposedPlanRows, ...turnPlanRows, ...workRows].toSorted((a, b) =>
-    a.createdAt.localeCompare(b.createdAt),
+  return placeTurnStopsAtTurnEnd(
+    [...messageRows, ...proposedPlanRows, ...turnPlanRows, ...workRows, ...turnStops].toSorted(
+      (a, b) => a.createdAt.localeCompare(b.createdAt),
+    ),
   );
 }
 
