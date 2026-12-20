@@ -375,15 +375,23 @@ The server the desktop app runs. In standalone mode the host starts the same ser
     the root, over the websocket or `POST /api/orchestration/dispatch`, and
     `localCad.projects.create`), `filesystem.browse`, `shell.openInFileManager`,
     `server.getProcessDiagnostics` (it lists command lines) and `server.signalProcess`.
+  - Full access: a `thread.create`, `thread.runtime-mode.set` or `thread.turn.start` (its own
+    mode, or the thread its bootstrap creates) in `full-access` is refused. The refusal's message
+    is "Full access runs only from Cadsense desktop. Pick another mode, or send this from the
+    desktop.", which the sidebar shows as it is, in the thread's error banner. The other modes
+    pass. The desktop is not asked to confirm anything.
   - `server.updateSettings` is refused when it sets a provider's binary, home or launch
     arguments, the provider instances (they carry environment variables), the trace export
-    URLs, or turns the agents' browser on. Other settings pass.
+    URLs, or turns the agents' browser on. Other settings pass. The app shows "Do this in
+    Cadsense desktop." for that refusal (`settingsSaveRefusalMessage` in
+    `apps/web/src/hooks/useSettings.ts`), and drops the change.
   - A refusal is the RPC's `EnvironmentAuthorizationError` (HTTP: 403) naming
     `environment:admin`.
-  - Still allowed, because the sidebar uses them: threads and turns in a project (the agent runs
-    shell commands there, in the runtime mode the user picks), the project's files, the Onshape
-    and CAD RPCs, provider sign-in and install, previews, keybindings, Onshape API-key
-    connections, and feedback. See "Known limits".
+  - Still allowed, because the sidebar uses them: threads and turns in a project in any mode but
+    Full access (the agent runs shell commands there), the project's files, the Onshape and CAD
+    RPCs, provider sign-in and install, previews, keybindings, Onshape API-key connections
+    (create, rename, replace keys, remove; keys are never read back), and feedback. See "Known
+    limits".
 - It has a session id of its own (`browser-extension-<uuid>`) and the subject
   `browser-extension`, so the server's view of who is connected (the client leases of
   `BackgroundPolicy`) tells it apart from the desktop (`desktop-local`). A websocket ticket it
@@ -723,15 +731,16 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 - **The pages' credential runs the app inside its projects.** It lacks `environment:admin`, so
   the server refuses it file RPCs outside a registered project's root (and any root that holds
   the server's base dir), registering a folder as a project, folder browsing, the file manager,
-  process command lines and signals, and the settings that decide what the server launches or
-  where it sends traces (see "Server"). The file RPCs cannot reach `runtime/server.json`, so the
-  credential does not lead to the desktop's token that way.
+  process command lines and signals, threads and turns in Full access, and the settings that
+  decide what the server launches or where it sends traces (see "Server"). The file RPCs cannot
+  reach `runtime/server.json`, so the credential does not lead to the desktop's token that way.
+  Changing a project's folder and provider setup stay in the desktop.
   `apps/server/src/auth/extensionSessionScope.test.ts` checks this through a real server.
 - **It still drives agents.** Starting a thread and a turn in a project is what the sidebar is
-  for, and an agent runs shell commands as the user. A turn in "Full access", or one an
-  automatic reviewer approves, can read any file the user can, `runtime/server.json` included.
-  So script that holds the credential can still reach the user's authority through an agent,
-  more slowly and visibly in the thread. See "Known limits".
+  for, and an agent runs shell commands as the user. Full access is refused, but a turn in
+  another mode that the user or an automatic reviewer approves can still read any file the user
+  can, `runtime/server.json` included. So script that holds the credential can still reach the
+  user's authority through an agent, more slowly and visibly in the thread. See "Known limits".
 - **The desktop's long-lived token never sits in the browser.** The host reads it from
   `server.json` and uses it only to prove the server, give it the relay, and issue and revoke the
   pages' credentials. No message to the browser and no address of a page holds it. The
@@ -938,14 +947,18 @@ brings back the Cadsense button.
 - The sidebar's update row keeps its dismissal in the local storage of the server's origin. The
   desktop's server is on port 3773 unless that port is taken. On another port the row shows
   again.
-- The pages' credential still starts agent turns, which run shell commands as the user, in any
-  runtime mode, "Full access" included. An agent can read `runtime/server.json` and so the
-  desktop's token. Only the desktop's own UI keeps that from script in a page. The other
-  allowed acts that matter: provider install and sign-in run the vendor's fixed commands, and
-  an Onshape API-key connection can be created or have its keys replaced (not read).
+- The pages' credential still starts agent turns, which run shell commands as the user, in every
+  mode but Full access. The desktop does not confirm them. An agent whose command the user or an
+  automatic reviewer approves can read `runtime/server.json` and so the desktop's token. The
+  other allowed acts that matter: provider install and sign-in run the vendor's fixed commands,
+  and an Onshape API-key connection can be created or have its keys replaced (never read), so
+  script in a page could point a project at another account's key.
+- A thread the desktop set to Full access runs its next turn from the sidebar only after the
+  user picks another mode: the sidebar's turn carries the thread's mode, and is refused.
 - The settings the page may not change are refused by key. The settings screen, which the
-  sidebar can open, sends a provider's whole entry when it resets one, so that reset fails from
-  the sidebar and works in the desktop.
+  sidebar can open, sends a provider's whole entry when it resets or adds one, so those fail
+  from the sidebar with "Do this in Cadsense desktop." and work in the desktop. Changing a
+  project's folder is refused too. The app has no control that sends it, so nothing shows.
 - The root check and the file RPC run one after the other, and a write checks real paths before
   it writes. A folder swapped for a symlink in between can still lead out. That needs a program
   that runs as the user, which can read the token anyway.
