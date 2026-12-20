@@ -60,7 +60,14 @@ const model: OrchestrationReadModel = {
     },
   ],
 };
-const run = (input: { operating?: boolean; pinned?: boolean; targetOnly?: boolean }) => {
+const run = (input: {
+  operating?: boolean;
+  pinned?: boolean;
+  targetOnly?: boolean;
+  /** The project is not removed, and its root is the one every listed snapshot is of. */
+  active?: boolean;
+  baselines?: readonly string[];
+}) => {
   const removed: string[] = [];
   const protectedIds: string[] = [];
   const query = ProjectionSnapshotQuery.of({
@@ -83,7 +90,19 @@ const run = (input: { operating?: boolean; pinned?: boolean; targetOnly?: boolea
                 },
               })),
             }
-          : model,
+          : input.active
+            ? {
+                ...model,
+                projects: model.projects.map((project) => ({
+                  ...project,
+                  deletedAt: null,
+                  cad: {
+                    ...project.cad!,
+                    roots: project.cad!.roots.map((root) => ({ ...root, rootId: "root" })),
+                  },
+                })),
+              }
+            : model,
       ),
     getProjectShellById: unused,
     getActiveProjectIdByOnshapeSource: unused,
@@ -131,7 +150,7 @@ const run = (input: { operating?: boolean; pinned?: boolean; targetOnly?: boolea
   return {
     removed,
     protectedIds,
-    effect: pruneCadSnapshots(input.targetOnly ? projectId : undefined).pipe(
+    effect: pruneCadSnapshots(input.targetOnly ? projectId : undefined, input.baselines).pipe(
       Effect.provideService(CadSnapshotStore, store),
       Effect.provideService(ProjectionSnapshotQuery, query),
     ),
@@ -144,6 +163,25 @@ it.effect("retains current and rollback even for removed projects whose data was
     yield* h.effect;
     assert.deepEqual(h.removed, [snapshot.obsolete]);
     assert.deepEqual(h.protectedIds, [snapshot.current, snapshot.rollback]);
+  }),
+);
+it.effect("retains a sync's baseline while its root is a root of a project not removed", () =>
+  Effect.gen(function* () {
+    const h = run({ targetOnly: true, active: true, baselines: [snapshot.obsolete] });
+    yield* h.effect;
+    // Nothing else of the project is obsolete, so retention removes nothing.
+    assert.deepEqual(h.removed, []);
+  }),
+);
+it.effect("does not retain a baseline of a removed project or of another project's root", () =>
+  Effect.gen(function* () {
+    const removed = run({ targetOnly: true, baselines: [snapshot.obsolete] });
+    yield* removed.effect;
+    assert.deepEqual(removed.removed, [snapshot.obsolete]);
+    // `other` is of a project that has no such root.
+    const elsewhere = run({ active: true, baselines: [snapshot.other] });
+    yield* elsewhere.effect;
+    assert.sameMembers(elsewhere.removed, [snapshot.obsolete, snapshot.other]);
   }),
 );
 it.effect("does not collect a project's publication while its operation is still reserved", () =>

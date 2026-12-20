@@ -276,8 +276,12 @@ export const make = Effect.gen(function* () {
   const analytics = yield* AnalyticsService;
   const scope = yield* Scope.Scope;
   const jobs = new Map<string, { projectId: ProjectId; fiber: Fiber.Fiber<void> }>();
+  // Each Onshape route's last snapshot of a root stays too. One that cannot be read is pruned, which
+  // costs only that route's next sync of an edit: it downloads the model in full.
   const prune = (projectId?: ProjectId) =>
-    pruneCadSnapshots(projectId).pipe(
+    acquisition.baselines().pipe(
+      Effect.orElseSucceed(() => []),
+      Effect.flatMap((baselines) => pruneCadSnapshots(projectId, baselines)),
       Effect.provideService(CadSnapshotStore, store),
       Effect.provideService(ProjectionSnapshotQuery, query),
       Effect.catch(() => Effect.logWarning("CAD storage cleanup is pending a local retry.")),

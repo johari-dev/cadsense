@@ -13,6 +13,7 @@ import {
   createCadSceneBudget,
   measureCadGeometry,
 } from "@cadsense/shared/cadSceneBudget";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -128,6 +129,8 @@ const studioRevisions = (response: unknown) =>
   });
 type DraftPart = CadSnapshotDraft["parts"][number];
 type PartMetadata = NonNullable<DraftPart["metadata"]>;
+const partsByKey = (draft: CadSnapshotDraft): ReadonlyMap<string, DraftPart> =>
+  new Map(draft.parts.map((part) => [part.geometryKey, part]));
 /** A part evaluated at the root document's workspace, whose geometry key changes with every edit. */
 const isWorkspacePart = (part: DraftPart, documentId: string) =>
   part.source.documentId === documentId && part.source.documentVersion === null;
@@ -321,6 +324,10 @@ export const makeBulkAcquisition = Effect.gen(function* () {
   /**
    * Fetches and stores the source geometry of `batches`, several at a time. `onAsset` receives
    * each stored part in no fixed order. `beforeBatch` runs as each batch starts, for progress.
+   *
+   * `described` gives the parts as stored, with the metadata their look comes from, by geometry
+   * key: `draft`'s own parts unless given. A batch waits for it only once its geometry is in, so
+   * the download can start while the metadata still loads.
    */
   const fetchAndStore = <E, R>(
     operation: OnshapeOperation,
@@ -328,6 +335,7 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     batches: readonly (readonly DraftPart[])[],
     beforeBatch: Effect.Effect<void>,
     onAsset: (asset: Effect.Success<ReturnType<typeof storeAsset>>) => Effect.Effect<void, E, R>,
+    described: Effect.Effect<ReadonlyMap<string, DraftPart>> = Effect.succeed(partsByKey(draft)),
   ) =>
     Effect.forEach(
       batches,
@@ -335,8 +343,14 @@ export const makeBulkAcquisition = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* beforeBatch;
           const geometry = yield* fetchSourceGeometry(operation, draft, batch);
+          const parts = yield* described;
           for (const part of batch)
-            yield* onAsset(yield* storeAsset(part, geometry.get(part.geometryKey)!));
+            yield* onAsset(
+              yield* storeAsset(
+                parts.get(part.geometryKey) ?? part,
+                geometry.get(part.geometryKey)!,
+              ),
+            );
         }),
       { concurrency: sourceGeometry(operation.fetchProfile).concurrency, discard: true },
     );
@@ -358,9 +372,12 @@ export const makeBulkAcquisition = Effect.gen(function* () {
     // an export the key had not finished would be submitted again, all on metered calls.
     //
     // A route's checkpoint names a snapshot only while the store still has it, which retention
-    // decides (`pruneCadSnapshots`: a root's current and rollback snapshots). So a route finds
-    // its own snapshot after one sync on the other route, and not after two that both changed
-    // the root. Then it syncs in full, as it did before.
+    // decides (`pruneCadSnapshots`). Retention keeps the snapshot each complete checkpoint names
+    // (`OnshapeSyncState.baselines`) beside a root's current and rollback ones, so a route finds
+    // its own snapshot after any number of syncs on the other route. Without that, two syncs on
+    // the other route that both changed the root pruned it, and the route's next sync of an edit
+    // downloaded the whole model again: 28 calls in 10 seconds on a real model, measured December
+    // 2026, where its baseline needs 2. A route whose snapshot is gone anyway syncs in full.
     //
     // A model that did not change gets no second snapshot when the route changes: the sync keeps
     // the one the other route made of this revision (`elsewhere`, below).
@@ -497,14 +514,19 @@ export const makeBulkAcquisition = Effect.gen(function* () {
               .map((asset) => [asset.geometryKey, asset]),
           );
           let carried = new Map<string, { asset: CadGeometryAsset; metadata: PartMetadata }>();
+          // Parts stored while the BOM loaded, by geometry key.
+          const fetched = new Map<string, CadGeometryAsset>();
           if (root.kind === "assembly") {
             // Workspace keys change with every edit, so unchanged studios are found by their
             // revisions instead. Read them when a workspace part needs geometry, or to keep this
             // root's baseline when another root already stored every part at this revision.
+            // Without them, the next sync of an edit fetches every studio again. A metered sync
+            // reads them for that only when its last snapshot had them, which keeps a key's first
+            // sync at the calls it made before; an unmetered one always does, for one quick read.
             const workspace = required.filter((part) => isWorkspacePart(part, root.documentId));
             if (
               workspace.some((part) => !reusable.has(part.geometryKey)) ||
-              (workspace.length > 0 && last?.studios !== undefined)
+              (workspace.length > 0 && (last?.studios !== undefined || profile === "unmetered"))
             )
               studios = Option.getOrUndefined(
                 studioRevisions(
@@ -528,25 +550,63 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             // Metadata lives with each part's source: a studio revision changes with part
             // properties too, and linked versions never change. Read the BOM only when some
             // part's source changed.
-            draft =
-              required.length > 0 && required.every((part) => carried.has(part.geometryKey))
-                ? {
-                    ...draft,
-                    parts: draft.parts.map((part) => {
-                      const metadata = carried.get(part.geometryKey)?.metadata;
-                      return metadata ? { ...part, metadata } : part;
-                    }),
-                  }
-                : yield* acquireSnapshotMetadata(
-                    draft,
-                    (path, query = "") => read({ path, query }),
-                    response,
-                  );
-            const parts = new Map(draft.parts.map((part) => [part.geometryKey, part]));
+            if (required.length > 0 && required.every((part) => carried.has(part.geometryKey)))
+              draft = {
+                ...draft,
+                parts: draft.parts.map((part) => {
+                  const metadata = carried.get(part.geometryKey)?.metadata;
+                  return metadata ? { ...part, metadata } : part;
+                }),
+              };
+            else {
+              const metadata = acquireSnapshotMetadata(
+                draft,
+                (path, query = "") => read({ path, query }),
+                response,
+              );
+              // The definition names every part, and the BOM adds only how each looks. A profile
+              // that never exports fetches what is neither stored nor carried while the BOM
+              // loads, which took 6.4 of a 19.7 second first import of a real model (measured
+              // December 2026), and stores each part once its look is known.
+              const early = sourceGeometry(profile).skipExport
+                ? required.filter(
+                    (part) => !reusable.has(part.geometryKey) && !carried.has(part.geometryKey),
+                  )
+                : [];
+              if (early.length === 0) draft = yield* metadata;
+              else {
+                const described = yield* Deferred.make<ReadonlyMap<string, DraftPart>>();
+                [draft] = yield* Effect.all(
+                  [
+                    metadata.pipe(
+                      Effect.tap((withMetadata) =>
+                        Deferred.succeed(described, partsByKey(withMetadata)),
+                      ),
+                    ),
+                    fetchAndStore(
+                      operation,
+                      draft,
+                      sourceGeometryBatches(profile, draft, early),
+                      Effect.suspend(() =>
+                        progress.step("downloading", {
+                          done: required.length - early.length + fetched.size,
+                          total: required.length,
+                        }),
+                      ),
+                      (asset) => Effect.sync(() => fetched.set(asset.geometryKey, asset)),
+                      Deferred.await(described),
+                    ),
+                  ],
+                  { concurrency: 2 },
+                );
+              }
+            }
+            const parts = partsByKey(draft);
             for (const [key, { asset, metadata }] of carried)
               if (!reusable.has(key) && sameLook(metadata, parts.get(key)?.metadata))
                 reusable.set(key, asset);
           }
+          for (const [key, asset] of fetched) reusable.set(key, asset);
           const missing = draft.parts.filter(
             (part) => part.geometryRequired && !reusable.has(part.geometryKey),
           );

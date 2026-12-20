@@ -39,6 +39,28 @@
  * 14. Two snapshots of one tessellation compare otherwise than before, where bytes decide.
  * 15. One route knew the studios' revisions and the other did not (that read failed), and the
  *     parts read changed though the document did not move.
+ *
+ * What a browser sync after the first import fetches (the last `describe`). Measured December
+ * 2026 on a real model, a sync after one suppressed instance made 28 calls in 10 seconds: the
+ * definition, the elements list, the BOM, and the geometry of every Part Studio again.
+ *
+ * 16. The browser's last snapshot is pruned once the key syncs two edits in a row (retention keeps
+ *     a root's current and rollback snapshots), so the browser's next sync of an edit has no
+ *     baseline: it reads the BOM and fetches every studio again, parts linked at a version too.
+ * 17. A route's first sync found every root-document part stored already (another project synced
+ *     this revision), so it read no studio revisions, and its next sync of an edit fetches every
+ *     studio again.
+ * 18. An edit of the assembly alone (an instance suppressed) reads the BOM or fetches geometry.
+ * 19. An edit in one Part Studio fetches the other studios, or parts linked at a version.
+ * 20. An edit in one Part Studio is missed: its parts keep the old geometry, or they do not read
+ *     "geometry-changed" in the diff. Or parts of studios that did not change read changed.
+ * 21. A part whose configuration changes in the assembly, in a studio that did not change, keeps
+ *     the geometry of its old configuration.
+ * 22. Parts of one studio in one configuration take more than one call. Or parts of two
+ *     configurations share a call, which cannot say two configurations.
+ * 23. Geometry waits for the BOM, though the definition already names every part it fetches: on
+ *     the real model the BOM took 6.4 of a first import's 19.7 seconds.
+ * 24. The key's syncs make other calls than before (every `describe` above checks them).
  */
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
@@ -47,6 +69,8 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   type CadSnapshotManifest,
+  initialCadProjectState,
+  type OrchestrationReadModel,
   OnshapeAnnualQuotaExceededError,
   OnshapeInsufficientPermissionsError,
   OnshapeInvalidCredentialsError,
@@ -69,8 +93,10 @@ import * as Duration from "effect/Duration";
 import { cadCommentOutdatedCheck } from "../cad/CadCommentOutdated.ts";
 import { diffCadManifests } from "../cad/CadDiff.ts";
 import { normalizeCadGeometry } from "../cad/CadGeometry.ts";
+import { pruneCadSnapshots } from "../cad/CadSnapshotRetention.ts";
 import { layerTest, ServerConfig } from "../config.ts";
 import * as Store from "../cad/CadSnapshotStore.ts";
+import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type {
   OnshapeJsonMethod,
   OnshapeOperation,
@@ -102,6 +128,7 @@ const decodeMaterials = Schema.decodeUnknownSync(
   ),
 );
 const unused = () => Effect.die("Unexpected operation");
+const NOW = "2026-12-19T00:00:00.000Z";
 /** Part Studio of each part, by index. Studio 0 is the fixture's own. */
 type StudioOf = (part: number) => number;
 const oneStudio: StudioOf = () => 0;
@@ -130,8 +157,10 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
         itemSource: {
           documentId: part.documentId,
           elementId: part.elementId,
-          wvmType: "v",
-          wvmId: part.documentVersion,
+          // A part of the root's workspace is at its microversion, as `includeItemMicroversions`
+          // reports it; a linked one at its version.
+          wvmType: part.documentVersion ? "v" : "m",
+          wvmId: part.documentVersion ?? part.documentMicroversion,
           configuration: part.configuration,
           fullConfiguration: part.fullConfiguration,
           distinctConfigurations: [] as string[],
@@ -164,7 +193,15 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       failElements: false,
       /** Onshape answers the elements list with something the sync carries on without. */
       unreadableElements: false,
+      /** The BOM answers only once geometry is downloading, or after a thousand turns. */
+      slowBom: false,
+      /** Studio geometry in the parts' authored gray, which their opacity applies to. */
+      grayMaterial: false,
     };
+    /** Geometry edits of a Part Studio, by element ID: each moves a vertex of its parts. */
+    const geometryEdits = new Map<string, number>();
+    /** When the BOM starts and ends, and when each geometry download starts. */
+    const timeline: Array<"bom:start" | "bom:end" | "geometry"> = [];
     // The same triangle at the browser route's coarser tolerance: one vertex is elsewhere, so
     // the bytes differ from the key route's, as two tessellations of one shape do.
     const coarseBuffer = Buffer.from(
@@ -176,6 +213,18 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
         uri: `data:application/octet-stream;base64,${coarseBuffer.toString("base64")}`,
       },
     ];
+    /** The triangle with its third vertex at `x`: an edit moves it a tenth for each edit. */
+    const editedBuffers = (x: number) => {
+      const buffer = Buffer.from(
+        new Float32Array([0, 0, 0, 1, 0, 0, x, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1]).buffer,
+      );
+      return [
+        {
+          byteLength: buffer.length,
+          uri: `data:application/octet-stream;base64,${buffer.toString("base64")}`,
+        },
+      ];
+    };
     // Root-document elements and their revisions, as the elements list reports them.
     const elements = [
       { id: bulkInput.root.elementId, elementType: "ASSEMBLY", microversionId: "a".repeat(24) },
@@ -246,6 +295,12 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
               : translationDone;
           }
           if (request.path.endsWith("/bom")) {
+            timeline.push("bom:start");
+            for (let turn = 0; options.slowBom && turn < 1000; turn++) {
+              if (timeline.lastIndexOf("geometry") > timeline.lastIndexOf("bom:start")) break;
+              yield* Effect.yieldNow;
+            }
+            timeline.push("bom:end");
             if (bulkMetadata.failure) return yield* bulkMetadata.failure;
             const response = assemblyMetadata();
             bulkMetadata.change(response);
@@ -277,6 +332,9 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
           if (options.failDownload) return yield* new OnshapeRateLimitError({});
           if (request.beforeChunk) yield* request.beforeChunk(fixture.bytes.length);
           if (request.path.endsWith("/gltf")) {
+            timeline.push("geometry");
+            const coarse = new URLSearchParams(request.query).get("chordTolerance") === "0.001";
+            const edits = geometryEdits.get(/\/e\/([^/]+)/.exec(request.path)?.[1] ?? "") ?? 0;
             const batch = request.path.includes("/partstudios/");
             if (batch && options.batchFailure) return yield* options.batchFailure;
             const partId = batch
@@ -300,9 +358,24 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
               new TextEncoder().encode(
                 encodeFixture({
                   ...fixture.gltf,
-                  ...(new URLSearchParams(request.query).get("chordTolerance") === "0.001"
-                    ? { buffers: coarseBuffers }
+                  ...(options.grayMaterial
+                    ? {
+                        materials: [
+                          {
+                            pbrMetallicRoughness: {
+                              baseColorFactor: [64 / 255, 64 / 255, 64 / 255, 1],
+                              metallicFactor: 0,
+                              roughnessFactor: 0.7,
+                            },
+                          },
+                        ],
+                      }
                     : {}),
+                  ...(edits > 0
+                    ? { buffers: editedBuffers((coarse ? 0.5 : 0) + edits / 10) }
+                    : coarse
+                      ? { buffers: coarseBuffers }
+                      : {}),
                   nodes: fixture.gltf.nodes.slice(0, count),
                   scenes: [{ nodes }],
                 }),
@@ -320,22 +393,94 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
         }),
     });
     // Rebuild both services for every attempt to test actual on-disk recovery, not an in-memory memo.
+    const makeAcquisition = Effect.gen(function* () {
+      const syncState = yield* SyncState.make.pipe(
+        Effect.provideService(Store.CadSnapshotStore, store),
+      );
+      return yield* Acquisition.make.pipe(
+        Effect.provideService(OnshapeConnections, connections),
+        Effect.provideService(SyncState.OnshapeSyncState, syncState),
+        Effect.provideService(Store.CadSnapshotStore, {
+          ...store,
+          publish: (manifest) =>
+            options.failPublish
+              ? Effect.fail(new Store.CadSnapshotStoreError({ reason: "unavailable" }))
+              : store.publish(manifest),
+        }),
+      );
+    });
+    // Each project's root, with the current and rollback snapshots a sync leaves it, as
+    // `cadLifecycle` moves them: a sync that keeps the current snapshot keeps the rollback too.
+    const lineage = new Map<
+      string,
+      { current: CadSnapshotManifest | null; rollback: CadSnapshotManifest | null }
+    >();
+    const pointer = (manifest: CadSnapshotManifest | null) =>
+      manifest && {
+        snapshotId: manifest.snapshotId,
+        microversionId: manifest.root.microversionId,
+        createdAt: manifest.createdAt,
+        manifestBytes: 1,
+        assetBytes: 0,
+      };
+    const readModel = (): OrchestrationReadModel => ({
+      snapshotSequence: 0,
+      updatedAt: NOW,
+      threads: [],
+      projects: [...lineage].map(([projectId, root]) => ({
+        id: ProjectId.make(projectId),
+        title: "CAD",
+        workspaceRoot: "/cad",
+        defaultModelSelection: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+        deletedAt: null,
+        cad: {
+          ...initialCadProjectState(),
+          roots: [
+            {
+              rootId: (root.current ?? root.rollback)!.rootId,
+              elementId: bulkInput.root.elementId,
+              configuration: "default",
+              kind: "assembly" as const,
+              current: pointer(root.current),
+              rollback: pointer(root.rollback),
+              lastOutcome: null,
+            },
+          ],
+        },
+      })),
+    });
+    const query = ProjectionSnapshotQuery.of({
+      getCadReviewLearnings: () => Effect.succeed([]),
+      getCommandReadModel: () => Effect.succeed(readModel()),
+      getProjectShellById: unused,
+      getActiveProjectIdByOnshapeSource: unused,
+      getSnapshot: unused,
+      getShellSnapshot: unused,
+      listPendingOnshapeProjects: unused,
+      getArchivedShellSnapshot: unused,
+      searchThreads: unused,
+      getSnapshotSequence: unused,
+      getCounts: unused,
+      getActiveProjectByWorkspaceRoot: unused,
+      getFirstActiveThreadIdByProjectId: unused,
+      getThreadShellById: unused,
+      getThreadMessage: unused,
+      getThreadDetailById: unused,
+      getThreadDetailSnapshot: unused,
+    });
+    /** Retention after a sync of `projectId`, as `CadUserOperations` runs it. */
+    const retain = (projectId: ProjectId) =>
+      makeAcquisition.pipe(
+        Effect.flatMap((acquisition) => acquisition.baselines()),
+        Effect.flatMap((baselines) => pruneCadSnapshots(projectId, baselines)),
+        Effect.provideService(Store.CadSnapshotStore, store),
+        Effect.provideService(ProjectionSnapshotQuery, query),
+      );
     const acquire = (input: Acquisition.OnshapeSnapshotAcquisitionInput = bulkInput) =>
       Effect.gen(function* () {
-        const syncState = yield* SyncState.make.pipe(
-          Effect.provideService(Store.CadSnapshotStore, store),
-        );
-        const acquisition = yield* Acquisition.make.pipe(
-          Effect.provideService(OnshapeConnections, connections),
-          Effect.provideService(SyncState.OnshapeSyncState, syncState),
-          Effect.provideService(Store.CadSnapshotStore, {
-            ...store,
-            publish: (manifest) =>
-              options.failPublish
-                ? Effect.fail(new Store.CadSnapshotStoreError({ reason: "unavailable" }))
-                : store.publish(manifest),
-          }),
-        );
+        const acquisition = yield* makeAcquisition;
         return yield* acquisition.acquire(input).pipe(
           Effect.provideService(Clock.Clock, {
             ...clock,
@@ -344,8 +489,25 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
           }),
         );
       });
+    /** A sync as the app runs one: acquire, point the root at the result, then retention. */
+    const sync = (input: Acquisition.OnshapeSnapshotAcquisitionInput = bulkInput) =>
+      Effect.gen(function* () {
+        const manifest = yield* acquire(input);
+        const root = lineage.get(input.projectId) ?? { current: null, rollback: null };
+        lineage.set(
+          input.projectId,
+          root.current?.snapshotId === manifest.snapshotId
+            ? root
+            : { current: manifest, rollback: root.current },
+        );
+        yield* retain(input.projectId);
+        return manifest;
+      });
     return {
       acquire,
+      sync,
+      geometryEdits,
+      timeline,
       metadata,
       definition: fixture.definition,
       elements,
@@ -1618,6 +1780,240 @@ describe("the diff and the comments across the two routes", () => {
           assert.deepEqual(changedOccurrences(first, second), []);
         }),
       3,
+    ),
+  );
+});
+
+/** Parts 0 to 3 in the root document's two Part Studios; 4 and 5 linked at a version, in a third. */
+const mixedStudios: StudioOf = (i) => (i < 4 ? i % 2 : 2);
+const authorMixed = (h: Harness) => {
+  const local = (_: unknown, i: number) => i < 4;
+  for (const part of [
+    ...h.definition.parts.filter(local),
+    ...h.definition.rootAssembly.instances.filter(local),
+  ]) {
+    part.documentId = bulkInput.source.documentId;
+    part.documentMicroversion = h.definition.rootAssembly.documentMicroversion;
+    Reflect.deleteProperty(part, "documentVersion");
+  }
+  for (const row of h.metadata.filter(local))
+    row.microversionId = h.definition.rootAssembly.documentMicroversion;
+  addSecondStudio(h);
+};
+/** Suppresses part `i`'s instance: an edit of the assembly alone, at a new revision. */
+const suppress = (h: Harness, i: number, microversion: string) => {
+  advanceRevision(h, microversion);
+  editRootAssembly(h);
+  h.definition.rootAssembly.instances[i]!.suppressed = true;
+};
+/** How many calls of each kind were made since `from`. */
+const callKinds = (h: Harness, from: number) => {
+  const counts: Record<string, number> = {};
+  for (const request of h.requests.slice(from)) {
+    const kind =
+      request.method === "POST"
+        ? "export"
+        : request.path.endsWith("/bom")
+          ? "bom"
+          : request.path.endsWith("/elements")
+            ? "elements"
+            : request.path.endsWith("/gltf")
+              ? "geometry"
+              : request.path.split("/")[3]!;
+    counts[kind] = (counts[kind] ?? 0) + 1;
+  }
+  return counts;
+};
+/** Each geometry call since `from`: its Part Studio, configuration, and the parts it asked for. */
+const geometryCalls = (h: Harness, from: number) =>
+  h.requests
+    .slice(from)
+    .filter((request) => request.path.endsWith("/gltf"))
+    .map((request) => ({
+      studio: /\/e\/([^/]+)/.exec(request.path)![1]!,
+      configuration: new URLSearchParams(request.query).get("configuration"),
+      parts: request.path.includes("/partid/")
+        ? [decodeURIComponent(request.path.split("/partid/")[1]!.split("/gltf")[0]!)]
+        : new URLSearchParams(request.query).getAll("partId"),
+    }));
+/** The base color alpha of a part's stored asset, which carries the part's authored opacity. */
+const assetAlpha = (h: Harness, manifest: CadSnapshotManifest, part: number) =>
+  Effect.gen(function* () {
+    const key = manifest.parts.find((p) => p.source.partId === `part-${part}`)!.geometryKey;
+    const asset = manifest.assets.find((a) => a.geometryKey === key)!;
+    const bytes = yield* h.readAsset(manifest.snapshotId, asset.sha256);
+    const jsonLength = new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true);
+    const { materials } = decodeMaterials(
+      new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)),
+    );
+    return materials[0]!.pbrMetallicRoughness.baseColorFactor[3]!;
+  });
+
+describe("a browser sync after the first import", () => {
+  it.effect("finds the browser's own last snapshot after the key synced two edits (16, 18)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          const first = yield* h.sync(viaBrowser);
+          // Two edits, each synced with the key: the root's current and rollback are the key's.
+          advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+          editRootAssembly(h);
+          assert.equal((yield* h.sync()).root.tessellationProfile, KEY_PROFILE);
+          advanceRevision(h, "cccccccccccccccccccccccc");
+          h.elements[0]!.microversionId = "7".repeat(24);
+          assert.equal((yield* h.sync()).root.tessellationProfile, KEY_PROFILE);
+
+          // An instance suppressed, and the browser syncs it: the definition and the elements
+          // list say no Part Studio changed, so no BOM and no geometry.
+          suppress(h, 0, "dddddddddddddddddddddddd");
+          const mark = h.requests.length;
+          const changed = yield* h.sync(viaBrowser);
+          assert.deepEqual(callKinds(h, mark), { assemblies: 1, elements: 1 });
+          assert.equal(changed.root.tessellationProfile, BROWSER_PROFILE);
+          assert.lengthOf(changed.assets, 5);
+          // The suppressed instance is the one change.
+          const entries = diffCadManifests(first, changed).entries;
+          assert.lengthOf(entries, 1);
+          assert.include(entries[0]!.changes, "suppression-changed");
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
+  it.effect("reads studio revisions on a first sync that found every part stored (17)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          yield* h.sync({ ...viaBrowser, projectId: otherProject });
+          yield* h.sync(viaBrowser);
+          advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+          editRootAssembly(h);
+          const mark = h.requests.length;
+          yield* h.sync(viaBrowser);
+          assert.deepEqual(callKinds(h, mark), { assemblies: 1, elements: 1 });
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
+  it.effect("fetches only an edited studio, and only its parts read changed (19, 20)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          const first = yield* h.sync(viaBrowser);
+          // Studio 0 alone changes: its revision moves, and so does its parts' geometry.
+          advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+          editElement(h, "PARTSTUDIO");
+          h.geometryEdits.set(studioId(0), 1);
+          const mark = h.requests.length;
+          const edited = yield* h.sync(viaBrowser);
+          assert.deepEqual(callKinds(h, mark), {
+            assemblies: 1,
+            elements: 1,
+            bom: 1,
+            geometry: 1,
+          });
+          assert.deepEqual(geometryCalls(h, mark), [
+            { studio: studioId(0), configuration: "default", parts: ["part-0", "part-2"] },
+          ]);
+          const inEdited = partOccurrences(edited).filter(({ studio }) => studio === studioId(0));
+          assert.lengthOf(inEdited, 2);
+          assert.sameDeepMembers(
+            changedOccurrences(first, edited),
+            inEdited.map(({ node }) => ({
+              occurrenceId: node.id,
+              status: "modified" as const,
+              changes: ["geometry-changed" as const],
+            })),
+          );
+          const outdated = cadCommentOutdatedCheck(first, edited);
+          for (const { node, studio } of partOccurrences(first))
+            assert.equal(
+              outdated(commentOn(node)),
+              studio === studioId(0) ? "geometry-changed" : null,
+            );
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
+  it.effect("fetches a part again in a configuration its unchanged studio had not given (21)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          yield* h.sync(viaBrowser);
+          advanceRevision(h, "aaaaaaaaaaaaaaaaaaaaaaaa");
+          editRootAssembly(h);
+          for (const part of [h.definition.parts[1]!, h.definition.rootAssembly.instances[1]!]) {
+            part.configuration = "Length=2";
+            part.fullConfiguration = "Length=2";
+          }
+          const mark = h.requests.length;
+          const changed = yield* h.sync(viaBrowser);
+          assert.deepEqual(geometryCalls(h, mark), [
+            { studio: studioId(1), configuration: "Length=2", parts: ["part-1"] },
+          ]);
+          assert.lengthOf(changed.assets, 6);
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
+  it.effect("asks for each studio's parts in one call for each configuration (22)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          // Three parts linked from one studio at a version; part 1 in another configuration.
+          for (const part of [h.definition.parts[1]!, h.definition.rootAssembly.instances[1]!]) {
+            part.configuration = "Length=2";
+            part.fullConfiguration = "Length=2";
+          }
+          const manifest = yield* h.sync(viaBrowser);
+          assert.lengthOf(manifest.assets, 3);
+          assert.sameDeepMembers(geometryCalls(h, 0), [
+            { studio: studioId(0), configuration: "default", parts: ["part-0", "part-2"] },
+            { studio: studioId(0), configuration: "Length=2", parts: ["part-1"] },
+          ]);
+        }),
+      3,
+    ),
+  );
+
+  it.effect("downloads geometry while the BOM loads, and stores it with the BOM's look (23)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          h.metadata[0]!.appearance.opacity = 127;
+          h.metadata[4]!.appearance.opacity = 127;
+          h.options.slowBom = true;
+          h.options.grayMaterial = true;
+          const manifest = yield* h.sync(viaBrowser);
+          assert.lengthOf(manifest.assets, 6);
+          const whileBomLoads = h.timeline.slice(
+            h.timeline.indexOf("bom:start"),
+            h.timeline.indexOf("bom:end"),
+          );
+          assert.include(whileBomLoads, "geometry");
+          // Only the BOM says parts 0 and 4 are translucent.
+          for (const [part, alpha] of [
+            [0, 127 / 255],
+            [1, 1],
+            [4, 127 / 255],
+            [5, 1],
+          ] as const)
+            assert.closeTo(yield* assetAlpha(h, manifest, part), alpha, 1e-6);
+        }),
+      6,
+      mixedStudios,
     ),
   );
 });

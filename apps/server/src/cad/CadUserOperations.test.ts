@@ -207,7 +207,10 @@ const harness = Effect.fn(function* (options?: {
           Effect.as({ microversionId: source.workspaceId, roots: [], sourceElement: null }),
         ),
     }),
-    Layer.succeed(OnshapeSnapshotAcquisition, { acquire: unused }),
+    Layer.succeed(OnshapeSnapshotAcquisition, {
+      acquire: unused,
+      baselines: () => Effect.succeed([]),
+    }),
     Layer.succeed(OnshapeConnections, {
       begin: unused,
       list: unused,
