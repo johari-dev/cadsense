@@ -214,7 +214,7 @@ export function AddProjectDialog() {
             onConfigure={() => {
               setOpen(false);
               void navigate({
-                ...settingsLocation("integrations", environment.environmentId),
+                ...settingsLocation("connections", environment.environmentId),
               });
             }}
             onCreate={async (input) => {

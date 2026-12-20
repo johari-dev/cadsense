@@ -167,7 +167,7 @@ export function OnshapeProjectSettings({
             Refresh connections
           </Button>
           <Link
-            {...settingsLocation("integrations", project.environmentId)}
+            {...settingsLocation("connections", project.environmentId)}
             className="text-sm underline underline-offset-4"
           >
             Manage connections

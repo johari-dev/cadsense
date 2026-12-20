@@ -22,7 +22,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "onshape-connections",
     title: "Onshape connections",
-    tab: "integrations",
+    tab: "connections",
     targetId: "onshape-connections",
   },
   { id: "keybindings", title: "Keybindings", tab: "keybindings" },
