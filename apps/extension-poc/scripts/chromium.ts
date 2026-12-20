@@ -32,6 +32,13 @@ export function findChromium(): string {
  * With `host`, the native host is registered for that profile and starts as `host` says: in
  * standalone mode on a data folder, or attached to a desktop's runtime file (see `HostLaunch`).
  * With null no host is registered, as in a browser on a machine without Cadsense desktop.
+ *
+ * The viewport is the largest any script gives a page, the Onshape tab's 1440x900. Playwright
+ * sizes the one browser window to a new page's viewport, and to each `setViewportSize`. A page
+ * larger than that window loses clicks once another tab has been in front: Chromium then sends a
+ * click outside the window to the page's top frame, never to a frame inside it, such as the
+ * sidebar's app. So no page in a run that switches tabs may be given a smaller viewport than one
+ * it comes back to. A person's tab is never larger than its window, so this is the run's alone.
  */
 export function launchWithExtension(host: HostLaunch | null) {
   const dist = NodePath.resolve(import.meta.dirname, "..", "dist");
@@ -40,7 +47,7 @@ export function launchWithExtension(host: HostLaunch | null) {
   return chromium.launchPersistentContext(profile, {
     executablePath: findChromium(),
     headless: true,
-    viewport: { width: 1280, height: 800 },
+    viewport: { width: 1440, height: 900 },
     args: [
       `--disable-extensions-except=${dist}`,
       `--load-extension=${dist}`,

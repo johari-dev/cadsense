@@ -119,7 +119,7 @@
  *   turn-sync-asking-360.png  the question at 360 px, over the written chat
  *   turn-sync-slow-360.png    the sync past 10 seconds, with "Send now"
  *   turn-sync-failed-360.png  the failed note at 360 px
- *   journey-taken-360.png     step 9: the question, with the composer holding text typed after Send
+ *   journey-taken-360.png     step 9: after No, the composer holding the text typed after Send
  *   journey-yes-360.png      step 9: the drawer after Enter's sync failed and the message went
  *   journey-asks-again-360.png  step 9: the question again at the change after a Yes
  *   layout-shifts-turn-sync.json  step 8's layout shifts and composer samples, raw
@@ -696,14 +696,11 @@ async function sendJourneys(step: {
     await editor.pressSequentially(" EDITED", { delay: 0 });
     const editLanded = (await draft()).includes("EDITED");
     const askedTaken = await asked();
-    // A screenshot first: in these runs the first real click after the hidden check never
-    // reached the sidebar's app (a pointer-event log in it saw nothing, and the drawer stayed
-    // open), while a click after a screenshot did. The cause is not found.
-    await step.shot(tab, "journey-taken-360.png");
     await drawer("asking").getByRole("button", { name: "No" }).click({ timeout: 10_000 });
     const sent = await turnWith("Taken at send:", 30_000);
     await sleep(1_000);
     const left = await draft();
+    await step.shot(tab, "journey-taken-360.png");
     seen.journeyTaken = { editLanded, askedTaken, sent: sent?.text ?? null, left };
     checks["step 9: a message sends as it stood at Send, and an edit typed after stays a draft"] =
       editLanded &&
@@ -1299,7 +1296,8 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     const threadPath = sidebarApp ? new URL(sidebarApp.url()).pathname : "/";
     const desktopTab = await turnBrowser.newPage();
     recording.label(desktopTab, "desktop");
-    await desktopTab.setViewportSize({ width: 1280, height: 800 });
+    // At the browser's own size: a smaller one would shrink the window under the Onshape tab,
+    // whose sidebar then loses clicks (see `launchWithExtension`).
     await desktopTab.goto(
       embeddedAppUrl({
         server: restarted.httpUrl,
