@@ -20,12 +20,17 @@ type Matrix = readonly number[];
 
 export type CadDrivetrainRole =
   | { readonly kind: "motor" }
-  /** `meshTeeth` differs from `teeth` for profile-shifted pinions ("8t, 10t Center Distance"). */
+  /**
+   * `meshTeeth` differs from `teeth` for profile-shifted pinions ("8t, 10t Center Distance").
+   * `compoundTeeth` holds a compound gear's other counts ("Double Gear, 20DP, 27T, 50T" is 27T
+   * with [50]); it is empty for a single gear.
+   */
   | {
       readonly kind: "gear";
       readonly teeth: number;
       readonly meshTeeth: number;
       readonly diametralPitch: number | null;
+      readonly compoundTeeth: readonly number[];
     }
   | { readonly kind: "pulley"; readonly teeth: number }
   | { readonly kind: "sprocket"; readonly teeth: number }
@@ -68,7 +73,10 @@ export const cadDrivetrainRole = (rawName: string): CadDrivetrainRole | null => 
       : null;
   }
   if (/\b(gear|pinion)\b/i.test(name) && !/gearbox/i.test(name)) {
-    const teeth = teethIn(name);
+    // Every tooth count but a profile shift's center-distance count.
+    const [teeth, ...compoundTeeth] = [
+      ...name.matchAll(/(\d{1,3})\s*(?:t|tooth|teeth)\b(?!\s*center\s*distance)/gi),
+    ].map((match) => Number(match[1]));
     const dp = /(\d+)\s*dp\b/i.exec(name);
     const shifted = /(\d+)\s*t\s*center\s*distance/i.exec(name);
     return teeth
@@ -77,6 +85,7 @@ export const cadDrivetrainRole = (rawName: string): CadDrivetrainRole | null => 
           teeth,
           meshTeeth: shifted ? Number(shifted[1]) : teeth,
           diametralPitch: dp ? Number(dp[1]) : null,
+          compoundTeeth,
         }
       : null;
   }
@@ -969,32 +978,37 @@ export const analyzeCadDrivetrain = (
     readonly text: string;
   }
   const links: Link[] = [];
-  // Links run both ways; each direction names its driving wheel first ("7T to 40T gears").
+  // Links run both ways; each direction names its driving wheel first ("7T to 40T gears"). A
+  // compound gear passes the tooth count of the stage that meshes.
   const connect = (
     a: RoleOf<"gear" | "pulley" | "sprocket">,
     b: RoleOf<"gear" | "pulley" | "sprocket">,
     via: string,
+    [aTeeth, bTeeth] = [a.role.teeth, b.role.teeth],
   ) => {
     links.push({
       from: groupOf(a),
       to: groupOf(b),
-      ratio: b.role.teeth / a.role.teeth,
-      text: `${a.role.teeth}T to ${b.role.teeth}T ${via}`,
+      ratio: bTeeth / aTeeth,
+      text: `${aTeeth}T to ${bTeeth}T ${via}`,
     });
     links.push({
       from: groupOf(b),
       to: groupOf(a),
-      ratio: a.role.teeth / b.role.teeth,
-      text: `${b.role.teeth}T to ${a.role.teeth}T ${via}`,
+      ratio: aTeeth / bTeeth,
+      text: `${bTeeth}T to ${aTeeth}T ${via}`,
     });
   };
 
-  // Gear meshes: parallel axes, faces in line, and the same diametral pitch.
-  for (let i = 0; i < gears.length; i++)
-    for (let j = i + 1; j < gears.length; j++) {
-      const a = gears[i]!;
-      const b = gears[j]!;
-      if (groupOf(a) === groupOf(b) || Math.abs(dot(a.fit.axis, b.fit.axis)) < PARALLEL) continue;
+  // Gear meshes: parallel axes, faces in line, and the same diametral pitch. A compound gear is
+  // read at the stage whose mesh distance is nearest the measured one.
+  const stagesOf = (gear: RoleOf<"gear">) => [
+    { teeth: gear.role.teeth, meshTeeth: gear.role.meshTeeth },
+    ...gear.role.compoundTeeth.map((teeth) => ({ teeth, meshTeeth: teeth })),
+  ];
+  const gearPairs = gears.flatMap((a, i) =>
+    gears.slice(i + 1).flatMap((b) => {
+      if (groupOf(a) === groupOf(b) || Math.abs(dot(a.fit.axis, b.fit.axis)) < PARALLEL) return [];
       const pitch = a.role.diametralPitch ?? b.role.diametralPitch;
       if (
         !pitch ||
@@ -1002,68 +1016,124 @@ export const analyzeCadDrivetrain = (
           b.role.diametralPitch &&
           a.role.diametralPitch !== b.role.diametralPitch)
       )
-        continue;
-      const ideal = ((a.role.meshTeeth + b.role.meshTeeth) / (2 * pitch)) * INCH;
+        return [];
       const actual = lineDistance(b.fit.center, a.fit.center, a.fit.axis);
-      const error = actual - ideal;
-      if (Math.abs(error) > 0.15 * ideal) continue;
+      const [best] = stagesOf(a)
+        .flatMap((sa) =>
+          stagesOf(b).map((sb) => {
+            const ideal = ((sa.meshTeeth + sb.meshTeeth) / (2 * pitch)) * INCH;
+            return { aTeeth: sa.teeth, bTeeth: sb.teeth, ideal, error: actual - ideal };
+          }),
+        )
+        .sort((x, y) => Math.abs(x.error) - Math.abs(y.error));
+      if (!best || Math.abs(best.error) > 0.15 * best.ideal) return [];
       const faceGap =
         Math.abs(dot(sub(b.fit.center, a.fit.center), a.fit.axis)) -
         a.fit.halfLength -
         b.fit.halfLength;
-      if (faceGap > UNRELATED_AXIAL_GAP) continue;
-      const pair = `the ${a.role.teeth}T ${a.name} and ${b.role.teeth}T ${b.name}`;
-      const stage = ratio(
-        Math.max(a.role.teeth, b.role.teeth) / Math.min(a.role.teeth, b.role.teeth),
-      );
-      const spacing = error >= -MESH_TOO_CLOSE && error <= MESH_TOO_FAR;
-      const both =
-        partLabel(a.name) === partLabel(b.name)
-          ? `the two ${partLabel(a.name)}s`
-          : `${partPhrase(a.name)} and ${partPhrase(b.name)}`;
-      const miss = `their faces miss each other by ${inches(faceGap)} along the shaft`;
-      const off = `${inches(Math.abs(error))} too ${error < 0 ? "close and will bind" : "far apart and will skip"}`;
-      const center = `move one shaft so the centers are ${inches(ideal)} apart`;
-      const gearPair =
-        a.role.teeth === b.role.teeth
-          ? `Two ${a.role.teeth}T gears`
-          : `${a.role.teeth}T and ${b.role.teeth}T gears`;
+      if (faceGap > UNRELATED_AXIAL_GAP) return [];
+      const spacing = best.error >= -MESH_TOO_CLOSE && best.error <= MESH_TOO_FAR;
+      // Faces that share at least half the narrower gear are one stage. A compound gear's fit
+      // spans all its stages, so its overlap says nothing.
+      const sameStage =
+        -faceGap >= Math.min(a.fit.halfLength, b.fit.halfLength) &&
+        a.role.compoundTeeth.length === 0 &&
+        b.role.compoundTeeth.length === 0;
+      return [
+        {
+          a,
+          b,
+          pitch,
+          actual,
+          faceGap,
+          spacing,
+          sameStage,
+          meshes: spacing && faceGap <= 0,
+          ...best,
+        },
+      ];
+    }),
+  );
+  // A pair that fails is two separate stages when either gear meshes correctly with another gear
+  // and their faces are not in line, like a swerve module's steering 50T beside the drive idler
+  // 50T, which meshes the double gear. An idler set wrong against its second partner shares that
+  // partner's face, so it stays a problem.
+  const partnerOf = new Map<string, RoleOf<"gear">>();
+  for (const { a, b, meshes } of gearPairs)
+    if (meshes) {
+      if (!partnerOf.has(a.occurrenceId)) partnerOf.set(a.occurrenceId, b);
+      if (!partnerOf.has(b.occurrenceId)) partnerOf.set(b.occurrenceId, a);
+    }
+  for (const {
+    a,
+    b,
+    pitch,
+    actual,
+    faceGap,
+    spacing,
+    sameStage,
+    meshes,
+    aTeeth,
+    bTeeth,
+    ideal,
+    error,
+  } of gearPairs) {
+    const pair = `the ${aTeeth}T ${a.name} and ${bTeeth}T ${b.name}`;
+    const stage = ratio(Math.max(aTeeth, bTeeth) / Math.min(aTeeth, bTeeth));
+    const meshed = [a, b].find((gear) => partnerOf.has(gear.occurrenceId));
+    if (!meshes && meshed && !sameStage) {
       findings.push({
         kind: "gear-mesh",
-        problem: !spacing || faceGap > 0,
-        // A pair can be off in both directions at once; each error gets its own fix.
-        ...(faceGap > 0
-          ? {
-              comment: spacing
-                ? {
-                    title: `${gearPair} miss each other`,
-                    body: `${upperFirst(both)} are at mesh distance, but ${miss}, so they don't mesh. Move one gear along its shaft so the faces line up.`,
-                  }
-                : {
-                    title: `${gearPair} do not mesh`,
-                    body: `${upperFirst(both)} are ${inches(actual)} apart, but these ${pitch} DP gears need ${inches(ideal)}, and ${miss}, so they don't mesh. Move one gear along its shaft so the faces line up, and ${center}.`,
-                  },
-            }
-          : spacing
-            ? {}
-            : {
-                comment: {
-                  title: `${gearPair} are too ${error < 0 ? "close" : "far apart"}`,
-                  body: `${upperFirst(both)} are ${inches(actual)} apart, but these ${pitch} DP gears need ${inches(ideal)}. They are ${off}. The stage is ${stage}. ${upperFirst(center)}.`,
-                },
-              }),
-        summary:
-          faceGap > 0
-            ? spacing
-              ? `${pair} are at mesh distance but ${miss}, so they do not mesh.`
-              : `${pair} are ${inches(actual)} apart, where ${pitch} DP needs ${inches(ideal)}, and ${miss}, so they do not mesh.`
-            : spacing
-              ? `${pair} mesh at ${inches(actual)} center distance (${inches(ideal)} exact for ${pitch} DP), a ${stage} stage.`
-              : `${pair} are ${inches(actual)} apart; ${pitch} DP needs ${inches(ideal)}. They are ${off}. The stage would be ${stage}.`,
+        problem: false,
+        summary: `${pair} are ${inches(actual)} apart, where ${pitch} DP needs ${inches(ideal)}, but they are on separate stages: ${meshed.name} already meshes with ${partnerOf.get(meshed.occurrenceId)!.name}.`,
         occurrences: [ref(a), ref(b)],
       });
-      if (faceGap <= 0) connect(a, b, "gears");
+      continue;
     }
+    const both =
+      partLabel(a.name) === partLabel(b.name)
+        ? `the two ${partLabel(a.name)}s`
+        : `${partPhrase(a.name)} and ${partPhrase(b.name)}`;
+    const miss = `their faces miss each other by ${inches(faceGap)} along the shaft`;
+    const off = `${inches(Math.abs(error))} too ${error < 0 ? "close and will bind" : "far apart and will skip"}`;
+    const center = `move one shaft so the centers are ${inches(ideal)} apart`;
+    const gearPair = aTeeth === bTeeth ? `Two ${aTeeth}T gears` : `${aTeeth}T and ${bTeeth}T gears`;
+    findings.push({
+      kind: "gear-mesh",
+      problem: !spacing || faceGap > 0,
+      // A pair can be off in both directions at once; each error gets its own fix.
+      ...(faceGap > 0
+        ? {
+            comment: spacing
+              ? {
+                  title: `${gearPair} miss each other`,
+                  body: `${upperFirst(both)} are at mesh distance, but ${miss}, so they don't mesh. Move one gear along its shaft so the faces line up.`,
+                }
+              : {
+                  title: `${gearPair} do not mesh`,
+                  body: `${upperFirst(both)} are ${inches(actual)} apart, but these ${pitch} DP gears need ${inches(ideal)}, and ${miss}, so they don't mesh. Move one gear along its shaft so the faces line up, and ${center}.`,
+                },
+          }
+        : spacing
+          ? {}
+          : {
+              comment: {
+                title: `${gearPair} are too ${error < 0 ? "close" : "far apart"}`,
+                body: `${upperFirst(both)} are ${inches(actual)} apart, but these ${pitch} DP gears need ${inches(ideal)}. They are ${off}. The stage is ${stage}. ${upperFirst(center)}.`,
+              },
+            }),
+      summary:
+        faceGap > 0
+          ? spacing
+            ? `${pair} are at mesh distance but ${miss}, so they do not mesh.`
+            : `${pair} are ${inches(actual)} apart, where ${pitch} DP needs ${inches(ideal)}, and ${miss}, so they do not mesh.`
+          : spacing
+            ? `${pair} mesh at ${inches(actual)} center distance (${inches(ideal)} exact for ${pitch} DP), a ${stage} stage.`
+            : `${pair} are ${inches(actual)} apart; ${pitch} DP needs ${inches(ideal)}. They are ${off}. The stage would be ${stage}.`,
+      occurrences: [ref(a), ref(b)],
+    });
+    if (faceGap <= 0) connect(a, b, "gears", [aTeeth, bTeeth]);
+  }
 
   // Belts and chains: wheels whose axes are normal to the loop's plane and sit inside it.
   for (const loop of loops) {

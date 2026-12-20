@@ -54,7 +54,20 @@ describe("cadDrivetrainRole", () => {
     expect(cadDrivetrainRole("bottom motor support <1>")).toBe(null);
     expect(
       cadDrivetrainRole("8t Steel Spur Gear (20 DP, 10t Center Distance, 8mm SplineXS Bore)"),
-    ).toEqual({ kind: "gear", teeth: 8, meshTeeth: 10, diametralPitch: 20 });
+    ).toEqual({ kind: "gear", teeth: 8, meshTeeth: 10, diametralPitch: 20, compoundTeeth: [] });
+  });
+
+  it("keeps every tooth count of a compound gear, but not a center-distance count", () => {
+    expect(cadDrivetrainRole("Double Gear, 20DP, 27T, 50T <1>")).toEqual({
+      kind: "gear",
+      teeth: 27,
+      meshTeeth: 27,
+      diametralPitch: 20,
+      compoundTeeth: [50],
+    });
+    expect(
+      cadDrivetrainRole("8T (10T Center Distance) 20DP Steel Falcon Pinion (217-6915) <1>"),
+    ).toEqual({ kind: "gear", teeth: 8, meshTeeth: 10, diametralPitch: 20, compoundTeeth: [] });
   });
 
   it("recognizes common FRC motors, gearboxes, loops, and shafts", () => {
@@ -154,6 +167,102 @@ describe("gear meshes", () => {
     s.add('20t Steel Spur Gear (20 DP, 1/2" Hex Bore) <1>', gear(20), along("y", [0, 0, 0]));
     s.add('50t Steel Spur Gear (20 DP, 1/2" Hex Bore) <1>', gear(50), along("y", [1.75, 11, 0]));
     expect(ofKind(s.analyze(), "gear-mesh")).toEqual([]);
+  });
+
+  // One SDS MK4i module as measured in a stored robot, inches from the double gear's center along
+  // z. The double gear's 50T meshes the drive idler 50T (2.503 in) and its 27T meshes the 17T
+  // (1.103 in). The steering 50T sits on its own stage beside both: 2.550 in from the idler and
+  // 1.515 in from the 17T, faces 0.0003 in clear of the 17T.
+  const DOUBLE = "Double Gear, 20DP, 27T, 50T <1>";
+  const IDLER = "Gear, 50T, 20DP, .375Hex <1>";
+  const STEERING = "Gear, 50T, 20DP, .375Hex <2>";
+  const SEVENTEEN = "Gear, 17T, 20DP, .375Hex <1>";
+  const swerveModule = (order: "steering first" | "steering last", parts = [0, 1, 2, 3]) => {
+    const s = scene();
+    const ids = new Map<string, string>();
+    const add = (name: string, radius: number, length: number, at: [number, number, number]) =>
+      ids.set(name, s.add(name, cylinder(radius * INCH, length * INCH), along("z", at)));
+    const steering = () => add(STEERING, 1.3, 0.498, [0.4314, -2.2545, 0.044]);
+    if (order === "steering first") steering();
+    const others = [
+      () => add(DOUBLE, 1.3, 1.3582, [0, 0, 0]),
+      () => add(IDLER, 1.3, 0.498, [2.4163, -0.653, 0.492]),
+      () => add(SEVENTEEN, 0.4756, 0.4974, [0.78, -0.78, -0.454]),
+    ];
+    for (const index of parts) if (index < 3) others[index]!();
+    if (order === "steering last" && parts.includes(3)) steering();
+    return { s, ids, meshes: () => ofKind(s.analyze(), "gear-mesh") };
+  };
+  const between = (findings: CadDrivetrainFinding[], a: string, b: string) =>
+    findings.find((finding) =>
+      [a, b].every((name) => finding.occurrences.some((occurrence) => occurrence.name === name)),
+    );
+
+  it("checks a compound gear at the tooth count that fits each partner", () => {
+    const meshes = swerveModule("steering last", [0, 1, 2]).meshes();
+    const idler = between(meshes, DOUBLE, IDLER);
+    expect(idler?.problem).toBe(false);
+    expect(idler?.summary).toContain(`50T ${DOUBLE}`);
+    expect(idler?.summary).toContain("2.500 in exact");
+    const seventeen = between(meshes, DOUBLE, SEVENTEEN);
+    expect(seventeen?.problem).toBe(false);
+    expect(seventeen?.summary).toContain(`27T ${DOUBLE}`);
+    expect(seventeen?.summary).toContain("1.59:1");
+    expect(meshes).toHaveLength(2);
+  });
+
+  it("never pairs a compound gear with itself", () => {
+    expect(swerveModule("steering last", [0]).meshes()).toEqual([]);
+  });
+
+  it("calls gears on separate stages a fact, whichever pair comes first", () => {
+    for (const order of ["steering first", "steering last"] as const) {
+      const meshes = swerveModule(order).meshes();
+      expect(
+        meshes.filter((finding) => finding.problem).map((finding) => finding.summary),
+        order,
+      ).toEqual([]);
+      for (const other of [IDLER, SEVENTEEN, DOUBLE]) {
+        const aside = between(meshes, STEERING, other);
+        expect(aside?.summary, `${order}: ${other}`).toContain("separate stages");
+        expect(aside?.comment, `${order}: ${other}`).toBeUndefined();
+      }
+    }
+  });
+
+  it("carries no power across gears on separate stages", () => {
+    const { s } = swerveModule("steering last");
+    // A steering motor whose 10T pinion meshes the steering 50T at 1.500 in.
+    s.add("Vortex Shaft (20DP Gear - 10T) <1>", pinionShaft(), along("z", [0.4314, -3.7545, 0]));
+    s.add("NEO Vortex Brushless Motor <1>", vortex(), along("z", [0.4314, -3.7545, -2.6]));
+    const [path] = ofKind(s.analyze(), "power-path");
+    expect(path?.summary).toContain(STEERING);
+    for (const other of [IDLER, DOUBLE, SEVENTEEN]) expect(path?.summary).not.toContain(other);
+  });
+
+  it("keeps a failed pair a problem when its faces are in line", () => {
+    // 40T A meshes 20T B at 1.500 in. 40T C sits 1.550 in from B, 0.050 in too far. B meshes A,
+    // but C shares B's face, so it is an idler's second partner set wrong and stays a problem.
+    // 20T D sits 1.550 in from C, which meshes nothing, so D stays a problem too.
+    const s = scene();
+    const spur = (teeth: number, n: number, x: number) =>
+      s.add(
+        `${teeth}t Steel Spur Gear (20 DP, 1/2" Hex Bore) <${n}>`,
+        gear(teeth),
+        along("y", [x, 0, 0]),
+      );
+    spur(40, 1, 0);
+    spur(20, 1, 1.5);
+    spur(40, 2, 3.05);
+    spur(20, 2, 4.6);
+    const meshes = ofKind(s.analyze(), "gear-mesh");
+    expect(
+      meshes.map((finding) => [finding.problem, /separate stages/.test(finding.summary)]),
+    ).toEqual([
+      [false, false],
+      [true, false],
+      [true, false],
+    ]);
   });
 });
 
