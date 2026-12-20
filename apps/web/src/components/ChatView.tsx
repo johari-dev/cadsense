@@ -253,6 +253,7 @@ import {
 import { sanitizeThreadErrorMessage } from "~/rpc/transportError";
 import { RightPanelSheet } from "./RightPanelSheet";
 import { isSidebarEmbed } from "../embed/embedMode";
+import type { TurnSyncGateHandle, TurnSyncHold } from "../embed/TurnSyncGate";
 import { useEmbedPanelSlot } from "../embed/EmbedPanelSlot";
 import { previewEnvironment } from "../state/preview";
 import { clampFileAttachmentUploadBytes } from "@cadsense/client-runtime/state/attachments";
@@ -358,6 +359,8 @@ const CadDxfPanel = lazy(() =>
 const CadAutoPreview = lazy(() =>
   import("../cad/CadAutoPreview").then((module) => ({ default: module.CadAutoPreview })),
 );
+// The sidebar's hold at Send. Only the browser extension's sidebar loads it.
+const TurnSyncGate = lazy(() => import("../embed/TurnSyncGate"));
 const EMPTY_PENDING_FILE_PATHS: ReadonlySet<string> = new Set();
 const TYPE_TO_FOCUS_EDITABLE_SELECTOR = [
   "input",
@@ -743,6 +746,20 @@ function ChatViewContent(props: ChatViewProps) {
   const attachmentPreviewHandoffByMessageIdRef = useRef<Record<string, string[]>>({});
   const attachmentPreviewPromotionInFlightByMessageIdRef = useRef<Record<string, true>>({});
   const sendInFlightRef = useRef(false);
+  // In the sidebar, the gate that holds a message while it checks Onshape (`TurnSyncGate`), and
+  // what it holds the composer for.
+  const turnSyncGateRef = useRef<TurnSyncGateHandle | null>(null);
+  const [turnSyncHold, setTurnSyncHold] = useState<TurnSyncHold>("none");
+  // A turn sent before the gate was mounted (its chunk loads lazily). It goes through the gate
+  // as soon as the gate is there, so no turn skips the check.
+  const turnSyncQueuedRef = useRef<(() => void) | null>(null);
+  const registerTurnSyncGate = useCallback((handle: TurnSyncGateHandle | null) => {
+    turnSyncGateRef.current = handle;
+    const queued = turnSyncQueuedRef.current;
+    if (handle === null || queued === null) return;
+    turnSyncQueuedRef.current = null;
+    queued();
+  }, []);
   const feedbackUploadsInFlightRef = useRef(new Set<string>());
   const fallbackDraftProjectRef = draftThread
     ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
@@ -2489,11 +2506,19 @@ function ChatViewContent(props: ChatViewProps) {
     const calmSystemItems = systemComposerBannerItems.filter((item) => !isUrgentSystemItem(item));
     return [
       ...urgentSystemItems,
-      ...(cadOperationComposer.bannerItem === null ? [] : [cadOperationComposer.bannerItem]),
+      // The sidebar's sync before a message shows in the composer's drawer instead.
+      ...(cadOperationComposer.bannerItem === null || turnSyncHold === "syncing"
+        ? []
+        : [cadOperationComposer.bannerItem]),
       ...(backgroundLivenessBannerItem === null ? [] : [backgroundLivenessBannerItem]),
       ...calmSystemItems,
     ];
-  }, [backgroundLivenessBannerItem, cadOperationComposer.bannerItem, systemComposerBannerItems]);
+  }, [
+    backgroundLivenessBannerItem,
+    cadOperationComposer.bannerItem,
+    systemComposerBannerItems,
+    turnSyncHold,
+  ]);
 
   useEffect(() => {
     const handler = (event: globalThis.KeyboardEvent) => {
@@ -2557,6 +2582,8 @@ function ChatViewContent(props: ChatViewProps) {
           image: ComposerImageAttachment | null;
         }
       | { kind: "prompt"; text: string },
+    // The sidebar's gate already settled whether to sync first (`TurnSyncGate`).
+    syncChecked = false,
   ) => {
     e?.preventDefault();
     const directAnnotation = direct?.kind === "annotation" ? direct : undefined;
@@ -2760,13 +2787,28 @@ function ChatViewContent(props: ChatViewProps) {
       );
       return;
     }
-    if (
+    const planFollowUp =
       !directAnnotation &&
       showPlanFollowUpPrompt &&
-      activeProposedPlan &&
+      activeProposedPlan !== null &&
       composerImages.length === 0 &&
-      composerFiles.length === 0
-    ) {
+      composerFiles.length === 0;
+    // In the browser extension's sidebar, a turn first asks whether the Onshape model changed
+    // since its last sync. The gate holds the message and sends it again from here once that is
+    // settled. Before the gate is mounted, the send waits for it (`registerTurnSyncGate`).
+    if (isSidebarEmbed && !syncChecked && activeProject && (planFollowUp || hasSendableContent)) {
+      const gate = turnSyncGateRef.current;
+      if (gate)
+        gate.hold(
+          () => void onSendRef.current(undefined, submissionIntent, direct, true),
+          phase === "running",
+        );
+      else
+        turnSyncQueuedRef.current = () =>
+          void onSendRef.current(undefined, submissionIntent, direct);
+      return;
+    }
+    if (planFollowUp && activeProposedPlan) {
       const followUp = resolvePlanFollowUpSubmission({
         draftText: trimmed,
         planMarkdown: activeProposedPlan.planMarkdown,
@@ -3559,162 +3601,174 @@ function ChatViewContent(props: ChatViewProps) {
     ],
   );
 
-  const onImplementPlanInNewThread = useCallback(async () => {
-    if (
-      !activeThread ||
-      !activeProject ||
-      !activeProposedPlan ||
-      !isServerThread ||
-      isSendBusy ||
-      isConnecting ||
-      activeEnvironmentUnavailable ||
-      sendInFlightRef.current
-    ) {
-      return;
-    }
+  const onImplementPlanInNewThread = useCallback(
+    async (syncChecked = false) => {
+      if (
+        !activeThread ||
+        !activeProject ||
+        !activeProposedPlan ||
+        !isServerThread ||
+        isSendBusy ||
+        isConnecting ||
+        activeEnvironmentUnavailable ||
+        sendInFlightRef.current
+      ) {
+        return;
+      }
 
-    const sendCtx = composerRef.current?.getSendContext();
-    if (!sendCtx?.providerAvailable) {
-      return;
-    }
-    const {
-      selectedProvider: ctxSelectedProvider,
-      selectedModel: ctxSelectedModel,
-      selectedProviderModels: ctxSelectedProviderModels,
-      selectedPromptEffort: ctxSelectedPromptEffort,
-      selectedModelSelection: ctxSelectedModelSelection,
-    } = sendCtx;
+      const sendCtx = composerRef.current?.getSendContext();
+      if (!sendCtx?.providerAvailable) {
+        return;
+      }
+      // A turn in the sidebar first asks whether the Onshape model changed, as `onSend` does.
+      if (isSidebarEmbed && !syncChecked) {
+        const gate = turnSyncGateRef.current;
+        if (gate) gate.hold(() => void onImplementPlanInNewThreadRef.current(true), false);
+        else turnSyncQueuedRef.current = () => void onImplementPlanInNewThreadRef.current();
+        return;
+      }
+      const {
+        selectedProvider: ctxSelectedProvider,
+        selectedModel: ctxSelectedModel,
+        selectedProviderModels: ctxSelectedProviderModels,
+        selectedPromptEffort: ctxSelectedPromptEffort,
+        selectedModelSelection: ctxSelectedModelSelection,
+      } = sendCtx;
 
-    const createdAt = new Date().toISOString();
-    const nextThreadId = newThreadId();
-    const planMarkdown = activeProposedPlan.planMarkdown;
-    const implementationPrompt = buildPlanImplementationPrompt(planMarkdown);
-    const outgoingImplementationPrompt = formatOutgoingPrompt({
-      provider: ctxSelectedProvider,
-      model: ctxSelectedModel,
-      models: ctxSelectedProviderModels,
-      effort: ctxSelectedPromptEffort,
-      text: implementationPrompt,
-    });
-    if (composerRef.current?.validateProviderInput(outgoingImplementationPrompt) === false) {
-      return;
-    }
-    const nextThreadTitle = truncate(buildPlanImplementationThreadTitle(planMarkdown));
-    const nextThreadModelSelection: ModelSelection = ctxSelectedModelSelection;
+      const createdAt = new Date().toISOString();
+      const nextThreadId = newThreadId();
+      const planMarkdown = activeProposedPlan.planMarkdown;
+      const implementationPrompt = buildPlanImplementationPrompt(planMarkdown);
+      const outgoingImplementationPrompt = formatOutgoingPrompt({
+        provider: ctxSelectedProvider,
+        model: ctxSelectedModel,
+        models: ctxSelectedProviderModels,
+        effort: ctxSelectedPromptEffort,
+        text: implementationPrompt,
+      });
+      if (composerRef.current?.validateProviderInput(outgoingImplementationPrompt) === false) {
+        return;
+      }
+      const nextThreadTitle = truncate(buildPlanImplementationThreadTitle(planMarkdown));
+      const nextThreadModelSelection: ModelSelection = ctxSelectedModelSelection;
 
-    sendInFlightRef.current = true;
-    beginLocalDispatch();
-    const finish = () => {
-      sendInFlightRef.current = false;
-      resetLocalDispatch();
-    };
+      sendInFlightRef.current = true;
+      beginLocalDispatch();
+      const finish = () => {
+        sendInFlightRef.current = false;
+        resetLocalDispatch();
+      };
 
-    const createResult = await createThread({
-      environmentId,
-      input: {
-        threadId: nextThreadId,
-        projectId: activeProject.id,
-        title: nextThreadTitle,
-        modelSelection: nextThreadModelSelection,
-        runtimeMode,
-        interactionMode: "default",
-        createdAt,
-      },
-    });
-    let failure: AtomCommandResult<unknown, unknown> | null =
-      createResult._tag === "Failure" ? createResult : null;
-
-    if (failure === null) {
-      const startResult = await startThreadTurn({
+      const createResult = await createThread({
         environmentId,
         input: {
           threadId: nextThreadId,
-          message: {
-            messageId: newMessageId(),
-            role: "user",
-            text: outgoingImplementationPrompt,
-            attachments: [],
-          },
-          modelSelection: ctxSelectedModelSelection,
-          titleSeed: nextThreadTitle,
+          projectId: activeProject.id,
+          title: nextThreadTitle,
+          modelSelection: nextThreadModelSelection,
           runtimeMode,
           interactionMode: "default",
-          sourceProposedPlan: {
-            threadId: activeThread.id,
-            planId: activeProposedPlan.id,
-          },
           createdAt,
         },
       });
-      failure = startResult._tag === "Failure" ? startResult : null;
-    }
+      let failure: AtomCommandResult<unknown, unknown> | null =
+        createResult._tag === "Failure" ? createResult : null;
 
-    if (failure === null) {
-      const startedResult = await settlePromise(() =>
-        waitForStartedServerThread(scopeThreadRef(activeThread.environmentId, nextThreadId)),
-      );
-      failure = startedResult._tag === "Failure" ? startedResult : null;
-    }
-
-    if (failure === null) {
-      const navigateResult = await settlePromise(() =>
-        navigate({
-          to: "/$environmentId/$threadId",
-          params: {
-            environmentId: activeThread.environmentId,
+      if (failure === null) {
+        const startResult = await startThreadTurn({
+          environmentId,
+          input: {
             threadId: nextThreadId,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: outgoingImplementationPrompt,
+              attachments: [],
+            },
+            modelSelection: ctxSelectedModelSelection,
+            titleSeed: nextThreadTitle,
+            runtimeMode,
+            interactionMode: "default",
+            sourceProposedPlan: {
+              threadId: activeThread.id,
+              planId: activeProposedPlan.id,
+            },
+            createdAt,
           },
-        }),
-      );
-      failure = navigateResult._tag === "Failure" ? navigateResult : null;
-    }
-
-    if (failure !== null) {
-      const cleanupResult = await deleteThread({
-        environmentId,
-        input: {
-          threadId: nextThreadId,
-        },
-      });
-      if (cleanupResult._tag === "Failure" && !isAtomCommandInterrupted(cleanupResult)) {
-        console.warn(
-          "Failed to clean up implementation thread after start failure.",
-          squashAtomCommandFailure(cleanupResult),
-        );
+        });
+        failure = startResult._tag === "Failure" ? startResult : null;
       }
-      if (!isAtomCommandInterrupted(failure)) {
-        const error = squashAtomCommandFailure(failure);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Could not start implementation thread",
-            description:
-              error instanceof Error
-                ? error.message
-                : "An error occurred while creating the new thread.",
+
+      if (failure === null) {
+        const startedResult = await settlePromise(() =>
+          waitForStartedServerThread(scopeThreadRef(activeThread.environmentId, nextThreadId)),
+        );
+        failure = startedResult._tag === "Failure" ? startedResult : null;
+      }
+
+      if (failure === null) {
+        const navigateResult = await settlePromise(() =>
+          navigate({
+            to: "/$environmentId/$threadId",
+            params: {
+              environmentId: activeThread.environmentId,
+              threadId: nextThreadId,
+            },
           }),
         );
+        failure = navigateResult._tag === "Failure" ? navigateResult : null;
       }
-    }
-    finish();
-  }, [
-    activeProject,
-    activeProposedPlan,
-    activeThread,
-    beginLocalDispatch,
-    activeEnvironmentUnavailable,
-    createThread,
-    deleteThread,
-    isConnecting,
-    isSendBusy,
-    isServerThread,
-    navigate,
-    resetLocalDispatch,
-    runtimeMode,
-    startThreadTurn,
-    environmentId,
-    composerRef,
-  ]);
+
+      if (failure !== null) {
+        const cleanupResult = await deleteThread({
+          environmentId,
+          input: {
+            threadId: nextThreadId,
+          },
+        });
+        if (cleanupResult._tag === "Failure" && !isAtomCommandInterrupted(cleanupResult)) {
+          console.warn(
+            "Failed to clean up implementation thread after start failure.",
+            squashAtomCommandFailure(cleanupResult),
+          );
+        }
+        if (!isAtomCommandInterrupted(failure)) {
+          const error = squashAtomCommandFailure(failure);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: "Could not start implementation thread",
+              description:
+                error instanceof Error
+                  ? error.message
+                  : "An error occurred while creating the new thread.",
+            }),
+          );
+        }
+      }
+      finish();
+    },
+    [
+      activeProject,
+      activeProposedPlan,
+      activeThread,
+      beginLocalDispatch,
+      activeEnvironmentUnavailable,
+      createThread,
+      deleteThread,
+      isConnecting,
+      isSendBusy,
+      isServerThread,
+      navigate,
+      resetLocalDispatch,
+      runtimeMode,
+      startThreadTurn,
+      environmentId,
+      composerRef,
+    ],
+  );
+  const onImplementPlanInNewThreadRef = useRef(onImplementPlanInNewThread);
+  onImplementPlanInNewThreadRef.current = onImplementPlanInNewThread;
 
   const getModelDisabledReason = useCallback(
     (instanceId: ProviderInstanceId, model: string): string | null => {
@@ -3934,6 +3988,23 @@ function ChatViewContent(props: ChatViewProps) {
     setDragActive: setIsWorkspaceFileDragActive,
     addFiles: (files) => composerRef.current?.addDroppedFiles(files),
   });
+  // The sidebar's hold at Send, in the composer's top drawer. One per thread.
+  const replyRunning = phase === "running";
+  const turnSyncDrawer = useMemo(
+    () =>
+      isSidebarEmbed && activeProject ? (
+        <Suspense fallback={null}>
+          <TurnSyncGate
+            key={activeThreadKey ?? "draft"}
+            project={activeProject}
+            replyRunning={replyRunning}
+            onReady={registerTurnSyncGate}
+            onHoldChange={setTurnSyncHold}
+          />
+        </Suspense>
+      ) : null,
+    [activeProject, activeThreadKey, registerTurnSyncGate, replyRunning],
+  );
   const externalComposerDrawerAttached =
     composerBannerItems.length > 0 ||
     Boolean(shownThreadSyncPhase && !activeEnvironmentUnavailable);
@@ -4147,8 +4218,14 @@ function ChatViewContent(props: ChatViewProps) {
                                 ? "Sending feedback"
                                 : threadDetailLoading
                                   ? "Messages loading"
-                                  : cadOperationComposer.sendDisabledReason
+                                  : turnSyncHold === "asking"
+                                    ? "Answer the question above to send."
+                                    : turnSyncHold !== "none"
+                                      ? "Sends once Onshape is checked."
+                                      : cadOperationComposer.sendDisabledReason
                             }
+                            held={turnSyncHold !== "none"}
+                            topDrawer={turnSyncDrawer}
                             externalDrawerAttached={externalComposerDrawerAttached}
                             environmentUnavailable={activeEnvironmentUnavailableState}
                             activePendingApproval={activePendingApproval}

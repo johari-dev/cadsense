@@ -36,7 +36,11 @@ import {
   parseAssemblySnapshotDraft,
   parsePartStudioSnapshotDraft,
 } from "./OnshapeSnapshotManifest.ts";
-import { acquireSnapshotMetadata, onshapeDefinitionQuery } from "./OnshapeSnapshotMetadata.ts";
+import {
+  acquireSnapshotMetadata,
+  onshapeDefinitionQuery,
+  onshapeRevisionRead,
+} from "./OnshapeSnapshotMetadata.ts";
 import { OnshapeSyncState } from "./OnshapeSyncState.ts";
 
 /**
@@ -393,10 +397,13 @@ export const makeBulkAcquisition = Effect.gen(function* () {
       return yield* operation.readJson(request);
     });
     const pin = () =>
-      read({
-        path: `${ONSHAPE_API_BASE_PATH}/documents/d/${root.documentId}/${root.originalRevision.kind}/${root.originalRevision.id}/currentmicroversion`,
-        query: "",
-      }).pipe(
+      read(
+        onshapeRevisionRead({
+          documentId: root.documentId,
+          workspaceType: root.originalRevision.kind,
+          workspaceId: root.originalRevision.id,
+        }),
+      ).pipe(
         Effect.flatMap(decodePin),
         Effect.mapError((error) => (error._tag === "SchemaError" ? invalid() : error)),
       );

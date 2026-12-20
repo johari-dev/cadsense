@@ -382,6 +382,7 @@ describe("CAD panel Sync button", () => {
       press(fresh(), null);
       await settle();
       render(withCad(fresh(), { lastOutcome: discoverOutcome("failed", reason) }), null);
+      await settle();
       expect(toast).toHaveBeenCalledExactlyOnceWith({
         type: "error",
         title: "Could not sync CAD",
@@ -497,6 +498,7 @@ describe("CAD panel Sync button", () => {
     press(before, roots[0]!.rootId);
     await settle();
     render(withCad(before, { lastOutcome: outcome("cancelled") }), roots[0]!.rootId);
+    await settle();
     // A cancelled sync only takes its loading toast away.
     expect(toastUpdate).not.toHaveBeenCalled();
     expect(toastClose).toHaveBeenCalledExactlyOnceWith("loading-toast");

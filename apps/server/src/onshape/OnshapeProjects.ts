@@ -13,6 +13,8 @@ import {
   OnshapeProjectOperationError,
   type OnshapeProjectSetAccessInput,
   type OnshapeProjectSetConnectionInput,
+  type OnshapeSourceCheckInput,
+  type OnshapeSourceCheckResult,
   isBrowserSessionConnectionId,
   ONSHAPE_PUBLIC_STACK_ORIGIN,
   onshapeAccessModeUsesBrowser,
@@ -34,6 +36,7 @@ import { OnshapeWorkspaceReactor } from "../orchestration/Services/OnshapeWorksp
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ManagedWorkspaceAllocator } from "../workspace/ManagedWorkspaceAllocator.ts";
 import { OnshapeConnections, type OnshapeConnectionsShape } from "./OnshapeConnections.ts";
+import { checkOnshapeSource } from "./OnshapeSourceCheck.ts";
 import * as OnshapeSourceUrl from "./OnshapeSourceUrl.ts";
 
 export interface OnshapeProjectCreateInput extends OnshapeProjectCreateBaseInput {
@@ -89,6 +92,11 @@ export interface OnshapeProjectsShape {
   readonly openForTab: (
     input: OnshapeTabProjectOpenOptions,
   ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
+  /**
+   * Whether the project's document changed since `root`'s current snapshot, through a browser
+   * only (`checkOnshapeSource`). Never fails: what it cannot tell is "unknown".
+   */
+  readonly checkSource: (input: OnshapeSourceCheckInput) => Effect.Effect<OnshapeSourceCheckResult>;
 }
 
 export class OnshapeProjects extends Context.Service<OnshapeProjects, OnshapeProjectsShape>()(
@@ -255,7 +263,35 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  return OnshapeProjects.of({ create, setConnection, setAccess, findForTab, openForTab });
+  const checkSource: OnshapeProjectsShape["checkSource"] = Effect.fn("OnshapeProjects.checkSource")(
+    function* (input) {
+      const project = yield* snapshots
+        .getProjectShellById(input.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      const source = Option.isSome(project) ? project.value.onshapeSource : undefined;
+      if (Option.isNone(project) || source === undefined)
+        return { status: "unknown", reason: "no-snapshot" } as const;
+      // The root the sync of `input.root` would write: one element in one configuration.
+      const current =
+        project.value.cad?.roots.find(
+          (entry) =>
+            entry.elementId === input.root.elementId &&
+            entry.configuration === input.root.configuration,
+        )?.current?.microversionId ?? null;
+      return yield* checkOnshapeSource({ source, root: input.root, current }).pipe(
+        Effect.provideService(OnshapeConnections, connections),
+      );
+    },
+  );
+
+  return OnshapeProjects.of({
+    create,
+    setConnection,
+    setAccess,
+    checkSource,
+    findForTab,
+    openForTab,
+  });
 });
 
 export const layer = Layer.effect(OnshapeProjects, make);

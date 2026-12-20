@@ -556,6 +556,13 @@ export interface ChatComposerProps {
   isSendBusy: boolean;
   sendDisabledReason: string | null;
   externalDrawerAttached: boolean;
+  /**
+   * A message held for an answer before it sends (the sidebar's `TurnSyncGate`): the draft
+   * dims and cannot be edited until it is answered.
+   */
+  held?: boolean;
+  /** Content for the top drawer's place that renders its own drawer, or nothing (`TurnSyncGate`). */
+  topDrawer?: React.ReactNode;
   environmentUnavailable: {
     readonly label: string;
     readonly connection: EnvironmentConnectionPresentation;
@@ -2491,6 +2498,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       className={cn("mx-auto w-full min-w-0 max-w-[50rem]", hasShoulderTab && "pt-7")}
       data-chat-composer-form="true"
     >
+      {props.topDrawer}
       {showComposerTopDrawer && (!isTasksDrawerOpen || hasBlockingComposerTopDrawer) ? (
         <div
           className="chat-composer-top-drawer"
@@ -3043,7 +3051,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   skills={selectedProviderStatus?.skills ?? []}
                   // Two lines tall when empty, so the composer reads as a place to write; it
                   // grows with the text up to the editor's max height.
-                  className={cn("min-h-[2lh]", showMobilePendingAnswerActions && "max-sm:pb-11")}
+                  className={cn(
+                    "min-h-[2lh]",
+                    showMobilePendingAnswerActions && "max-sm:pb-11",
+                    props.held && "text-muted-foreground",
+                  )}
                   onChange={onPromptChange}
                   onCommandKeyDown={onComposerCommandKey}
                   onPaste={onComposerPaste}
@@ -3061,7 +3073,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? "Enable a provider in Settings to send a message"
                               : COMPOSER_PLACEHOLDER
                   }
-                  disabled={isConnecting || isComposerApprovalState || projectSelectionRequired}
+                  disabled={
+                    isConnecting ||
+                    isComposerApprovalState ||
+                    projectSelectionRequired ||
+                    props.held === true
+                  }
                 />
                 {showMobilePendingAnswerActions ? (
                   <div

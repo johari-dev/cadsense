@@ -67,6 +67,15 @@ export function createOnshapeProjectAtoms<R, E>(
       scheduler,
       concurrency,
     }),
+    /**
+     * Whether the document changed since a root's snapshot, read through a browser only. Not
+     * queued behind the project's other commands: a message waits on it.
+     */
+    checkSource: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:onshape-projects:check-source",
+      tag: WS_METHODS.onshapeSourceCheck,
+      scheduler,
+    }),
     forTab,
     /**
      * Opens the tab's project, which the server makes when the tab has none. The server gives

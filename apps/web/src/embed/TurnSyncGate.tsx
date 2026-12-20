@@ -1,0 +1,462 @@
+/**
+ * The sidebar's hold at Send. In the browser extension's sidebar only (`ChatView` mounts it there,
+ * lazily, so the desktop's first chunk does not carry it), every message first asks the server
+ * whether the Onshape model changed since the last sync (`onshape.source.check`, through a browser
+ * only). The message waits in the composer, which dims it, and the composer's top drawer shows:
+ *
+ * 1. Checking: nothing for the first half second, then "Checking Onshape for changes".
+ * 2. The question, "Do you want to sync the CAD?", with Yes and No. Enter means Yes, and Escape
+ *    returns to editing with nothing sent. It asks every time: no sync starts without a click.
+ * 3. Syncing, with the sync's step, until the message sends on its own. Past 10 seconds "Send
+ *    now" cancels the sync, and the message sends once it stopped: the server starts no turn
+ *    while a sync holds the project.
+ * 4. Failed: the message still sends, and the drawer says why, with Retry. Retry waits until the
+ *    reply the message started has finished.
+ * 5. Up to date, or the check could not tell: nothing shows, and the message sends.
+ *
+ * No covers the revision the user said it to (`rememberDeclined`). A steer, a key-only project and
+ * a project with no snapshot are not checked (`turnSyncCheck`), and while another chat in the
+ * project runs, the message sends with `cadSyncBlocker`'s words (`turnSyncStep`).
+ */
+import {
+  CAD_SYNC_STEPS,
+  type CadSyncRoot,
+  type OnshapeSourceCheckResult,
+} from "@cadsense/contracts";
+import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/unstable/reactivity";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Button } from "@cadsense/ui/button";
+import { cn } from "@cadsense/ui/cn";
+import { ArrowsClockwiseIcon, WarningCircleIcon, XIcon } from "@cadsense/ui/icons";
+
+import { cadSyncBlocker } from "../cad/CadProjectState";
+import { cadSyncStepText } from "../cad/CadSyncToast";
+import { cadSyncFailureText } from "../cad/CadSyncToast.logic";
+import { refusedDescription, useCadSync, type CadOperationOutcome } from "../cad/useCadSync";
+import { cadProgressEnvironment } from "../state/cadProgress";
+import { useThreadShells } from "../state/entities";
+import { onshapeProjectEnvironment } from "../state/onshapeProjects";
+import { useAtomCommand } from "../state/use-atom-command";
+import type { Project } from "../types";
+import { declinedRevision, rememberDeclined, turnSyncCheck, turnSyncStep } from "./turnSync.logic";
+
+/** How long a check runs before the drawer says so. */
+const CHECKING_SHOWN_AFTER_MS = 500;
+/** How long a sync before a message runs before "Send now" is offered. */
+const SEND_NOW_AFTER_MS = 10_000;
+
+/** What `ChatView` asks of the gate: hold a message's send until the check settles. */
+export interface TurnSyncGateHandle {
+  /**
+   * Holds `send` while the gate checks Onshape, asks and syncs, and calls it once. `steering`:
+   * the message joins a reply that runs, so it is never checked. While a question is open, a
+   * second Send means Yes; while a check or sync runs, it does nothing.
+   */
+  readonly hold: (send: () => void, steering: boolean) => void;
+}
+
+/** What holds the composer's message: nothing, a check shown, a question, or a sync. */
+export type TurnSyncHold = "none" | "checking" | "asking" | "syncing";
+
+type CadOperationId = CadOperationOutcome["operationId"];
+type View =
+  | { readonly kind: "idle" }
+  | { readonly kind: "checking"; readonly shown: boolean }
+  | { readonly kind: "asking"; readonly root: CadSyncRoot; readonly revision: string }
+  | {
+      readonly kind: "syncing";
+      readonly root: CadSyncRoot;
+      readonly operationId: CadOperationId | null;
+      /** Whether a message waits on this sync. A retry's sync holds none. */
+      readonly holding: boolean;
+      readonly slow: boolean;
+      readonly cancelling: boolean;
+    }
+  | {
+      readonly kind: "failed";
+      readonly root: CadSyncRoot;
+      readonly reason: string;
+      /** Whether a message went out with the last synced model. */
+      readonly sent: boolean;
+      readonly retryWaiting: boolean;
+    }
+  | { readonly kind: "blocked"; readonly reason: string };
+
+const holdOf = (view: View): TurnSyncHold =>
+  view.kind === "asking"
+    ? "asking"
+    : view.kind === "syncing" && view.holding
+      ? "syncing"
+      : view.kind === "checking" && view.shown
+        ? "checking"
+        : "none";
+
+/** Whether a key event came from a button, whose own Enter presses it. */
+const fromButton = (event: KeyboardEvent) =>
+  typeof Element !== "undefined" &&
+  event.target instanceof Element &&
+  event.target.closest("button") !== null;
+
+export default function TurnSyncGate({
+  project,
+  replyRunning,
+  onReady,
+  onHoldChange,
+}: {
+  readonly project: Project;
+  /** Whether this chat's reply runs: a retry waits for it to finish. */
+  readonly replyRunning: boolean;
+  /** Gives `ChatView` the gate once it is mounted, and null once it is gone. */
+  readonly onReady: (handle: TurnSyncGateHandle | null) => void;
+  readonly onHoldChange: (hold: TurnSyncHold) => void;
+}) {
+  const checkSource = useAtomCommand(onshapeProjectEnvironment.checkSource, {
+    reportFailure: false,
+  });
+  const cancelOperation = useAtomCommand(onshapeProjectEnvironment.cancelCadOperation, {
+    reportFailure: false,
+  });
+  const cadSync = useCadSync(project);
+  const threads = useThreadShells();
+  const progressState = useAtomValue(
+    cadProgressEnvironment.watch({ environmentId: project.environmentId, input: {} }),
+  );
+  const [view, setView] = useState<View>({ kind: "idle" });
+  // The view as the latest step left it, for steps that run after an await.
+  const viewRef = useRef<View>(view);
+  // The held message's send, until it goes out.
+  const pending = useRef<(() => void) | null>(null);
+  // Counts holds and answers, so a step of one that was given up on does nothing.
+  const turn = useRef(0);
+  const latest = useRef({ project, threads });
+  latest.current = { project, threads };
+
+  const show = (next: View) => {
+    viewRef.current = next;
+    setView(next);
+  };
+  /** Sends the held message, once. */
+  const release = () => {
+    const send = pending.current;
+    pending.current = null;
+    send?.();
+  };
+  /** Syncs `root`, then sends a held message whatever the outcome, and shows how it went. */
+  const runSync = async (root: CadSyncRoot) => {
+    const mine = ++turn.current;
+    const holding = pending.current !== null;
+    show({ kind: "syncing", root, operationId: null, holding, slow: false, cancelling: false });
+    const started = await cadSync.sync(root);
+    if (mine !== turn.current) return;
+    if (started.kind === "refused") {
+      release();
+      show({
+        kind: "failed",
+        root,
+        reason: refusedDescription(
+          started.result._tag === "Failure" ? squashAtomCommandFailure(started.result) : null,
+        ),
+        sent: holding,
+        retryWaiting: false,
+      });
+      return;
+    }
+    show({
+      kind: "syncing",
+      root,
+      operationId: started.operationId,
+      holding,
+      slow: false,
+      cancelling: false,
+    });
+    setTimeout(() => {
+      const now = viewRef.current;
+      if (mine === turn.current && now.kind === "syncing" && now.holding)
+        show({ ...now, slow: true });
+    }, SEND_NOW_AFTER_MS);
+    const { outcome } = await started.settled;
+    if (mine !== turn.current) return;
+    release();
+    if (outcome.status === "failed")
+      show({
+        kind: "failed",
+        root,
+        reason: cadSyncFailureText(outcome, "The sync failed."),
+        sent: holding,
+        retryWaiting: false,
+      });
+    else show({ kind: "idle" });
+  };
+
+  const hold = (send: () => void, steering: boolean) => {
+    const now = viewRef.current;
+    if (now.kind === "asking") return answer("yes");
+    if (now.kind === "checking" || (now.kind === "syncing" && now.holding)) return;
+    const root = turnSyncCheck(latest.current.project, steering);
+    if (root === null) {
+      show({ kind: "idle" });
+      return send();
+    }
+    const mine = ++turn.current;
+    pending.current = send;
+    show({ kind: "checking", shown: false });
+    setTimeout(() => {
+      if (mine === turn.current && viewRef.current.kind === "checking")
+        show({ kind: "checking", shown: true });
+    }, CHECKING_SHOWN_AFTER_MS);
+    void checkSource({
+      environmentId: latest.current.project.environmentId,
+      input: { projectId: latest.current.project.id, root },
+    }).then((result) => {
+      if (mine !== turn.current) return;
+      // A check that failed could not tell, like one that said so.
+      const checked: OnshapeSourceCheckResult =
+        result._tag === "Success" ? result.value : { status: "unknown", reason: "failed" };
+      const { project: current, threads: shells } = latest.current;
+      const step = turnSyncStep({
+        answer: checked,
+        declined: declinedRevision(current.id),
+        blocker: cadSyncBlocker(current, shells),
+      });
+      switch (step.kind) {
+        case "send":
+          show({ kind: "idle" });
+          return release();
+        case "blocked":
+          release();
+          return show({ kind: "blocked", reason: step.reason });
+        case "ask":
+          return show({
+            kind: "asking",
+            root,
+            revision: checked.status === "changed" ? checked.revision : "",
+          });
+      }
+    });
+  };
+
+  /** The answer to the question, or "escape": back to editing, with nothing sent. */
+  const answer = (choice: "yes" | "no" | "escape") => {
+    const now = viewRef.current;
+    if (now.kind !== "asking") return;
+    turn.current++;
+    switch (choice) {
+      case "escape":
+        pending.current = null;
+        return show({ kind: "idle" });
+      case "no":
+        rememberDeclined(latest.current.project.id, now.revision);
+        show({ kind: "idle" });
+        return release();
+      case "yes":
+        return void runSync(now.root);
+    }
+  };
+
+  const sendNow = () => {
+    const now = viewRef.current;
+    if (now.kind !== "syncing" || now.operationId === null || now.cancelling) return;
+    show({ ...now, cancelling: true });
+    void cancelOperation({
+      environmentId: latest.current.project.environmentId,
+      input: { projectId: latest.current.project.id, operationId: now.operationId },
+    });
+  };
+
+  const retry = () => {
+    const now = viewRef.current;
+    if (now.kind !== "failed") return;
+    if (replyRunning) return show({ ...now, retryWaiting: true });
+    void runSync(now.root);
+  };
+  // A retry asked for while the reply ran starts once it finished.
+  useEffect(() => {
+    const now = viewRef.current;
+    if (!replyRunning && now.kind === "failed" && now.retryWaiting) void runSync(now.root);
+  }, [replyRunning, view]);
+
+  useEffect(() => {
+    onReady({ hold });
+    return () => onReady(null);
+  });
+  const held = holdOf(view);
+  useEffect(() => {
+    onHoldChange(held);
+  }, [held]);
+  // Another thread's gate starts with nothing held.
+  useEffect(() => () => onHoldChange("none"), []);
+  // The question takes Enter as Yes and Escape as back to editing.
+  const asking = view.kind === "asking";
+  useEffect(() => {
+    if (!asking) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") answer("escape");
+      else if (event.key === "Enter" && !event.shiftKey && !fromButton(event)) answer("yes");
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [asking]);
+
+  const dismiss = () => {
+    turn.current++;
+    show({ kind: "idle" });
+  };
+  const operationId = view.kind === "syncing" ? view.operationId : null;
+  const progress =
+    operationId !== null && AsyncResult.isSuccess(progressState)
+      ? progressState.value.find((entry) => entry.operationId === operationId)
+      : undefined;
+
+  switch (view.kind) {
+    case "idle":
+      return null;
+    case "checking":
+      if (!view.shown) return null;
+      return (
+        <Drawer state="checking">
+          <span className="flex items-center gap-2 text-muted-foreground">
+            <ArrowsClockwiseIcon className="size-3.5 shrink-0" aria-hidden />
+            Checking Onshape for changes
+          </span>
+        </Drawer>
+      );
+    case "asking":
+      return (
+        <Drawer state="asking">
+          <Row icon={<ArrowsClockwiseIcon className="size-3.5 text-(--accent-text)" aria-hidden />}>
+            <p className="font-medium text-foreground">Do you want to sync the CAD?</p>
+            <p className="text-muted-foreground">Onshape has changes since the last sync.</p>
+            <div className="mt-1.5 flex items-center gap-1">
+              <Button size="xs" onClick={() => answer("yes")}>
+                Yes
+              </Button>
+              <Button size="xs" variant="outline" onClick={() => answer("no")}>
+                No
+              </Button>
+            </div>
+          </Row>
+        </Drawer>
+      );
+    case "syncing": {
+      const step = progress ? CAD_SYNC_STEPS.indexOf(progress.step) : -1;
+      return (
+        <Drawer state="syncing">
+          <Row
+            icon={<ArrowsClockwiseIcon className="size-3.5 text-muted-foreground" aria-hidden />}
+          >
+            <p className="font-medium text-foreground">Syncing the CAD</p>
+            <p className="text-muted-foreground">
+              {progress ? `${cadSyncStepText(progress, 0)} ` : ""}
+              {view.holding ? "Your message sends when it is done." : ""}
+            </p>
+            <span className="mt-1.5 flex gap-[3px]" aria-hidden>
+              {CAD_SYNC_STEPS.map((name, position) => (
+                <span
+                  key={name}
+                  className={cn(
+                    "h-[3px] flex-1 rounded-full",
+                    position < step
+                      ? "bg-muted-foreground/70"
+                      : position === step
+                        ? "bg-foreground"
+                        : "bg-muted",
+                  )}
+                />
+              ))}
+            </span>
+            {view.slow && view.holding ? (
+              <div className="mt-1.5">
+                <Button size="xs" variant="outline" disabled={view.cancelling} onClick={sendNow}>
+                  Send now
+                </Button>
+              </div>
+            ) : null}
+          </Row>
+        </Drawer>
+      );
+    }
+    case "failed":
+      return (
+        <Drawer state="failed" data-variant="error">
+          <Row
+            icon={<WarningCircleIcon className="size-3.5 text-error-foreground" aria-hidden />}
+            onDismiss={dismiss}
+          >
+            <p className="font-medium text-error-foreground">Could not sync.</p>
+            <p className="text-muted-foreground">
+              {view.sent ? `Sent with the last synced model. ${view.reason}` : view.reason}
+            </p>
+            <div className="mt-1.5 flex items-center gap-2">
+              {view.retryWaiting ? (
+                <span className="text-muted-foreground">Syncs when this reply finishes.</span>
+              ) : (
+                <Button size="xs" variant="outline" onClick={retry}>
+                  Retry
+                </Button>
+              )}
+            </div>
+          </Row>
+        </Drawer>
+      );
+    case "blocked":
+      return (
+        <Drawer state="blocked">
+          <Row onDismiss={dismiss}>
+            <p className="text-muted-foreground">
+              {`${view.reason} Sent with the last synced model.`}
+            </p>
+          </Row>
+        </Drawer>
+      );
+  }
+}
+
+/**
+ * The composer's top drawer (`.chat-composer-top-drawer` in index.css), where approvals and
+ * questions also ask: neutral, or tinted for an error.
+ */
+function Drawer({
+  state,
+  "data-variant": variant,
+  children,
+}: {
+  readonly state: View["kind"];
+  readonly "data-variant"?: "error";
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      className="chat-composer-top-drawer px-3 pt-2 text-xs sm:px-4"
+      data-chat-composer-top-drawer="true"
+      data-turn-sync={state}
+      data-variant={variant}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** One drawer row: an icon, the text, and a dismiss button when the note can go. */
+function Row({
+  icon,
+  onDismiss,
+  children,
+}: {
+  readonly icon?: ReactNode;
+  readonly onDismiss?: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex items-start gap-2 pb-2">
+      {icon ? <span className="mt-0.5 shrink-0">{icon}</span> : null}
+      <div className="min-w-0 flex-1 leading-[1.4]">{children}</div>
+      {onDismiss ? (
+        <Button size="icon-micro" variant="ghost-muted" aria-label="Dismiss" onClick={onDismiss}>
+          <XIcon />
+        </Button>
+      ) : null}
+    </div>
+  );
+}

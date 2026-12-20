@@ -973,6 +973,10 @@ const makeWsRpcLayer = (
           observeRpcEffect(WS_METHODS.onshapeProjectsSetAccess, onshapeProjects.setAccess(input), {
             "rpc.aggregate": "onshape-projects",
           }),
+        [WS_METHODS.onshapeSourceCheck]: (input) =>
+          observeRpcEffect(WS_METHODS.onshapeSourceCheck, onshapeProjects.checkSource(input), {
+            "rpc.aggregate": "onshape-projects",
+          }),
         [WS_METHODS.onshapeProjectsFindForTab]: (input) =>
           observeRpcEffect(
             WS_METHODS.onshapeProjectsFindForTab,

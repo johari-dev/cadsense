@@ -51,6 +51,7 @@ import {
   acquireSnapshotMetadata,
   onshapeDefinitionQuery,
   onshapePartStudioRequest,
+  onshapeRevisionRead,
   OnshapeSnapshotAcquisitionError,
 } from "./OnshapeSnapshotMetadata.ts";
 export { OnshapeSnapshotAcquisitionError } from "./OnshapeSnapshotMetadata.ts";
@@ -147,10 +148,7 @@ export const make = Effect.gen(function* () {
             path: `${ONSHAPE_API_BASE_PATH}/${element}`,
             query: onshapeDefinitionQuery(input.root.kind, configuration).toString(),
           }
-        : {
-            path: `${ONSHAPE_API_BASE_PATH}/documents/d/${saved.documentId}/${saved.workspaceType}/${saved.workspaceId}/currentmicroversion`,
-            query: "",
-          };
+        : onshapeRevisionRead(saved);
     if (pinned) yield* progress.step("reading");
     yield* store.checkReserve();
     // `begin` chooses the access this sync reads through, among those the project allows. Every
