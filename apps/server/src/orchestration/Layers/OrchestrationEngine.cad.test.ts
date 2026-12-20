@@ -1,3 +1,16 @@
+/**
+ * The CAD lifecycle of a project, through the real engine, event store and projection.
+ *
+ * A root's time of its last sync (`syncedAt`, the last test). A sync that finds the model
+ * unchanged keeps the snapshot the root has, and that snapshot's own time is when it was made.
+ * Ways the time a user reads could be wrong, written before the code:
+ *
+ * 1. A sync that finds nothing changed leaves the time where it was, so a user who just synced
+ *    reads an old time.
+ * 2. A sync that ends on a snapshot made earlier than the one before moves the time backwards.
+ * 3. A sync that failed or was cancelled moves the time, though nothing was synced.
+ * 4. A replay of the event log gives another time than the live projection.
+ */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CadOperationId,
@@ -19,6 +32,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { ServerConfig } from "../../config.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
@@ -243,6 +257,76 @@ it.effect("keeps current and rollback on failure and rejects stale completion", 
     let replay = createEmptyReadModel(now);
     for (const event of events) replay = yield* projectEvent(replay, event);
     assert.deepStrictEqual(replay.projects[0]?.cad, cad);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("a root's synced time is when its last sync succeeded, whatever snapshot it kept", () =>
+  Effect.gen(function* () {
+    const engine = yield* seed;
+    const query = yield* ProjectionSnapshotQuery;
+    const rootNow = Effect.map(
+      query.getCommandReadModel(),
+      (model) => model.projects[0]?.cad?.roots[0],
+    );
+    const snapshot = (id: number, createdAt: string) => ({
+      snapshotId: CadSnapshotId.make(`00000000-0000-4000-8000-00000000000${id}`),
+      microversionId: OnshapeWorkspaceId.make("c".repeat(24)),
+      createdAt,
+      manifestBytes: 100,
+      assetBytes: 200,
+    });
+    const older = snapshot(1, "2026-09-01T00:00:00.000Z");
+    const newer = snapshot(2, "2026-09-03T00:00:00.000Z");
+    let operations = 0;
+    /** One sync of the root that ends on `result`, or fails without one, a minute after the last. */
+    const sync = Effect.fn(function* (result: typeof older | null) {
+      yield* TestClock.adjust("1 minute");
+      const id = CadOperationId.make(`00000000-0000-4000-8000-0000000001${10 + operations++}`);
+      yield* engine.dispatch(reserve(id));
+      yield* engine.dispatch(
+        result === null
+          ? {
+              type: "project.cad.operation.end",
+              commandId: CommandId.make(`end-${id}`),
+              projectId,
+              operationId: id,
+              status: "failed",
+              reason: "Download failed.",
+            }
+          : {
+              type: "project.cad.operation.complete",
+              commandId: CommandId.make(`complete-${id}`),
+              projectId,
+              operationId: id,
+              result: { kind: "sync", snapshot: result },
+            },
+      );
+      const synced = (yield* rootNow)?.syncedAt;
+      return synced === undefined ? Number.NaN : Date.parse(synced);
+    });
+
+    const first = yield* sync(newer);
+    assert.isFalse(Number.isNaN(first));
+    // 1: nothing changed, the root keeps its snapshot, and the time still moves.
+    const unchanged = yield* sync(newer);
+    assert.isAbove(unchanged, first);
+    assert.deepStrictEqual((yield* rootNow)?.current, newer);
+    assert.strictEqual((yield* rootNow)?.rollback, null);
+    // 2: a sync that ends on a snapshot made before the last one still moves it forward.
+    const onOlder = yield* sync(older);
+    assert.isAbove(onOlder, unchanged);
+    assert.deepStrictEqual((yield* rootNow)?.current, older);
+    // 3: a failed sync synced nothing.
+    assert.strictEqual(yield* sync(null), onOlder);
+
+    // 4
+    const events = yield* Stream.runCollect((yield* OrchestrationEventStore).readAll());
+    let replay = createEmptyReadModel(now);
+    for (const event of events) replay = yield* projectEvent(replay, event);
+    assert.deepStrictEqual(
+      replay.projects[0]?.cad,
+      (yield* query.getCommandReadModel()).projects[0]?.cad,
+    );
   }).pipe(Effect.provide(testLayer)),
 );
 

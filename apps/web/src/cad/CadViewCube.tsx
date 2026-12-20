@@ -314,7 +314,8 @@ export function CadViewCube({
     <div
       role="group"
       aria-label="View cube"
-      className="pointer-events-auto flex items-center gap-2"
+      // In a narrow viewport the home button stacks above the cube (see CadCameraToolbar).
+      className="pointer-events-auto flex items-center gap-2 @max-[480px]/cad-overlay:flex-col @max-[480px]/cad-overlay:items-end"
     >
       <Tooltip>
         <TooltipTrigger
