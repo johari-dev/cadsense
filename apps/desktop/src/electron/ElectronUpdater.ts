@@ -48,6 +48,31 @@ export class ElectronUpdaterQuitAndInstallError extends Schema.TaggedErrorClass<
   }
 }
 
+const CHROMIUM_NET_ERROR = /net::ERR_[A-Z0-9_]+/g;
+const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * A log-safe summary of a failure electron-updater reported, such as `HttpError
+ * code=HTTP_ERROR_429 status=429` or `Error net::ERR_TIMED_OUT`. It keeps the error name, `code`,
+ * HTTP status, and Chromium network error codes. Messages are left out because they can carry the
+ * feed URL with credentials, response headers, or the response body.
+ */
+export function summarizeElectronUpdaterCause(cause: unknown): string {
+  if (cause === null || cause === undefined) return String(cause);
+  const parts = [cause instanceof Error ? cause.name : typeof cause];
+  if (typeof cause === "object") {
+    if ("code" in cause && typeof cause.code === "string" && ERROR_CODE.test(cause.code)) {
+      parts.push(`code=${cause.code}`);
+    }
+    if ("statusCode" in cause && typeof cause.statusCode === "number") {
+      parts.push(`status=${cause.statusCode}`);
+    }
+  }
+  const text = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";
+  parts.push(...new Set(text.match(CHROMIUM_NET_ERROR)));
+  return parts.join(" ");
+}
+
 export const ElectronUpdaterError = Schema.Union([
   ElectronUpdaterCheckForUpdatesError,
   ElectronUpdaterDownloadUpdateError,
