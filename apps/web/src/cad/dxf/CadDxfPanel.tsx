@@ -57,7 +57,7 @@ const fileName = (name: string) => name.replace(/[^\w.-]+/g, "_");
 
 type FusionState =
   | { readonly status: "sending" }
-  | { readonly status: "sent"; readonly replaced: boolean }
+  | { readonly status: "sent" }
   | { readonly status: "failed"; readonly error: string };
 
 export function CadDxfPanel({
@@ -78,7 +78,7 @@ export function CadDxfPanel({
   const [index, setIndex] = useState(0);
   // Per plate: its geometry, or why there is none. One bad mesh must not hide the other plates.
   const [plates, setPlates] = useState<Record<string, PlateState>>({});
-  // Per plate: its last send to Fusion. Sending again replaces it.
+  // Track sends per part, even when two parts share a mesh.
   const [fusion, setFusion] = useState<Record<string, FusionState>>({});
   // Why the last send could not reach Fusion, and what it was sending, for Try again. Null once a
   // send gets through or the note is dismissed.
@@ -113,7 +113,7 @@ export function CadDxfPanel({
   const entry = parts[Math.min(index, Math.max(0, parts.length - 1))] ?? null;
   const plate = entry ? plates[entry.sha256] : undefined;
   const ready = isPlate(plate) ? plate : null;
-  const sent = entry ? fusion[entry.sha256] : undefined;
+  const sent = entry ? fusion[entry.geometryKey] : undefined;
   const sending = Object.values(fusion).some((state) => state.status === "sending");
 
   useEffect(() => {
@@ -175,22 +175,21 @@ export function CadDxfPanel({
       if (!isPlate(state)) {
         setFusion((current) => ({
           ...current,
-          [part.sha256]: { status: "failed", error: "Not a flat plate." },
+          [part.geometryKey]: { status: "failed", error: "Not a flat plate." },
         }));
         continue;
       }
-      setFusion((current) => ({ ...current, [part.sha256]: { status: "sending" } }));
+      setFusion((current) => ({ ...current, [part.geometryKey]: { status: "sending" } }));
       const next: FusionState = await openPlateInFusion({
-        key: part.sha256,
         name: part.name,
         plate: state,
       })
-        .then(({ replaced }) => ({ status: "sent" as const, replaced }))
+        .then(() => ({ status: "sent" as const }))
         .catch((cause: unknown) => ({
           status: "failed" as const,
           error: cause instanceof Error ? cause.message : String(cause),
         }));
-      setFusion((current) => ({ ...current, [part.sha256]: next }));
+      setFusion((current) => ({ ...current, [part.geometryKey]: next }));
     }
   };
 
@@ -364,7 +363,7 @@ export function CadDxfPanel({
                   : "border-border text-muted-foreground hover:text-foreground",
               )}
             >
-              <FusionDot state={fusion[part.sha256]} />
+              <FusionDot state={fusion[part.geometryKey]} />
               {part.qty}× {part.name}
             </button>
           ))}

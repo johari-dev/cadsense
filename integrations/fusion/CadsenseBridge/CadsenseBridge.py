@@ -10,6 +10,7 @@ event and waits for the answer. Jobs run one at a time.
 """
 
 import json
+import re
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,9 +22,8 @@ import adsk.fusion
 PORT = 27190
 # The request format. Cadsense checks it on /health and sends it with every plate, so an add-in
 # from another version asks to be replaced instead of building the wrong thing.
-API = 2
+API = 3
 EVENT_ID = "cadsense-bridge-job"
-ATTRIBUTE_GROUP = "cadsense"
 CM = 2.54  # Fusion's API works in centimetres; Cadsense sends inches.
 STOCK_MARGIN = 0.25  # inches of sheet left around the plate on each side
 # A plate builds in about a second. Fusion runs no add-in job while one of its dialogs is open
@@ -55,10 +55,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    # Any page may call the bridge: it only builds documents, and only on this computer. Chrome
-    # asks before a page reaches a local address, which is what Allow-Private-Network answers.
+    # Check the request itself, including simple POSTs that bypass a CORS preflight.
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        origin = self.headers.get("Origin", "")
+        if self.headers.get("Host") == f"127.0.0.1:{PORT}" and (
+            origin in ("cadsense://app", "cadsense-dev://app")
+            or re.fullmatch(r"https?://(?:localhost|127[.]0[.]0[.]1)(?::[0-9]+)?", origin)
+        ):
+            return True
+        self.send_error(403, "Untrusted bridge request")
+        return False
+
     def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Origin", self.headers["Origin"])
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Allow-Private-Network", "true")
@@ -78,12 +90,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/plates":
             self._send(404, {"error": "Not found."})
             return
+        if self.headers.get_content_type() != "application/json":
+            self._send(415, {"error": "Expected application/json."})
+            return
         try:
             job = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         except ValueError:
             self._send(400, {"error": "The plate was not valid JSON."})
             return
-        if job.get("api") != API:
+        if not isinstance(job, dict) or job.get("api") != API:
             self._send(
                 409,
                 {"error": "This Cadsense Bridge is out of date. Download it again from Cadsense."},
@@ -159,11 +174,9 @@ def stop(context):
 
 def build_plate(job):
     """Builds one plate and an empty milling setup. The job is Cadsense's PlateGeometry."""
-    doc, replaced = open_document(job["key"])
+    doc = app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
     design = adsk.fusion.Design.cast(doc.products.itemByProductType("DesignProductType"))
     design.fusionUnitsManager.distanceDisplayUnits = adsk.fusion.DistanceUnits.InchDistanceUnits
-    if replaced:
-        clear_document(doc, design)
 
     body = build_body(design.rootComponent, job["plate"])
     app.userInterface.workspaces.itemById("CAMEnvironment").activate()
@@ -174,31 +187,7 @@ def build_plate(job):
     selections.clear()
     selections.add(setup)
     app.activeViewport.fit()
-    return {"replaced": replaced}
-
-
-def open_document(key):
-    """The open document that holds this plate, activated, or a new one tagged with the key."""
-    for i in range(app.documents.count):
-        doc = app.documents.item(i)
-        attribute = doc.attributes.itemByName(ATTRIBUTE_GROUP, "plate")
-        if attribute and attribute.value == key:
-            doc.activate()
-            return doc, True
-    doc = app.documents.add(adsk.core.DocumentTypes.FusionDesignDocumentType)
-    doc.attributes.add(ATTRIBUTE_GROUP, "plate", key)
-    return doc, False
-
-
-def clear_document(doc, design):
-    """Removes the last build: its setups first, since they point at the body."""
-    cam = adsk.cam.CAM.cast(doc.products.itemByProductType("CAMProductType"))
-    if cam:
-        for setup in [cam.setups.item(i) for i in range(cam.setups.count)]:
-            setup.deleteMe()
-    app.userInterface.workspaces.itemById("FusionSolidEnvironment").activate()
-    design.timeline.moveToBeginning()
-    design.timeline.deleteAllAfterMarker()
+    return {"created": True}
 
 
 def point(x, y):

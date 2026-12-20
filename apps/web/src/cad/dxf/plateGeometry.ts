@@ -72,7 +72,8 @@ const pointInPolygon = ([x, y]: Vec2, polygon: readonly Vec2[]) => {
 
 /** Least-squares circle through 2D points, or null when they are not evenly spaced on one. */
 const circleOf = (points: readonly Vec2[]) => {
-  if (points.length < 6) return null;
+  // Small hex bores also fit a circle exactly. Preserve coarse loops at every diameter.
+  if (points.length < 16) return null;
   let sx = 0,
     sy = 0;
   for (const [x, y] of points) {
@@ -131,11 +132,7 @@ const circleOf = (points: readonly Vec2[]) => {
     )
     .sort((m1, m2) => m1 - m2);
   const even = steps.at(-1)! <= 2.5 * steps[Math.floor(steps.length / 2)]!;
-  // A hex or other coarse polygon also has its corners on one circle. A real hole is cut into at
-  // least 16 facets, except small holes, which are drilled.
-  const sagitta = radius * (1 - Math.cos(Math.PI / points.length));
-  const fine = points.length >= 16 || (radius < 0.0625 && sagitta < 0.01);
-  return even && fine && radii.every((rr) => Math.abs(rr - radius) < radius * 0.006)
+  return even && radii.every((rr) => Math.abs(rr - radius) < radius * 0.006)
     ? { center, radius }
     : null;
 };

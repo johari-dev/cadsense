@@ -144,7 +144,7 @@ const routeBridge = (page: Page) =>
     if (request.url().endsWith("/health"))
       return route.fulfill({ headers: BRIDGE_CORS, json: { ok: true, api: bridge.api } });
     bridge.posts.push(request.postDataJSON());
-    return route.fulfill({ headers: BRIDGE_CORS, json: { replaced: false } });
+    return route.fulfill({ headers: BRIDGE_CORS, json: { created: true } });
   });
 
 /** Text the panel may show: plate names, its controls, chips, and the one warning. */
@@ -363,7 +363,7 @@ await runE2e(out, async (run) => {
       "with the add-in, the plate's geometry goes to Fusion and the button marks it opened",
       bridge.posts.length === 1 &&
         posted?.api === webApi &&
-        !!posted.key &&
+        !("key" in posted) &&
         (posted.plate?.outline?.length ?? 0) > 2 &&
         (posted.plate?.features?.length ?? 0) >= 1 &&
         !("settings" in (posted as object)) &&

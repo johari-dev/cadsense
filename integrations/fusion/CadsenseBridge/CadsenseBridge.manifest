@@ -6,7 +6,7 @@
   "description": {
     "": "Opens plates from Cadsense's DXF panel as Fusion documents with an empty milling setup."
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "runOnStartup": true,
   "supportedOS": "windows|mac",
   "editEnabled": true

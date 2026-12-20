@@ -5,8 +5,8 @@ plate as a solid (outline, holes, cutouts, and pockets at their depths) and adds
 stock and an origin. It adds no operations: pick tools, make toolpaths, add tabs, and post G-code in
 Fusion as usual, and check the part there before cutting.
 
-Sending the same plate again rebuilds the open document that holds it. The rebuild replaces the
-setup too, so operations added to it in Fusion are lost.
+Every send opens a new document. Sending a plate again leaves existing designs, setups and
+toolpaths intact.
 
 ## Install
 
@@ -18,7 +18,12 @@ The DXF panel offers this folder as a zip when it cannot reach Fusion.
 4. Select **CadsenseBridge**, click **Run**, and tick **Run on Startup**.
 
 Fusion has to run on the computer whose browser or desktop app shows Cadsense. The add-in listens on
-`127.0.0.1:27190` and nowhere else.
+`127.0.0.1:27190`. It accepts browser requests from the Cadsense desktop app and local
+development servers on localhost or 127.0.0.1. Remote browser origins are blocked. This check
+does not authenticate local programs.
+
+When upgrading from version 0.2, stop the old add-in, replace its folder and start the new
+version. The app will refuse to send a plate to the older version.
 
 ## What it builds
 

@@ -8,7 +8,7 @@ import type { PlateGeometry } from "./plateGeometry";
 
 const BRIDGE_URL = "http://127.0.0.1:27190";
 /** The request format, `API` in CadsenseBridge.py. A bridge answering another one is replaced. */
-const BRIDGE_API = 2;
+const BRIDGE_API = 3;
 
 /**
  * Whether the add-in can take a plate: `missing` when nothing answers (Fusion is not installed,
@@ -17,12 +17,7 @@ const BRIDGE_API = 2;
 export type BridgeStatus = "ready" | "missing" | "outdated";
 
 const decodeHealth = Schema.decodeUnknownOption(Schema.Struct({ api: Schema.Number }));
-const decodeResult = Schema.decodeUnknownSync(
-  Schema.Struct({
-    /** Whether an open document already held this plate and was rebuilt. */
-    replaced: Schema.Boolean,
-  }),
-);
+const decodeResult = Schema.decodeUnknownSync(Schema.Struct({ created: Schema.Literal(true) }));
 const decodeFailure = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
 
 /**
@@ -42,15 +37,11 @@ export const checkBridge = async (): Promise<BridgeStatus> => {
   });
 };
 
-/**
- * Builds the plate in Fusion; call `checkBridge` first. `key` names the plate across sends:
- * sending the same key again rebuilds the open document that holds it instead of opening another.
- */
+/** Each send creates a new Fusion document, preserving edits and CAM operations. */
 export const openPlateInFusion = async (job: {
-  readonly key: string;
   readonly name: string;
   readonly plate: PlateGeometry;
-}): Promise<{ readonly replaced: boolean }> => {
+}): Promise<void> => {
   const response = await fetch(`${BRIDGE_URL}/plates`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -67,7 +58,7 @@ export const openPlateInFusion = async (job: {
         onSome: ({ error }) => error,
       }),
     );
-  return decodeResult(body);
+  decodeResult(body);
 };
 
 /** The add-in folder as a zip, so a user without the repo can install it in Fusion. */
