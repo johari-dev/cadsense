@@ -15,6 +15,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import type * as JsonSchema from "effect/JsonSchema";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -74,7 +75,7 @@ const descriptions = {
   ].join(" "),
   cad_diff:
     "Compare two retained snapshots of the selected root and list what changed: added, removed, moved (placement relative to the parent), geometry-changed, renamed, suppression-changed, and visibility-changed occurrences with IDs on both sides. targetSnapshotId defaults to the current snapshot; baseSnapshotId defaults to the newest earlier retained snapshot, such as the one earlier comments inspected, and baseSelection explains the choice. retainedSnapshots lists the bases available with createdAt and microversion. Page with nextCursor. Use it when earlier comments exist to focus on changed components and reuse unchanged findings; it changes no view state.",
-  cad_measure: `Read bounded measurements at {expectedRevision,snapshotId}. ${REVISION_NOTE} Pick one mode: point-distance takes from and to; surface-clearance takes fromOccurrenceId and toOccurrenceId. For points use {mode:"point-distance",from:{space:"world",point:[x,y,z]},to:{space:"part",occurrenceId,point:[x,y,z]}}. Coordinates are meters in original assembled Z-up world or part CAD coordinates before the occurrence transform. Points are caller-specified and unverified; never copy exploded display coordinates. For approximate unsigned triangle-surface separation use {mode:"surface-clearance",fromOccurrenceId,toOccurrenceId}, with part occurrence IDs from cad_hierarchy. Geometry uses original assembled placements regardless of visibility or explosion. Check status: unknown has no measurement. Positive surface distance does not exclude solid containment, and zero does not prove penetration. Results provide mesh provenance and uncertainty, not manufacturing tolerance.`,
+  cad_measure: `Read bounded measurements at {expectedRevision,snapshotId}. ${REVISION_NOTE} Pick one mode and pass its fields: point-distance takes from and to; surface-clearance takes fromOccurrenceId and toOccurrenceId. A missing field for the chosen mode is invalid input; the other mode's fields are ignored. For points use {mode:"point-distance",from:{space:"world",point:[x,y,z]},to:{space:"part",occurrenceId,point:[x,y,z]}}. Coordinates are meters in original assembled Z-up world or part CAD coordinates before the occurrence transform. Points are caller-specified and unverified; never copy exploded display coordinates. For approximate unsigned triangle-surface separation use {mode:"surface-clearance",fromOccurrenceId,toOccurrenceId}, with part occurrence IDs from cad_hierarchy. Geometry uses original assembled placements regardless of visibility or explosion. Check status: unknown has no measurement. Positive surface distance does not exclude solid containment, and zero does not prove penetration. Results provide mesh provenance and uncertainty, not manufacturing tolerance.`,
   cad_find_parts: `Search the selected cached snapshot by its snapshotId. ${REVISION_NOTE} nameQuery and materialName are case-insensitive substrings; bodyType is a case-insensitive exact match. sourcePartKey finds repeated instances of the same source/configuration. kind defaults to part; use all to include assemblies. visibility defaults to all and uses effective visibility, including hidden ancestors, isolation and suppression. All supplied filters combine. Results contain stable occurrence IDs, sourcePartKey, material name, assembly paths, and bounds, the part's world box {min,max,size} in meters at its assembled placement (Z up, explosion ignored; null when suppressed, not a part, or unknown). No filters returns a bounded page. limit defaults to 25, maximum 50. Serialized results are capped at 64 KiB, so pages may contain fewer entries than limit. Continue with nextCursor and the same filters, limit, snapshot and revision; a view update voids the cursor, so search again without it. Order follows the immutable manifest. material is null when unknown; massKg is per occurrence and null means unknown, not zero. Text fields are capped at 256 characters; paths retain the nearest 16 ancestors, with truncation indicators. Reads only stored part bounds, never the network; the view is unchanged.`,
   cad_drive_options: [
     "Find stock FRC gears, pulleys and belts, or sprockets and chain that reach a target ratio, sized to the model. Call it whenever the user asks what ratio, gears, belts, or chain to use or how fast something will spin, even when the model has no drive parts yet; do not work out ratios or center distances yourself.",
@@ -134,20 +135,36 @@ export const CAD_PANEL_TOOLS: ReadonlySet<string> = new Set<keyof typeof CAD_TOO
   "cad_brief_propose",
 ]);
 
-export const cadToolDefinitions = Object.entries(CAD_TOOL_INPUTS).map(([name, schema]) => {
-  const document = Schema.toJsonSchemaDocument(schema);
-  return {
-    type: "function" as const,
-    name,
-    description: descriptions[name as keyof typeof descriptions],
-    // Tool arguments are objects; Effect's empty Struct also encodes arrays unless narrowed.
-    inputSchema: acceptShortIds({
-      ...document.schema,
-      type: "object" as const,
-      $defs: document.definitions,
-    }),
-  };
-});
+/** A tool's input JSON schema: a plain object at the top level, as every agent client accepts. */
+export interface CadToolInputSchema extends JsonSchema.JsonSchema {
+  readonly type: "object";
+  readonly properties: JsonSchema.JsonSchema;
+  readonly required?: ReadonlyArray<string>;
+  readonly $defs: JsonSchema.Definitions;
+}
+const COMPOSITION_KEYS = ["anyOf", "oneOf", "allOf", "$ref"] as const;
+/**
+ * Encodes a CAD tool's input for agents. Throws (at module load, so every test that imports the
+ * tools fails) unless the input is one object: Claude Code 2.1.325 drops MCP tools whose schema has
+ * a top-level anyOf, and OpenAI function tools need a top-level object. Model a union input as
+ * one Struct with optional fields and decode the union in the handler, as cad_measure does.
+ */
+export const cadToolInputSchema = (name: string, input: Schema.Top): CadToolInputSchema => {
+  const { schema, definitions } = Schema.toJsonSchemaDocument(input);
+  const composed = COMPOSITION_KEYS.filter((key) => Object.hasOwn(schema, key));
+  if (schema.type !== "object" || composed.length > 0)
+    throw new Error(
+      `CAD tool ${name} input must encode as a plain object schema, not ${composed.join("/") || String(schema.type)}. A Struct({}) encodes as a union with arrays; use Record(String, Unknown).`,
+    );
+  return acceptShortIds({ properties: {}, ...schema, type: "object", $defs: definitions });
+};
+
+export const cadToolDefinitions = Object.entries(CAD_TOOL_INPUTS).map(([name, schema]) => ({
+  type: "function" as const,
+  name,
+  description: descriptions[name as keyof typeof descriptions],
+  inputSchema: cadToolInputSchema(name, schema),
+}));
 /** `tools/list` entries for MCP clients, with read-only hints. */
 export const mcpCadToolDefinitions = cadToolDefinitions.map(({ type: _type, ...tool }) => ({
   ...tool,

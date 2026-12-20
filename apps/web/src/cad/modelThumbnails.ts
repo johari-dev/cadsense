@@ -32,7 +32,8 @@ const NO_THUMBNAIL = Atom.make(AsyncResult.initial<AssetCreateUrlResult, unknown
 
 /**
  * The server-saved thumbnail of a CAD snapshot: its URL once one exists, and whether the server
- * reported none, so the CAD panel knows to capture it.
+ * reported none, so the CAD panel (or `useCapturedModelThumbnail`, with no panel open) knows to
+ * capture it.
  */
 export function useModelThumbnail(
   environmentId: EnvironmentId,
@@ -56,29 +57,57 @@ const pending = new Set<string>();
 const saved = new Set<string>();
 
 /**
- * Saves a square preview of the already loaded scene to the server, framed on the model rather
- * than on the user's camera. Call it only while `useModelThumbnail` reports the snapshot missing;
- * each snapshot is captured at most once per page load. Never loads CAD just for a thumbnail.
+ * Saves a square preview of the CAD panel's already loaded scene to the server, framed on the
+ * model rather than on the user's camera. Call it only while `useModelThumbnail` reports the
+ * snapshot missing.
+ *
+ * CAD loads just for a thumbnail in one place only: `useCapturedModelThumbnail`, for the home
+ * preview with no panel open. It does so only when the server has no thumbnail for the snapshot,
+ * the snapshot's geometry is at most BACKGROUND_CAPTURE_MAX_ASSET_BYTES, and the device is not
+ * memory constrained. It renders in a worker, loads geometry the way the panel does so the panel
+ * reuses it, and stops when the preview unmounts. Any other model keeps its placeholder until
+ * the panel shows it.
  */
-export async function saveModelThumbnail(
+export function saveModelThumbnail(
   environmentId: string,
   snapshotId: string,
   renderer: CadSceneRenderer,
+  save: (image: string) => Promise<boolean>,
+): Promise<void> {
+  return saveThumbnailOnce(
+    environmentId,
+    snapshotId,
+    async () => {
+      // Let the panel's first layout and appearance pass settle before drawing the overview.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      if (renderer.displayedManifest()?.snapshotId !== snapshotId) return null;
+      return overviewThumbnail(await renderer.captureOverview());
+    },
+    save,
+  );
+}
+
+/**
+ * Runs one capture per snapshot at a time and none after a save in this page load, whichever of
+ * the CAD panel and a background capture asks first. The other request returns without rendering.
+ */
+export async function saveThumbnailOnce(
+  environmentId: string,
+  snapshotId: string,
+  capture: () => Promise<string | null>,
   save: (image: string) => Promise<boolean>,
 ): Promise<void> {
   const key = `${environmentId}:${snapshotId}`;
   if (pending.has(key) || saved.has(key)) return;
   pending.add(key);
   try {
-    // Let the panel's first layout and appearance pass settle before drawing the overview.
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-    if (renderer.displayedManifest()?.snapshotId !== snapshotId) return;
-    const image = await overviewThumbnail(await renderer.captureOverview());
+    const image = await capture();
     if (image && (await save(image))) saved.add(key);
   } catch {
-    // A moving or unloaded scene can fail the capture. Keep the project icon until the next load.
+    // A moving, unloaded, or abandoned scene can fail the capture. Keep the project icon until
+    // the next load.
   } finally {
     pending.delete(key);
   }

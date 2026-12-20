@@ -495,7 +495,8 @@ function ApiLimitForm({
         <h4 className="text-sm font-medium text-foreground">Yearly API call limit</h4>
         <p className="text-xs text-muted-foreground">
           Onshape limits API calls per user each year by plan: 2,500 for Free, Standard, and EDU
-          Student, 5,000 for Professional, 10,000 for Enterprise. Sync toasts show what remains.
+          Student, 5,000 for Professional, 10,000 for Enterprise. cadsense stops sending requests on
+          this connection at the limit.
         </p>
       </div>
       <TextField

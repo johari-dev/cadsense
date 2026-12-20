@@ -11,7 +11,7 @@ import {
 } from "./cadComments.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { CadMeasureInput } from "./cadMeasure.ts";
+import { CadMeasureToolInput } from "./cadMeasure.ts";
 import { CadDriveOptionsInput } from "./cadDriveOptions.ts";
 import { CadHash, CadSnapshotId, CadSnapshotNode, LooseCadCaptureId } from "./cad.ts";
 import { CadCameraPose, CadUpdateViewInput, CadViewState } from "./cadView.ts";
@@ -488,17 +488,22 @@ export const CadCaptureToolResult = Schema.Struct({
   cameraPose: CadCameraPose,
 });
 
-/** Provider adapters share this closed set. Remote CAD operations are deliberately absent. */
+/**
+ * Provider adapters share this closed set. Remote CAD operations are deliberately absent. Each
+ * input must encode as a plain JSON object schema (no top-level union); the server's
+ * cadToolDefinitions refuses anything else.
+ */
 export const CAD_TOOL_INPUTS = {
   cad_comments_list: CadCommentsListInput,
   cad_comment_locate: CadCommentLocateInput,
   cad_comment_inspect: CadCommentInspectInput,
   cad_comments_publish: CadCommentsPublishToolInput,
-  cad_context: Schema.Struct({}),
+  // cad_context takes no arguments. An empty Struct would encode as "object or array".
+  cad_context: Schema.Record(Schema.String, Schema.Unknown),
   cad_hierarchy: CadHierarchyInput,
   cad_checks: CadChecksInput,
   cad_diff: CadDiffInput,
-  cad_measure: CadMeasureInput,
+  cad_measure: CadMeasureToolInput,
   cad_find_parts: CadFindPartsInput,
   cad_drive_options: CadDriveOptionsInput,
   cad_update_view: CadUpdateViewInput,
