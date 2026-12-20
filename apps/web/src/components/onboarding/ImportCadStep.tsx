@@ -7,11 +7,16 @@ import {
   isSolidWorksFile,
   type CadUserStartInput,
 } from "@cadsense/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
+import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ElapsedClock } from "../../cad/CadOperationComposerBanner";
 import { refusedDescription } from "../../cad/CadSyncButton";
+import { CadSyncProgressDescription } from "../../cad/CadSyncToast";
+import { useClientSettings } from "../../hooks/useSettings";
+import { cadProgressEnvironment } from "../../state/cadProgress";
 import { cadStorageEnvironment } from "../../state/cadStorage";
 import { onshapeProjectEnvironment } from "../../state/onshapeProjects";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -189,12 +194,12 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
             )}
           </p>
           {downloadMark === "waiting" ? (
-            <>
+            <SyncProgress project={project}>
               {elapsed}
               <p className="mt-1 text-tertiary-foreground text-xs">
                 Big assemblies can take a few minutes.
               </p>
-            </>
+            </SyncProgress>
           ) : null}
           {failedAt === "sync" ? failure : null}
         </StepRow>
@@ -214,6 +219,34 @@ export function ImportCadStep({ project }: { readonly project: Project }) {
       ) : null}
       <StartError message={startError} retry={stage.kind === "starting" ? retry : null} />
     </>
+  );
+}
+
+/**
+ * The running Onshape sync's step and progress bar, the same the CAD panel's sync toast shows,
+ * from the server's live progress for the project's operation. `children` shows until the
+ * server reports the operation, e.g. while it is still starting.
+ */
+function SyncProgress({
+  project,
+  children,
+}: {
+  readonly project: Project;
+  readonly children: ReactNode;
+}) {
+  const showApiCalls = useClientSettings((settings) => settings.showOnshapeSyncApiCalls);
+  const state = useAtomValue(
+    cadProgressEnvironment.watch({ environmentId: project.environmentId, input: {} }),
+  );
+  const operationId = project.cad?.operation?.operationId;
+  const progress = AsyncResult.isSuccess(state)
+    ? state.value.find((entry) => entry.operationId === operationId)
+    : undefined;
+  if (!progress) return <>{children}</>;
+  return (
+    <p className="mt-1 text-muted-foreground text-xs">
+      <CadSyncProgressDescription progress={progress} showApiCalls={showApiCalls} />
+    </p>
   );
 }
 
