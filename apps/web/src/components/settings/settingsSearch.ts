@@ -22,10 +22,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "onshape-connections",
     title: "Onshape connections",
-    tab: "integrations",
+    tab: "connections",
     targetId: "onshape-connections",
   },
-  { id: "browser-extension", title: "Browser extension", tab: "integrations" },
+  { id: "browser-extension", title: "Browser extension", tab: "connections" },
   { id: "keybindings", title: "Keybindings", tab: "keybindings" },
   { id: "archive", title: "Archived threads", tab: "archived" },
   { id: "cad-storage", title: "Removed CAD projects", tab: "archived" },
