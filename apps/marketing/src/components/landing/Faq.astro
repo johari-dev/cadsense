@@ -10,7 +10,12 @@ const questions = [
   {
     id: "faq-what",
     question: "What is Cadsense?",
-    answer: "A desktop app for FRC teams. Claude Code or Codex reviews your CAD the way a mentor would, and pins each comment to the exact part.",
+    answer: "A desktop app for FRC teams. Claude Code or Codex reviews your CAD before it goes to a human reviewer, and pins each comment to the part it's about.",
+  },
+  {
+    id: "faq-replace",
+    question: "Does it replace design review?",
+    answer: "No. It does an initial pass so the people reviewing your design can spend their time on the design. A review only adds comments and never changes your model.",
   },
   {
     id: "faq-subscription",
@@ -20,12 +25,12 @@ const questions = [
   {
     id: "faq-cad",
     question: "Which CAD does it read?",
-    answer: "Onshape documents, SolidWorks parts and assemblies, and STEP files. Onshape syncs through the Onshape API, SolidWorks opens in the copy already on your computer, and STEP opens from disk.",
+    answer: "Onshape documents, SolidWorks parts and assemblies, and STEP files. Onshape syncs through the Onshape API, SolidWorks opens in the copy already on your computer, and STEP opens from disk. SolidWorks needs Windows.",
   },
   {
     id: "faq-ratings",
     question: "How are comments rated?",
-    answer: "Blocker, concern, question or nit. A blocker means fix it before you cut. A nit is a small cleanup.",
+    answer: "Blocker, concern, question or nitpick. A blocker means fix it before you cut. A nitpick is a small cleanup.",
   },
   {
     id: "faq-revisions",
@@ -101,9 +106,14 @@ const questions = [
 
   const questions = [...document.querySelectorAll<HTMLDetailsElement>("[data-faq]")];
   for (const details of questions) {
-    details.querySelector("summary")?.addEventListener("click", (event) => {
+    const summary = details.querySelector("summary");
+    summary?.addEventListener("click", (event) => {
       event.preventDefault();
       setOpen(details, !isOpen(details));
+    });
+    // Rapid clicks would select the question's words. A drag still selects, so the text can be copied.
+    summary?.addEventListener("mousedown", (event) => {
+      if (event.detail > 1) event.preventDefault();
     });
   }
 

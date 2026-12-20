@@ -1,7 +1,8 @@
 ---
 // The downloads page: every installer Cadsense ships, one card per platform. A script fills in the
 // build on offer from GitHub releases (lib/releases.ts). A card whose installer that build does not
-// have says so. The card for the visitor's own platform is marked and gets the white button.
+// have says so. The card for the visitor's own platform is marked and gets the white button. A last
+// card, shown on every platform, holds the browser extension's place until it is on the Chrome Web Store.
 // Until the script runs, and if GitHub cannot be reached, every button goes to the releases page.
 import PlatformIcon from "../components/PlatformIcon.astro";
 import SiteFooter from "../components/SiteFooter.astro";
@@ -40,6 +41,12 @@ import { DOWNLOADS, RELEASES_URL } from "../lib/releases";
             </section>
           ))
         }
+        <section class="card">
+          <PlatformIcon platform="chrome" class="logo" />
+          <h2>Chrome Web Store</h2>
+          <p>Browser extension &middot; Chromium</p>
+          <p class="missing">Coming soon</p>
+        </section>
       </div>
 
       <div class="notes">
@@ -106,7 +113,7 @@ import { DOWNLOADS, RELEASES_URL } from "../lib/releases";
 
   .grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(3, 1fr);
     border-block: 1px solid var(--divide);
   }
 

@@ -1,9 +1,11 @@
 ---
-// Contents rail for a blog post. Lists the post title (`.post h1[id]`), which leads to the top of the
-// page, then every `.post h2[id]` except headings marked `data-toc-skip`, so it stays in sync with the
-// headings, and marks the section being read. A heading can set a shorter `data-toc-label` so every
-// entry fits on one line. It sits left of the article's frame, and only shows when the viewport has
-// room for it there, 1720 px and up.
+// Contents rail for a blog post, two levels deep. Lists the post title (`.post h1[id]`), which leads to
+// the top of the page, then the post's sections: each `.post h2[id]` is a section, and each `h3[id]`, or
+// `h2[id]` marked `data-toc-sub`, is a subsection of the section before it, indented under it. Headings
+// marked `data-toc-skip` are left out. It stays in sync with the headings and marks the entry being
+// read; while a subsection is current, its section stays lit too. A heading can set a shorter
+// `data-toc-label` so every entry fits on one line. It sits left of the article's frame, and only
+// shows when the viewport has room for it there, 1720 px and up.
 ---
 
 <nav class="toc" aria-label="Contents" data-toc>
@@ -19,7 +21,17 @@
     const list = nav.querySelector("ol")!;
     const marker = nav.querySelector<HTMLElement>(".marker")!;
     const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const headings = [...document.querySelectorAll<HTMLHeadingElement>(".post :is(h1, h2)[id]:not([data-toc-skip])")];
+    const headings = [
+      ...document.querySelectorAll<HTMLHeadingElement>(".post :is(h1, h2, h3)[id]:not([data-toc-skip])"),
+    ];
+    const isSub = (heading: HTMLHeadingElement) => heading.tagName === "H3" || "tocSub" in heading.dataset;
+    // Each subsection's section: the nearest top-level entry before it.
+    const parents = headings.map((_, i) => {
+      if (!isSub(headings[i]!)) return -1;
+      let j = i - 1;
+      while (j >= 0 && isSub(headings[j]!)) j--;
+      return j;
+    });
     const links = headings.map((heading) => {
       const link = document.createElement("a");
       link.href = `#${heading.id}`;
@@ -33,6 +45,7 @@
         history.pushState(null, "", link.hash);
       });
       const item = document.createElement("li");
+      if (isSub(heading)) item.className = "sub";
       item.append(link);
       list.append(item);
       return link;
@@ -44,7 +57,10 @@
       queued = false;
       const line = innerHeight * 0.35;
       const index = headings.findLastIndex((heading) => heading.getBoundingClientRect().top <= line);
-      links.forEach((link, i) => link.toggleAttribute("aria-current", i === index));
+      links.forEach((link, i) => {
+        link.toggleAttribute("aria-current", i === index);
+        link.toggleAttribute("data-section-current", index >= 0 && i === parents[index]);
+      });
       // One marker slides between entries, so it moves up and down with the reader.
       const active = links[index];
       marker.style.opacity = active ? "1" : "0";
@@ -139,7 +155,14 @@
     color: var(--text);
   }
 
-  ol :global(a[aria-current]) {
+  ol :global(a[aria-current]),
+  ol :global(a[data-section-current]) {
     color: var(--text);
+  }
+
+  /* Subsections: indented under their section, a step smaller. */
+  ol :global(li.sub a) {
+    padding: 3px 0 3px 24px;
+    font-size: 12.5px;
   }
 </style>
