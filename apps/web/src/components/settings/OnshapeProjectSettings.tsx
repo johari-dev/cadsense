@@ -249,13 +249,13 @@ export function OnshapeProjectSettings({
             <Button
               size="sm"
               variant="outline"
-              render={<Link {...settingsLocation("integrations", project.environmentId)} />}
+              render={<Link {...settingsLocation("connections", project.environmentId)} />}
             >
               <PlusIcon aria-hidden />
               Add an API key
             </Button>
             <span className="text-xs text-muted-foreground">
-              Opens Integrations. Keys are saved per Onshape host.
+              Opens Connections. Keys are saved per Onshape host.
             </span>
           </div>
         ) : null}
@@ -295,7 +295,7 @@ export function OnshapeProjectSettings({
             </Button>
           ) : null}
           <Link
-            {...settingsLocation("integrations", project.environmentId)}
+            {...settingsLocation("connections", project.environmentId)}
             className="text-sm underline underline-offset-4"
           >
             Manage connections

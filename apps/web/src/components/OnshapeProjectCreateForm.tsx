@@ -112,7 +112,7 @@ export function OnshapeProjectCreateForm(props: {
         <div className="space-y-2 text-sm">
           <p>Add an Onshape connection to create a project.</p>
           <Button type="button" variant="outline" onClick={props.onConfigure}>
-            Open integration settings
+            Open connection settings
           </Button>
         </div>
       ) : (
