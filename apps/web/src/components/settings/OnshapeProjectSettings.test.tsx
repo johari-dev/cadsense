@@ -190,7 +190,7 @@ describe("how a project's syncs reach Onshape", () => {
     }
     expect(row(none, "browser-only").disabled).toBe(false);
     expect(texts(none)).toContain("Add an API key");
-    expect(texts(none)).toContain("Opens Integrations. Keys are saved per Onshape host.");
+    expect(texts(none)).toContain("Opens Connections. Keys are saved per Onshape host.");
     modeGroup(none)?.onValueChange?.("key-only");
     expect(state.command).not.toHaveBeenCalled();
   });
