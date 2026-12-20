@@ -43,6 +43,8 @@ export const ProviderSession = Schema.Struct({
   model: Schema.optional(TrimmedNonEmptyString),
   threadId: ThreadId,
   resumeCursor: Schema.optional(Schema.Unknown),
+  /** Send prior messages on the first accepted turn of a fresh provider conversation. */
+  needsContextHandoff: Schema.optional(Schema.Boolean),
   /** Session-local attachment, distinct from tools persisted in a native conversation. */
   cadToolsAttached: Schema.optional(Schema.Boolean),
   activeTurnId: Schema.optional(TurnId),
@@ -61,6 +63,8 @@ export const ProviderSessionStartInput = Schema.Struct({
   title: Schema.optional(TrimmedNonEmptyString),
   modelSelection: Schema.optional(ModelSelection),
   resumeCursor: Schema.optional(Schema.Unknown),
+  /** Send prior messages on the first accepted turn of a fresh provider conversation. */
+  needsContextHandoff: Schema.optional(Schema.Boolean),
   approvalPolicy: Schema.optional(ProviderApprovalPolicy),
   sandboxMode: Schema.optional(ProviderSandboxMode),
   runtimeMode: RuntimeMode,
@@ -77,6 +81,12 @@ export const ProviderSendTurnInput = Schema.Struct({
   ),
   modelSelection: Schema.optional(ModelSelection),
   interactionMode: Schema.optional(ProviderInteractionMode),
+  /**
+   * The thread's earlier conversation, for a provider session that has not seen it (the thread
+   * moved to another provider). Adapters send it as its own text block ahead of the prompt, so the
+   * timeline never shows it and slash commands in the prompt still run.
+   */
+  contextHandoff: Schema.optional(TrimmedNonEmptyString),
 });
 export type ProviderSendTurnInput = typeof ProviderSendTurnInput.Type;
 

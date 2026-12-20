@@ -1,9 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off preferSchemaOverJson:off globalTimers:off
 /**
- * End-to-end check that a working agent leaves the chat still. While a turn runs and the
- * assistant has not answered yet, the chat shows a "Thinking" row. Nothing in the chat timeline may
- * loop forever, so the page draws only the frames the elapsed-time label and the sidebar's stepped
- * status dot need.
+ * End-to-end check of the "Thinking" row's shimmer. While a turn runs and the assistant has not
+ * answered yet, the chat shows a "Thinking" row with a brighter band sweeping across it. The sweep
+ * is a linear, transform-only animation, so the compositor runs it at the display's refresh rate.
  *
  * Seeds one empty chat, starts the dev server and web app on it, and sends a message from headless
  * Chromium. Claude Code talks to a gateway this script runs (ANTHROPIC_BASE_URL in a brand-new
@@ -19,16 +18,21 @@
  * With the Thinking row on screen it measures two 10 s windows, one after the other:
  *   1. CPU time every Chromium process used (SystemInfo.getProcessInfo), with nothing else running
  *   2. a Chromium trace, counting main-thread Paint events and compositor frames (DrawFrame)
+ * Headless Chromium composites in software (SwiftShader), so its frame rate is lower than a real
+ * display's. The numbers go in summary.json to compare runs, not as a pass/fail limit.
+ *
+ * Then it renders thinking-row.mp4: the Thinking line at 2x scale, 60 frames a second, two sweeps long. It
+ * pauses every looping animation and steps them 1/60 s at a time between screenshots, so the clip
+ * shows each frame a 60 Hz display draws, however slow the headless compositor is.
  *
  * Checks:
  *   - the Thinking row is on screen while the turn runs
- *   - no animation in the chat timeline repeats forever
- *   - the page drew fewer than 20 frames a second. A looping transform animation draws about 40
- *     here; the timer and the status dot draw about 10.
+ *   - the row's shimmer loops in the chat timeline
+ *   - the shimmer moves at a constant speed: linear timing, no steps() that would drop frames
  *
- * Evidence under --out: NN-*.png after each step, thinking-row.png (the row alone), trace.json
- * (open it in https://ui.perfetto.dev), gateway-requests.log, dev.log, and summary.json, whose
- * checks carry the per-second numbers.
+ * Evidence under --out: NN-*.png after each step, thinking-row.png (the row alone),
+ * thinking-row.mp4, trace.json (open it in https://ui.perfetto.dev), gateway-requests.log, dev.log,
+ * and summary.json, whose steps carry the per-second numbers.
  */
 import {
   CommandId,
@@ -67,6 +71,11 @@ const THREAD_TITLE = "Thinking fixture";
 /** Marks the turn's own request at the gateway, apart from any other request the CLI makes. */
 const PROMPT = "THINKING-FIXTURE: take your time.";
 const WINDOW_MS = 10_000;
+/** The shimmer's two keyframes: the band sliding right, and its content sliding back to stay put. */
+const SHIMMER_ANIMATIONS = ["live-activity-focus", "live-activity-focus-counter"];
+const VIDEO_FPS = 60;
+/** Two sweeps of the 2.2 s shimmer. */
+const VIDEO_FRAMES = Math.round(4.4 * VIDEO_FPS);
 
 /** Writes one local CAD project and one empty chat into the state database the dev server opens. */
 const seedChat = async () => {
@@ -324,7 +333,10 @@ await runE2e(out, async (run) => {
     const { processInfo } = (await cdp.send("SystemInfo.getProcessInfo")) as ProcessInfo;
     return processInfo.reduce((sum, process) => sum + process.cpuTime, 0);
   };
-  /** Names of the animations that repeat forever, split by whether they run in the timeline. */
+  /**
+   * The animations that repeat forever, split by whether they run in the timeline, with the
+   * timing function each timeline one's element uses.
+   */
   const infiniteAnimations = () =>
     page.evaluate(`(() => {
       const looping = document
@@ -334,10 +346,13 @@ await runE2e(out, async (run) => {
       const inTimeline = (animation) =>
         animation.effect?.target?.closest('[data-timeline-root="true"]') != null;
       return {
-        timeline: looping.filter(inTimeline).map(name),
+        timeline: looping.filter(inTimeline).map((animation) => ({
+          name: name(animation),
+          timing: getComputedStyle(animation.effect.target).animationTimingFunction,
+        })),
         elsewhere: looping.filter((animation) => !inTimeline(animation)).map(name),
       };
-    })()`) as Promise<{ timeline: string[]; elsewhere: string[] }>;
+    })()`) as Promise<{ timeline: { name: string; timing: string }[]; elsewhere: string[] }>;
 
   const cpu = { start: 0, end: 0, ms: 0 };
   await step("cpu-window", async () => {
@@ -346,6 +361,12 @@ await runE2e(out, async (run) => {
     await new Promise((resolve) => setTimeout(resolve, WINDOW_MS));
     cpu.end = await cpuTime();
     cpu.ms = Date.now() - started;
+    return {
+      // getProcessInfo reports cpuTime in seconds.
+      chromiumCpuMsPerSecond: Math.round(((cpu.end - cpu.start) / cpu.ms) * 1_000_000),
+      chromiumCpuSeconds: Math.round((cpu.end - cpu.start) * 1_000) / 1_000,
+      cpuWindowMs: cpu.ms,
+    };
   });
 
   const trace = { paints: 0, frames: 0, ms: 0 };
@@ -369,6 +390,13 @@ await runE2e(out, async (run) => {
       parsed.traceEvents.filter((event) => event.name === name && event.ph !== "E").length;
     trace.paints = count("Paint");
     trace.frames = count("DrawFrame");
+    return {
+      paintsPerSecond: perSecond(trace.paints, trace.ms),
+      framesPerSecond: perSecond(trace.frames, trace.ms),
+      paints: trace.paints,
+      frames: trace.frames,
+      traceWindowMs: trace.ms,
+    };
   });
 
   const stillThinking = await thinkingRow
@@ -378,25 +406,72 @@ await runE2e(out, async (run) => {
   run.check("the Thinking row is on screen while the turn runs", stillThinking, { stillThinking });
 
   const looping = await infiniteAnimations();
-  run.check("no animation in the chat timeline repeats forever", looping.timeline.length === 0, {
-    ...looping,
-  });
-
-  const measured = {
-    // getProcessInfo reports cpuTime in seconds.
-    chromiumCpuMsPerSecond: Math.round(((cpu.end - cpu.start) / cpu.ms) * 1_000_000),
-    chromiumCpuSeconds: Math.round((cpu.end - cpu.start) * 1_000) / 1_000,
-    cpuWindowMs: cpu.ms,
-    paintsPerSecond: perSecond(trace.paints, trace.ms),
-    framesPerSecond: perSecond(trace.frames, trace.ms),
-    paints: trace.paints,
-    frames: trace.frames,
-    traceWindowMs: trace.ms,
-  };
-  console.log(measured);
-  run.check(
-    "the page drew fewer than 20 frames a second while thinking",
-    measured.framesPerSecond < 20,
-    measured,
+  const shimmer = looping.timeline.filter((animation) =>
+    SHIMMER_ANIMATIONS.includes(animation.name),
   );
+  run.check(
+    "the Thinking row's shimmer loops in the chat timeline",
+    SHIMMER_ANIMATIONS.every((name) => shimmer.some((animation) => animation.name === name)),
+    { ...looping },
+  );
+  run.check(
+    "the shimmer moves at a constant speed",
+    shimmer.length > 0 && shimmer.every((animation) => animation.timing === "linear"),
+    { shimmer },
+  );
+
+  await step("video", async () => {
+    // A 2x page of its own, so the clip is sharp; the turn is still running, so it shows the row.
+    const videoContext = await browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+      deviceScaleFactor: 2,
+    });
+    run.defer(() => videoContext.close());
+    const videoPage = await videoContext.newPage();
+    await videoPage.goto(app.url, { waitUntil: "networkidle" });
+    await videoPage.getByText(THREAD_TITLE, { exact: true }).first().click({ timeout: 30_000 });
+    const label = videoPage
+      .locator('[data-timeline-row-kind="working"]')
+      .last()
+      .getByText("Thinking", { exact: true })
+      .first();
+    await label.waitFor({ timeout: 60_000 });
+    await videoPage.waitForTimeout(1_000);
+    // Only the Thinking line: the "Working for" timer above it ticks on the wall clock, which the
+    // frame-by-frame capture does not follow.
+    const box = await label.boundingBox();
+    if (box === null) throw new Error("The Thinking line has no box");
+    const clip = { x: box.x - 24, y: box.y - 14, width: 200, height: box.height + 28 };
+    // Pause every looping animation at the same clock, so the band and its counter-slide stay
+    // locked together, then step that clock one display frame at a time.
+    await videoPage.evaluate(`(() => {
+      window.__loops = document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().iterations === Infinity);
+      for (const animation of window.__loops) animation.pause();
+    })()`);
+    const frames = NodePath.join(out, "video-frames");
+    NodeFS.mkdirSync(frames, { recursive: true });
+    for (let frame = 0; frame < VIDEO_FRAMES; frame++) {
+      await videoPage.evaluate(
+        `(() => { for (const animation of window.__loops) animation.currentTime = ${(frame * 1000) / VIDEO_FPS}; })()`,
+      );
+      await videoPage.screenshot({
+        clip,
+        path: NodePath.join(frames, `${String(frame).padStart(4, "0")}.png`),
+      });
+    }
+    const video = NodePath.join(out, "thinking-row.mp4");
+    const ffmpeg = NodeChildProcess.spawnSync(
+      "ffmpeg",
+      [
+        ...["-y", "-loglevel", "error", "-framerate", String(VIDEO_FPS)],
+        ...["-i", NodePath.join(frames, "%04d.png")],
+        ...["-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p", video],
+      ],
+      { encoding: "utf8" },
+    );
+    if (ffmpeg.status !== 0) throw new Error(`ffmpeg failed: ${ffmpeg.stderr}`);
+    return { video, frames: VIDEO_FRAMES, fps: VIDEO_FPS };
+  });
 });
