@@ -1,9 +1,12 @@
 ---
-// Bar chart of the October 24 model sweep: the same disc-transfer prompt on the same Cadsense build
-// (main at e9b277e6f), medium effort, three runs per model, only the model changed. Runs were graded
-// blind against the eight-problem answer key with the rubric in apps/server/src/cad/CadReviewEvaluation.md.
-// Each bar is the mean problems found per run: solid for the known problems, in the provider's own
-// colour, and the site's accent blue for credible extras.
+// Bar chart of the model sweep: the same disc-transfer prompt on the same Cadsense build (main at
+// e9b277e6f), medium effort, three runs per model, only the model changed. Runs were graded blind
+// against the eight-problem answer key with the rubric in apps/server/src/cad/CadReviewEvaluation.md.
+// The October 24 sweep ran the first models; models released since ran on December 19 on the same
+// build (results in ~/.cache/cadsense-model-sweep-2026-12/RESULTS.md), and replace the models of
+// their line they supersede. December's Opus 5.5 control scored about 1.5 below October's, so those
+// rows may read a little low. Each bar is the mean problems found per run: solid for the known
+// problems, in the provider's own colour, and the site's accent blue for credible extras.
 interface Run {
   readonly model: string;
   readonly provider: "claude" | "codex";
@@ -15,13 +18,16 @@ interface Run {
 }
 
 const runs: readonly Run[] = [
+  // October 24
   { model: "Claude Opus 5.5", provider: "claude", scores: [8, 8, 8], total: 12.0 },
-  { model: "GPT 6.1 Sol", provider: "codex", scores: [8, 8, 8], total: 11.7 },
   { model: "Claude Fable 5.1", provider: "claude", scores: [8, 8, 7], total: 11.3 },
   { model: "Claude Haiku 5.5", provider: "claude", scores: [8, 8, 8], total: 9.3 },
   { model: "Claude Sonnet 5.5", provider: "claude", scores: [8, 8, 8], total: 8.7 },
-  { model: "GPT 6 Astra", provider: "codex", scores: [8, 8, 8], total: 8.0 },
   { model: "GPT 6 Luna", provider: "codex", scores: [8, 8, 8], total: 8.0, note: "free tier" },
+  // December 19, replacing GPT 6.1 Sol (11.7) and GPT 6 Astra (8.0)
+  { model: "GPT 6.2 Sol", provider: "codex", scores: [8, 8, 8], total: 13.0 },
+  { model: "GPT 6.3 Astra", provider: "codex", scores: [8, 8, 8], total: 11.7 },
+  { model: "GPT 6.1 Terra", provider: "codex", scores: [8, 8, 8], total: 9.3 },
 ];
 
 const results = runs
@@ -31,7 +37,8 @@ const results = runs
   })
   .sort((a, b) => b.total - a.total);
 
-const domain = 12;
+// The scale ends past the highest total, so the longest bar keeps a little room.
+const domain = 14;
 const pct = (value: number) => `${(value / domain) * 100}%`;
 ---
 

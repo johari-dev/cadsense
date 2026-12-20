@@ -5,11 +5,13 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
@@ -31,12 +33,14 @@ interface UpdatesHarnessOptions {
   readonly setDisableDifferentialDownload?: Effect.Effect<void>;
   readonly stopBackend?: Effect.Effect<void>;
   readonly env?: Record<string, string | undefined>;
+  readonly appVersion?: string;
 }
 
 const flushCallbacks = Effect.yieldNow;
 
 function makeHarness(options: UpdatesHarnessOptions = {}) {
   let checkCount = 0;
+  let installCount = 0;
   let allowDowngrade = false;
   let fullChangelog = false;
   const feedUrls: ElectronUpdater.ElectronUpdaterFeedUrl[] = [];
@@ -83,7 +87,10 @@ function makeHarness(options: UpdatesHarnessOptions = {}) {
       checkCount += 1;
     }).pipe(Effect.andThen(options.checkForUpdates ?? Effect.void)),
     downloadUpdate: Effect.void,
-    quitAndInstall: () => Effect.void,
+    quitAndInstall: () =>
+      Effect.sync(() => {
+        installCount += 1;
+      }),
     on: (eventName, listener) =>
       Effect.acquireRelease(
         Effect.sync(() => {
@@ -134,7 +141,7 @@ function makeHarness(options: UpdatesHarnessOptions = {}) {
     homeDirectory: `/tmp/cadsense-desktop-updates-home-${process.pid}`,
     platform: "darwin",
     processArch: "x64",
-    appVersion: "1.2.3",
+    appVersion: options.appVersion ?? "1.2.3",
     appPath: "/repo",
     isPackaged: true,
     resourcesPath: "/missing/resources",
@@ -153,9 +160,9 @@ function makeHarness(options: UpdatesHarnessOptions = {}) {
     ),
   );
 
-  let testSettings: DesktopAppSettings.DesktopSettings = {
-    ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
-  };
+  let testSettings = DesktopAppSettings.resolveDefaultDesktopSettings(
+    options.appVersion ?? "1.2.3",
+  );
   const setUpdateChannelError = options.setUpdateChannelError;
   const settingsLayer =
     setUpdateChannelError || options.beforeSetUpdateChannel
@@ -208,6 +215,7 @@ function makeHarness(options: UpdatesHarnessOptions = {}) {
   return {
     layer,
     checkCount: () => checkCount,
+    installCount: () => installCount,
     feedUrls: () => feedUrls,
     fullChangelog: () => fullChangelog,
     listenerCount: () =>
@@ -1118,5 +1126,120 @@ describe("DesktopUpdates", () => {
         assert.equal(harness.checkCount(), 1);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+  describe("nightly channel and stable releases", () => {
+    const nightlyBuild = "1.2.4-nightly.20261220.19";
+
+    // Runs `body` against a nightly build whose settings live in a fresh folder, so a pinned
+    // channel cannot leak into other tests.
+    const onNightlyBuild = <A, E>(
+      body: (
+        harness: ReturnType<typeof makeHarness>,
+      ) => Effect.Effect<
+        A,
+        E,
+        DesktopUpdates.DesktopUpdates | DesktopAppSettings.DesktopAppSettings | Scope.Scope
+      >,
+      options: UpdatesHarnessOptions = {},
+    ) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "cadsense-desktop-updates-",
+        });
+        const harness = makeHarness({
+          ...options,
+          appVersion: nightlyBuild,
+          env: { CADSENSE_HOME: home },
+        });
+        return yield* body(harness).pipe(
+          Effect.provide(Layer.merge(TestClock.layer(), harness.layer)),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+    it.effect("offers a newer stable release to a nightly build", () =>
+      onNightlyBuild((harness) =>
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          assert.equal((yield* updates.getState).channel, "nightly");
+
+          harness.emit("update-available", { version: "1.3.0" });
+          yield* flushCallbacks;
+
+          const state = yield* updates.getState;
+          assert.equal(state.status, "available");
+          assert.equal(state.availableVersion, "1.3.0");
+        }),
+      ),
+    );
+
+    it.effect("pins the nightly channel before installing a stable build", () =>
+      onNightlyBuild((harness) =>
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          yield* updates.configure;
+          harness.emit("update-available", { version: "1.3.0" });
+          harness.emit("update-downloaded", { version: "1.3.0" });
+          yield* flushCallbacks;
+
+          const result = yield* updates.install;
+
+          assert.isTrue(result.accepted);
+          assert.equal(harness.installCount(), 1);
+          const saved = yield* settings.get;
+          assert.equal(saved.updateChannel, "nightly");
+          assert.isTrue(saved.updateChannelConfiguredByUser);
+        }),
+      ),
+    );
+
+    it.effect("keeps a stable install retryable when the channel pin cannot be saved", () =>
+      onNightlyBuild(
+        (harness) =>
+          Effect.gen(function* () {
+            const updates = yield* DesktopUpdates.DesktopUpdates;
+            yield* updates.configure;
+            harness.emit("update-available", { version: "1.3.0" });
+            harness.emit("update-downloaded", { version: "1.3.0" });
+            yield* flushCallbacks;
+
+            const result = yield* updates.install;
+
+            assert.isFalse(result.completed);
+            assert.equal(harness.installCount(), 0);
+            const state = yield* updates.getState;
+            assert.equal(state.status, "downloaded");
+            assert.equal(state.errorContext, "install");
+            assert.isTrue(state.canRetry);
+          }),
+        {
+          setUpdateChannelError: new DesktopAppSettings.DesktopSettingsWriteError({
+            operation: "replace-settings-file",
+            path: "/tmp/desktop-settings.json",
+            cause: new Error("disk full"),
+          }),
+        },
+      ),
+    );
+
+    it.effect("leaves the channel setting alone when installing a nightly build", () =>
+      onNightlyBuild((harness) =>
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          const settings = yield* DesktopAppSettings.DesktopAppSettings;
+          yield* updates.configure;
+          harness.emit("update-available", { version: "1.2.4-nightly.20261221.20" });
+          harness.emit("update-downloaded", { version: "1.2.4-nightly.20261221.20" });
+          yield* flushCallbacks;
+
+          yield* updates.install;
+
+          assert.equal(harness.installCount(), 1);
+          assert.isFalse((yield* settings.get).updateChannelConfiguredByUser);
+        }),
+      ),
+    );
   });
 });
