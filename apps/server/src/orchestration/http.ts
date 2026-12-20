@@ -14,9 +14,10 @@ import {
   failEnvironmentInternal,
   failEnvironmentInvalidRequest,
   failEnvironmentNotFound,
+  failEnvironmentScopeRequired,
   requireEnvironmentScope,
 } from "../auth/http.ts";
-import { requiredScopeForCommand } from "../auth/RpcAuthorization.ts";
+import { makeCommandAuthorization } from "../auth/RpcAuthorization.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
 
@@ -26,6 +27,7 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
     const orchestrationEngine = yield* OrchestrationEngineService;
+    const authorizeCommand = yield* makeCommandAuthorization();
 
     return handlers
       .handle(
@@ -94,8 +96,10 @@ export const orchestrationHttpApiLayer = HttpApiBuilder.group(
         "dispatch",
         Effect.fn("environment.orchestration.dispatch")(function* (args) {
           yield* annotateEnvironmentRequest(args.endpoint.name);
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          yield* requireEnvironmentScope(requiredScopeForCommand(args.payload).scope);
+          const session = yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
+          yield* authorizeCommand(args.payload, (scope) => session.scopes.has(scope)).pipe(
+            Effect.catch((error) => failEnvironmentScopeRequired(error.requiredScope)),
+          );
           const normalizedCommand = yield* normalizeDispatchCommand(args.payload).pipe(
             Effect.catch(() => failEnvironmentInvalidRequest("invalid_command")),
           );

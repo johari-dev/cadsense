@@ -9,6 +9,12 @@
  * read or write out of a project, for either credential; the page registers a folder as a
  * project, browses folders, opens the file manager, reads or signals processes, or changes what
  * the server launches; the desktop's token loses any of that; the sidebar's own calls break.
+ *
+ * The server runs a turn in the thread's stored mode, not the mode the command names. So the
+ * page could also: start a turn with `runtimeMode: "auto"` on a thread the desktop set to Full
+ * access; continue that thread's agent by answering its approval or question; do either on an
+ * archived Full access thread; or do it over HTTP dispatch instead of the websocket. The fix
+ * could break: the desktop doing the same, or the page running a turn on an `auto` thread.
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -200,6 +206,83 @@ it("refuses the page what reaches past the projects, and not the desktop", async
     call("POST", "api/orchestration/dispatch", token, createProject(NodePath.join(outer, "http")));
   assert.equal((await overHttp(pageToken)).status, 403);
   assert.equal((await overHttp(DESKTOP_TOKEN)).status, 200);
+}, 60_000);
+
+it("refuses the page any command that runs the agent on a thread stored in Full access", async () => {
+  const createThread = (runtimeMode: "full-access" | "auto") => ({
+    type: "thread.create",
+    commandId: id("command"),
+    threadId: id("thread"),
+    projectId,
+    title: runtimeMode,
+    modelSelection: { instanceId: "codex", model: "gpt-5" },
+    runtimeMode,
+    createdAt: new Date().toISOString(),
+  });
+  const fullAccess = createThread("full-access");
+  const archived = createThread("full-access");
+  const auto = createThread("auto");
+  for (const command of [
+    fullAccess,
+    archived,
+    auto,
+    { type: "thread.archive", commandId: id("command"), threadId: archived.threadId },
+  ]) {
+    const outcome = await desktop.rpc("orchestration.dispatchCommand", command);
+    assert.isTrue(outcome.ok, describeOutcome(`desktop ${command.type}`, outcome));
+  }
+
+  // Each command names `auto` where it names a mode. The turn names a plan that does not exist,
+  // so a turn the authorization lets through fails in the decider and starts no agent.
+  const agentCommands = (threadId: string): ReadonlyArray<Record<string, unknown>> => [
+    {
+      type: "thread.turn.start",
+      commandId: id("command"),
+      threadId,
+      message: { messageId: id("message"), role: "user", text: "hi", attachments: [] },
+      runtimeMode: "auto",
+      interactionMode: "default",
+      sourceProposedPlan: { threadId, planId: "no-such-plan" },
+      createdAt: new Date().toISOString(),
+    },
+    {
+      type: "thread.approval.respond",
+      commandId: id("command"),
+      threadId,
+      requestId: id("request"),
+      decision: "accept",
+      createdAt: new Date().toISOString(),
+    },
+    {
+      type: "thread.user-input.respond",
+      commandId: id("command"),
+      threadId,
+      requestId: id("request"),
+      answers: {},
+      createdAt: new Date().toISOString(),
+    },
+  ];
+
+  for (const threadId of [fullAccess.threadId, archived.threadId]) {
+    for (const command of agentCommands(threadId)) {
+      const what = `${String(command.type)} on Full access thread ${threadId}`;
+      const refused = await page.rpc("orchestration.dispatchCommand", command);
+      assert.equal(refused.error, REFUSED, describeOutcome(`page ${what}`, refused));
+      assert.include(refused.text, "Full access runs only from Cadsense desktop.");
+      const overHttp = await call("POST", "api/orchestration/dispatch", pageToken, command);
+      assert.equal(overHttp.status, 403, `page over HTTP ${what}`);
+      const allowed = await desktop.rpc("orchestration.dispatchCommand", command);
+      assert.notEqual(allowed.error, REFUSED, describeOutcome(`desktop ${what}`, allowed));
+    }
+  }
+  for (const command of agentCommands(auto.threadId)) {
+    const outcome = await page.rpc("orchestration.dispatchCommand", command);
+    assert.notEqual(
+      outcome.error,
+      REFUSED,
+      describeOutcome(`page ${String(command.type)}`, outcome),
+    );
+  }
 }, 60_000);
 
 it("lets the page's file RPCs name only a project that keeps clear of the base dir", async () => {

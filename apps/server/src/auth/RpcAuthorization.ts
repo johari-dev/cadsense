@@ -4,8 +4,9 @@
  * The desktop's token has every scope. The browser extension's pages lack
  * `environment:admin` (`AuthEnvironmentAdminScope`), so they get the app inside its projects:
  * - an RPC that reaches the computer outside the projects needs it (`RPC_REQUIRED_SCOPES`);
- * - so does a command that registers a folder as a project or runs a thread in Full access
- *   (`requiredScopeForCommand`), and a settings change that decides what the server runs or where it sends data
+ * - so does a command that registers a folder as a project, or creates, sets or runs a thread in
+ *   Full access, by its own mode or the thread's stored one (`makeCommandAuthorization`), and a
+ *   settings change that decides what the server runs or where it sends data
  *   (`requiredScopeForSettingsPatch`);
  * - a file RPC without it must name a registered project's root, which must not hold the
  *   server's base dir (`makeWorkspaceRootAccess`).
@@ -30,6 +31,7 @@ import type * as RpcGroup from "effect/unstable/rpc/RpcGroup";
 
 import * as ServerConfig from "../config.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProjectionThreadRepository } from "../persistence/Services/ProjectionThreads.ts";
 import type { AuthenticatedSession } from "./EnvironmentAuth.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
@@ -145,7 +147,8 @@ export const FULL_ACCESS_REFUSAL =
  * The scope a client command needs, and the words of its refusal when the scope alone does not
  * say. Registering a folder as a project needs admin. So does any command that creates, sets or
  * runs a thread in `full-access`: `thread.create`, `thread.runtime-mode.set`, and
- * `thread.turn.start` with its mode and the thread its bootstrap creates.
+ * `thread.turn.start` with its mode and the thread its bootstrap creates. It reads only the
+ * command; `makeCommandAuthorization` adds the thread's stored mode, and is what dispatch calls.
  */
 export function requiredScopeForCommand(command: ClientOrchestrationCommand): {
   readonly scope: AuthEnvironmentScope;
@@ -170,6 +173,48 @@ export function requiredScopeForCommand(command: ClientOrchestrationCommand): {
       return operate;
   }
 }
+
+/**
+ * The whole check of a client command, for the websocket and HTTP dispatch alike. It adds to
+ * `requiredScopeForCommand` what the command alone does not say: the server runs a turn in the
+ * thread's stored mode (the decider writes the thread's `runtimeMode` into the turn), whatever
+ * mode the command names. So a command that starts or continues the agent on an existing thread
+ * (a turn, or the answer to its approval or question) needs admin when that thread, archived or
+ * not, is stored in `full-access`. A failed read refuses.
+ *
+ * Limitation: the check reads the projection before the engine queues the command, so a mode
+ * the desktop sets to Full access in between still lets that one command through.
+ */
+export const makeCommandAuthorization = Effect.fn("RpcAuthorization.makeCommandAuthorization")(
+  function* () {
+    const threads = yield* ProjectionThreadRepository;
+    const fullAccess = authorizationError(AuthEnvironmentAdminScope, FULL_ACCESS_REFUSAL);
+
+    return (
+      command: ClientOrchestrationCommand,
+      hasScope: (scope: AuthEnvironmentScope) => boolean,
+    ): Effect.Effect<void, EnvironmentAuthorizationError> => {
+      const { scope, reason } = requiredScopeForCommand(command);
+      if (!hasScope(scope)) return Effect.fail(authorizationError(scope, reason));
+      if (hasScope(AuthEnvironmentAdminScope)) return Effect.void;
+      switch (command.type) {
+        case "thread.turn.start":
+        case "thread.approval.respond":
+        case "thread.user-input.respond":
+          return threads.getById({ threadId: command.threadId }).pipe(
+            Effect.mapError(() => fullAccess),
+            Effect.flatMap((thread) =>
+              Option.isSome(thread) && thread.value.runtimeMode === "full-access"
+                ? Effect.fail(fullAccess)
+                : Effect.void,
+            ),
+          );
+        default:
+          return Effect.void;
+      }
+    };
+  },
+);
 
 /**
  * The scope a settings change needs. What picks the programs the server starts and how

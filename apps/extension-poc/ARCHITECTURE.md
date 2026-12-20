@@ -386,7 +386,11 @@ The server the desktop app runs. In standalone mode the host starts the same ser
     `localCad.projects.create`), `filesystem.browse`, `shell.openInFileManager`,
     `server.getProcessDiagnostics` (it lists command lines) and `server.signalProcess`.
   - Full access: a `thread.create`, `thread.runtime-mode.set` or `thread.turn.start` (its own
-    mode, or the thread its bootstrap creates) in `full-access` is refused. The refusal's message
+    mode, or the thread its bootstrap creates) in `full-access` is refused. The server runs a turn
+    in the thread's stored mode, not the mode the command names, so a `thread.turn.start`,
+    `thread.approval.respond` or `thread.user-input.respond` on a thread stored in `full-access`
+    (archived or not) is refused too, whatever mode it names (`makeCommandAuthorization` in
+    `apps/server/src/auth/RpcAuthorization.ts`). The refusal's message
     is "Full access runs only from Cadsense desktop. Pick another mode, or send this from the
     desktop.", which the sidebar shows as it is, in the thread's error banner. The other modes
     pass. The desktop is not asked to confirm anything.
@@ -1175,8 +1179,10 @@ brings back the Cadsense button.
   other allowed acts that matter: provider install and sign-in run the vendor's fixed commands,
   and an Onshape API-key connection can be created or have its keys replaced (never read), so
   script in a page could point a project at another account's key.
-- A thread the desktop set to Full access runs its next turn from the sidebar only after the
-  user picks another mode: the sidebar's turn carries the thread's mode, and is refused.
+- A thread the desktop set to Full access runs no turn from the sidebar, and the sidebar cannot
+  answer its agent's approvals or questions. The server checks the thread's stored mode, so the
+  user must pick another mode first. The check reads the thread before the engine queues the
+  command, so a Full access the desktop sets in that gap still lets that one command through.
 - The settings the page may not change are refused by key. The settings screen, which the
   sidebar can open, sends a provider's whole entry when it resets or adds one, so those fail
   from the sidebar with "Do this in Cadsense desktop." and work in the desktop. Changing a
