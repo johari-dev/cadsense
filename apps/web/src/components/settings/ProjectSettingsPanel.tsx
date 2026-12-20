@@ -347,7 +347,6 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
                     <ProviderModelPicker
                       activeInstanceId={resolvedSelection.instanceId}
                       model={resolvedSelection.model}
-                      lockedProvider={null}
                       instanceEntries={instanceEntries}
                       modelOptionsByInstance={modelOptionsByInstance}
                       triggerVariant="outline"

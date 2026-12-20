@@ -7,14 +7,18 @@
  * PostHog error tracking (see ErrorReports.ts). Counts, reached milestones, and unsent events persist in
  * `analytics-state.json` in the state directory, so a restart or a day offline loses nothing.
  *
- * Events are sent only when all three hold:
+ * Events are sent only when all four hold:
  *
  * - a PostHog key is configured: baked into release bundles (see `__CADSENSE_POSTHOG_KEY__` in
  *   apps/server/vite.config.ts) or set with `CADSENSE_POSTHOG_KEY`. Dev runs and tests have none,
  *   so they count and send nothing;
  * - `CADSENSE_TELEMETRY_ENABLED` isn't false;
+ * - `DO_NOT_TRACK` isn't set (see {@link isDoNotTrack});
  * - the user's `enableUsageAnalytics` setting is on. Turning it off drops all counts and unsent
  *   events and deletes the installation id.
+ *
+ * On macOS and Linux the desktop app copies both env vars from the user's login shell, and on
+ * Windows it forwards them to a WSL backend (see TELEMETRY_OPT_OUT_ENV_NAMES in apps/desktop).
  *
  * @module AnalyticsService
  */
@@ -77,12 +81,23 @@ const SEND_RETRY_DELAY_MS = 60_000;
  */
 const MAX_ERROR_REPORTS_PER_DAY = 3;
 
+/**
+ * Whether a `DO_NOT_TRACK` value opts out, per the cross-tool convention
+ * (https://consoledonottrack.com). Any value opts out except empty, "0", and "false", so
+ * `DO_NOT_TRACK=1` and `DO_NOT_TRACK=true` both work.
+ */
+const isDoNotTrack = (value: string) => !["", "0", "false"].includes(value.trim().toLowerCase());
+
 const TelemetryEnvConfig = Config.all({
   posthogKey: Config.string("CADSENSE_POSTHOG_KEY").pipe(Config.option),
   posthogHost: Config.string("CADSENSE_POSTHOG_HOST").pipe(
     Config.withDefault("https://us.i.posthog.com"),
   ),
   enabled: Config.boolean("CADSENSE_TELEMETRY_ENABLED").pipe(Config.withDefault(true)),
+  doNotTrack: Config.string("DO_NOT_TRACK").pipe(
+    Config.map(isDoNotTrack),
+    Config.withDefault(false),
+  ),
   flushBatchSize: Config.number("CADSENSE_TELEMETRY_FLUSH_BATCH_SIZE").pipe(Config.withDefault(20)),
   wslDistroName: Config.string("WSL_DISTRO_NAME").pipe(Config.option),
 });
@@ -251,7 +266,12 @@ export function serverOsFromNodePlatform(platform: string): ClientOs {
 export const make = Effect.gen(function* () {
   const telemetryConfig = yield* TelemetryEnvConfig;
   const posthogKey = Option.getOrUndefined(telemetryConfig.posthogKey) ?? BUNDLED_POSTHOG_KEY;
-  if (!telemetryConfig.enabled || posthogKey === undefined || posthogKey === "") {
+  if (
+    !telemetryConfig.enabled ||
+    telemetryConfig.doNotTrack ||
+    posthogKey === undefined ||
+    posthogKey === ""
+  ) {
     return AnalyticsService.of({
       count: () => Effect.void,
       reach: () => Effect.void,

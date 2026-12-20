@@ -1,6 +1,8 @@
 ---
-// The landing page's headline block: the pitch, the two calls to action, what Cadsense works with,
-// and the app window. It sits on top of HeroWave, so it carries its own shadow for readability.
+// The landing page's headline block: the pitch, the download button, the app window, and what
+// Cadsense works with under it. It sits on top of HeroWave, so it carries its own shadow for
+// readability. The spacing is kept tight so the top of the app window shows on a laptop's first
+// screen (about 280 px of it at 1440x790).
 import { LAUNCH_POST_PATH } from "../../lib/site";
 import WorksWith from "../WorksWith.astro";
 import DownloadLink from "./DownloadLink.astro";
@@ -15,34 +17,32 @@ import DownloadLink from "./DownloadLink.astro";
   </a>
   <h1>Accelerate CAD review <br />for FRC teams</h1>
   <p class="lede">
-    Cadsense does the first pass on every revision, before your mentor sees it. It catches the overlaps, tight
-    clearances and missing bolts, so design review time goes to the design.
+    Cadsense catches overlaps, tight clearances and missing bolts before design review, not during it.
   </p>
   <div class="actions">
     <DownloadLink />
-    <a class="button" href="#tour">Watch a review</a>
   </div>
-
-  <WorksWith class="works" />
 
   <div class="tray">
     <img
       src="/landing/app-review.webp"
       srcset="/landing/app-review.webp 1440w, /landing/app-review-2880w.webp 2880w"
-      sizes="(min-width: 1240px) 1172px, calc(100vw - 60px)"
+      sizes="(min-width: 1928px) 1580px, (min-width: 1440px) calc(83vw - 20px), (min-width: 1240px) 1172px, calc(100vw - 60px)"
       width="1440"
       height="900"
       fetchpriority="high"
       alt="Cadsense with Onshape and STEP projects in the sidebar, a review of a note intake in the chat, and the intake open in the viewer with its review comments pinned to the parts"
     />
   </div>
+
+  <WorksWith class="works" />
 </section>
 
 <style>
   .hero {
     position: relative;
     z-index: 1;
-    padding: 86px 24px 0;
+    padding: 40px 24px 0;
     text-align: center;
   }
 
@@ -54,7 +54,7 @@ import DownloadLink from "./DownloadLink.astro";
     position: absolute;
     z-index: -1;
     left: 50%;
-    top: 120px;
+    top: 64px;
     width: min(700px, 88vw);
     height: 400px;
     translate: -50% 0;
@@ -95,7 +95,7 @@ import DownloadLink from "./DownloadLink.astro";
   }
 
   h1 {
-    margin: 34px auto 0;
+    margin: 24px auto 0;
     max-width: 15em;
     font-size: clamp(2.5rem, 4.15vw, 4.75rem);
     font-weight: 500;
@@ -109,6 +109,8 @@ import DownloadLink from "./DownloadLink.astro";
     font-size: 18px;
     line-height: 1.6;
     color: var(--text-2);
+    /* Even line lengths, so a phone does not leave the last words alone on a line. */
+    text-wrap: balance;
   }
 
   .actions {
@@ -116,22 +118,55 @@ import DownloadLink from "./DownloadLink.astro";
     flex-wrap: wrap;
     justify-content: center;
     gap: 12px;
-    margin-top: 34px;
-  }
-
-  .works {
-    justify-content: center;
     margin-top: 28px;
   }
 
-  /* Pushed down from the copy so the art has room to fade out above the app window. */
+  /* 83% of the page from a 1440 px page up, so it keeps its laptop proportion on big screens. It
+     stops at 1600 px, past which the 2880 px source would look soft on a Retina display. If this
+     changes, change the image's `sizes` here and in the preload in pages/index.astro to match. */
   .tray {
-    max-width: 1192px;
-    margin: 118px auto 0;
+    position: relative;
+    max-width: clamp(1192px, 83vw, 1600px);
+    margin: 48px auto 0;
     padding: 10px;
     border: 1px solid var(--divide);
     border-radius: var(--round-panel);
     background: var(--elev);
+  }
+
+  /* These fade the hero art out behind the app window, so it is gone just before the window ends and
+     nothing of it shows below. Both span the page's width and sit at z-index -1 in the hero's
+     stacking context: over the art, which is behind the hero, and under the window and the chips.
+     The first is the fade, from 35% of the way down the window to 32 px above its bottom, with eased
+     stops so it has no visible start. The second is solid page colour from there down past the
+     chips, to where .top clips the art. */
+  .tray::before,
+  .tray::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: 50%;
+    width: 100vw;
+    translate: -50% 0;
+    pointer-events: none;
+  }
+
+  .tray::before {
+    top: 35%;
+    bottom: 32px;
+    background: linear-gradient(
+      transparent,
+      color-mix(in srgb, var(--page) 12%, transparent) 25%,
+      color-mix(in srgb, var(--page) 40%, transparent) 50%,
+      color-mix(in srgb, var(--page) 78%, transparent) 75%,
+      var(--page)
+    );
+  }
+
+  .tray::after {
+    top: calc(100% - 32px);
+    height: 400px;
+    background: var(--page);
   }
 
   .tray img {
@@ -141,9 +176,14 @@ import DownloadLink from "./DownloadLink.astro";
     border-radius: var(--round-card);
   }
 
+  .works {
+    justify-content: center;
+    margin-top: 32px;
+  }
+
   @media (max-width: 900px) {
     .hero {
-      padding-top: 56px;
+      padding-top: 28px;
     }
 
     h1 br {
@@ -155,7 +195,7 @@ import DownloadLink from "./DownloadLink.astro";
     }
 
     .tray {
-      margin-top: 64px;
+      margin-top: 32px;
       padding: 6px;
       border-radius: var(--round-card);
     }

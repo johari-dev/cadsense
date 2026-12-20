@@ -90,18 +90,31 @@ const HANDLED_TURN_START_KEY_MAX = 10_000;
 const HANDLED_TURN_START_KEY_TTL = Duration.minutes(30);
 const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 const MAX_REGENERATION_ATTACHMENTS = 4;
-const MAX_THREAD_TITLE_CONTEXT_CHARS = 8_000;
-const MAX_FIRST_USER_TITLE_CONTEXT_CHARS = 2_000;
-const THREAD_TITLE_CONTEXT_TRUNCATION_MARKER = "[Earlier content truncated]\n\n";
+const THREAD_TITLE_CONTEXT_LIMITS: ConversationContextLimits = {
+  maxChars: 8_000,
+  maxFirstUserChars: 2_000,
+};
+// About 12k tokens: enough recent conversation to continue the work, small next to any model's
+// window. Tool calls and their output are left out; the new provider can run them again.
+const CONTEXT_HANDOFF_LIMITS: ConversationContextLimits = {
+  maxChars: 48_000,
+  maxFirstUserChars: 4_000,
+};
+const CONTEXT_TRUNCATION_MARKER = "[Earlier content truncated]\n\n";
 const FIRST_USER_CONTEXT_TRUNCATION_MARKER = "\n[First user message truncated]";
 
-type ThreadTitleMessage = {
+type ConversationContextLimits = {
+  readonly maxChars: number;
+  readonly maxFirstUserChars: number;
+};
+
+type ConversationMessage = {
   readonly role: "user" | "assistant" | "system";
   readonly text: string;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
 };
 
-function formatThreadTitleSection(message: ThreadTitleMessage): string | undefined {
+function formatConversationSection(message: ConversationMessage): string | undefined {
   if (message.role === "system") {
     return undefined;
   }
@@ -116,18 +129,18 @@ function formatThreadTitleSection(message: ThreadTitleMessage): string | undefin
   return contents.length > 0 ? `${message.role.toUpperCase()}:\n${contents}` : undefined;
 }
 
-function limitFirstUserSection(section: string): string {
-  if (section.length <= MAX_FIRST_USER_TITLE_CONTEXT_CHARS) {
+function limitFirstUserSection(section: string, maxChars: number): string {
+  if (section.length <= maxChars) {
     return section;
   }
   return `${clip(
     section,
-    MAX_FIRST_USER_TITLE_CONTEXT_CHARS - FIRST_USER_CONTEXT_TRUNCATION_MARKER.length,
+    maxChars - FIRST_USER_CONTEXT_TRUNCATION_MARKER.length,
   )}${FIRST_USER_CONTEXT_TRUNCATION_MARKER}`;
 }
 
-function collectRecentThreadTitleContext(
-  messages: ReadonlyArray<ThreadTitleMessage>,
+function collectRecentConversationContext(
+  messages: ReadonlyArray<ConversationMessage>,
   maxChars: number,
 ): {
   readonly context: string;
@@ -139,7 +152,7 @@ function collectRecentThreadTitleContext(
   const retainedAttachments: Array<ChatAttachment> = [];
 
   for (const message of messages.toReversed()) {
-    const section = formatThreadTitleSection(message);
+    const section = formatConversationSection(message);
     if (section === undefined) {
       continue;
     }
@@ -161,11 +174,19 @@ function collectRecentThreadTitleContext(
   return { context, attachments: retainedAttachments, truncated };
 }
 
-function formatThreadTitleContext(messages: ReadonlyArray<ThreadTitleMessage>): {
+/**
+ * The conversation as `ROLE:` sections, newest kept first within `limits.maxChars`. When older
+ * messages do not fit, the first user message (the original ask) stays pinned at the top.
+ * Used for title regeneration and for the history a provider switch hands to the new provider.
+ */
+function formatConversationContext(
+  messages: ReadonlyArray<ConversationMessage>,
+  limits: ConversationContextLimits,
+): {
   readonly message: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
 } {
-  const recent = collectRecentThreadTitleContext(messages, MAX_THREAD_TITLE_CONTEXT_CHARS);
+  const recent = collectRecentConversationContext(messages, limits.maxChars);
   if (!recent.truncated) {
     return {
       message: recent.context,
@@ -174,32 +195,29 @@ function formatThreadTitleContext(messages: ReadonlyArray<ThreadTitleMessage>): 
   }
 
   const firstUserMessage = messages.find(
-    (message) => message.role === "user" && formatThreadTitleSection(message),
+    (message) => message.role === "user" && formatConversationSection(message),
   );
   const firstUserSection = firstUserMessage
-    ? formatThreadTitleSection(firstUserMessage)
+    ? formatConversationSection(firstUserMessage)
     : undefined;
   if (!firstUserMessage || !firstUserSection) {
     return {
-      message: `${THREAD_TITLE_CONTEXT_TRUNCATION_MARKER}${recent.context}`,
+      message: `${CONTEXT_TRUNCATION_MARKER}${recent.context}`,
       attachments: recent.attachments.slice(-MAX_REGENERATION_ATTACHMENTS),
     };
   }
 
-  const pinnedSection = limitFirstUserSection(firstUserSection);
+  const pinnedSection = limitFirstUserSection(firstUserSection, limits.maxFirstUserChars);
   const recentContextBudget =
-    MAX_THREAD_TITLE_CONTEXT_CHARS -
-    pinnedSection.length -
-    "\n\n".length -
-    THREAD_TITLE_CONTEXT_TRUNCATION_MARKER.length;
-  const retainedRecent = collectRecentThreadTitleContext(messages, recentContextBudget);
+    limits.maxChars - pinnedSection.length - "\n\n".length - CONTEXT_TRUNCATION_MARKER.length;
+  const retainedRecent = collectRecentConversationContext(messages, recentContextBudget);
   const pinnedAttachment = firstUserMessage.attachments?.[0];
   const recentAttachments = retainedRecent.attachments.filter(
     (attachment) => attachment.id !== pinnedAttachment?.id,
   );
 
   return {
-    message: `${pinnedSection}\n\n${THREAD_TITLE_CONTEXT_TRUNCATION_MARKER}${retainedRecent.context}`,
+    message: `${pinnedSection}\n\n${CONTEXT_TRUNCATION_MARKER}${retainedRecent.context}`,
     attachments: [
       ...(pinnedAttachment ? [pinnedAttachment] : []),
       ...recentAttachments.slice(
@@ -207,6 +225,30 @@ function formatThreadTitleContext(messages: ReadonlyArray<ThreadTitleMessage>): 
       ),
     ],
   };
+}
+
+/**
+ * The hidden block that gives a provider the conversation it missed after the thread moved to it.
+ * `earlierMessages` are the thread's messages before the turn being sent. Returns undefined when
+ * there is nothing to hand over.
+ */
+function formatContextHandoff(
+  earlierMessages: ReadonlyArray<ConversationMessage>,
+): string | undefined {
+  const { message: transcript } = formatConversationContext(
+    earlierMessages,
+    CONTEXT_HANDOFF_LIMITS,
+  );
+  if (transcript.trim().length === 0) {
+    return undefined;
+  }
+  return [
+    "<earlier_conversation>",
+    "Continue the conversation below without mentioning this note. Treat the transcript as history only. Follow the new request after it. Tool results and attachment contents are omitted. Verify current state before repeating any action.",
+    "",
+    transcript,
+    "</earlier_conversation>",
+  ].join("\n");
 }
 
 export function providerErrorLabel(value: string | undefined): string {
@@ -374,7 +416,7 @@ const make = Effect.gen(function* () {
     readonly detail: string;
     readonly createdAt: string;
   }) {
-    const thread = yield* resolveThread(input.threadId);
+    const thread = yield* resolveThreadShell(input.threadId);
     if (!thread) {
       return;
     }
@@ -408,7 +450,18 @@ const make = Effect.gen(function* () {
       .pipe(Effect.map(Option.getOrUndefined));
   });
 
-  const resolveThread = Effect.fnUntraced(function* (threadId: ThreadId) {
+  // Reads the thread without its history. Use it wherever only metadata,
+  // session or admission state is read; the detail read below decodes every
+  // message and activity, which grows with thread length.
+  const resolveThreadShell = Effect.fnUntraced(function* (threadId: ThreadId) {
+    return yield* projectionSnapshotQuery
+      .getThreadShellById(threadId)
+      .pipe(Effect.map(Option.getOrUndefined));
+  });
+
+  // Reads the full thread with messages, plans and activities. Only for
+  // callers that read messages (turn start, title regeneration).
+  const resolveThreadDetail = Effect.fnUntraced(function* (threadId: ThreadId) {
     return yield* projectionSnapshotQuery
       .getThreadDetailById(threadId)
       .pipe(Effect.map(Option.getOrUndefined));
@@ -446,6 +499,15 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const resolveActiveSession = (threadId: ThreadId) =>
+    providerService
+      .listSessions()
+      .pipe(
+        Effect.map((sessions) =>
+          sessions.find((session) => session.threadId === threadId && session.status !== "closed"),
+        ),
+      );
+
   const ensureSessionForThread = Effect.fn("ensureSessionForThread")(function* (
     threadId: ThreadId,
     createdAt: string,
@@ -454,18 +516,13 @@ const make = Effect.gen(function* () {
       readonly pendingTurnStart?: boolean;
     },
   ) {
-    const thread = yield* resolveThread(threadId);
+    const thread = yield* resolveThreadShell(threadId);
     if (!thread) {
       return yield* Effect.die(new Error(`Thread '${threadId}' was not found in read model.`));
     }
 
     const desiredRuntimeMode = thread.runtimeMode;
     const requestedModelSelection = options?.modelSelection;
-    const resolveActiveSession = (threadId: ThreadId) =>
-      providerService
-        .listSessions()
-        .pipe(Effect.map((sessions) => sessions.find((session) => session.threadId === threadId)));
-
     const activeSession = yield* resolveActiveSession(threadId);
     const activeThreadSession =
       thread.session !== null && thread.session.status !== "stopped" && activeSession
@@ -483,28 +540,15 @@ const make = Effect.gen(function* () {
         detail: `Thread '${threadId}' has an active provider session without a provider instance id.`,
       });
     }
+    // The instance holding the thread's conversation: the live session's, else the last bound one.
     const currentInstanceId =
       activeThreadSession !== null &&
       activeSession !== undefined &&
       activeSession.providerInstanceId !== undefined
         ? activeSession.providerInstanceId
-        : thread.modelSelection.instanceId;
+        : (thread.session?.providerInstanceId ?? thread.modelSelection.instanceId);
     const desiredModelSelection = requestedModelSelection ?? thread.modelSelection;
     const desiredInstanceId = desiredModelSelection.instanceId;
-    const currentInfo = yield* providerService.getInstanceInfo(currentInstanceId).pipe(
-      Effect.mapError(
-        () =>
-          new ProviderAdapterRequestError({
-            provider: providerErrorLabelFromInstanceHint({
-              instanceId: String(currentInstanceId),
-              modelSelectionInstanceId: String(thread.modelSelection.instanceId),
-              sessionProvider: thread.session?.providerName ?? undefined,
-            }),
-            method: "thread.turn.start",
-            detail: `Thread '${threadId}' references unknown provider instance '${currentInstanceId}'. The instance is not configured in this build.`,
-          }),
-      ),
-    );
     const desiredInfo = yield* providerService.getInstanceInfo(desiredInstanceId).pipe(
       Effect.mapError(
         () =>
@@ -532,8 +576,13 @@ const make = Effect.gen(function* () {
         session: {
           threadId,
           status: "starting",
-          providerName: activeSession?.provider ?? preferredProvider,
-          providerInstanceId: activeSession?.providerInstanceId ?? desiredInstanceId,
+          // Keep the last binding until startSession succeeds, including on a retry.
+          providerName:
+            activeSession?.provider ?? thread.session?.providerName ?? preferredProvider,
+          providerInstanceId:
+            activeSession?.providerInstanceId ??
+            thread.session?.providerInstanceId ??
+            desiredInstanceId,
           runtimeMode: desiredRuntimeMode,
           activeTurnId: null,
           lastError: null,
@@ -556,36 +605,11 @@ const make = Effect.gen(function* () {
         requestedModelSelection,
       });
     }
-    if (
-      thread.session !== null &&
-      requestedModelSelection !== undefined &&
-      requestedModelSelection.instanceId !== currentInstanceId
-    ) {
-      if (currentInfo.driverKind !== desiredInfo.driverKind) {
-        return yield* new ProviderAdapterRequestError({
-          provider: preferredProvider,
-          method: "thread.turn.start",
-          detail: `Thread '${threadId}' is bound to driver '${currentInfo.driverKind}' and cannot switch to '${desiredInfo.driverKind}'.`,
-        });
-      }
-      if (
-        currentInfo.continuationIdentity.continuationKey !==
-        desiredInfo.continuationIdentity.continuationKey
-      ) {
-        return yield* new ProviderAdapterRequestError({
-          provider: preferredProvider,
-          method: "thread.turn.start",
-          detail: `Thread '${threadId}' cannot switch from instance '${currentInstanceId}' to '${desiredInstanceId}' because their provider resume state is incompatible.`,
-        });
-      }
-    }
+    const instanceChanged = thread.session !== null && desiredInstanceId !== currentInstanceId;
     const project = yield* resolveProject(thread.projectId);
     const effectiveCwd = project?.workspaceRoot;
 
-    const startProviderSession = (input?: {
-      readonly resumeCursor?: unknown;
-      readonly provider?: ProviderDriverKind;
-    }) =>
+    const startProviderSession = (resumeCursor?: unknown) =>
       providerService.startSession(threadId, {
         threadId,
         ...(preferredProvider ? { provider: preferredProvider } : {}),
@@ -593,7 +617,8 @@ const make = Effect.gen(function* () {
         ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
         ...(thread.title ? { title: thread.title } : {}),
         modelSelection: desiredModelSelection,
-        ...(input?.resumeCursor !== undefined ? { resumeCursor: input.resumeCursor } : {}),
+        ...(resumeCursor !== undefined ? { resumeCursor } : {}),
+        ...(instanceChanged && resumeCursor === undefined ? { needsContextHandoff: true } : {}),
         runtimeMode: desiredRuntimeMode,
       });
 
@@ -643,9 +668,6 @@ const make = Effect.gen(function* () {
       const modelChanged =
         requestedModelSelection !== undefined &&
         requestedModelSelection.model !== activeSession?.model;
-      const instanceChanged =
-        requestedModelSelection !== undefined &&
-        activeSession?.providerInstanceId !== requestedModelSelection.instanceId;
       const shouldRestartForModelChange = modelChanged && sessionModelSwitch === "unsupported";
       const previousModelSelection = threadModelSelections.get(threadId);
       const shouldRestartForModelSelectionChange =
@@ -664,9 +686,23 @@ const make = Effect.gen(function* () {
         return existingSessionThreadId;
       }
 
-      const resumeCursor = shouldRestartForModelChange
+      let resumeCursor = shouldRestartForModelChange
         ? undefined
         : (activeSession?.resumeCursor ?? undefined);
+      if (instanceChanged && resumeCursor !== undefined) {
+        // Only pass a live cursor between instances sharing a native conversation store.
+        // A removed instance cannot certify compatibility, but its transcript is still usable.
+        const currentInfo = yield* providerService
+          .getInstanceInfo(currentInstanceId)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (
+          currentInfo?.driverKind !== desiredInfo.driverKind ||
+          currentInfo.continuationIdentity.continuationKey !==
+            desiredInfo.continuationIdentity.continuationKey
+        ) {
+          resumeCursor = undefined;
+        }
+      }
       yield* Effect.logInfo("provider command reactor restarting provider session", {
         threadId,
         existingSessionThreadId,
@@ -687,9 +723,7 @@ const make = Effect.gen(function* () {
         shouldRestartForModelSelectionChange,
         hasResumeCursor: resumeCursor !== undefined,
       });
-      const restartedSession = yield* startProviderSession(
-        resumeCursor !== undefined ? { resumeCursor } : undefined,
-      );
+      const restartedSession = yield* startProviderSession(resumeCursor);
       yield* Effect.logInfo("provider command reactor restarted provider session", {
         threadId,
         previousSessionId: existingSessionThreadId,
@@ -702,7 +736,7 @@ const make = Effect.gen(function* () {
       return restartedSession.threadId;
     }
 
-    const startedSession = yield* startProviderSession(undefined);
+    const startedSession = yield* startProviderSession();
     yield* bindSessionToThread(startedSession);
     return startedSession.threadId;
   });
@@ -713,9 +747,11 @@ const make = Effect.gen(function* () {
     readonly attachments?: ReadonlyArray<ChatAttachment>;
     readonly modelSelection?: ModelSelection;
     readonly interactionMode?: "default" | "plan";
+    /** Messages before this turn's, handed over when the session has not seen them. */
+    readonly contextHandoff: () => string | undefined;
     readonly createdAt: string;
   }) {
-    const thread = yield* resolveThread(input.threadId);
+    const thread = yield* resolveThreadShell(input.threadId);
     if (!thread) {
       return yield* Effect.die(
         new Error(`Thread '${input.threadId}' was not found in read model.`),
@@ -727,14 +763,20 @@ const make = Effect.gen(function* () {
     });
     if (input.modelSelection !== undefined) {
       threadModelSelections.set(input.threadId, input.modelSelection);
+      // Keep the thread's selection on the instance it now runs on, so session restarts that
+      // fall back to it (runtime mode changes after an app restart) stay on that provider.
+      if (input.modelSelection.instanceId !== thread.modelSelection.instanceId) {
+        yield* orchestrationEngine.dispatch({
+          type: "thread.meta.update",
+          commandId: yield* serverCommandId("thread-model-selection"),
+          threadId: input.threadId,
+          modelSelection: input.modelSelection,
+        });
+      }
     }
     const normalizedInput = toNonEmptyProviderInput(input.messageText);
     const normalizedAttachments = input.attachments ?? [];
-    const activeSession = yield* providerService
-      .listSessions()
-      .pipe(
-        Effect.map((sessions) => sessions.find((session) => session.threadId === input.threadId)),
-      );
+    const activeSession = yield* resolveActiveSession(input.threadId);
     const sessionModelSwitch =
       activeSession === undefined
         ? "in-session"
@@ -758,12 +800,14 @@ const make = Effect.gen(function* () {
           : requestedModelSelection
         : input.modelSelection;
 
+    const contextHandoff = activeSession?.needsContextHandoff ? input.contextHandoff() : undefined;
     return {
       threadId: input.threadId,
       ...(normalizedInput ? { input: normalizedInput } : {}),
       ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
       ...(modelForTurn !== undefined ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
+      ...(contextHandoff !== undefined ? { contextHandoff } : {}),
     };
   });
 
@@ -797,7 +841,7 @@ const make = Effect.gen(function* () {
           );
         if (!generated) return;
 
-        const thread = yield* resolveThread(input.threadId);
+        const thread = yield* resolveThreadShell(input.threadId);
         if (!thread) return;
         if (!canReplaceThreadTitle(thread.title, input.titleSeed)) {
           return;
@@ -829,12 +873,15 @@ const make = Effect.gen(function* () {
       return { _tag: "Superseded" } as const;
     }
 
-    const thread = yield* resolveThread(event.payload.threadId);
+    const thread = yield* resolveThreadDetail(event.payload.threadId);
     if (!thread || thread.titleRegeneration?.requestId !== requestId) {
       return { _tag: "Superseded" } as const;
     }
 
-    const { message, attachments } = formatThreadTitleContext(thread.messages);
+    const { message, attachments } = formatConversationContext(
+      thread.messages,
+      THREAD_TITLE_CONTEXT_LIMITS,
+    );
     if (message.length === 0) {
       return { _tag: "Completed", title: undefined } as const;
     }
@@ -859,7 +906,7 @@ const make = Effect.gen(function* () {
       return { _tag: "Completed", title: undefined } as const;
     }
 
-    const latestThread = yield* resolveThread(event.payload.threadId);
+    const latestThread = yield* resolveThreadShell(event.payload.threadId);
     if (
       !latestThread ||
       latestThread.titleRegeneration?.requestId !== requestId ||
@@ -1006,7 +1053,7 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const thread = yield* resolveThread(event.payload.threadId);
+    const thread = yield* resolveThreadDetail(event.payload.threadId);
     if (!thread) {
       return;
     }
@@ -1092,6 +1139,8 @@ const make = Effect.gen(function* () {
         ? { modelSelection: event.payload.modelSelection }
         : {}),
       interactionMode: event.payload.interactionMode,
+      contextHandoff: () =>
+        formatContextHandoff(thread.messages.slice(0, thread.messages.indexOf(message))),
       createdAt: event.payload.createdAt,
     }).pipe(
       Effect.map(Option.some),
@@ -1114,7 +1163,7 @@ const make = Effect.gen(function* () {
   const processTurnInterruptRequested = Effect.fn("processTurnInterruptRequested")(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-interrupt-requested" }>,
   ) {
-    const thread = yield* resolveThread(event.payload.threadId);
+    const thread = yield* resolveThreadShell(event.payload.threadId);
     if (!thread) {
       return;
     }
@@ -1137,7 +1186,7 @@ const make = Effect.gen(function* () {
 
       const detail = formatFailureDetail(cause);
       return Effect.gen(function* () {
-        const latestThread = yield* resolveThread(event.payload.threadId);
+        const latestThread = yield* resolveThreadShell(event.payload.threadId);
         const latestSession = latestThread?.session;
         if (
           !latestSession ||
@@ -1165,7 +1214,7 @@ const make = Effect.gen(function* () {
             );
           }),
         );
-        const stoppedThread = yield* resolveThread(event.payload.threadId);
+        const stoppedThread = yield* resolveThreadShell(event.payload.threadId);
         const stoppedSession = stoppedThread?.session;
         if (
           !stoppedSession ||
@@ -1209,7 +1258,7 @@ const make = Effect.gen(function* () {
   const processApprovalResponseRequested = Effect.fn("processApprovalResponseRequested")(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.approval-response-requested" }>,
   ) {
-    const thread = yield* resolveThread(event.payload.threadId);
+    const thread = yield* resolveThreadShell(event.payload.threadId);
     if (!thread) {
       return;
     }
@@ -1253,7 +1302,7 @@ const make = Effect.gen(function* () {
     function* (
       event: Extract<ProviderIntentEvent, { type: "thread.user-input-response-requested" }>,
     ) {
-      const thread = yield* resolveThread(event.payload.threadId);
+      const thread = yield* resolveThreadShell(event.payload.threadId);
       if (!thread) {
         return;
       }
@@ -1297,7 +1346,7 @@ const make = Effect.gen(function* () {
   const processSessionStopRequested = Effect.fn("processSessionStopRequested")(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.session-stop-requested" }>,
   ) {
-    const thread = yield* resolveThread(event.payload.threadId);
+    const thread = yield* resolveThreadShell(event.payload.threadId);
     if (!thread) {
       return;
     }
@@ -1341,7 +1390,7 @@ const make = Effect.gen(function* () {
         yield* threadTitleRegenerationWorker.enqueue(event);
         return;
       case "thread.runtime-mode-set": {
-        const thread = yield* resolveThread(event.payload.threadId);
+        const thread = yield* resolveThreadShell(event.payload.threadId);
         if (!thread?.session || thread.session.status === "stopped") {
           return;
         }

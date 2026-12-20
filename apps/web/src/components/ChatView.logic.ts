@@ -1,12 +1,10 @@
 import {
   DEFAULT_RUNTIME_MODE,
   type EnvironmentId,
-  isProviderDriverKind,
   ProjectId,
   type MessageId,
   type ModelSelection,
   type ProviderInteractionMode,
-  type ProviderDriverKind,
   type RuntimeMode,
   type ServerProvider,
   type ScopedProjectRef,
@@ -99,15 +97,20 @@ export function resolveDraftHeroState(input: {
   );
 }
 
+/**
+ * The thread page a new chat's draft view hands over to, once that is safe. The handover remounts
+ * ChatView and drops the draft's local send state, so it waits until the server has taken the
+ * send up (`threadSendTakenUp`): the thread page then shows the send as busy on its first frame.
+ */
 export function resolveDraftPromotionNavigationTarget(input: {
   serverThreadRef: ScopedThreadRef | null;
-  serverThreadStarted: boolean;
+  serverTookSend: boolean;
   backgroundSubmissionPending: boolean;
 }): ScopedThreadRef | null {
   if (input.backgroundSubmissionPending) {
     return null;
   }
-  return input.serverThreadStarted ? input.serverThreadRef : null;
+  return input.serverTookSend ? input.serverThreadRef : null;
 }
 
 export function scheduleEnvironmentReconnectWarning(showWarning: () => void): () => void {
@@ -332,45 +335,19 @@ export function shouldShowPlanFollowUpPrompt(input: {
   );
 }
 
+/**
+ * Whether the server has taken a send up: it recorded the session the send starts ("starting",
+ * or "error" if the start failed) or a turn. The user message lands a moment earlier, with
+ * neither, so a thread that only has the message still looks idle.
+ */
+export function threadSendTakenUp(thread: Thread | null | undefined): boolean {
+  return Boolean(thread && (thread.latestTurn !== null || thread.session !== null));
+}
+
 export function threadHasStarted(thread: Thread | null | undefined): boolean {
   return Boolean(
     thread && (thread.latestTurn !== null || thread.messages.length > 0 || thread.session !== null),
   );
-}
-
-// `threadProvider` is the open branded driver kind carried by the session.
-// Unknown driver kinds degrade to `null` (i.e. "unlocked"), which is the safe
-// fallback behavior — the routing layer is the right place to surface
-// "driver not installed" errors, not the lock state.
-//
-// `selectedProvider` takes the same open-string shape because the composer
-// now tracks the picker selection as a `ProviderInstanceId` (e.g.
-// `codex_personal`). Custom instance ids that don't directly match a
-// registered driver resolve to `null` here, which matches the existing
-// "unknown driver -> unlocked" semantics. Callers that want the lock to track
-// a custom instance's underlying driver kind should resolve the instance id
-// upstream and pass the correlated kind.
-export function deriveLockedProvider(input: {
-  thread: Thread | null | undefined;
-  selectedProvider: string | null;
-  threadProvider: string | null;
-}): ProviderDriverKind | null {
-  if (!threadHasStarted(input.thread)) {
-    return null;
-  }
-  const sessionProvider = input.thread?.session?.providerName ?? null;
-  if (sessionProvider && isProviderDriverKind(sessionProvider)) {
-    return sessionProvider;
-  }
-  const narrowedThreadProvider =
-    input.threadProvider && isProviderDriverKind(input.threadProvider)
-      ? input.threadProvider
-      : null;
-  const narrowedSelectedProvider =
-    input.selectedProvider && isProviderDriverKind(input.selectedProvider)
-      ? input.selectedProvider
-      : null;
-  return narrowedThreadProvider ?? narrowedSelectedProvider ?? null;
 }
 
 export function getStartedThreadModelChangeBlockReason(input: {
