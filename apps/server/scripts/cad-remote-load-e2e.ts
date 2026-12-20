@@ -8,7 +8,7 @@
  * geometry, and an edit that moves one vertex of one part. Last, it reloads the remote page.
  *
  *   node apps/server/scripts/cad-remote-load-e2e.ts --out .cadsense/cad-remote-load/run \
- *     [--step path/to/assembly.step] [--mbps 40]
+ *     [--step path/to/assembly.step] [--mbps 40] [--host 100.64.0.1]
  *
  * Evidence under --out:
  *
@@ -20,6 +20,7 @@
  *                 from navigation (readyMs) and from the first CAD request (cadMs)
  *
  * --mbps caps the forwarder's server-to-browser bandwidth for every connection together.
+ * --host picks the address the forwarder listens on (default: this machine's LAN address).
  * Chromium comes from CADSENSE_CHROMIUM_PATH or Playwright's browser cache.
  */
 import * as NodeChildProcess from "node:child_process";
@@ -28,12 +29,18 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { chromium, type BrowserContext, type Page } from "playwright-core";
+import { chromium, type BrowserContext, type Page, type Request } from "playwright-core";
 
 const { values } = NodeUtil.parseArgs({
-  options: { out: { type: "string" }, step: { type: "string" }, mbps: { type: "string" } },
+  options: {
+    out: { type: "string" },
+    step: { type: "string" },
+    mbps: { type: "string" },
+    host: { type: "string" },
+  },
 });
-if (!values.out) throw new Error("Usage: --out <dir> [--step <file.step>] [--mbps <n>]");
+if (!values.out)
+  throw new Error("Usage: --out <dir> [--step <file.step>] [--mbps <n>] [--host <ipv4>]");
 const out = NodePath.resolve(values.out);
 if (NodeFS.existsSync(out)) throw new Error(`${out} already exists. Use a fresh --out directory.`);
 const mbps = Number(values.mbps ?? 40);
@@ -126,7 +133,9 @@ const lanAddresses = Object.values(NodeOS.networkInterfaces())
   .filter((entry) => entry?.family === "IPv4" && !entry.internal)
   .map((entry) => entry!.address);
 const lanAddress =
-  lanAddresses.find((address) => /^(192\.168|10)\./.test(address)) ?? lanAddresses[0];
+  values.host ??
+  lanAddresses.find((address) => /^(192\.168|10)\./.test(address)) ??
+  lanAddresses[0];
 if (!lanAddress) throw new Error("No non-loopback IPv4 address to serve the remote page from");
 const bytesPerMs = (mbps * 1_000_000) / 8 / 1000;
 let linkFreeAt = 0;
@@ -231,11 +240,14 @@ const manifests = () =>
 
 interface CadResponse {
   readonly path: string;
+  /** 0 when the request failed before a response arrived. */
   readonly status: number;
   readonly contentType: string | null;
   readonly contentEncoding: string | null;
   readonly wireBytes: number;
   readonly acceptEncoding: string | null;
+  /** Chromium's reason when the request ended without finishing, e.g. net::ERR_ABORTED. */
+  readonly failure?: string;
   /** On scene manifests: the snapshot the panel is about to show. */
   readonly snapshotId?: string;
   readonly finishedAt: number;
@@ -243,44 +255,72 @@ interface CadResponse {
 /**
  * Records every /api/cad-panel request `context` makes for the whole run, so traffic from an open
  * page that follows a sync on its own is counted too. `phase` reports what happened during `step`.
+ *
+ * A request counts as done on `requestfinished` or `requestfailed`, never on
+ * `response.finished()`: Chromium can report a fetch as aborted after the page has read its whole
+ * body (a gzip body can decode to its end before the stream does), and Playwright never settles
+ * `finished()` for such a response.
  */
 const recordCadTraffic = (context: BrowserContext) => {
   const requestTimes: number[] = [];
-  const pending: Promise<CadResponse>[] = [];
+  const pending: { readonly url: string; readonly done: Promise<CadResponse> }[] = [];
   const settled: CadResponse[] = [];
+  const ends = new Map<Request, (request: Request) => void>();
   const isCad = (url: string) => new URL(url).pathname.startsWith("/api/cad-panel/");
+  const describe = async (request: Request): Promise<CadResponse> => {
+    const target = new URL(request.url());
+    const response = await request.response();
+    const failure = request.failure()?.errorText;
+    const headers = (await response?.allHeaders()) ?? {};
+    return {
+      path: `${target.pathname.split("/").slice(4).join("/")}${target.search}`,
+      status: response?.status() ?? 0,
+      contentType: headers["content-type"] ?? null,
+      contentEncoding: headers["content-encoding"] ?? null,
+      wireBytes: (await request.sizes()).responseBodySize,
+      acceptEncoding: (await request.allHeaders())["accept-encoding"] ?? null,
+      ...(failure ? { failure } : {}),
+      ...(response && !failure && target.searchParams.has("delivery")
+        ? { snapshotId: ((await response.json()) as { snapshotId: string }).snapshotId }
+        : {}),
+      finishedAt: Date.now(),
+    };
+  };
   context.on("request", (request) => {
-    if (isCad(request.url())) requestTimes.push(Date.now());
+    if (!isCad(request.url())) return;
+    requestTimes.push(Date.now());
+    const done = new Promise<Request>((resolve) => ends.set(request, resolve)).then(describe);
+    pending.push({ url: request.url(), done });
+    void done.then((response) => settled.push(response));
   });
-  context.on("response", (response) => {
-    if (!isCad(response.url())) return;
-    const target = new URL(response.url());
-    const result = (async (): Promise<CadResponse> => {
-      await response.finished();
-      const headers = await response.allHeaders();
-      return {
-        path: `${target.pathname.split("/").slice(4).join("/")}${target.search}`,
-        status: response.status(),
-        contentType: headers["content-type"] ?? null,
-        contentEncoding: headers["content-encoding"] ?? null,
-        wireBytes: (await response.request().sizes()).responseBodySize,
-        acceptEncoding: (await response.request().allHeaders())["accept-encoding"] ?? null,
-        ...(target.searchParams.has("delivery")
-          ? { snapshotId: ((await response.json()) as { snapshotId: string }).snapshotId }
-          : {}),
-        finishedAt: Date.now(),
-      };
-    })();
-    pending.push(result);
-    void result.then((response) => settled.push(response));
-  });
+  const end = (request: Request) => {
+    ends.get(request)?.(request);
+    ends.delete(request);
+  };
+  context.on("requestfinished", end);
+  context.on("requestfailed", end);
   const phase = async (page: Page, step: () => Promise<void>) => {
     const fromRequest = requestTimes.length;
     const fromResponse = pending.length;
     const started = Date.now();
     await step();
     const finished = Date.now();
-    const responses = await Promise.all(pending.slice(fromResponse));
+    // The scene is on screen, so every CAD request it made has ended or is stuck in the link.
+    const responses = await Promise.all(
+      pending
+        .slice(fromResponse)
+        .map(({ url, done }) =>
+          Promise.race([
+            done,
+            new Promise<never>((_, reject) =>
+              setTimeout(
+                () => reject(new Error(`CAD request never ended: ${url}`)),
+                60_000,
+              ).unref(),
+            ),
+          ]),
+        ),
+    );
     const geometry = responses.filter((response) => /^(transfer\?|bundle)/.test(response.path));
     return {
       snapshotIds: responses.flatMap((response) => response.snapshotId ?? []),
@@ -297,7 +337,7 @@ const recordCadTraffic = (context: BrowserContext) => {
     waitFor(
       `the remote page to request snapshot ${snapshotId}`,
       () => settled.find((response) => response.snapshotId === snapshotId),
-      10 * 60_000,
+      2 * 60_000,
     );
   return { phase, manifestFor };
 };
