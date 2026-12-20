@@ -1,9 +1,10 @@
 ---
-// The landing page's headline block: the pitch, the download button, the app window, and what
-// Cadsense works with under it. It sits on top of HeroWave, so it carries its own shadow for
+// The landing page's headline block: the pitch, the download button with the browser extension's
+// "Coming soon" Chrome button beside it, the app window, and what Cadsense works with under it. It sits on top of HeroWave, so it carries its own shadow for
 // readability. The spacing is kept tight so the top of the app window shows on a laptop's first
 // screen (about 280 px of it at 1440x790).
 import { LAUNCH_POST_PATH } from "../../lib/site";
+import PlatformIcon from "../PlatformIcon.astro";
 import WorksWith from "../WorksWith.astro";
 import DownloadLink from "./DownloadLink.astro";
 ---
@@ -21,6 +22,10 @@ import DownloadLink from "./DownloadLink.astro";
   </p>
   <div class="actions">
     <DownloadLink />
+    <button class="soon glass" type="button" aria-disabled="true" aria-label="Chrome extension, coming soon">
+      <PlatformIcon platform="chrome" class="chrome" />
+      <span class="tip" aria-hidden="true">Coming soon</span>
+    </button>
   </div>
 
   <div class="tray">
@@ -119,6 +124,59 @@ import DownloadLink from "./DownloadLink.astro";
     justify-content: center;
     gap: 12px;
     margin-top: 28px;
+  }
+
+  /* About square: the row stretches it to the download button's height, and its 18 px icon with
+     15 px each side makes it as wide. It does nothing yet: it holds the extension's place, and says
+     so in a tooltip above it on hover or keyboard focus. */
+  .soon {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 0 15px;
+    border-radius: var(--round-control);
+    color: var(--text-2);
+    cursor: default;
+    transition:
+      border-color var(--ease),
+      color var(--ease);
+  }
+
+  .soon:hover,
+  .soon:focus-visible {
+    border-color: var(--line-hover);
+    color: var(--text);
+  }
+
+  .chrome {
+    width: 18px;
+    height: 18px;
+  }
+
+  .tip {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    padding: 5px 9px;
+    border: 1px solid var(--divide);
+    border-radius: var(--round-chip);
+    background: var(--raise);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--text);
+    translate: -50% 2px;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity var(--ease),
+      translate var(--ease);
+  }
+
+  .soon:hover .tip,
+  .soon:focus-visible .tip {
+    translate: -50% 0;
+    opacity: 1;
   }
 
   /* 83% of the page from a 1440 px page up, so it keeps its laptop proportion on big screens. It

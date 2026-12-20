@@ -1,13 +1,11 @@
 ---
-// "How it works": four numbered rows, each with its copy beside a panel of real app captures.
+// "How it works": four rows, each with its copy beside a panel of real app captures.
 // Each capture is /landing/capture-<name>.webp, placed by the class of the same name below. They
 // load lazily, so nothing here competes with the hero for bandwidth.
-// A link to `#faq-…` is a question's id in Faq.astro; following it also opens that question.
 const rows = [
   {
     title: "Every comment lands on the exact part",
-    body: "Click a comment and the camera goes there, with anything in the way ghosted out. Each one is rated blocker, concern, question or nit, so you know what to fix first.",
-    link: { label: "How comments are rated", href: "#faq-ratings" },
+    body: "Click a comment and the camera moves to the view the agent found it in. Each one is rated blocker, concern, question or nitpick.",
     captures: [
       { name: "viewer", width: 620, height: 370, alt: "A turret gearbox in the viewer, with the camera on comment 1 and the parts in front of it ghosted" },
       { name: "comment", width: 317, height: 427, alt: "Comment 1, a blocker: the turret pinion can slide off the 230T gear" },
@@ -15,26 +13,23 @@ const rows = [
   },
   {
     title: "Argue with it, and it remembers",
-    body: "Resolve, discuss or dismiss each comment. Discuss starts a chat about it. A dismiss reason becomes a rule every later review reads, so the same false alarm doesn't come back.",
-    link: { label: "What happens to a wrong comment", href: "#faq-wrong" },
+    body: "Resolve, discuss or dismiss each comment. Discuss starts a chat about that comment. When you dismiss one, every later review reads your reason, so the same false alarm doesn't keep coming back.",
     captures: [
       { name: "triage", width: 338, height: 548, alt: "Comment 2, a question about belts missing from the model, with the dismiss reason \"Belts come in the next revision\" being typed" },
       { name: "ask", width: 724, height: 110, alt: "The chat box: ask about this model or describe a change" },
     ],
   },
   {
-    title: "It drives the viewer itself",
+    title: "The agent drives the viewer itself",
     body: "The agent finds parts, ghosts and isolates them, cuts sections, explodes the assembly and measures gaps. It posts a thumbnail of each view it checked.",
-    link: { label: "Which CAD it reads", href: "#faq-cad" },
     captures: [
       { name: "section", width: 654, height: 460, alt: "A turret ring gear cut in half by a section view, with the deck plate behind it" },
       { name: "tools", width: 754, height: 72, alt: "Viewer tools: fit, section, explode, click to draw" },
     ],
   },
   {
-    title: "Review reads CAD. Cadsense also writes it",
+    title: "Drawings and DXFs for the shop",
     body: "Pick a part and get a drawing sheet with views, dimensions and hole callouts. Right-click a plate and Cadsense plans its router cuts, with a timeline you can play and a DXF to export.",
-    link: { label: "What comes next", href: "#soon" },
     captures: [
       { name: "cam", width: 1180, height: 698, alt: "The CAM view with a plate toolpath, a timeline and an operations table" },
       { name: "drawing", width: 920, height: 720, alt: "A drawing sheet for a round shaft with dimensions and a thread callout" },
@@ -45,17 +40,13 @@ const rows = [
 
 <section class="band" id="how">
   <div class="frame">
-    <h2><span>From first sync to design review.</span> A first pass on every revision, before your mentor sees it.</h2>
+    <h2><span>From first sync to design review.</span> An initial pass on every revision, before it goes to a human reviewer.</h2>
     {
-      rows.map(({ title, body, link, captures }, index) => (
+      rows.map(({ title, body, captures }, index) => (
         <div class:list={["row", { flip: index % 2 === 1 }]}>
           <div class="copy">
-            <p class="number">{String(index + 1).padStart(2, "0")}</p>
             <h3>{title}</h3>
             <p>{body}</p>
-            <a class="more" href={link.href}>
-              {link.label} <span aria-hidden="true">›</span>
-            </a>
           </div>
           <div class:list={["panel", { cream: index % 2 === 1 }]}>
             {captures.map(({ name, ...image }) => (
@@ -85,32 +76,19 @@ const rows = [
     order: 2;
   }
 
-  .number {
-    margin: 0;
-    font-size: 42px;
-    line-height: 1;
-    letter-spacing: -0.05em;
-    color: color-mix(in oklab, var(--text) 34%, transparent);
-  }
-
   h3 {
-    margin: 22px 0 0;
+    margin: 0;
     font-size: 25px;
     font-weight: 500;
     line-height: 1.12;
     letter-spacing: -0.035em;
   }
 
-  .copy p:not(.number) {
+  .copy p {
     margin: 16px 0 0;
     font-size: 14px;
     line-height: 1.7;
     color: var(--text-2);
-  }
-
-  .copy .more {
-    display: inline-block;
-    margin-top: 14px;
   }
 
   /* The panel is the app's dark surface with the app itself dimmed behind the captures, and a glow
