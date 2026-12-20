@@ -139,11 +139,6 @@ export function useHostTestKit() {
           return response
             .writeHead(200, { "content-type": "application/json" })
             .end(JSON.stringify({ authenticated: authenticated || isPage }));
-        // The server's descriptor needs no token. It says the server's version.
-        if (request.url === "/.well-known/cadsense/environment")
-          return response
-            .writeHead(200, { "content-type": "application/json" })
-            .end(JSON.stringify({ serverVersion: "1.0.0" }));
         const body = () =>
           JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         if (request.url === CREDENTIAL_PATH && !options.withoutCredentialRoute) {

@@ -95,13 +95,22 @@ stand-ins for the port, the calls and the timer. `background.ts` gives it Chrome
   senders whose origin is the extension's own, so a content script never gets the credential. A
   page that rechecks its server sends the credential it has (`credential`). The host answers with
   it again, marked `stale` when the server no longer accepts it.
+- Sends the host one `open_backend` at a time. The host's answers name no ask, and a recheck and
+  a fresh ask can finish out of order, so the next page's ask goes out only once the one before
+  it is answered. An answer with no ask on its way is dropped. An error answer fails only its
+  own page, and a host that goes away mid-open fails only the ask on its way: the next one
+  starts a host at once.
 - Says `hello` first to every host it starts, with this extension's protocol, capabilities and
   version, and decides from the host's `hello` what is on (see "The handshake" under
-  "Contracts"). A host that answers a page before any `hello` is from before the handshake: what
-  it sent is dropped, and the page shows "Cadsense desktop needs an update". So does a page whose
-  desktop is too old, and a page whose extension is too old shows "The Cadsense extension needs
-  an update". With a desktop that is older and still works, the page is told what is off. Who is
-  signed in (`onshape_user`) goes only to a host that ties calls to a user.
+  "Contracts"). A host that answers a page, or asks for an Onshape call, before any `hello` is
+  from before the handshake: what it sent is dropped, and the page shows "Cadsense desktop needs
+  an update". So does a page whose desktop is too old, and a page whose extension is too old
+  shows "The Cadsense extension needs an update". The background lets such a host go at once
+  and makes no call it asks for, then starts a host again as after one that exited soon (below),
+  so a desktop updated while the browser stays open is reached on the next start: Try again, an
+  Onshape tab that opens, or the wait. With a desktop that is older and still works, the page is
+  told what is off. Who is signed in (`onshape_user`) goes only to a host that ties calls to a
+  user.
 - Accepts `onshape_tab_opened` only from the `https://cad.onshape.com` origin, and answers it
   with nothing. It opens no port to a page and accepts none.
 - The host's lifetime follows the browser and the desktop, not tabs or pages:
@@ -114,8 +123,8 @@ stand-ins for the port, the calls and the timer. `background.ts` gives it Chrome
     that starts later gets it from the host, which watches the runtime file. So a sync started in
     the desktop app goes through this browser with no Onshape tab, no sidebar and no toolbar
     page open.
-  - The background never lets the host go. A reload of the Onshape tab, or closing the last one,
-    changes nothing for the relay.
+  - The background lets a host go only when the handshake did not find it compatible. A reload
+    of the Onshape tab, or closing the last one, changes nothing for the relay.
   - A host that exits is started again after a wait: 1 second after a host that ran for 30
     seconds or more, and twice the last wait after one that went sooner, up to 5 minutes. A host
     that exits at once is therefore not started again and again. A worker stops 30 seconds after
@@ -296,12 +305,16 @@ That token never goes to the browser.
 
 **The handshake, in both modes.** The host answers the extension's `hello` with its own: this
 build's protocol and capabilities, and the version of the desktop that wrote its launcher
-(`--desktop-version`, null for a development install). Its `backend` answers carry the server's
-version (`serverVersion`, from `/.well-known/cadsense/environment`).
+(`--desktop-version`, null for a development install). That version is the one the pages show
+and compare: the host looks up nothing more for a page's ask.
 
 - It decides with the same `negotiate` as the background. An extension from before the
   handshake, or one too old for it, gets `backend_failed` with text that says to update the
   extension, and no server and no credential.
+- No server gets the relay until the extension's `hello` says the two work together. Until then
+  the relay has no secret, so it takes no call, and the host gives it to no server: not as it
+  starts, and not when the desktop writes its runtime file. A compatible `hello` that comes late
+  gives it then.
 - The relay does only what the extension can do (`relay.useExtension`). Without
   `onshape-call-binding` a call that names its user gets 409 `wrong-user` and goes nowhere,
   and `GET /relay` names no user. Without `onshape-cancel` it sends no `onshape_cancel`.
@@ -349,21 +362,46 @@ The server the desktop app runs. In standalone mode the host starts the same ser
 
 **Extension credentials** (`EnvironmentAuth.ts`, routes in `auth/extensionSessionHttp.ts`).
 
-- The desktop's token (the bootstrap envelope's) has every scope, the new `extension:host` among
-  them. `extension:host` is the native host's acts: giving the server a relay and taking it back,
-  and issuing and revoking credentials for the extension's pages.
+- The desktop's token (the bootstrap envelope's) has every scope, `extension:host` and
+  `environment:admin` among them. `extension:host` is the native host's acts: giving the server a
+  relay and taking it back, and issuing and revoking credentials for the extension's pages.
+  `environment:admin` is what reaches past the app's projects (below).
 - `POST /api/auth/extension-session` with the desktop's token issues a credential:
   `{ "token", "sessionId", "idleTimeoutMs" }`. `DELETE` on the same path with `{ "sessionId" }`
   revokes one, and answers 204 also for one that has already ended. Both need `extension:host`,
-  so a request with a page's credential gets 403 on them and on the relay routes. That is no
-  wall: the credential can drive the app, and the app can read the desktop's token (see the
-  security model). The path and bodies are in `packages/contracts/src/browserExtension.ts`.
-- A credential has `orchestration:read` and `orchestration:operate`, the scopes the web app
-  needs. The sidebar and the full tab are the whole web app, so that is every RPC and route of
-  the app, and with them the user's authority: `orchestration:operate` starts agent threads that
-  run shell commands, and the file RPCs read any file the user can. Taking that away needs scopes
-  finer than read and operate, and file RPCs that check where they read, which the server does
-  not have.
+  so a request with a page's credential gets 403 on them and on the relay routes. The path and
+  bodies are in `packages/contracts/src/browserExtension.ts`.
+- A credential has `orchestration:read` and `orchestration:operate` and not `environment:admin`,
+  so it runs the app inside the app's projects (`auth/RpcAuthorization.ts`):
+  - The file RPCs (`projects.readFile`, `writeFile`, `listEntries`, `searchEntries`,
+    `searchContents`, and `localCad.files.list`) take only a `cwd` that is an active project's
+    root, as the project records it. A root whose real path holds the server's base dir, or sits
+    inside it outside `managed-workspaces`, is refused too. So `runtime/server.json` is out of
+    reach.
+  - Inside a root, a path with `..`, an absolute path, or a symlink out is refused, for every
+    credential: a read checks the target's real path, and a write the real path of the deepest
+    part that exists (`WorkspaceFileSystem.ts`).
+  - Refused outright: registering a folder (`project.create`, a `project.meta.update` that moves
+    the root, over the websocket or `POST /api/orchestration/dispatch`, and
+    `localCad.projects.create`), `filesystem.browse`, `shell.openInFileManager`,
+    `server.getProcessDiagnostics` (it lists command lines) and `server.signalProcess`.
+  - Full access: a `thread.create`, `thread.runtime-mode.set` or `thread.turn.start` (its own
+    mode, or the thread its bootstrap creates) in `full-access` is refused. The refusal's message
+    is "Full access runs only from Cadsense desktop. Pick another mode, or send this from the
+    desktop.", which the sidebar shows as it is, in the thread's error banner. The other modes
+    pass. The desktop is not asked to confirm anything.
+  - `server.updateSettings` is refused when it sets a provider's binary, home or launch
+    arguments, the provider instances (they carry environment variables), the trace export
+    URLs, or turns the agents' browser on. Other settings pass. The app shows "Do this in
+    Cadsense desktop." for that refusal (`settingsSaveRefusalMessage` in
+    `apps/web/src/hooks/useSettings.ts`), and drops the change.
+  - A refusal is the RPC's `EnvironmentAuthorizationError` (HTTP: 403) naming
+    `environment:admin`.
+  - Still allowed, because the sidebar uses them: threads and turns in a project in any mode but
+    Full access (the agent runs shell commands there), the project's files, the Onshape and CAD
+    RPCs, provider sign-in and install, previews, keybindings, Onshape API-key connections
+    (create, rename, replace keys, remove; keys are never read back), and feedback. See "Known
+    limits".
 - It has a session id of its own (`browser-extension-<uuid>`) and the subject
   `browser-extension`, so the server's view of who is connected (the client leases of
   `BackgroundPolicy`) tells it apart from the desktop (`desktop-local`). A websocket ticket it
@@ -743,7 +781,10 @@ revision, or "unknown" with why.
   `dist-host/extension-host.mjs`, with no `node_modules` lookup at run time. The desktop build
   depends on that task, and `scripts/build-desktop-artifact.ts` puts the file in the app's
   resources as `native-host/extension-host.mjs` on macOS, Windows and Linux
-  (`BROWSER_EXTENSION_HOST_BUNDLE` in contracts).
+  (`BROWSER_EXTENSION_HOST_BUNDLE` in contracts). The bundle has no standalone mode: the
+  desktop's launcher always names a runtime file, and with `__CADSENSE_HOST_E2E_HOOKS__` off the
+  host ignores `CADSENSE_POC_HOME` and the bundler leaves the server start (`backend.ts`) and
+  `icacls` out. `host/bundle.test.ts` checks that.
 - At registration a packaged app copies that script into `<stateDir>/native-host`, beside the
   launcher, and the launcher runs it with the app's own executable as Node
   (`ELECTRON_RUN_AS_NODE=1`), as the app runs its server. The copy is there because an
@@ -866,11 +907,19 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
   cookie, `XSRF-TOKEN`, for the POST. Its `fetch` carries the browser's Onshape session, so it
   can do what an Onshape page can. `allowedOnshapeCall` is what keeps it to reads and the one
   export.
-- **Anything that can drive the app can act as the user.** The app runs agent threads that run
-  shell commands, and reads files. So script that holds the pages' credential, in an extension
-  page or in the app's frame, can do what the user can, and the credential's scopes are no wall
-  around the server either: it can read the desktop's `runtime/server.json` through the file
-  RPCs (see "Known limits") and so get the desktop's token. What the design does give is below.
+- **The pages' credential runs the app inside its projects.** It lacks `environment:admin`, so
+  the server refuses it file RPCs outside a registered project's root (and any root that holds
+  the server's base dir), registering a folder as a project, folder browsing, the file manager,
+  process command lines and signals, threads and turns in Full access, and the settings that
+  decide what the server launches or where it sends traces (see "Server"). The file RPCs cannot
+  reach `runtime/server.json`, so the credential does not lead to the desktop's token that way.
+  Changing a project's folder and provider setup stay in the desktop.
+  `apps/server/src/auth/extensionSessionScope.test.ts` checks this through a real server.
+- **It still drives agents.** Starting a thread and a turn in a project is what the sidebar is
+  for, and an agent runs shell commands as the user. Full access is refused, but a turn in
+  another mode that the user or an automatic reviewer approves can still read any file the user
+  can, `runtime/server.json` included. So script that holds the credential can still reach the
+  user's authority through an agent, more slowly and visibly in the thread. See "Known limits".
 - **The desktop's long-lived token never sits in the browser.** The host reads it from
   `server.json` and uses it only to prove the server, give it the relay, and issue and revoke the
   pages' credentials. No message to the browser and no address of a page holds it. The
@@ -879,8 +928,8 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 - **The pages' credential can be revoked, ends when idle, and is told apart from the desktop.**
   The host revokes what it issued when the browser closes. The server ends a credential
   unused for 10 minutes, and every credential when it stops. It has a session of its own in the
-  server's view of who is connected. The relay and credential routes refuse it, which keeps the
-  extension's own pages from those acts by mistake, and is not a security boundary.
+  server's view of who is connected. The relay and credential routes refuse it. With the file
+  RPCs held to projects, that refusal holds unless an agent turn reads the token for the page.
 - **Only the extension's pages get their credential.** The background answers `open_backend`
   only to the extension's own origin. The credential reaches the app in the URL fragment, which
   never goes to the server or its logs, and the app removes it from the address. Script in the
@@ -900,7 +949,7 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 - **A relay needs the desktop's token.** The relay routes need it, with `extension:host`.
   Without that, any local program that knows nothing could point the server's Onshape calls at a
   socket of its own. Whatever can read the token can register one: a program that runs as the
-  user (next item), or script with the pages' credential, through the file RPCs.
+  user (next item), or an agent turn that reads the runtime file.
 - **This does not stop a program that runs as the user.** Such a program can still read the
   browser profile, with its Onshape cookies. It can read the server's token in the desktop's
   `runtime/server.json` (or a standalone host's `<home>/app/extension-host.lock`) and ask the
@@ -1101,11 +1150,20 @@ brings back the Cadsense button.
 - The sidebar's update row keeps its dismissal in the local storage of the server's origin. The
   desktop's server is on port 3773 unless that port is taken. On another port the row shows
   again.
-- Anything that can drive the app can act as the user, and the pages' credential drives the
-  app. One way: the file RPCs check a path only against the `cwd` the caller sends
-  (`projects.readFile`, a read-scope RPC, through `WorkspacePaths`), so script with the
-  credential can read `<baseDir>/runtime/server.json` and take the desktop's token. Another:
-  `orchestration:operate` starts agent threads that run shell commands. The credential's own
-  limits (revoked, idle, told apart) bound how long a leaked one lasts, not what it can do.
+- The pages' credential still starts agent turns, which run shell commands as the user, in every
+  mode but Full access. The desktop does not confirm them. An agent whose command the user or an
+  automatic reviewer approves can read `runtime/server.json` and so the desktop's token. The
+  other allowed acts that matter: provider install and sign-in run the vendor's fixed commands,
+  and an Onshape API-key connection can be created or have its keys replaced (never read), so
+  script in a page could point a project at another account's key.
+- A thread the desktop set to Full access runs its next turn from the sidebar only after the
+  user picks another mode: the sidebar's turn carries the thread's mode, and is refused.
+- The settings the page may not change are refused by key. The settings screen, which the
+  sidebar can open, sends a provider's whole entry when it resets or adds one, so those fail
+  from the sidebar with "Do this in Cadsense desktop." and work in the desktop. Changing a
+  project's folder is refused too. The app has no control that sends it, so nothing shows.
+- The root check and the file RPC run one after the other, and a write checks real paths before
+  it writes. A folder swapped for a symlink in between can still lead out. That needs a program
+  that runs as the user, which can read the token anyway.
 - Onshape's API terms do not clearly allow automated calls through a browser session. Check them
   before shipping this.

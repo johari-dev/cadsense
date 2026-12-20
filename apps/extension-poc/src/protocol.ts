@@ -189,7 +189,8 @@ export const ExtensionMessage = Schema.Union([
   HelloMessage,
   /**
    * Asks where the real Cadsense server is. The host answers each one with `backend` or
-   * `backend_failed`, and looks again each time: the server may have gone or moved.
+   * `backend_failed`, and looks again each time: the server may have gone or moved. The answers
+   * name no ask and may finish out of order, so the background sends one at a time.
    * `credential` is the one a page already has, which it sends to check its server. The host
    * answers with it again, marked `stale` when the server no longer accepts it, and issues
    * nothing for a check: a page with a stale one starts over and asks without one.
@@ -240,16 +241,15 @@ export const HostMessage = Schema.Union([
   /**
    * The real Cadsense server: where the desktop's web app loads from, and the bearer token the
    * extension's pages use there. That is a credential the server issued for them
-   * (`host/credential.ts`), never the server's own token. `serverVersion` is the server's own
-   * version, when it says it. `stale`: the answer to a check with a credential the server no
-   * longer accepts, which is `token`.
+   * (`host/credential.ts`), never the server's own token. `stale`: the answer to a check with a
+   * credential the server no longer accepts, which is `token`. An older host also sends
+   * `serverVersion`, which nothing reads, and decoding drops.
    */
   Schema.Struct({
     type: Schema.Literal("backend"),
     httpUrl: Schema.String,
     token: Schema.String,
     stale: Schema.optionalKey(Schema.Literal(true)),
-    serverVersion: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
   /**
    * There is no server. With `reason`, the Cadsense desktop app is not running, which the user
@@ -299,8 +299,8 @@ export type OnshapeCancel = Extract<HostMessage, { type: "onshape_cancel" }>;
  * - `desktop_too_old`, `extension_too_old`: the handshake says which side to update
  *   (`negotiate`), with the versions it knows.
  *
- * With a server, `desktop` says what the page should know of the desktop: its version, its
- * server's, and what the extension can do that the desktop cannot (`Verdict`'s `desktopLacks`).
+ * With a server, `desktop` says what the page should know of the desktop: its version, and what
+ * the extension can do that the desktop cannot (`Verdict`'s `desktopLacks`).
  */
 export type BackendAnswer =
   | {
@@ -311,7 +311,6 @@ export type BackendAnswer =
       readonly stale?: true;
       readonly desktop: {
         readonly version: string | null;
-        readonly serverVersion: string | null;
         readonly lacks: ReadonlyArray<Capability>;
       };
     }

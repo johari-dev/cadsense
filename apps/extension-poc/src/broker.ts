@@ -16,8 +16,9 @@
  * - When the host runs. It follows the browser and the desktop, not tabs or pages. The host
  *   starts with the worker (`start`), so a host in attach mode gives the desktop's server its
  *   relay with no tab and no page open, and a desktop that starts later gets it from the host,
- *   which watches the desktop's runtime file. The broker never lets the host go: it runs until
- *   the browser closes, which closes its port.
+ *   which watches the desktop's runtime file. The broker lets a host go only when the handshake
+ *   did not find it compatible (below). Otherwise it runs until the browser closes, which closes
+ *   its port.
  * - A host that goes away is started again after a wait (`wait`). The wait is `FIRST_RETRY_MS`
  *   after a host that ran `STEADY_MS` or more, and doubles after each one that went sooner, up
  *   to `MAX_RETRY_MS`, so a host that cannot run is not started again and again. A wait longer
@@ -27,8 +28,11 @@
  *   installed Cadsense since.
  * - Only one host runs. A start while one runs, or while a wait for one is on, does nothing. A
  *   page that asks while a wait is on starts the host now, and the wait is called off.
- * - Each `open_backend` goes to the host. When the browser finds no host, or the host goes away,
- *   every page still waiting gets that as its answer.
+ * - Each `open_backend` goes to the host, one at a time: the host's answers name no ask, and it
+ *   may answer two out of order (a recheck takes another path than a fresh ask). So a page's ask
+ *   goes out once the one before it is answered, and each answer is for the ask on its way. An
+ *   answer with no ask on its way is dropped. When the browser finds no host, or the host goes
+ *   away, the ask on its way gets that as its answer, and the next ask starts a host at once.
  * - Each Onshape call the host asks for is made here (`calls`), whole, with the Onshape user it
  *   must run as (`asUser`) when it names one. No tab takes part. Its answer goes back as `calls`
  *   gives it, a refusal (`wrong-user`) included.
@@ -43,11 +47,14 @@
  *   asked has gone. The broker forgets the call first, so what it still sends is dropped.
  * - The handshake. The first message to each host is `hello` with what this extension is
  *   (`extension`), and the host's `hello` decides with `negotiate` what is on and what is off.
- *   A host that answers a page before any `hello` is from before the handshake: what it sent is
- *   dropped, and the page gets the card that says to update the desktop. So does a page whose
- *   host is too old, and a page whose extension is too old gets that card. A page that works
- *   with an older desktop is told what is off (`desktop.lacks`). Who is signed in goes only to a
- *   host that ties calls to a user (`onshape-call-binding`).
+ *   A host that answers a page, or asks for a call, before any `hello` is from before the
+ *   handshake. Such a host, and one whose `hello` is not compatible, is let go at once: no call
+ *   it asks for is made, and every page waiting gets the card (to update the desktop, or the
+ *   extension). A host is started again for it as after a host that went away soon, so a desktop
+ *   updated while the browser stays open is reached on the next start: a page's Try again, an
+ *   Onshape tab, or the wait. A page that works with an older desktop is told what is off
+ *   (`desktop.lacks`). Who is signed in goes only to a host that ties calls to a user
+ *   (`onshape-call-binding`).
  */
 import type { OnshapeAnswer } from "./onshape-calls.ts";
 import {
@@ -69,10 +76,13 @@ const STEADY_MS = 30_000;
 
 /**
  * The native messaging port, as far as the broker uses it. `chrome.runtime.Port` is one. The
- * broker never closes it: the host runs until the browser closes, or until it exits.
+ * broker closes it only for a host the handshake did not find compatible. Otherwise the host
+ * runs until the browser closes, or until it exits.
  */
 export interface HostPort {
   readonly postMessage: (message: ExtensionMessage) => void;
+  /** Lets the host go. Chrome closes its standard input, and tells no `disconnected`. */
+  readonly disconnect: () => void;
 }
 
 /** What a host connection tells the broker. `disconnected` gets Chrome's own text for why. */
@@ -110,11 +120,18 @@ export function makeBroker(options: {
     readonly startedAt: number;
     /** What it said in its `hello`, and what the handshake decided. Null until it says it. */
     hello: { readonly said: Hello; readonly verdict: Verdict } | null;
+    /** The page's ask sent to it and not answered yet. Its next answer is for this one. */
+    asking: Ask | null;
+  }
+  /** A page's ask for the server: who gets the answer, and the credential it checks, if any. */
+  interface Ask {
+    readonly respond: (answer: BackendAnswer) => void;
+    readonly credential: string | undefined;
   }
   /** The Onshape calls running now, by call id, with the host connection that asked for each. */
   const calls = new Map<string, Host>();
-  /** Pages waiting for the real Cadsense server, answered when the host reports it. */
-  const waiters: Array<(answer: BackendAnswer) => void> = [];
+  /** Pages' asks not sent to a host yet, in order. One goes out when the host has none. */
+  const waiting: Ask[] = [];
   let host: Host | null = null;
   /** The wait for the next start, while one is on: what calls it off. */
   let retry: (() => void) | null = null;
@@ -149,26 +166,30 @@ export function makeBroker(options: {
       message: (message) => onHostMessage(started, message),
       disconnected: (why) => onHostDisconnected(started, why),
     });
-    const started: Host = { port, startedAt: options.now(), hello: null };
+    const started: Host = { port, startedAt: options.now(), hello: null, asking: null };
     host = started;
     // The first message, so the host knows what this extension can do before anything else.
     port.postMessage({ type: "hello", ...options.extension });
     return started;
   };
 
-  const answerWaiters = (answer: BackendAnswer) => {
-    for (const respond of waiters.splice(0)) respond(answer);
+  /** Sends the next page's ask to the host, starting one if none runs, unless one is on its way. */
+  const sendNextAsk = () => {
+    if (waiting.length === 0) return;
+    // A host whose hello is not compatible may be let go as it starts, which answers every ask.
+    const to = host ?? startHost();
+    if (host !== to || to.asking !== null) return;
+    const next = waiting.shift();
+    if (next === undefined) return;
+    to.asking = next;
+    to.port.postMessage({
+      type: "open_backend",
+      ...(next.credential === undefined ? {} : { credential: next.credential }),
+    });
   };
 
-  /**
-   * A page's answer for `message` from `from`, as the handshake allows. A host that said no
-   * `hello` is from before it: nothing it sent reaches a page.
-   */
-  const answerFor = (
-    from: Host,
-    message: Extract<HostMessage, { type: "backend" | "backend_failed" }>,
-  ): BackendAnswer => {
-    const verdict = from.hello?.verdict ?? negotiate(options.extension, null);
+  /** The card for a handshake that is not compatible, or null for one that is. */
+  const cardFor = (verdict: Verdict): BackendAnswer | null => {
     if (verdict.kind === "update-desktop")
       return {
         ok: false,
@@ -186,6 +207,15 @@ export function makeBroker(options: {
         found: verdict.found,
         message: "This extension is too old for Cadsense desktop.",
       };
+    return null;
+  };
+
+  /** A page's answer for `message` from `from`, whose `hello` was compatible. */
+  const answerFor = (
+    from: Host,
+    verdict: Extract<Verdict, { kind: "compatible" }>,
+    message: Extract<HostMessage, { type: "backend" | "backend_failed" }>,
+  ): BackendAnswer => {
     if (message.type === "backend_failed")
       return { ok: false, reason: message.reason ?? "server_failed", message: message.message };
     return {
@@ -195,7 +225,6 @@ export function makeBroker(options: {
       ...(message.stale ? { stale: true } : {}),
       desktop: {
         version: from.hello?.said.version ?? null,
-        serverVersion: message.serverVersion ?? null,
         lacks: verdict.desktopLacks,
       },
     };
@@ -216,18 +245,51 @@ export function makeBroker(options: {
       });
   };
 
+  /**
+   * Forgets `gone`, the host now, and stops its calls, which have nobody to answer to. Gives its
+   * ask on its way, if any.
+   */
+  const forget = (gone: Host) => {
+    host = null;
+    stopCallsOf(gone);
+    const asked = gone.asking;
+    gone.asking = null;
+    return asked;
+  };
+
+  /**
+   * Lets `from` go: the handshake did not find it compatible, or it is from before the
+   * handshake. Every page waiting gets `card`, which is about the desktop, not one ask. The next
+   * start may reach a desktop updated since, so it comes as after a host that went away.
+   */
+  const letGo = (from: Host, card: BackendAnswer) => {
+    from.port.disconnect();
+    const asked = forget(from);
+    for (const ask of [...(asked ? [asked] : []), ...waiting.splice(0)]) ask.respond(card);
+    startAgainLater(from);
+  };
+
   const onHostMessage = (from: Host, message: HostMessage) => {
     // A connection that has ended asks for nothing.
     if (from !== host) return;
+    if (message.type === "hello") {
+      const { type: _type, ...said } = message;
+      const verdict = negotiate(options.extension, said);
+      from.hello = { said, verdict };
+      const card = cardFor(verdict);
+      if (card !== null) return letGo(from, card);
+      // A host knows of no user until it is told.
+      if (user !== null && takesUser(from))
+        from.port.postMessage({ type: "onshape_user", userId: user });
+      return;
+    }
+    // Anything before a hello is from a host from before the handshake. Nothing it sent is used.
+    const verdict = from.hello?.verdict ?? negotiate(options.extension, null);
+    if (verdict.kind !== "compatible") {
+      const card = cardFor(verdict);
+      return card === null ? undefined : letGo(from, card);
+    }
     switch (message.type) {
-      case "hello": {
-        const { type: _type, ...said } = message;
-        from.hello = { said, verdict: negotiate(options.extension, said) };
-        // A host knows of no user until it is told.
-        if (user !== null && takesUser(from))
-          from.port.postMessage({ type: "onshape_user", userId: user });
-        return;
-      }
       case "onshape_request":
         return makeCall(from, message);
       case "onshape_cancel":
@@ -235,25 +297,35 @@ export function makeBroker(options: {
         if (calls.get(message.id) === from) stop(message.id);
         return;
       case "backend":
-      case "backend_failed":
-        return answerWaiters(answerFor(from, message));
+      case "backend_failed": {
+        // An answer with no ask on its way is for nobody.
+        const asked = from.asking;
+        if (asked === null) return;
+        from.asking = null;
+        asked.respond(answerFor(from, verdict, message));
+        return sendNextAsk();
+      }
     }
   };
 
   const onHostDisconnected = (gone: Host, why: string) => {
     if (host !== gone) return;
-    host = null;
     notInstalled = /not found/i.test(why);
-    // Its calls have nobody to answer to.
-    stopCallsOf(gone);
-    answerWaiters({
+    // Only the ask on its way failed. The next starts a host now, as a page that asks does.
+    forget(gone)?.respond({
       ok: false,
       reason: notInstalled ? "not_installed" : "host_stopped",
       message: why,
     });
-    if (notInstalled) return;
-    // The server should still reach this browser: start a host again, after a wait that grows
-    // while hosts go soon after they start.
+    if (!notInstalled) startAgainLater(gone);
+    sendNextAsk();
+  };
+
+  /**
+   * The server should still reach this browser: starts a host again after `gone`, after a wait
+   * that grows while hosts go soon after they start.
+   */
+  const startAgainLater = (gone: Host) => {
     if (options.now() - gone.startedAt >= STEADY_MS) nextRetryMs = FIRST_RETRY_MS;
     const ms = nextRetryMs;
     nextRetryMs = Math.min(MAX_RETRY_MS, nextRetryMs * 2);
@@ -292,12 +364,9 @@ export function makeBroker(options: {
      * host answers with again, marked `stale` when the server no longer accepts it.
      */
     openBackend: (respond: (answer: BackendAnswer) => void, credential?: string) => {
-      waiters.push(respond);
+      waiting.push({ respond, credential });
       // Also after the browser found no host: the person may have installed Cadsense since.
-      (host ?? startHost()).port.postMessage({
-        type: "open_backend",
-        ...(credential === undefined ? {} : { credential }),
-      });
+      sendNextAsk();
     },
 
     /** Who is signed in to Onshape now, or null. The host is told when it changes. */

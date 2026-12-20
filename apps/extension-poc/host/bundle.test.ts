@@ -22,6 +22,8 @@
  *    beside the copied bundle, which does not exist), `CADSENSE_POC_E2E_WIRE_LOG` writes the
  *    pages' credentials to a file, `CADSENSE_POC_E2E_HOST_HELLO` changes what it says it can do,
  *    and `CADSENSE_POC_E2E_RELAY_SECRET` fixes its relay's secret.
+ * 8. The shipped host carries standalone mode, which no launcher of the desktop's reaches: the
+ *    server start, its paths into the repo, the lock takeover and `icacls`.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -97,7 +99,6 @@ describe("the bundled host", () => {
       type: "backend",
       httpUrl: server.httpUrl,
       token: "page-1",
-      serverVersion: "1.0.0",
     });
     // It said what it is first, with the version the desktop's launcher gave it.
     expect(await host.hostHello()).toMatchObject({ protocol: 1, version: "1.2.3" });
@@ -109,6 +110,14 @@ describe("the bundled host", () => {
     expect(host.stray()).toBe("");
     expect(host.errors()).toBe("");
   }, 30_000);
+
+  it("8: leaves standalone mode out, and keeps what attach mode proves the server with", () => {
+    const source = NodeFS.readFileSync(shipped.script, "utf8");
+    for (const standalone of ["startBackend", "server/src/bin.ts", "takeOverStale", "icacls"])
+      expect(source, standalone).not.toContain(standalone);
+    for (const attach of ["provesToken", "sessionFor", "processRuns"])
+      expect(source, attach).toContain(attach);
+  });
 
   it("7: ignores every development and end-to-end variable", async () => {
     const home = makeHome();
