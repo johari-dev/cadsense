@@ -1,6 +1,7 @@
 import * as Equal from "effect/Equal";
 import {
   formatDuration,
+  timelineEntryTurnId,
   workEntryDisplayIndicatesToolFailure,
   workEntryIndicatesToolNeutralStatus,
   workLogEntryIsToolLike,
@@ -306,6 +307,12 @@ export type MessagesTimelineRow =
       id: string;
       createdAt: string | null;
       showThinking: boolean;
+    }
+  | {
+      /** "You stopped this response", under the last output of a turn the user stopped. */
+      kind: "turn-stopped";
+      id: string;
+      createdAt: string;
     };
 
 /**
@@ -615,19 +622,6 @@ function lastUserMessageIndex(timelineEntries: ReadonlyArray<TimelineEntry>): nu
   );
 }
 
-function timelineEntryTurnId(entry: TimelineEntry): TurnId | null {
-  if (entry.kind === "message") {
-    return entry.message.role === "assistant" ? (entry.message.turnId ?? null) : null;
-  }
-  if (entry.kind === "turn-plan") {
-    return entry.turnPlan.turnId;
-  }
-  if (entry.kind === "proposed-plan") {
-    return entry.proposedPlan.turnId;
-  }
-  return entry.kind === "work" ? (entry.entry.turnId ?? null) : null;
-}
-
 /**
  * Settled turns keep their first and terminal assistant messages visible.
  * Everything between them folds behind a "Worked for ..." row anchored at
@@ -747,8 +741,6 @@ function deriveTurnFolds(input: {
       continue;
     }
 
-    const isLatestInterruptedTurn =
-      input.latestTurn?.turnId === turnId && input.latestTurn.state === "interrupted";
     // A turn cut short by a steer leaves trailing work entries behind its
     // terminal message — take whichever ended last.
     const lastEntryEnd =
@@ -764,13 +756,8 @@ function deriveTurnFolds(input: {
               lastEntryEnd,
           );
     const duration = elapsedMs !== null ? formatDuration(elapsedMs) : null;
-    const label = isLatestInterruptedTurn
-      ? duration
-        ? `You stopped after ${duration}`
-        : "You stopped this response"
-      : duration
-        ? `Worked for ${duration}`
-        : "Worked";
+    // A stopped turn says so at its end (the "turn-stopped" row), so its fold reads like any other.
+    const label = duration ? `Worked for ${duration}` : "Worked";
 
     foldsByAnchorEntryId.set(anchorEntry.id, {
       turnId,
@@ -1145,6 +1132,15 @@ export function deriveMessagesTimelineRows(input: {
       continue;
     }
 
+    if (timelineEntry.kind === "turn-stopped") {
+      nextRows.push({
+        kind: "turn-stopped",
+        id: timelineEntry.id,
+        createdAt: timelineEntry.createdAt,
+      });
+      continue;
+    }
+
     const assistantTurnStillInProgress =
       timelineEntry.message.role === "assistant" &&
       unsettledTurnId !== null &&
@@ -1244,6 +1240,9 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.outcome === (b as typeof a).outcome &&
         a.applied === (b as typeof a).applied
       );
+
+    case "turn-stopped":
+      return a.createdAt === (b as typeof a).createdAt;
 
     case "working":
       return (
