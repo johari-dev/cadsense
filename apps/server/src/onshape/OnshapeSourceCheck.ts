@@ -3,6 +3,11 @@
  * current snapshot? It makes the sync's own first reads through a browser, and never with a key:
  * the check runs on every message, and a key would spend its yearly allowance on them.
  *
+ * It runs in the browser of the sidebar that asked, as the account signed in there, when that
+ * page's browser is known (`OnshapeInitiatingBrowser`, which `begin` reads): another browser's
+ * account never answers for it. That browser signed out reads what a visitor may; with no tab,
+ * gone, or refused, the check is "unknown".
+ *
  * Its cost, through a browser: Onshape's sign-in check (`OnshapeBrowserAccess.open`) and the
  * revision read (`onshapeRevisionRead`), two unmetered calls. A pinned microversion, a root with
  * no snapshot, and a project that reads with a key only make none.

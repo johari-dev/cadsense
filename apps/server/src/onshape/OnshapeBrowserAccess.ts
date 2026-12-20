@@ -9,6 +9,7 @@ import {
   OnshapeNetworkError,
   OnshapeResponseError,
 } from "@cadsense/contracts";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -22,6 +23,18 @@ import {
 } from "./OnshapeTransport.ts";
 
 export const BROWSER_SESSION_ACCESS_KIND = "browser-session";
+
+/**
+ * The browser an operation was started from: the id of the relay recorded on the extension
+ * page's credential when its host asked for it (`extensionSessionHttp.ts`). `ws.ts` provides it
+ * for each request of that page's socket, and the jobs those requests start inherit it, so a
+ * sync that runs on after its request answered is still bound to it. Null: the operation was
+ * started from the desktop app, or by a page whose relay is not known.
+ */
+export const OnshapeInitiatingBrowser = Context.Reference<string | null>(
+  "@cadsense/server/onshape/OnshapeInitiatingBrowser",
+  { defaultValue: () => null },
+);
 
 /** Onshape's own sign-in check: 200 with the user when signed in, 204 for a visitor. */
 const SESSION_PATH = `${ONSHAPE_API_BASE_PATH}/users/sessioninfo`;
@@ -56,11 +69,21 @@ const doubt = (
  * reads every studio through it (`fetchProfile` "unmetered"), and its calls count on the built-in
  * connection's row, never on a key.
  *
- * One browser, one account. `open` lists the browsers there now (`relays`, most recent first) and
- * asks each in turn Onshape's `sessioninfo`, through that browser only, until one says it is
- * signed in and as whom. The access it offers is bound to that browser, and to that user: every call
- * of the operation goes to that browser (`executeOn`), and runs only while it is signed in as
- * that user. When that browser goes away, or signs in as someone else, the call fails
+ * One browser, one account. `open` asks a browser Onshape's `sessioninfo`, through that browser
+ * only, to learn whether it is signed in and as whom. That answer is the one account check: the
+ * user id a relay reports by itself (`OnshapeSessionRelayStatus.userId`) is not read here, and
+ * is only what the relay holds a bound call against. Which browsers `open` asks:
+ *
+ * - The operation was started from an extension page whose browser is known
+ *   (`OnshapeInitiatingBrowser`): that browser alone. Whatever it answers, no other browser is
+ *   asked, so the operation never runs as another browser's account. Its doubts go to
+ *   `decideAccess` like any other, and the project's mode says what follows.
+ * - Else (the desktop app, or a page whose browser is not known): the browsers there now
+ *   (`relays`, most recent first), in turn, until one says it is signed in and as whom.
+ *
+ * The access it offers is bound to that browser, and to that user: every call of the operation
+ * goes to that browser (`executeOn`), and runs only while it is signed in as that user. When that
+ * browser goes away, or signs in as someone else, the call fails
  * (`OnshapeBrowserUnavailableError` "gone" or "wrong-user") and the operation with it: it never
  * goes on in another browser or on a key.
  *
@@ -70,6 +93,7 @@ const doubt = (
  *   relay: no access, "no-browser".
  * - A browser signed in, as an account Onshape names: the access, bound to it and that user. A
  *   browser before it that could not say goes unused.
+ * - The starting browser has gone: no access, "gone".
  * - None signed in, one signed out: the access, bound to that browser and no user, with the doubt
  *   "signed-out". A signed-out tab can list a public document and is then refused its geometry.
  * - Else the first browser's own doubt: it did not answer in `SESSION_CHECK_DEADLINE`
@@ -92,6 +116,7 @@ export const makeBrowserAccessKind = (deps: {
   const boundTo = (relayId: string, account: OnshapeAccount | null): OnshapeAccess => ({
     kind: BROWSER_SESSION_ACCESS_KIND,
     account,
+    holder: JSON.stringify([relayId, account?.id ?? null]),
     meter: { connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID, budget: false },
     fetchProfile: "unmetered",
     send: (request) =>
@@ -129,8 +154,13 @@ export const makeBrowserAccessKind = (deps: {
       // The first browser that could not say who it is, and why.
       let unsure: OnshapeAccessDoubt | null = null;
       let noTab = false;
-      for (const relay of yield* deps.session.relays) {
-        const unbound = boundTo(relay.id, null);
+      const initiating = yield* OnshapeInitiatingBrowser;
+      // The browser that started the operation alone, or, with none known, every one there now.
+      // `executeOn` finds out by itself whether the starting browser is still there.
+      const relayIds =
+        initiating === null ? (yield* deps.session.relays).map((relay) => relay.id) : [initiating];
+      for (const relayId of relayIds) {
+        const unbound = boundTo(relayId, null);
         const session = yield* ask(unbound, { path: SESSION_PATH, query: "" }).pipe(
           // A tab that does not answer in time cannot, for this operation.
           Effect.timeoutOrElse({
@@ -149,7 +179,7 @@ export const makeBrowserAccessKind = (deps: {
           const account = Option.getOrNull(
             Option.orElse(decodeAccount(body), () => decodeAccountId(body)),
           );
-          if (account !== null) return { access: boundTo(relay.id, account), doubt: null };
+          if (account !== null) return { access: boundTo(relayId, account), doubt: null };
           // Signed in, it says, and not as whom: the operation could not be bound to its
           // account, so a sign-in as someone else part way would go unnoticed.
           unsure ??= doubt("failed", new OnshapeNetworkError());
@@ -162,8 +192,10 @@ export const makeBrowserAccessKind = (deps: {
             else unsure ??= doubt("failed", error);
             continue;
           case "OnshapeBrowserUnavailableError":
-            // This browser went away while it was asked. Another may be there.
+            // This browser went away while it was asked. Another may be there, unless it was
+            // the one the operation started in.
             if (error.reason !== "gone") unsure ??= doubt("not-answering", error);
+            else if (initiating !== null) unsure ??= doubt("gone", error);
             continue;
           case "OnshapeRateLimitError":
             unsure ??= doubt("rate-limited", error);

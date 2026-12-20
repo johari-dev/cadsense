@@ -167,7 +167,9 @@ it.layer(NodeServices.layer)("the session relay routes", (it) => {
       });
 
       assert.deepEqual(answer, { status: 204, text: "" });
-      assert.deepEqual((yield* server.session.execute(read)).body, { via: "relay" });
+      assert.deepEqual((yield* server.session.executeOn({ relayId: relay.id }, read)).body, {
+        via: "relay",
+      });
       assert.lengthOf(relay.calls, 1);
     }),
   );
@@ -180,7 +182,7 @@ it.layer(NodeServices.layer)("the session relay routes", (it) => {
       yield* server.call("PUT", { socketPath: relay.socketPath, secret: "the-host's-old-secret" });
       yield* server.call("PUT", { socketPath: relay.socketPath, secret: relay.secret });
 
-      assert.equal((yield* server.session.execute(read)).status, 200);
+      assert.equal((yield* server.session.executeOn({ relayId: relay.id }, read)).status, 200);
       assert.deepEqual(relay.refused, []);
       // One relay, not two: taking it away leaves none.
       yield* server.call("DELETE", { socketPath: relay.socketPath });
@@ -195,13 +197,17 @@ it.layer(NodeServices.layer)("the session relay routes", (it) => {
       const leaving = yield* fakeRelay(200, { name: "leaving" });
       yield* server.call("PUT", { socketPath: staying.socketPath, secret: staying.secret });
       yield* server.call("PUT", { socketPath: leaving.socketPath, secret: leaving.secret });
-      assert.deepEqual((yield* server.session.execute(read)).body, { via: "leaving" });
+      assert.deepEqual((yield* server.session.executeOn({ relayId: leaving.id }, read)).body, {
+        via: "leaving",
+      });
 
       const removed = yield* server.call("DELETE", { socketPath: leaving.socketPath });
       const again = yield* server.call("DELETE", { socketPath: leaving.socketPath });
 
       assert.deepEqual([removed.status, again.status], [204, 204]);
-      assert.deepEqual((yield* server.session.execute(read)).body, { via: "staying" });
+      assert.deepEqual((yield* server.session.executeOn({ relayId: staying.id }, read)).body, {
+        via: "staying",
+      });
       assert.lengthOf(leaving.calls, 1);
     }),
   );
