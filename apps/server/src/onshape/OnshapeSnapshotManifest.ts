@@ -98,10 +98,18 @@ export class OnshapeSnapshotManifestError extends Schema.TaggedErrorClass<Onshap
       "missing-reference",
       "incomplete-assets",
     ]),
+    /** The instance's name as Onshape reports it, when one instance caused the failure. */
+    instance: Schema.optionalKey(Schema.String),
   },
-) {}
-const invalid = (reason: OnshapeSnapshotManifestError["reason"]) =>
-  new OnshapeSnapshotManifestError({ reason });
+) {
+  override get message(): string {
+    return this.instance === undefined
+      ? `Onshape response could not be read (${this.reason}).`
+      : `Onshape assembly instance "${this.instance}" could not be resolved (${this.reason}).`;
+  }
+}
+const invalid = (reason: OnshapeSnapshotManifestError["reason"], instance?: string) =>
+  new OnshapeSnapshotManifestError(instance === undefined ? { reason } : { reason, instance });
 const schemaFailure = () => invalid("invalid-response");
 const hash = (value: unknown) =>
   NodeCrypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -258,7 +266,7 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
       const pathKey = snapshotNodeId(context.rootId, path);
       const occurrence = occurrences.get(pathKey);
       const suppressed = frame.suppressed || instance.suppressed;
-      if (!suppressed && !occurrence) return yield* invalid("missing-reference");
+      if (!suppressed && !occurrence) return yield* invalid("missing-reference", instance.name);
       if (occurrence) visited.add(pathKey);
       const id = snapshotNodeId(context.rootId, path);
       const visible = !suppressed && frame.visible && !(occurrence?.hidden ?? false);
@@ -270,14 +278,14 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
           tessellationProfile: context.root.tessellationProfile,
         }).pipe(Effect.option);
         if (sourceOption._tag === "None") {
-          if (!suppressed) return yield* invalid("missing-reference");
+          if (!suppressed) return yield* invalid("missing-reference", instance.name);
         } else {
           const source = sourceOption.value;
           const { partId: _partId, tessellationProfile: _profile, ...studio } = source;
           dependencies.set(snapshotPartStudioKey(studio), studio);
           sourcePartKey = snapshotGeometryKey(source);
           if (!suppressed && !declaredParts.has(partReferenceKey(source)))
-            return yield* invalid("missing-reference");
+            return yield* invalid("missing-reference", instance.name);
           const previous = parts.get(sourcePartKey);
           parts.set(sourcePartKey, {
             geometryKey: sourcePartKey,
@@ -287,7 +295,7 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
           });
         }
       } else if (instance.type !== "Assembly" && !suppressed) {
-        return yield* invalid("missing-reference");
+        return yield* invalid("missing-reference", instance.name);
       }
       nodes.push({
         id,
@@ -313,7 +321,7 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
         const key = ref._tag === "Some" ? snapshotPartStudioKey(ref.value) : null;
         const child = key === null ? undefined : assemblies.get(key);
         if (!child || key === null) {
-          if (!suppressed) return yield* invalid("missing-reference");
+          if (!suppressed) return yield* invalid("missing-reference", instance.name);
           continue;
         }
         if (frame.ancestors.has(key)) return yield* invalid("invalid-topology");

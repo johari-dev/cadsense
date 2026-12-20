@@ -11,7 +11,7 @@ import {
   type CadUserStartInput,
   type ProjectId,
 } from "@cadsense/contracts";
-import { clip } from "@cadsense/shared/String";
+import { clip, truncate } from "@cadsense/shared/String";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -30,7 +30,10 @@ import { OnshapeCadRoots } from "../onshape/OnshapeCadRoots.ts";
 import { OnshapeConnections } from "../onshape/OnshapeConnections.ts";
 import { OnshapeSnapshotAcquisition } from "../onshape/OnshapeSnapshotAcquisition.ts";
 import { OnshapeExportError } from "../onshape/OnshapeBulkAcquisition.ts";
-import { snapshotRootId } from "../onshape/OnshapeSnapshotManifest.ts";
+import {
+  OnshapeSnapshotManifestError,
+  snapshotRootId,
+} from "../onshape/OnshapeSnapshotManifest.ts";
 import { CadSnapshotStore, CadSnapshotStoreError } from "./CadSnapshotStore.ts";
 import { CadOperationProgress, CadProgressReporter } from "./CadOperationProgress.ts";
 import { pruneCadSnapshots } from "./CadSnapshotRetention.ts";
@@ -75,12 +78,15 @@ const isCadGeometryError = Schema.is(CadGeometryError);
 const isOnshapeExportError = Schema.is(OnshapeExportError);
 const isLocalCadError = Schema.is(LocalCadError);
 const isLocalCadImportError = Schema.is(LocalCadImportError);
+const isOnshapeSnapshotManifestError = Schema.is(OnshapeSnapshotManifestError);
 /** Whether an earlier import left CAD in place, which a failed operation does not touch. */
 const hasSnapshot = (project: {
   readonly cad?: { readonly roots: ReadonlyArray<{ readonly current: unknown }> } | null;
 }) => project.cad?.roots.some((root) => root.current !== null) ?? false;
 /** `CadOperationOutcome.reason`'s maximum length. */
 const MAX_OUTCOME_REASON_LENGTH = 256;
+/** Longest instance name quoted in a reason, which leaves room for the instruction after it. */
+const MAX_INSTANCE_NAME_LENGTH = 60;
 /**
  * The outcome reason for a failed operation. `hasCad` says whether the project has CAD from an
  * earlier import, which a failure leaves in place; a first import has none to mention.
@@ -169,6 +175,9 @@ const failureReason = (error: unknown, source: "onshape" | "local", hasCad: bool
         detail = "Onshape returned an incomplete export response.";
         break;
     }
+  } else if (isOnshapeSnapshotManifestError(error) && error.instance !== undefined) {
+    // The name is cut so the instruction after it survives the outcome's length limit.
+    detail = `Cadsense could not resolve "${truncate(error.instance, MAX_INSTANCE_NAME_LENGTH)}" in this assembly. Check it in Onshape and delete or replace it if it is broken, then Sync.`;
   } else if (isCadSnapshotStoreError(error))
     detail =
       error.reason === "disk-space"
