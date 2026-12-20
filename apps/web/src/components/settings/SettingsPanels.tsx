@@ -787,7 +787,6 @@ export function ThreadTitleModelSection() {
             <ProviderModelPicker
               activeInstanceId={textGenInstanceId}
               model={textGenModel}
-              lockedProvider={null}
               instanceEntries={textGenerationModelInstanceEntries}
               modelOptionsByInstance={textGenerationModelOptionsByInstance}
               triggerVariant="outline"

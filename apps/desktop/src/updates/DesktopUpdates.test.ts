@@ -572,10 +572,9 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("logs bounded updater failure context without exposing the cause", () => {
-    const cause = new Error(
-      "request failed for https://user:secret@example.com/update?token=secret",
-    );
+  // Logs the updater error with `cause` reduced to fields that cannot carry secrets, and runs one
+  // manual check that fails with `cause`.
+  const logFailedManualCheck = (cause: unknown) => {
     const updaterError = new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
       channel: null,
       cause,
@@ -593,21 +592,10 @@ describe("DesktopUpdates", () => {
       Effect.gen(function* () {
         const updates = yield* DesktopUpdates.DesktopUpdates;
         yield* updates.configure;
-
         yield* updates.check("manual");
-
-        const state = yield* updates.getState;
         const loggedAnnotation = loggedAnnotations.at(-1);
         assert.isDefined(loggedAnnotation);
-        assert.equal(loggedAnnotation.errorTag, "ElectronUpdaterCheckForUpdatesError");
-        assert.isNull(loggedAnnotation.channel);
-        assert.notProperty(loggedAnnotation, "error");
-        assert.notInclude(Object.values(loggedAnnotation).map(String).join(" "), "secret");
-        assert.equal(
-          state.message,
-          "Electron updater failed to check for updates on channel default.",
-        );
-        assert.notInclude(state.message ?? "", "secret");
+        return { annotation: loggedAnnotation, state: yield* updates.getState };
       }),
     ).pipe(
       Effect.provide(
@@ -618,7 +606,194 @@ describe("DesktopUpdates", () => {
         ),
       ),
     );
+  };
+
+  it.effect("logs updater failure causes without their secrets", () =>
+    Effect.gen(function* () {
+      const cause = new Error(
+        "request failed for https://user:secret@example.com/update?token=secret",
+      );
+      const { annotation, state } = yield* logFailedManualCheck(cause);
+
+      assert.equal(annotation.errorTag, "ElectronUpdaterCheckForUpdatesError");
+      assert.isNull(annotation.channel);
+      assert.notProperty(annotation, "error");
+      assert.equal(annotation.cause, "Error");
+      assert.notInclude(Object.values(annotation).map(String).join(" "), "secret");
+      assert.equal(
+        state.message,
+        "Electron updater failed to check for updates on channel default.",
+      );
+      assert.notInclude(state.message ?? "", "secret");
+    }),
+  );
+
+  it.effect("logs the http status and code of a failed feed request, not its headers", () =>
+    Effect.gen(function* () {
+      // The shape of electron-updater's HttpError, whose message carries the URL and headers.
+      const cause = Object.assign(
+        new Error(
+          '429 Too Many Requests\n"method: GET url: https://user:secret@github.com/o/r/releases.atom"\nHeaders: {"set-cookie":"session=secret"}',
+        ),
+        { name: "HttpError", statusCode: 429, code: "HTTP_ERROR_429" },
+      );
+      const { annotation } = yield* logFailedManualCheck(cause);
+
+      assert.equal(annotation.cause, "HttpError code=HTTP_ERROR_429 status=429");
+      assert.notInclude(String(annotation.cause), "secret");
+    }),
+  );
+
+  it.effect("logs chromium network errors and electron-updater codes", () =>
+    Effect.gen(function* () {
+      const timeout = yield* logFailedManualCheck(new Error("net::ERR_TIMED_OUT"));
+      assert.equal(timeout.annotation.cause, "Error net::ERR_TIMED_OUT");
+
+      const missingFeed = yield* logFailedManualCheck(
+        Object.assign(new Error("Cannot find nightly-mac.yml in https://secret.example/feed"), {
+          code: "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+        }),
+      );
+      assert.equal(missingFeed.annotation.cause, "Error code=ERR_UPDATER_CHANNEL_FILE_NOT_FOUND");
+    }),
+  );
+
+  it.effect("logs causes that are not errors without throwing or printing object tags", () =>
+    Effect.gen(function* () {
+      const text = yield* logFailedManualCheck(
+        "net::ERR_NAME_NOT_RESOLVED at https://secret.example",
+      );
+      assert.equal(text.annotation.cause, "string net::ERR_NAME_NOT_RESOLVED");
+
+      const record = yield* logFailedManualCheck({ code: "EAI_AGAIN", token: "secret" });
+      assert.equal(record.annotation.cause, "object code=EAI_AGAIN");
+
+      const missing = yield* logFailedManualCheck(undefined);
+      assert.equal(missing.annotation.cause, "undefined");
+    }),
+  );
+
+  it.effect("keeps a failed startup check out of update state", () => {
+    const harness = makeHarness({
+      checkForUpdates: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+          channel: "latest",
+          cause: new Error("net::ERR_TIMED_OUT"),
+        }),
+      ),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        yield* TestClock.adjust(Duration.millis(15_000));
+        assert.equal(harness.checkCount(), 1);
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "idle");
+        assert.isNull(state.message);
+        assert.isNull(state.errorContext);
+        assert.isNull(state.checkedAt);
+        assert.equal(harness.sentStates.at(-1)?.status, "idle");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
+
+  it.effect("keeps a found update when a later poll fails", () => {
+    const harness = makeHarness({
+      checkForUpdates: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+          channel: "latest",
+          cause: new Error("net::ERR_TIMED_OUT"),
+        }),
+      ),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        yield* updates.check("poll");
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "available");
+        assert.equal(state.availableVersion, "1.2.4");
+        assert.isNull(state.message);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("keeps a poll quiet when the updater also emits its error event", () => {
+    // electron-updater emits "error" and then rejects checkForUpdates for the same failure.
+    const failure = new Error("net::ERR_TIMED_OUT");
+    const harness = makeHarness({
+      checkForUpdates: Effect.suspend(() => {
+        harness.emit("error", failure);
+        return Effect.fail(
+          new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+            channel: "latest",
+            cause: failure,
+          }),
+        );
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        yield* updates.check("poll");
+        yield* flushCallbacks;
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "idle");
+        assert.isNull(state.message);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("keeps an update found during a poll that then fails", () => {
+    const harness = makeHarness({
+      checkForUpdates: Effect.suspend(() => {
+        harness.emit("update-available", { version: "1.2.4" });
+        return Effect.fail(
+          new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+            channel: "latest",
+            cause: new Error("net::ERR_CONNECTION_RESET"),
+          }),
+        );
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        yield* updates.check("poll");
+        yield* flushCallbacks;
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "available");
+        assert.equal(state.availableVersion, "1.2.4");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("still shows a failed manual check", () =>
+    Effect.gen(function* () {
+      const { state } = yield* logFailedManualCheck(new Error("net::ERR_TIMED_OUT"));
+      assert.equal(state.status, "error");
+      assert.equal(state.errorContext, "check");
+      assert.isTrue(state.canRetry);
+    }),
+  );
 
   it.effect("recovers download state after an unexpected setup failure", () => {
     let disableDifferentialCalls = 0;
