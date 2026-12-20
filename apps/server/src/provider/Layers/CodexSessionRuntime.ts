@@ -199,6 +199,8 @@ export interface CodexSessionRuntimeOptions {
 
 export interface CodexSessionRuntimeSendTurnInput {
   readonly input?: string;
+  /** See ProviderSendTurnInput.contextHandoff. */
+  readonly contextHandoff?: string;
   readonly attachments?: ReadonlyArray<{
     readonly type: "image";
     readonly url: string;
@@ -693,11 +695,16 @@ export function buildTurnStartParams(input: {
    * turn input is the one place a running thread can read it.
    */
   readonly guidanceUpdate?: string;
+  /** See ProviderSendTurnInput.contextHandoff; sent as the first text item. */
+  readonly contextHandoff?: string;
 }): Effect.Effect<
   CodexTurnStartParamsWithCollaborationMode,
   CodexErrors.CodexAppServerProtocolParseError
 > {
   const turnInput: Array<EffectCodexSchema.V2TurnStartParams__UserInput> = [];
+  if (input.contextHandoff) {
+    turnInput.push({ type: "text", text: input.contextHandoff });
+  }
   if (input.guidanceUpdate) {
     turnInput.push({ type: "text", text: input.guidanceUpdate });
   }
@@ -2810,6 +2817,7 @@ export const makeCodexSessionRuntime = (
                 buildTurnStartParams({
                   threadId: providerThreadId,
                   runtimeMode: options.runtimeMode,
+                  ...(input.contextHandoff ? { contextHandoff: input.contextHandoff } : {}),
                   ...(resolvedInput.prompt ? { prompt: resolvedInput.prompt } : {}),
                   ...(resolvedInput.skills.length > 0 ? { skills: resolvedInput.skills } : {}),
                   ...(input.attachments ? { attachments: input.attachments } : {}),

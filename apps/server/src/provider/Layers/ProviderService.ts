@@ -141,6 +141,9 @@ function toRuntimePayloadFromSession(
   },
 ): Record<string, unknown> {
   return {
+    // The directory merges payloads. A session restart must preserve a pending handoff
+    // until sendTurn records that the adapter accepted the turn.
+    ...(session.needsContextHandoff ? { needsContextHandoff: true } : {}),
     cwd: session.cwd ?? null,
     model: session.model ?? null,
     activeTurnId: session.activeTurnId ?? null,
@@ -151,6 +154,17 @@ function toRuntimePayloadFromSession(
       ? { lastRuntimeEventAt: extra.lastRuntimeEventAt }
       : {}),
   };
+}
+
+// Claude allocates a session id before the first turn, but cannot resume it until
+// it has a conversation on disk. A pending handoff must start fresh on retry.
+function hasPendingHandoff(payload: unknown): boolean {
+  return (
+    payload !== null &&
+    typeof payload === "object" &&
+    "needsContextHandoff" in payload &&
+    payload.needsContextHandoff === true
+  );
 }
 
 function readPersistedModelSelection(
@@ -444,8 +458,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     });
     return yield* Effect.gen(function* () {
       const adapter = yield* registry.getByInstance(bindingInstanceId);
+      const pendingHandoff = hasPendingHandoff(input.binding.runtimePayload);
       const hasResumeCursor =
-        input.binding.resumeCursor !== null && input.binding.resumeCursor !== undefined;
+        !pendingHandoff &&
+        input.binding.resumeCursor !== null &&
+        input.binding.resumeCursor !== undefined;
       const hasActiveSession = yield* adapter.hasSession(input.binding.threadId);
       if (hasActiveSession) {
         const activeSessions = yield* adapter.listSessions();
@@ -462,7 +479,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         }
       }
 
-      if (!hasResumeCursor) {
+      if (!hasResumeCursor && !pendingHandoff) {
         return yield* toValidationError(
           input.operation,
           `Cannot recover thread '${input.binding.threadId}' because no provider resume state is persisted.`,
@@ -629,11 +646,15 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           );
         }
         const persistedBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
-        const effectiveResumeCursor =
-          input.resumeCursor ??
-          (persistedBinding?.providerInstanceId === resolvedInstanceId
-            ? persistedBinding.resumeCursor
-            : undefined);
+        const { needsContextHandoff: requestedHandoff, resumeCursor, ...adapterInput } = input;
+        const needsContextHandoff =
+          requestedHandoff || hasPendingHandoff(persistedBinding?.runtimePayload);
+        const effectiveResumeCursor = needsContextHandoff
+          ? undefined
+          : (resumeCursor ??
+            (persistedBinding?.providerInstanceId === resolvedInstanceId
+              ? persistedBinding.resumeCursor
+              : undefined));
         const effectiveCwd =
           input.cwd ??
           (persistedBinding?.providerInstanceId === resolvedInstanceId
@@ -642,12 +663,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         yield* Effect.annotateCurrentSpan({
           "provider.kind": resolvedProvider,
           "provider.resume_cursor.source":
-            input.resumeCursor !== undefined
-              ? "request"
-              : effectiveResumeCursor !== undefined &&
-                  persistedBinding?.providerInstanceId === resolvedInstanceId
-                ? "persisted"
-                : "none",
+            effectiveResumeCursor === undefined
+              ? "none"
+              : resumeCursor !== undefined
+                ? "request"
+                : "persisted",
           "provider.resume_cursor.present": effectiveResumeCursor !== undefined,
           "provider.cwd.source":
             input.cwd !== undefined
@@ -662,7 +682,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         yield* prepareMcpSession(threadId, resolvedInstanceId);
         const session = yield* adapter
           .startSession({
-            ...input,
+            ...adapterInput,
             providerInstanceId: resolvedInstanceId,
             ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
             ...(effectiveResumeCursor !== undefined ? { resumeCursor: effectiveResumeCursor } : {}),
@@ -678,6 +698,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         }
         const sessionWithInstance = {
           ...session,
+          ...(needsContextHandoff ? { needsContextHandoff } : {}),
           providerInstanceId: resolvedInstanceId,
         };
 
@@ -782,6 +803,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         ...(turn.resumeCursor !== undefined ? { resumeCursor: turn.resumeCursor } : {}),
         runtimePayload: {
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+          needsContextHandoff: false,
           activeTurnId: turn.turnId,
           lastRuntimeEvent: "provider.sendTurn",
           lastRuntimeEventAt: yield* nowIso,
@@ -1058,6 +1080,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         }
 
         const overrides: {
+          needsContextHandoff?: boolean;
           resumeCursor?: ProviderSession["resumeCursor"];
           runtimeMode?: ProviderSession["runtimeMode"];
           providerInstanceId?: ProviderSession["providerInstanceId"];
@@ -1079,6 +1102,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
               `ProviderService.listSessions: thread '${session.threadId}' is active on provider instance '${session.providerInstanceId}' but persisted binding names '${overrides.providerInstanceId}'.`,
             ),
           );
+        }
+        if (hasPendingHandoff(binding.runtimePayload)) {
+          overrides.needsContextHandoff = true;
         }
         if (session.resumeCursor === undefined && binding.resumeCursor !== undefined) {
           overrides.resumeCursor = binding.resumeCursor;
