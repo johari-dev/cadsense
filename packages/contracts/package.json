@@ -15,6 +15,10 @@
       "types": "./src/onshapeUrls.ts",
       "import": "./src/onshapeUrls.ts"
     },
+    "./onshapeConfiguration": {
+      "types": "./src/onshapeConfiguration.ts",
+      "import": "./src/onshapeConfiguration.ts"
+    },
     "./sidebarEmbed": {
       "types": "./src/sidebarEmbed.ts",
       "import": "./src/sidebarEmbed.ts"
