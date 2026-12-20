@@ -12,13 +12,13 @@ const points = [
     icon: '<path d="M12 21c-4-4-6-7.5-6-11a6 6 0 0 1 12 0c0 3.5-2 7-6 11z"/><circle cx="12" cy="10" r="2.2"/>',
   },
   {
-    title: "It checks against your standards",
-    body: "Each part is checked against your design standards and earlier comments, not a generic list.",
+    title: "It reads your design brief",
+    body: "Each project has a design brief with what the agent should know that isn't in the model. Reviews check every part against it and your earlier comments.",
     icon: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
   },
   {
     title: "From one mechanism to the whole robot",
-    body: "The same viewer loads a full competition robot. The one in the launch post has 1,362 components.",
+    body: "The same viewer loads a full competition robot. The one in the launch post has 1,269 parts.",
     icon: '<path d="M12 3l8 4v10l-8 4-8-4V7z"/><path d="M4 7l8 4 8-4M12 11v10"/>',
   },
 ] as const;
@@ -27,9 +27,11 @@ const points = [
 <section class="band" id="why">
   <div class="frame flush">
     <div class="pad head">
-      <h2><span>A first pass, not a replacement.</span> Your mentor's hours go to the hard calls.</h2>
+      <h2><span>Built to work with your reviewers.</span> A person still signs off on every design.</h2>
       <p>
-        Every revision takes a mentor hours to review by hand. Cadsense does the first pass on each one.
+        A mechanism usually goes through several revisions before it's approved, and each one means going through
+        the model by hand with someone else. Cadsense does an initial pass on every revision, so that time goes to the
+        design.
       </p>
     </div>
     <div class="grid">
