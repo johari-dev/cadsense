@@ -2,10 +2,11 @@
 // A small Claude Code / Codex switch for the post. While it's on screen, the highlight glides to the
 // other provider every few seconds and the model list underneath crossfades. Only transform and
 // opacity transition, and nothing moves between switches. Readers who prefer reduced motion see
-// Claude Code selected and still.
+// Claude Code selected and still. Each list is the newest model of every line the provider offers
+// (Codex's from ~/.codex/models_cache.json, December 2026).
 const providers = [
-  { key: "claude", name: "Claude Code", icon: "/harnesses/claude-ai-icon.svg", models: "Opus 5.5 · Sonnet 5.5 · Haiku 5.5" },
-  { key: "codex", name: "Codex", icon: "/harnesses/openai_dark.svg", models: "GPT 6.1 Sol · GPT 6.0 Astra · GPT 6.0 Luna" },
+  { key: "claude", name: "Claude Code", icon: "/harnesses/claude-ai-icon.svg", models: "Fable 5.2 · Opus 5.5 · Sonnet 5.5 · Haiku 5.5" },
+  { key: "codex", name: "Codex", icon: "/harnesses/openai_dark.svg", models: "GPT 6.3 Astra · GPT 6.2 Sol · GPT 6.1 Terra · GPT 6.0 Luna" },
 ] as const;
 ---
 

@@ -430,6 +430,7 @@ it.effect(
           "cad_part_drawing",
           "cad_featurescript_preview",
           "cad_brief_propose",
+          "cad_plate_dxf",
         ],
       );
       yield* runtime.close;

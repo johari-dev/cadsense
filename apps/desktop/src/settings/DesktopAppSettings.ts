@@ -224,7 +224,9 @@ function toDesktopSettingsDocument(
   if (settings.mainWindowMaximized) {
     document.mainWindowMaximized = true;
   }
-  if (settings.updateChannel !== defaults.updateChannel) {
+  // A chosen channel is stored even when it matches this build's default, so it survives an
+  // update to a build whose default differs (a nightly build installing a stable release).
+  if (settings.updateChannelConfiguredByUser || settings.updateChannel !== defaults.updateChannel) {
     document.updateChannel = settings.updateChannel;
   }
   if (settings.updateChannelConfiguredByUser !== defaults.updateChannelConfiguredByUser) {
@@ -263,7 +265,7 @@ function setUpdateChannel(
   settings: DesktopSettings,
   requestedChannel: DesktopUpdateChannel,
 ): DesktopSettings {
-  return settings.updateChannel === requestedChannel
+  return settings.updateChannel === requestedChannel && settings.updateChannelConfiguredByUser
     ? settings
     : {
         ...settings,

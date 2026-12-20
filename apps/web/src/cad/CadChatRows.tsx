@@ -11,6 +11,7 @@ import {
   WarningCircleIcon as CircleAlertIcon,
   ChatIcon as MessageSquareIcon,
   PartDrawingIcon,
+  PlateExportIcon,
 } from "@cadsense/ui/icons";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { useAssetUrls } from "../assets/assetUrls";
@@ -289,18 +290,24 @@ export function CadPartDrawings({
   createdAt,
   card,
   threadRef,
+  mode = "drawing",
 }: {
   id: string;
   createdAt: string;
   card: CadPartDrawingCard;
   threadRef: ScopedThreadRef;
+  /** Shop drawings open the Part drawing panel; dxf opens the plates in the DXF panel. */
+  mode?: "drawing" | "dxf";
 }) {
-  const open = () =>
-    useRightPanelStore.getState().openDrawing(threadRef, {
+  const open = () => {
+    const target = {
       snapshotId: card.snapshotId,
       occurrenceIds: [...card.occurrenceIds],
       title: card.title,
-    });
+    };
+    if (mode === "dxf") useRightPanelStore.getState().openDxf(threadRef, target);
+    else useRightPanelStore.getState().openDrawing(threadRef, target);
+  };
   useEffect(() => {
     if (autoOpenedDrawings.has(id)) return;
     autoOpenedDrawings.add(id);
@@ -309,22 +316,31 @@ export function CadPartDrawings({
   }, [id]);
   const listed = card.sheets.slice(0, MAX_LISTED_COMMENTS);
   return (
-    <div className="text-sm leading-relaxed" data-testid="cad-part-drawing-card">
+    <div
+      className="text-sm leading-relaxed"
+      data-testid={mode === "dxf" ? "cad-plate-dxf-card" : "cad-part-drawing-card"}
+    >
       <div className="flex min-h-6 items-center gap-1.5 px-0.5">
         <span className="flex size-6 shrink-0 items-center justify-center text-icon-muted">
-          <PartDrawingIcon className="size-4 shrink-0 stroke-[1.8] opacity-70" aria-hidden />
+          {mode === "dxf" ? (
+            <PlateExportIcon className="size-4 shrink-0 stroke-[1.8] opacity-70" aria-hidden />
+          ) : (
+            <PartDrawingIcon className="size-4 shrink-0 stroke-[1.8] opacity-70" aria-hidden />
+          )}
         </span>
         <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-          {card.sheets.length === 1
-            ? `Part drawing: ${card.title}`
-            : `${card.sheets.length} part drawings: ${card.title}`}
+          {mode === "dxf"
+            ? `DXF: ${card.sheets.length === 1 ? card.title : `${card.sheets.length} plates`}`
+            : card.sheets.length === 1
+              ? `Part drawing: ${card.title}`
+              : `${card.sheets.length} part drawings: ${card.title}`}
         </span>
         <button
           type="button"
           className="shrink-0 text-xs text-secondary-label underline-offset-2 hover:text-foreground hover:underline"
           onClick={open}
         >
-          Open drawing
+          {mode === "dxf" ? "Open DXF" : "Open drawing"}
         </button>
       </div>
       {/* Mirrored or reworked parts can share a name, so a row's place is its key. */}
@@ -352,7 +368,7 @@ export function CadPartDrawings({
           Not drawn:{" "}
           {[
             card.skipped.cnc
-              ? `${card.skipped.cnc} plate${card.skipped.cnc === 1 ? "" : "s"} for the router`
+              ? `${card.skipped.cnc} plate${card.skipped.cnc === 1 ? "" : "s"} cut from sheet`
               : null,
             card.skipped.print
               ? `${card.skipped.print} printed part${card.skipped.print === 1 ? "" : "s"}`
