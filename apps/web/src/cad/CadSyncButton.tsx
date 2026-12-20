@@ -28,11 +28,8 @@ import { onshapeProjectEnvironment } from "../state/onshapeProjects";
 import { useAtomCommand } from "../state/use-atom-command";
 import type { Project } from "../types";
 import { cadSyncBlocker } from "./CadProjectState";
-import {
-  CadSyncOutcomeDescription,
-  CadSyncProgressDescription,
-  cadSyncFailureText,
-} from "./CadSyncToast";
+import { CadSyncApiBadge, CadSyncProgressDescription } from "./CadSyncToast";
+import type * as CadSyncSentences from "./CadSyncToast.logic";
 
 type CadSyncRoot = Extract<CadUserStartInput, { kind: "sync" }>["root"];
 type CadOperationId = NonNullable<CadProjectState["lastOutcome"]>["operationId"];
@@ -107,11 +104,13 @@ function CadSyncProgressToast({
   operationId,
   toastId,
   showApiCalls,
+  onshapeHost,
 }: {
   environmentId: Project["environmentId"];
   operationId: CadOperationId;
   toastId: ToastId;
   showApiCalls: boolean;
+  onshapeHost: string | undefined;
 }) {
   const state = useAtomValue(cadProgressEnvironment.watch({ environmentId, input: {} }));
   const progress = AsyncResult.isSuccess(state)
@@ -120,9 +119,15 @@ function CadSyncProgressToast({
   useEffect(() => {
     if (!progress) return;
     toastManager.update(toastId, {
-      description: <CadSyncProgressDescription progress={progress} showApiCalls={showApiCalls} />,
+      description: (
+        <CadSyncProgressDescription
+          progress={progress}
+          showApiCalls={showApiCalls}
+          onshapeHost={onshapeHost}
+        />
+      ),
     });
-  }, [progress, toastId, showApiCalls]);
+  }, [progress, toastId, showApiCalls, onshapeHost]);
   return null;
 }
 
@@ -177,9 +182,10 @@ function useLocalSourceStatus(
  * disabled while any chat in the project runs, as the server would refuse the sync, and its tooltip
  * names those chats. While an Onshape sync runs, a loading toast shows its step. Once the server
  * records the outcome of a sync it started, that toast (a new one for a local file) says whether
- * the model changed, stayed the same, or failed and why, and whether it read through the browser
- * or with an API key, with how many of that key's yearly API calls remain. The calls the sync
- * used show only with `showOnshapeSyncApiCalls`. For an
+ * the model changed, stayed the same, or failed and why, with one sentence on how it reached
+ * Onshape or why it stopped (`CadSyncToast.logic.ts`): through the browser, or with which API key
+ * and how many of its yearly calls are left. The running count of calls shows in the loading toast
+ * only with `showOnshapeSyncApiCalls`. For an
  * Onshape project that was never refreshed, the click refreshes the catalog and then syncs the
  * linked element. Renders nothing
  * without a root to sync. While `prompted`, the panel's empty state tells the user to press Sync,
@@ -314,49 +320,50 @@ export function CadSyncButton({
       if (toastId) toastManager.update(toastId, options);
       else toastManager.add(options);
     };
-    const apiCalls = outcome.apiCalls;
-    if (outcome.status === "failed")
-      show({
-        type: "error",
-        title: `Could not sync ${started.name}`,
-        description: cadSyncFailureText(
-          outcome.reason ?? "The sync failed.",
-          apiCalls,
-          showApiCalls,
-        ),
-      });
-    else if (outcome.status !== "succeeded") {
+    if (outcome.status !== "failed" && outcome.status !== "succeeded") {
       if (toastId) toastManager.close(toastId);
-    } else if (startedVersion === started.before)
-      show({
-        type: "info",
-        title: `${started.name} is already up to date`,
-        ...(apiCalls
-          ? {
-              description: (
-                <CadSyncOutcomeDescription
-                  text={null}
-                  apiCalls={apiCalls}
-                  showApiCalls={showApiCalls}
-                />
-              ),
-            }
-          : {}),
-      });
-    else {
-      // Every chat's saved view of this root moves to the new snapshot (`rebaseCadView`).
-      const text = "Chats showing it now show the new revision.";
-      show({
-        type: "success",
-        title: `${started.name} synced`,
-        description: apiCalls ? (
-          <CadSyncOutcomeDescription text={text} apiCalls={apiCalls} showApiCalls={showApiCalls} />
-        ) : (
-          text
-        ),
-      });
+      return;
     }
-  }, [started, outcome, startedVersion, showApiCalls]);
+    const { name, before } = started;
+    const finish = (sentences: typeof CadSyncSentences | null) => {
+      // A finished sync says only that it worked. One that spent an API key's calls carries the
+      // "API" badge; a browser sync none. An error toast keeps its plain text, which its copy
+      // button copies.
+      const metered = (description: string) =>
+        outcome.apiCalls?.route === "api-key" ? (
+          <span className="flex items-start gap-1.5">
+            <CadSyncApiBadge host={project.onshapeSource?.host} />
+            <span>{description}</span>
+          </span>
+        ) : (
+          description
+        );
+      if (outcome.status === "failed")
+        show({
+          type: "error",
+          title: `Could not sync ${name}`,
+          description: sentences
+            ? sentences.cadSyncFailureText(outcome, "The sync failed.")
+            : (outcome.reason ?? "The sync failed."),
+        });
+      else if (startedVersion === before)
+        show({
+          type: "info",
+          title: `${name} is already up to date`,
+          ...(outcome.apiCalls?.route === "api-key"
+            ? { description: metered("Nothing changed in Onshape.") }
+            : {}),
+        });
+      else
+        show({
+          type: "success",
+          title: `${name} synced`,
+          description: metered("Sync completed successfully."),
+        });
+    };
+    // The sentences load with the first finished sync, so they stay out of the app's first chunk.
+    import("./CadSyncToast.logic").then(finish, () => finish(null));
+  }, [started, outcome, startedVersion]);
 
   const plan = cadSyncPlan(project, rootId);
   if (!plan) return null;
@@ -377,6 +384,7 @@ export function CadSyncButton({
           operationId={started.operationId}
           toastId={started.toastId}
           showApiCalls={showApiCalls}
+          onshapeHost={project.onshapeSource?.host}
         />
       ) : null}
       <Tooltip>

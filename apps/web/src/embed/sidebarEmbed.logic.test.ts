@@ -60,6 +60,12 @@
  * - Signed out, the first open was a dead end: the server's sign-in reason, with no way to sign in.
  * - "Existing downloaded CAD is unchanged." showed on a first import, where there is none.
  * - With CAD in, that sentence must stay. Any other reason must stay as the server wrote it.
+ * - The sign-in ask is chosen by reading the server's reason string, so a reworded reason loses the
+ *   sign-in link.
+ * - A refusal of a signed-in account (another user, who must switch accounts) or any other
+ *   failure gets the sign-in ask.
+ * - An Onshape failure shows the server's reason, so the card and the sync toast say different
+ *   things for the same failure.
  *
  * Another model's thread in an Onshape tab (`nextFoundThread`, `showsOtherProjectThread`)
  * - Picking another model's thread in Threads changed the route, but the tab's import card kept
@@ -72,7 +78,13 @@
  *   other model's. The same project id in another environment is another model.
  * - A thread whose project is not known yet must not uncover the chat.
  */
-import { OnshapeProjectOperationError, OnshapeTabNotDocumentError } from "@cadsense/contracts";
+import {
+  type CadOperationOnshapeFailure,
+  OnshapeBrowserRefusedError,
+  OnshapeBrowserUnavailableError,
+  OnshapeProjectOperationError,
+  OnshapeTabNotDocumentError,
+} from "@cadsense/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -135,29 +147,63 @@ describe("shouldCreateProject", () => {
 });
 
 describe("importFailureNote", () => {
-  const signedOut =
-    "Sign in to Onshape in this browser tab, with an account that can open this document. Existing downloaded CAD is unchanged.";
+  const failed = (onshapeFailure?: CadOperationOnshapeFailure) => ({
+    reason: "The server's own words. Existing downloaded CAD is unchanged.",
+    ...(onshapeFailure ? { onshapeFailure } : {}),
+  });
 
-  it("asks a signed-out tab to sign in, and to try again", () => {
-    expect(importFailureNote(signedOut, false)).toEqual({
+  it("asks a signed-out tab to sign in, and to try again, from the typed failure", () => {
+    const signedOut = failed({ mode: "browser-only", error: new OnshapeBrowserRefusedError({}) });
+    expect(importFailureNote(signedOut.reason, false, signedOut)).toEqual({
       signIn: true,
       text: "Sign in to Onshape in this browser, then try again.",
     });
   });
 
+  it("does not ask to sign in from a reason string, and words an Onshape failure as the toast does", () => {
+    const sentence =
+      "Sign in to Onshape in this browser tab, with an account that can open this document.";
+    expect(importFailureNote(sentence, false, { reason: sentence }).signIn).toBe(false);
+    const noBrowser = failed({
+      mode: "browser-only",
+      error: new OnshapeBrowserUnavailableError({ reason: "no-browser" }),
+    });
+    expect(importFailureNote(noBrowser.reason, false, noBrowser)).toEqual({
+      signIn: false,
+      text: "This project syncs only through your browser. Open the document in Onshape, then sync again.",
+    });
+  });
+
+  it("words a refusal of a signed-in account, with no sign-in ask", () => {
+    const refused = failed({
+      mode: "browser-only",
+      error: new OnshapeBrowserRefusedError({ account: { id: "u2", email: "sam@example.com" } }),
+    });
+    expect(importFailureNote(refused.reason, false, refused)).toEqual({
+      signIn: false,
+      text: "This project syncs only through your browser, and your browser is signed in as sam@example.com, which can't open this document. Sign in as someone who can, then sync again.",
+    });
+  });
+
   it("drops the existing-CAD sentence when there is no CAD", () => {
+    const reason = "Could not reach Onshape. Existing downloaded CAD is unchanged.";
+    expect(importFailureNote(reason, false, { reason })).toEqual({
+      signIn: false,
+      text: "Could not reach Onshape.",
+    });
     expect(
-      importFailureNote("Could not reach Onshape. Existing downloaded CAD is unchanged.", false),
-    ).toEqual({ signIn: false, text: "Could not reach Onshape." });
-    expect(
-      importFailureNote("A long reason that was cut… Existing imported CAD is unchanged.", false),
+      importFailureNote(
+        "A long reason that was cut… Existing imported CAD is unchanged.",
+        false,
+        null,
+      ),
     ).toEqual({ signIn: false, text: "A long reason that was cut…" });
   });
 
   it("keeps the existing-CAD sentence with CAD in, and any other reason as written", () => {
     const reason = "Could not reach Onshape. Existing downloaded CAD is unchanged.";
-    expect(importFailureNote(reason, true)).toEqual({ signIn: false, text: reason });
-    expect(importFailureNote("The import failed.", false)).toEqual({
+    expect(importFailureNote(reason, true, { reason })).toEqual({ signIn: false, text: reason });
+    expect(importFailureNote("The import failed.", false, null)).toEqual({
       signIn: false,
       text: "The import failed.",
     });
