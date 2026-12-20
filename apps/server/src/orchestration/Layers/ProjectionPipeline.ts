@@ -423,7 +423,6 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
               : {}),
             ...((event.payload.onshapeConnectionId !== undefined ||
               event.payload.onshapeAccessMode !== undefined ||
-              event.payload.onshapeSyncBeforeSend !== undefined ||
               event.payload.onshapeManagedWorkspaceReady !== undefined) &&
             existingRow.value.onshapeSource !== null
               ? {
@@ -434,9 +433,6 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
                       : {}),
                     ...(event.payload.onshapeAccessMode !== undefined
                       ? { accessMode: event.payload.onshapeAccessMode }
-                      : {}),
-                    ...(event.payload.onshapeSyncBeforeSend !== undefined
-                      ? { syncBeforeSend: event.payload.onshapeSyncBeforeSend }
                       : {}),
                     ...(event.payload.onshapeManagedWorkspaceReady !== undefined
                       ? {

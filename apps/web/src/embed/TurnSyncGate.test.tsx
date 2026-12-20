@@ -9,8 +9,8 @@
  *  3. Changed, the message sends before the user answers; or Yes sends before the sync ended, or
  *     syncs another root, or never sends.
  *  4. No syncs anyway, or forgets the revision, so the next message asks about the same edit.
- *  5. Always does not save the project's choice, or does not sync; later messages still ask, or
- *     the "Synced before sending" note does not offer to ask again.
+ *  5. The question offers a way to sync without asking next time, or a later change syncs
+ *     without a click.
  *  6. A failed sync holds the message, or the drawer does not say it was sent with the last
  *     synced model and why, or Retry syncs while the reply still runs.
  *  7. A start the server refuses holds the message.
@@ -39,13 +39,11 @@ import { reactHookHarness as hooks } from "../test/reactHookHarness";
 
 const state = vi.hoisted(() => ({
   check: vi.fn(),
-  setSyncBeforeSend: vi.fn(),
   cancel: vi.fn(),
   sync: vi.fn(),
   threads: [] as unknown[],
   commands: {
     checkSource: Symbol("checkSource"),
-    setSyncBeforeSend: Symbol("setSyncBeforeSend"),
     cancelCadOperation: Symbol("cancelCadOperation"),
   },
 }));
@@ -68,11 +66,7 @@ vi.mock("../state/cadProgress", () => ({ cadProgressEnvironment: { watch: () => 
 vi.mock("../state/onshapeProjects", () => ({ onshapeProjectEnvironment: state.commands }));
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: (command: symbol) =>
-    command === state.commands.checkSource
-      ? state.check
-      : command === state.commands.setSyncBeforeSend
-        ? state.setSyncBeforeSend
-        : state.cancel,
+    command === state.commands.checkSource ? state.check : state.cancel,
 }));
 vi.mock("../state/entities", () => ({ useThreadShells: () => state.threads }));
 vi.mock("../cad/useCadSync", async (importOriginal) => ({
@@ -88,7 +82,7 @@ const NEW = "d".repeat(24);
 const root = { elementId: element, kind: "assembly", configuration: "default" };
 const operationId = CadSnapshotId.make("00000000-0000-4000-8000-00000000000a");
 let projectCount = 0;
-const project = (syncBeforeSend?: "ask" | "always", lastOutcome: unknown = null) => ({
+const project = (lastOutcome: unknown = null) => ({
   ...decodeProject({
     id: `turn-sync-gate-${projectCount}`,
     title: "Bracket",
@@ -104,7 +98,6 @@ const project = (syncBeforeSend?: "ask" | "always", lastOutcome: unknown = null)
       workspaceId: "b".repeat(24),
       elementId: element,
       configuration: "",
-      ...(syncBeforeSend ? { syncBeforeSend } : {}),
     },
     cad: {
       enabled: true,
@@ -224,9 +217,7 @@ describe("the sidebar's hold at Send", () => {
     holds.length = 0;
     send.mockReset();
     state.threads = [];
-    for (const mock of [state.check, state.setSyncBeforeSend, state.cancel, state.sync])
-      mock.mockReset();
-    state.setSyncBeforeSend.mockResolvedValue(AsyncResult.success({}));
+    for (const mock of [state.check, state.cancel, state.sync]) mock.mockReset();
     state.cancel.mockResolvedValue(AsyncResult.success({}));
     vi.stubGlobal("window", new EventTarget());
     vi.stubGlobal("localStorage", {
@@ -326,41 +317,31 @@ describe("the sidebar's hold at Send", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  it("Always saves the choice, syncs, sends, and later messages sync without asking (5)", async () => {
+  it("offers Yes and No only, and asks again on the next change after a Yes (5)", async () => {
     render();
     answers({ status: "changed", revision: NEW });
     hold();
     await settle();
-    let end = syncEnding();
-    control(render(), "Always")!.onClick!();
+    const asking = render();
+    expect(control(asking, "Yes")).toBeDefined();
+    expect(control(asking, "No")).toBeDefined();
+    expect(control(asking, "Always")).toBeUndefined();
+    const end = syncEnding();
+    control(asking, "Yes")!.onClick!();
     await settle();
-    expect(state.setSyncBeforeSend).toHaveBeenCalledExactlyOnceWith({
-      environmentId: EnvironmentId.make("test"),
-      input: { projectId: shown.id, syncBeforeSend: "always" },
-    });
-    expect(state.sync).toHaveBeenCalledOnce();
     end("succeeded");
-    await settle();
+    // The drawer glides shut, then goes.
+    await settle(1_000);
     expect(send).toHaveBeenCalledOnce();
-    expect(text(render())).toContain("Synced before sending");
+    expect(render()).toBeNull();
 
-    // The server saved "always": the next change syncs with no question.
-    render(project("always"));
-    end = syncEnding();
+    // The next change asks again: nothing syncs without a click.
+    answers({ status: "changed", revision: "f".repeat(24) });
     hold();
     await settle();
-    expect(text(render())).not.toContain("Do you want to sync the CAD?");
-    expect(state.sync).toHaveBeenCalledTimes(2);
-    end("succeeded");
-    await settle();
-    expect(send).toHaveBeenCalledTimes(2);
-    const note = render();
-    expect(text(note)).toContain("Synced before sending");
-    control(note, "Ask before syncing")!.onClick!();
-    expect(state.setSyncBeforeSend).toHaveBeenLastCalledWith({
-      environmentId: EnvironmentId.make("test"),
-      input: { projectId: shown.id, syncBeforeSend: "ask" },
-    });
+    expect(text(render())).toContain("Do you want to sync the CAD?");
+    expect(state.sync).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("sends when the sync fails, says why, and retries once the reply is done (6)", async () => {

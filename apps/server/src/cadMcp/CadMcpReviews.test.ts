@@ -121,7 +121,6 @@ const onshape = Layer.mergeAll(
     create: onshapeUnused,
     setConnection: onshapeUnused,
     setAccess: onshapeUnused,
-    setSyncBeforeSend: onshapeUnused,
     checkSource: onshapeUnused,
     findForTab: onshapeUnused,
     openForTab: onshapeUnused,

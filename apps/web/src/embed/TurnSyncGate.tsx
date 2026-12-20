@@ -5,16 +5,14 @@
  * only). The message waits in the composer, which dims it, and the composer's top drawer shows:
  *
  * 1. Checking: nothing for the first half second, then "Checking Onshape for changes".
- * 2. The question, "Do you want to sync the CAD?", with Yes, No and Always. Enter means Yes, and
- *    Escape returns to editing with nothing sent.
+ * 2. The question, "Do you want to sync the CAD?", with Yes and No. Enter means Yes, and Escape
+ *    returns to editing with nothing sent. It asks every time: no sync starts without a click.
  * 3. Syncing, with the sync's step, until the message sends on its own. Past 10 seconds "Send
  *    now" cancels the sync, and the message sends once it stopped: the server starts no turn
  *    while a sync holds the project.
  * 4. Failed: the message still sends, and the drawer says why, with Retry. Retry waits until the
  *    reply the message started has finished.
- * 5. Always on: later messages sync without asking, and a note, "Synced before sending", offers
- *    to ask again.
- * 6. Up to date, or the check could not tell: nothing shows, and the message sends.
+ * 5. Up to date, or the check could not tell: nothing shows, and the message sends.
  *
  * Steps 1 to 4 show in one frame (`Frame`) of one height: a title row, a detail line cut short
  * with its whole text on hover, and an action row. So the composer grows once when the drawer
@@ -27,7 +25,6 @@
  */
 import {
   CAD_SYNC_STEPS,
-  onshapeSyncBeforeSend,
   type CadSyncRoot,
   type OnshapeSourceCheckResult,
 } from "@cadsense/contracts";
@@ -37,8 +34,7 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@cadsense/ui/button";
 import { cn } from "@cadsense/ui/cn";
-import { ArrowsClockwiseIcon, CheckIcon, WarningCircleIcon, XIcon } from "@cadsense/ui/icons";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { ArrowsClockwiseIcon, WarningCircleIcon, XIcon } from "@cadsense/ui/icons";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 import { cadSyncBlocker } from "../cad/CadProjectState";
@@ -97,8 +93,7 @@ type OpenView =
       readonly sent: boolean;
       readonly retryWaiting: boolean;
     }
-  | { readonly kind: "blocked"; readonly reason: string }
-  | { readonly kind: "synced" };
+  | { readonly kind: "blocked"; readonly reason: string };
 /** Closed, open, or gliding shut with what it showed last. */
 type View =
   | { readonly kind: "idle" }
@@ -147,9 +142,6 @@ export default function TurnSyncGate({
   const checkSource = useAtomCommand(onshapeProjectEnvironment.checkSource, {
     reportFailure: false,
   });
-  const setSyncBeforeSend = useAtomCommand(onshapeProjectEnvironment.setSyncBeforeSend, {
-    reportFailure: false,
-  });
   const cancelOperation = useAtomCommand(onshapeProjectEnvironment.cancelCadOperation, {
     reportFailure: false,
   });
@@ -193,15 +185,8 @@ export default function TurnSyncGate({
     pending.current = null;
     send?.();
   };
-  /** Saves the project's choice before a message: "always" for Always, "ask" to ask again. */
-  const savePreference = (syncBeforeSend: "ask" | "always") =>
-    void setSyncBeforeSend({
-      environmentId: latest.current.project.environmentId,
-      input: { projectId: latest.current.project.id, syncBeforeSend },
-    });
-
   /** Syncs `root`, then sends a held message whatever the outcome, and shows how it went. */
-  const runSync = async (root: CadSyncRoot, after: "idle" | "synced") => {
+  const runSync = async (root: CadSyncRoot) => {
     const mine = ++turn.current;
     const holding = pending.current !== null;
     show({ kind: "syncing", root, operationId: null, holding, slow: false, cancelling: false });
@@ -244,7 +229,7 @@ export default function TurnSyncGate({
         sent: holding,
         retryWaiting: false,
       });
-    else show(outcome.status === "succeeded" && holding ? { kind: after } : { kind: "idle" });
+    else show({ kind: "idle" });
   };
 
   const hold = (send: () => void, steering: boolean) => {
@@ -276,7 +261,6 @@ export default function TurnSyncGate({
       const { project: current, threads: shells } = latest.current;
       const step = turnSyncStep({
         answer: checked,
-        preference: current.onshapeSource ? onshapeSyncBeforeSend(current.onshapeSource) : "ask",
         declined: declinedRevision(current.id),
         blocker: cadSyncBlocker(current, shells),
       });
@@ -293,14 +277,12 @@ export default function TurnSyncGate({
             root,
             revision: checked.status === "changed" ? checked.revision : "",
           });
-        case "sync":
-          return void runSync(root, "synced");
       }
     });
   };
 
   /** The answer to the question, or "escape": back to editing, with nothing sent. */
-  const answer = (choice: "yes" | "no" | "always" | "escape") => {
+  const answer = (choice: "yes" | "no" | "escape") => {
     const now = viewRef.current;
     if (now.kind !== "asking") return;
     turn.current++;
@@ -313,10 +295,7 @@ export default function TurnSyncGate({
         show({ kind: "idle" });
         return release();
       case "yes":
-        return void runSync(now.root, "idle");
-      case "always":
-        savePreference("always");
-        return void runSync(now.root, "synced");
+        return void runSync(now.root);
     }
   };
 
@@ -334,12 +313,12 @@ export default function TurnSyncGate({
     const now = viewRef.current;
     if (now.kind !== "failed") return;
     if (replyRunning) return show({ ...now, retryWaiting: true });
-    void runSync(now.root, "idle");
+    void runSync(now.root);
   };
   // A retry asked for while the reply ran starts once it finished.
   useEffect(() => {
     const now = viewRef.current;
-    if (!replyRunning && now.kind === "failed" && now.retryWaiting) void runSync(now.root, "idle");
+    if (!replyRunning && now.kind === "failed" && now.retryWaiting) void runSync(now.root);
   }, [replyRunning, view]);
 
   useEffect(() => {
@@ -407,9 +386,6 @@ export default function TurnSyncGate({
               </Button>
               <Button size="xs" variant="outline" onClick={() => answer("no")}>
                 No
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => answer("always")}>
-                Always
               </Button>
             </Actions>
           </Frame>
@@ -498,43 +474,6 @@ export default function TurnSyncGate({
             <Detail>Sent with the last synced model.</Detail>
             <Actions />
           </Frame>
-        </Drawer>
-      );
-    case "synced":
-      // The note that stays after a flow: one line, outside the frame.
-      return (
-        <Drawer state={closing ? "closing" : "synced"}>
-          <div className="pb-2">
-            <Menu>
-              <MenuTrigger
-                render={
-                  <button
-                    type="button"
-                    className="flex items-center gap-1 text-tertiary-foreground hover:text-foreground"
-                  />
-                }
-              >
-                <CheckIcon className="size-3" aria-hidden />
-                Synced before sending
-              </MenuTrigger>
-              <MenuPopup align="start" side="top" className="max-w-64">
-                <div className="px-2 py-1.5 text-xs">
-                  <p className="font-medium text-foreground">Synced before sending</p>
-                  <p className="text-muted-foreground">
-                    This sidebar syncs Onshape changes before each message, without asking.
-                  </p>
-                </div>
-                <MenuItem
-                  onClick={() => {
-                    savePreference("ask");
-                    dismiss();
-                  }}
-                >
-                  Ask before syncing
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          </div>
         </Drawer>
       );
   }

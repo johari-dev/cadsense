@@ -298,8 +298,7 @@ const BOUNCE_MS = 1_000;
  * The drawer's heights in each flow, from the composer samples of one page. A flow runs from the
  * drawer opening to its closing, at one width. Each flow lists the drawer's states in order, each
  * with the heights it showed, and `heights` lists every height in the flow outside its glide shut
- * (`closing`) and the note that stays after one (`synced`). One height is a drawer that kept its
- * size. `reopenedAfterMs` is set when the drawer opened within `BOUNCE_MS` of closing. A sample
+ * (`closing`). One height is a drawer that kept its size. `reopenedAfterMs` is set when the drawer opened within `BOUNCE_MS` of closing. A sample
  * of a drawer with no width is skipped: its tab is hidden, and it lays out nothing.
  */
 export function drawerFlows(samples: ReadonlyArray<ComposerSample>) {
@@ -330,11 +329,7 @@ export function drawerFlows(samples: ReadonlyArray<ComposerSample>) {
     const state = last?.state === sample.drawer ? last : { state: sample.drawer, heights: [] };
     if (state !== last) open.states.push(state);
     if (!state.heights.includes(sample.drawerHeight)) state.heights.push(sample.drawerHeight);
-    if (
-      sample.drawer !== "synced" &&
-      sample.drawer !== "closing" &&
-      !open.heights.includes(sample.drawerHeight)
-    )
+    if (sample.drawer !== "closing" && !open.heights.includes(sample.drawerHeight))
       open.heights.push(sample.drawerHeight);
     if (!open.overlayHeights.includes(sample.overlayHeight))
       open.overlayHeights.push(sample.overlayHeight);
