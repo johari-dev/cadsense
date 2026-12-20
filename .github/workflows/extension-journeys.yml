@@ -58,9 +58,11 @@ jobs:
       - name: Install Chromium
         run: node apps/extension-poc/node_modules/playwright-core/cli.js install --with-deps chromium
 
-      # Never signed in. The turn-sync journey points it at its stand-in model API.
+      # Never signed in. Both journeys point it at the stand-in model API (stand-in-agent.ts).
+      # 2.1.325 drops MCP tools whose input schema is a top-level anyOf, which hides cad_context
+      # and cad_measure; the turn-sync journey needs cad_context.
       - name: Install Claude Code
-        run: npm install --global @anthropic-ai/claude-code@2.1.325
+        run: npm install --global @anthropic-ai/claude-code@2.1.340
 
       - name: Attach journeys
         run: node apps/extension-poc/scripts/e2e-attach.ts --out "$RUNNER_TEMP/extension-journeys/attach" --onshape-url https://cad.onshape.com/documents/b75886a5660c38eee7d50e47/w/58faeca16d5b2008a9485b5c/e/6274f59b451ed6222cd7523d
