@@ -2,7 +2,8 @@
 /**
  * End-to-end check of the first-sync hint on the CAD panel's Sync button. Onboarding arms it for the
  * Onshape project it imports, the button then keeps its accent "Sync" label on that project after
- * the import, and one press by hand ends it for good. A second project never gets it.
+ * the import, and one press by hand ends it for good. A project removed with "Use a different link"
+ * hands the hint to the project that replaces it. Another project never gets it.
  *
  *   node apps/server/scripts/first-cad-sync-hint-e2e.ts --out .cadsense/e2e/sync-hint-$(date +%s)
  *
@@ -11,12 +12,16 @@
  * Onshape projects with a connection that has no key, between server runs:
  *
  *   1. import     two local projects from dm1-id-214.stp, then a copy of the stopped data directory
- *   2. onboarding the first project as an Onshape project whose first import has not finished and
- *                 the second removed, so the home route shows onboarding for it
- *   3. imported   the copy from 1 again, both projects as imported Onshape projects
+ *   2. onboarding the drivetrain as an Onshape project whose first import has not finished and the
+ *                 intake removed, so the home route shows onboarding for it. Then "Use a different
+ *                 link" removes the drivetrain the way a student would.
+ *   3. replaced   the intake as that kind of Onshape project instead, as if the student had added a
+ *                 new link, so onboarding shows it
+ *   4. imported   the copy from 1 again, both projects as imported Onshape projects. The intake is
+ *                 the one onboarding imported, and the drivetrain stands in for a project added later
  *
  * The browser keeps its storage across the restarts, and every run of the dev app gets the same
- * port, so the client setting onboarding saved in 2 is still there in 3. Pressing Sync in 3 asks the
+ * port, so the client setting onboarding saved in 3 is still there in 4. Pressing Sync in 3 asks the
  * server for a sync it cannot run (the connection has no key), which is fine: the press is what
  * counts.
  *
@@ -220,27 +225,23 @@ await runE2e(out, async (run) => {
   );
   if (!drivetrain || !intake) throw new Error("The imports did not make two projects");
 
+  /** CAD state for an Onshape project whose first import stopped, so onboarding shows it. */
+  const unfinished = (cad: Cad) => ({
+    ...cad,
+    roots: [],
+    operation: null,
+    lastOutcome: {
+      operationId: "40000000-0000-4000-8000-000000000001",
+      kind: "sync",
+      status: "interrupted",
+      completedAt: "2026-12-20T00:00:00.000Z",
+      reason: null,
+    },
+  });
+
   // 2. Onboarding: the drivetrain as an Onshape project still in its first import, nothing else.
   withDatabase(home, (db) => {
-    makeOnshape(
-      db,
-      drivetrain,
-      1,
-      "Drivetrain",
-      (cad) => ({
-        ...cad,
-        roots: [],
-        operation: null,
-        lastOutcome: {
-          operationId: "40000000-0000-4000-8000-000000000001",
-          kind: "sync",
-          status: "interrupted",
-          completedAt: "2026-12-20T00:00:00.000Z",
-          reason: null,
-        },
-      }),
-      "2026-12-20T00:00:00.000Z",
-    );
+    makeOnshape(db, drivetrain, 1, "Drivetrain", unfinished, "2026-12-20T00:00:00.000Z");
     db.prepare("UPDATE projection_projects SET deleted_at = ? WHERE project_id = ?").run(
       "2026-12-20T00:00:00.000Z",
       intake.project_id,
@@ -262,25 +263,65 @@ await runE2e(out, async (run) => {
     JSON.stringify(await storedHint(page)) === JSON.stringify({ projectId: drivetrain.project_id }),
     { hint: await storedHint(page), projectId: drivetrain.project_id },
   );
+  const linkField = page.getByRole("textbox", { name: "Onshape link" });
+  await step("different-link", async (page) => {
+    await page.getByRole("button", { name: "Use a different link" }).click();
+    await linkField.waitFor({ timeout: 60_000 });
+    return { removed: projectRows(home).every((row) => row.project_id !== drivetrain.project_id) };
+  });
+  check(
+    "Use a different link removed the drivetrain",
+    projectRows(home).every((row) => row.project_id !== drivetrain.project_id),
+  );
   await onboarding.stop();
 
-  // 3. Both projects imported, from the copy made after step 1.
+  // 3. The intake replaces it, still in its first import.
+  withDatabase(home, (db) => {
+    db.prepare("UPDATE projection_projects SET deleted_at = NULL WHERE project_id = ?").run(
+      intake.project_id,
+    );
+    makeOnshape(db, intake, 2, "Intake", unfinished, "2026-12-20T00:00:00.000Z");
+  });
+  const replaced = await run.startDevApp({ home, env, logPath: NodePath.join(out, "dev-3.log") });
+  check("the replaced run keeps the same origin", replaced.url === first.url, {
+    url: replaced.url,
+  });
+  const rearmed = await step("replacement-armed", async (page) => {
+    await page.goto(replaced.url, { waitUntil: "networkidle" });
+    await page.getByText("Set up Cadsense").waitFor({ timeout: 120_000 });
+    return {
+      hint: await waitFor("onboarding to move the hint", async () => {
+        const hint = await storedHint(page);
+        return JSON.stringify(hint) === JSON.stringify({ projectId: intake.project_id })
+          ? hint
+          : undefined;
+      }).catch(() => storedHint(page)),
+    };
+  });
+  check(
+    "the project that replaced a removed one takes the hint",
+    JSON.stringify(rearmed.hint) === JSON.stringify({ projectId: intake.project_id }),
+    { ...rearmed, projectId: intake.project_id },
+  );
+  await replaced.stop();
+
+  // 4. Both projects imported, from the copy made after step 1.
   NodeFS.rmSync(home, { recursive: true, force: true });
   NodeFS.cpSync(imported, home, { recursive: true });
   withDatabase(home, (db) => {
-    makeOnshape(db, intake, 2, "Intake", (cad) => cad, "2026-12-20T00:00:00.000Z");
+    makeOnshape(db, drivetrain, 1, "Drivetrain", (cad) => cad, "2026-12-20T00:00:00.000Z");
     // The newest project is the one the home route opens.
-    makeOnshape(db, drivetrain, 1, "Drivetrain", (cad) => cad, "2026-12-20T00:01:00.000Z");
+    makeOnshape(db, intake, 2, "Intake", (cad) => cad, "2026-12-20T00:01:00.000Z");
     db.exec("DELETE FROM projection_threads");
   });
-  const app = await run.startDevApp({ home, env, logPath: NodePath.join(out, "dev-3.log") });
-  check("the third run keeps the same origin", app.url === first.url, { url: app.url });
+  const app = await run.startDevApp({ home, env, logPath: NodePath.join(out, "dev-4.log") });
+  check("the imported run keeps the same origin", app.url === first.url, { url: app.url });
 
   const openProject = async (page: Page, name: string) => {
     await page.goto(app.url, { waitUntil: "networkidle" });
     // Onboarding saw no finished import before this run, so its last step offers to open the
     // project, as it does for a student whose first import just finished.
-    const open = page.getByRole("button", { name: "Open Drivetrain" });
+    const open = page.getByRole("button", { name: "Open Intake" });
     const landing = await waitFor("onboarding or a draft", async () =>
       (await open.isVisible())
         ? "onboarding"
@@ -289,7 +330,7 @@ await runE2e(out, async (run) => {
           : undefined,
     );
     if (landing === "onboarding") await open.click();
-    if (name !== "Drivetrain") {
+    if (name !== "Intake") {
       await page.waitForURL((next) => next.pathname.includes("/draft/"), { timeout: 60_000 });
       const before = page.url();
       await page.locator('[data-sidebar="menu-button"]').filter({ hasText: name }).first().hover();
@@ -304,7 +345,7 @@ await runE2e(out, async (run) => {
   };
 
   const hinted = await step("first-project-hinted", async (page) => {
-    await openProject(page, "Drivetrain");
+    await openProject(page, "Intake");
     return readSync(page, { keepTooltip: true });
   });
   check(
@@ -319,17 +360,19 @@ await runE2e(out, async (run) => {
   );
 
   const second = await step("second-project-plain", async (page) => {
-    await openProject(page, "Intake");
+    await openProject(page, "Drivetrain");
     return readSync(page, { keepTooltip: true });
   });
   check(
     "a second project's Sync button is the plain icon",
-    second.label === "" && !second.accent && second.tip === "Download Intake from Onshape again",
+    second.label === "" &&
+      !second.accent &&
+      second.tip === "Download Drivetrain from Onshape again",
     second,
   );
 
   const pressed = await step("pressed-sync", async (page) => {
-    await openProject(page, "Drivetrain");
+    await openProject(page, "Intake");
     await page.getByRole("button", { name: "Sync", exact: true }).first().click();
     // The sync cannot run without a key. Wait for the button to settle after the refusal.
     await page.waitForTimeout(5000);
@@ -343,7 +386,7 @@ await runE2e(out, async (run) => {
   );
 
   const reloaded = await step("reloaded", async (page) => {
-    await openProject(page, "Drivetrain");
+    await openProject(page, "Intake");
     return { ...(await readSync(page)), hint: await storedHint(page) };
   });
   check(

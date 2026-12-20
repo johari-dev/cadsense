@@ -76,17 +76,20 @@ export function Onboarding({ project }: { readonly project: Project | null }) {
 
 /**
  * Points the Sync button's hint at `project` when it is an Onshape project and the hint was never
- * armed or used on this client. Waits for saved client settings, so it never overwrites them.
+ * used on this client. It follows the project onboarding shows, so a project removed with "Use a
+ * different link" hands the hint to the one that replaces it. Waits for saved client settings, so
+ * it never overwrites them.
  */
 function useArmCadSyncHint(project: Project | null) {
   const hydrated = useClientSettingsHydrated();
   const hint = useClientSettings((settings) => settings.cadSyncHint);
   const updateClientSettings = useUpdateClientSettings();
   const projectId = project?.onshapeSource ? project.id : null;
+  const armedId = typeof hint === "object" ? (hint?.projectId ?? null) : null;
   useEffect(() => {
-    if (hydrated && hint === null && projectId !== null)
+    if (hydrated && hint !== "done" && projectId !== null && armedId !== projectId)
       updateClientSettings({ cadSyncHint: { projectId } });
-  }, [hydrated, hint, projectId, updateClientSettings]);
+  }, [hydrated, hint, armedId, projectId, updateClientSettings]);
 }
 
 function SetupChecklist({
