@@ -252,7 +252,7 @@ const startThread = async (page: Page) => {
 let threadUrl = url;
 try {
   await run("add-connection", async (page) => {
-    await page.goto(`${url}?settings=integrations`, { waitUntil: "networkidle" });
+    await page.goto(`${url}?settings=connections`, { waitUntil: "networkidle" });
     await page
       .getByRole("button", { name: "Dismiss notification" })
       .click({ timeout: 2000 })
@@ -402,7 +402,7 @@ try {
       return { toast: result, before, after };
     });
     await run("connection-usage", async (page) => {
-      await page.goto(`${url}?settings=integrations`, { waitUntil: "networkidle" });
+      await page.goto(`${url}?settings=connections`, { waitUntil: "networkidle" });
       const usage = page.getByText(/API calls used by cadsense in \d{4}/).first();
       await usage.waitFor({ timeout: 30_000 });
       await usage.scrollIntoViewIfNeeded();
