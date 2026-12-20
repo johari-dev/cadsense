@@ -1,5 +1,5 @@
 /**
- * The "Browser extension" row on the Integrations settings page. In the desktop app it says
+ * The "Browser extension" row on the Connections settings page. In the desktop app it says
  * whether this computer is set up for the extension (the app registers the extension's native
  * messaging host at launch) and links to the extension's install page. In a browser tab it is a
  * note: only the desktop app can set the extension up.
