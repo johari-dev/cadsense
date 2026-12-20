@@ -354,6 +354,9 @@ const CadFilePrompt = lazy(() =>
 const CadDrawingPanel = lazy(() =>
   import("../cad/drawing/CadDrawingPanel").then((module) => ({ default: module.CadDrawingPanel })),
 );
+const CadDxfPanel = lazy(() =>
+  import("../cad/dxf/CadDxfPanel").then((module) => ({ default: module.CadDxfPanel })),
+);
 const CadAutoPreview = lazy(() =>
   import("../cad/CadAutoPreview").then((module) => ({ default: module.CadAutoPreview })),
 );
@@ -1130,6 +1133,7 @@ function ChatViewContent(props: ChatViewProps) {
     cad: cadAvailable,
     files: activeProject !== null,
     drawing: cadAvailable && !!rightPanelState.drawing,
+    dxf: cadAvailable && !!rightPanelState.dxf,
     agents: agentPanelModel.hasAgents,
     browser: browserTabId !== null && isPreviewSupportedInRuntime(),
   };
@@ -3942,6 +3946,15 @@ function ChatViewContent(props: ChatViewProps) {
           threadRef={activeThreadRef}
           projectId={activeProject.id}
           drawing={rightPanelState.drawing}
+        />
+      </Suspense>
+    ) : rightPanelSection === "dxf" && rightPanelState.dxf && activeProject ? (
+      <Suspense fallback={null}>
+        <CadDxfPanel
+          key={`${activeThreadKey}:dxf:${rightPanelState.dxf.requestId}`}
+          threadRef={activeThreadRef}
+          projectId={activeProject.id}
+          dxf={rightPanelState.dxf}
         />
       </Suspense>
     ) : rightPanelSection === "browser" ? (

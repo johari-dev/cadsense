@@ -24,11 +24,12 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopShutdown from "../app/DesktopShutdown.ts";
 import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
+import { updateFeedForChannel, type GitHubFeedOptions } from "../electron/NightlyUpdateProvider.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
-import { resolveDefaultDesktopUpdateChannel } from "./updateChannels.ts";
+import { desktopUpdateChannelAccepts, isNightlyDesktopVersion } from "./updateChannels.ts";
 import {
   createInitialDesktopUpdateState,
   reduceDesktopUpdateStateOnCheckFailure,
@@ -350,11 +351,27 @@ export const make = Effect.gen(function* () {
       Option.isSome(activeAction) && activeAction.value === action ? Option.none() : activeAction,
     );
 
+  // The GitHub repo in app-update.yml, which packaged builds use as their update feed.
+  const gitHubFeed = Ref.get(appUpdateYmlConfigRef).pipe(
+    Effect.map(
+      Option.flatMap((appUpdateYml): Option.Option<GitHubFeedOptions> => {
+        const { provider, owner, repo } = appUpdateYml;
+        return !config.mockUpdates && provider === "github" && owner && repo
+          ? Option.some({ owner, repo })
+          : Option.none();
+      }),
+    ),
+  );
+
   const applyAutoUpdaterChannel = Effect.fn("desktop.updates.applyAutoUpdaterChannel")(function* (
     channel: DesktopUpdateChannel,
   ) {
     yield* Effect.annotateCurrentSpan({ channel });
     const allowsPrerelease = channel === "nightly";
+    const feed = yield* gitHubFeed;
+    if (Option.isSome(feed)) {
+      yield* electronUpdater.setFeedURL(updateFeedForChannel(feed.value, channel));
+    }
     yield* electronUpdater.setChannel(channel);
     yield* electronUpdater.setAllowPrerelease(allowsPrerelease);
     yield* electronUpdater.setAllowDowngrade(allowsPrerelease);
@@ -506,6 +523,32 @@ export const make = Effect.gen(function* () {
       return { accepted: false, completed: false };
     }
 
+    // A stable build would default to the stable channel. Saving the nightly channel first keeps
+    // this person on nightlies after the restart. If it cannot be saved, the install waits.
+    if (
+      state.channel === "nightly" &&
+      state.downloadedVersion !== null &&
+      !isNightlyDesktopVersion(state.downloadedVersion)
+    ) {
+      const pinned = yield* desktopSettings.setUpdateChannel("nightly").pipe(
+        Effect.as(true),
+        Effect.catchTag("DesktopSettingsWriteError", (cause) =>
+          Effect.gen(function* () {
+            const error = new DesktopUpdateChannelPersistenceError({ channel: "nightly", cause });
+            yield* finishUpdateAction("install");
+            yield* updateState((current) =>
+              reduceDesktopUpdateStateOnInstallFailure(current, error.message),
+            );
+            yield* logUpdaterError(error.message, { errorTag: error._tag, channel: error.channel });
+            return false;
+          }),
+        ),
+      );
+      if (!pinned) {
+        return { accepted: true, completed: false };
+      }
+    }
+
     // Refuses when a quit has already begun.
     if (!(yield* shutdown.beginUpdateInstall)) {
       yield* finishUpdateAction("install");
@@ -611,7 +654,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap(
         Effect.fn("desktop.updates.applyUpdateAvailable")(function* (info) {
           const state = yield* Ref.get(updateStateRef);
-          if (resolveDefaultDesktopUpdateChannel(info.version) !== state.channel) {
+          if (!desktopUpdateChannelAccepts(state.channel, info.version)) {
             yield* logUpdaterInfo("ignoring update that does not match selected channel", {
               version: info.version,
               channel: state.channel,

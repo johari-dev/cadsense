@@ -1,18 +1,15 @@
 // The right panel's Part drawing section: print-ready sheets for the parts in a
 // `RightPanelDrawing`, built in the browser from the snapshot's cached part meshes. A group
 // selection keeps only parts the shop draws; plates and printed parts are counted, not drawn.
-import { useAtomValue } from "@effect/atom-react";
 import {
-  CadSnapshotManifest,
   DrawingMaxTapDepth,
   MAX_DRAWING_MAX_TAP_DEPTH,
   MIN_DRAWING_MAX_TAP_DEPTH,
   type ProjectId,
   type ScopedThreadRef,
 } from "@cadsense/contracts";
-import { CaretLeftIcon, CaretRightIcon, PrinterIcon } from "@cadsense/ui/icons";
+import { CaretLeftIcon, CaretRightIcon, PlateExportIcon, PrinterIcon } from "@cadsense/ui/icons";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Button } from "@cadsense/ui/button";
 import {
@@ -21,18 +18,16 @@ import {
   useUpdateClientSettings,
 } from "../../hooks/useSettings";
 import { cn } from "@cadsense/ui/cn";
-import type { RightPanelDrawing } from "../../rightPanelStore";
-import { cadPanelEnvironment } from "../../state/cadPanel";
-import { useEnvironmentHttpBaseUrl } from "../../state/environments";
-import { METERS_PER_INCH } from "./analysis";
+import { useRightPanelStore, type RightPanelDrawing } from "../../rightPanelStore";
 import {
-  glbExtents,
-  resolveDrawingSheets,
-  shopRoute,
-  type DrawingSheetEntry,
-  type ShopRoute,
-} from "./drawingModel";
-import { preparePart, type Prepared, type PrepareReply, type PrepareRequest } from "./preparePart";
+  MAX_PREPARED_TRIANGLES,
+  routeCounts,
+  useCadSnapshotAssets,
+  useShopRoutes,
+} from "../useCadSnapshotAssets";
+import { METERS_PER_INCH } from "./analysis";
+import { resolveDrawingSheets, type DrawingSheetEntry } from "./drawingModel";
+import type { Prepared } from "./preparePart";
 import { SHEET_H, SHEET_W } from "./sheetKit";
 import { FormalSheet, type SheetData } from "./sheets";
 import {
@@ -44,76 +39,10 @@ import {
   type Units,
 } from "./shopKnowledge";
 
-const decodeManifest = Schema.decodeUnknownSync(CadSnapshotManifest);
 const isTapDepth = Schema.is(DrawingMaxTapDepth);
-const MAX_TRIANGLES = 150_000;
 const SHEET_STYLE = {
   "--sheet-font": '"Inter", "Helvetica Neue", Arial, sans-serif',
 } as CSSProperties;
-
-// Parts keep their bytes and analysis for the session; the same mesh always draws the same way.
-const assetBySha = new Map<string, Promise<ArrayBuffer>>();
-const preparedBySha = new Map<string, Promise<Prepared>>();
-
-// One worker prepares sheets in turn, so drawing a part never freezes the app. It starts with the
-// first drawing and lives for the session. Where a worker cannot start, or once it has failed, the
-// parts it was given and every later part are prepared on this thread instead.
-let worker: Worker | null = null;
-let workerFailed = typeof Worker === "undefined";
-let lastJob = 0;
-const jobs = new Map<
-  number,
-  {
-    bytes: ArrayBuffer;
-    resolve: (value: Prepared | Promise<Prepared>) => void;
-    reject: (cause: Error) => void;
-  }
->();
-const failWorker = () => {
-  workerFailed = true;
-  worker?.terminate();
-  worker = null;
-  for (const job of jobs.values()) job.resolve(preparePart(job.bytes));
-  jobs.clear();
-};
-const prepareOffThread = (bytes: ArrayBuffer): Promise<Prepared> => {
-  if (workerFailed) return preparePart(bytes);
-  if (!worker) {
-    try {
-      worker = new Worker(new URL("./preparePart.worker.ts", import.meta.url), { type: "module" });
-    } catch {
-      failWorker();
-      return preparePart(bytes);
-    }
-    worker.addEventListener("message", (event: MessageEvent<PrepareReply>) => {
-      const job = jobs.get(event.data.id);
-      if (!job) return;
-      jobs.delete(event.data.id);
-      if ("prepared" in event.data) job.resolve(event.data.prepared);
-      else
-        job.reject(
-          Object.assign(new Error(event.data.error.message), { name: event.data.error.name }),
-        );
-    });
-    worker.addEventListener("error", failWorker);
-    worker.addEventListener("messageerror", failWorker);
-  }
-  const id = ++lastJob;
-  const request: PrepareRequest = { id, bytes };
-  // The bytes are copied, not transferred: assetBySha keeps them for sorting and later sheets.
-  // eslint-disable-next-line unicorn/require-post-message-target-origin -- a dedicated worker has no target origin.
-  worker.postMessage(request);
-  return new Promise((resolve, reject) => jobs.set(id, { bytes, resolve, reject }));
-};
-
-const prepare = (sha256: string, fetchAsset: (sha256: string) => Promise<ArrayBuffer>) => {
-  const cached = preparedBySha.get(sha256);
-  if (cached) return cached;
-  const work = fetchAsset(sha256).then(prepareOffThread);
-  work.catch(() => preparedBySha.delete(sha256));
-  preparedBySha.set(sha256, work);
-  return work;
-};
 
 interface SheetForm {
   requester: string;
@@ -171,16 +100,11 @@ export function CadDrawingPanel({
   projectId: ProjectId;
   drawing: RightPanelDrawing;
 }) {
-  const sceneAtom = cadPanelEnvironment.scene({
-    environmentId: threadRef.environmentId,
-    input: { threadId: threadRef.threadId, projectId, snapshotId: drawing.snapshotId },
-  });
-  // Mounting the lease keeps the scene ticket alive while the drawing is open.
-  const lease = useAtomValue(sceneAtom);
-  const ticket = AsyncResult.isSuccess(lease) ? lease.value : null;
-  const baseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
-  const [manifest, setManifest] = useState<CadSnapshotManifest | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { manifest, error, setError, unavailable, fetchAsset, prepare } = useCadSnapshotAssets(
+    threadRef,
+    projectId,
+    drawing.snapshotId,
+  );
   const [index, setIndex] = useState(0);
   const [units, setUnits] = useState<Units>("in");
   // Inches, saved with the client settings so every drawing uses the shop's cap.
@@ -196,48 +120,6 @@ export function CadDrawingPanel({
   const [printing, setPrinting] = useState<SheetData[] | null>(null);
   const printRoot = useRef<HTMLDivElement>(null);
 
-  const fetchFromScene = useMemo(() => {
-    if (!ticket || !baseUrl) return null;
-    return async (path: string) => {
-      const response = await fetch(
-        new URL(
-          `api/cad-panel/${ticket.sceneId}${path}`,
-          baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`,
-        ),
-        {
-          credentials: "omit",
-          headers: { "x-cad-panel-token": ticket.token },
-        },
-      );
-      if (!response.ok) throw new Error("CAD scene unavailable");
-      return response;
-    };
-  }, [ticket, baseUrl]);
-  const fetchAsset = useMemo(() => {
-    if (!fetchFromScene) return null;
-    return (sha256: string) => {
-      const cached = assetBySha.get(sha256);
-      if (cached) return cached;
-      const bytes = fetchFromScene(`/${sha256}`).then((response) => response.arrayBuffer());
-      bytes.catch(() => assetBySha.delete(sha256));
-      assetBySha.set(sha256, bytes);
-      return bytes;
-    };
-  }, [fetchFromScene]);
-  const [routes, setRoutes] = useState<Record<string, ShopRoute> | null>(null);
-
-  useEffect(() => {
-    if (!fetchFromScene || manifest) return;
-    let live = true;
-    fetchFromScene("?delivery=meshopt-bin-v1")
-      .then((response) => response.json())
-      .then((json) => live && setManifest(decodeManifest(json)))
-      .catch((cause: unknown) => live && setError(String(cause)));
-    return () => {
-      live = false;
-    };
-  }, [fetchFromScene, manifest]);
-
   const candidates = useMemo(
     () => (manifest ? resolveDrawingSheets(manifest, drawing.occurrenceIds) : []),
     [manifest, drawing.occurrenceIds],
@@ -252,27 +134,8 @@ export function CadDrawingPanel({
       ),
     [manifest, drawing.occurrenceIds],
   );
-  useEffect(() => {
-    if (!isGroup || !fetchAsset) return;
-    // Nothing to sort: an empty map, so the panel says nothing needs a drawing.
-    if (candidates.length === 0) {
-      setRoutes({});
-      return;
-    }
-    let live = true;
-    Promise.all(
-      candidates.map(async (candidate) => {
-        const extents = glbExtents(new Uint8Array(await fetchAsset(candidate.sha256)));
-        // By part, not mesh: two parts can share a mesh and differ in material.
-        return [candidate.geometryKey, shopRoute(candidate.material, extents)] as const;
-      }),
-    )
-      .then((entries) => live && setRoutes(Object.fromEntries(entries)))
-      .catch((cause: unknown) => live && setError(String(cause)));
-    return () => {
-      live = false;
-    };
-  }, [isGroup, fetchAsset, candidates]);
+  // Routes filter a group; for parts picked one by one they only drive the plate hint.
+  const routes = useShopRoutes(candidates, fetchAsset, true, setError);
   const sheets = useMemo(
     () =>
       isGroup
@@ -282,22 +145,23 @@ export function CadDrawingPanel({
         : candidates,
     [isGroup, candidates, routes],
   );
-  const skipped = useMemo(() => {
-    const count = (route: ShopRoute) =>
-      candidates
-        .filter((candidate) => !candidate.named && routes?.[candidate.geometryKey] === route)
-        .reduce((sum, candidate) => sum + candidate.qty, 0);
-    return isGroup && routes ? { cnc: count("cnc"), print: count("print") } : null;
-  }, [isGroup, candidates, routes]);
+  const skipped = isGroup && routes ? routeCounts(candidates, routes) : null;
+  const openDxf = () =>
+    useRightPanelStore.getState().openDxf(threadRef, {
+      snapshotId: drawing.snapshotId,
+      occurrenceIds: drawing.occurrenceIds,
+      title: drawing.title,
+    });
   const entry = sheets[Math.min(index, Math.max(0, sheets.length - 1))] ?? null;
   const ready = entry ? prepared[entry.sha256] : undefined;
 
   useEffect(() => {
-    if (!entry || !fetchAsset || prepared[entry.sha256] || entry.triangles > MAX_TRIANGLES) return;
+    if (!entry || !prepare || prepared[entry.sha256] || entry.triangles > MAX_PREPARED_TRIANGLES)
+      return;
     let live = true;
     // Let the "Drawing" state paint first: without a worker, preparing keeps this thread busy.
     const timer = setTimeout(() => {
-      prepare(entry.sha256, fetchAsset)
+      prepare(entry.sha256)
         .then((value) => live && setPrepared((current) => ({ ...current, [entry.sha256]: value })))
         .catch((cause: unknown) => live && setError(String(cause)));
     }, 30);
@@ -305,7 +169,7 @@ export function CadDrawingPanel({
       live = false;
       clearTimeout(timer);
     };
-  }, [entry, fetchAsset, prepared]);
+  }, [entry, prepare, prepared, setError]);
 
   const revision = manifest?.root.microversionId.slice(0, 8) ?? "";
   const data =
@@ -314,14 +178,14 @@ export function CadDrawingPanel({
       : null;
 
   const printAll = async () => {
-    if (!fetchAsset) return;
+    if (!prepare) return;
     const all = await Promise.all(
       sheets
-        .filter((sheet) => sheet.triangles <= MAX_TRIANGLES)
+        .filter((sheet) => sheet.triangles <= MAX_PREPARED_TRIANGLES)
         .map(async (sheet) =>
           buildSheet(
             sheet,
-            await prepare(sheet.sha256, fetchAsset),
+            await prepare(sheet.sha256),
             form,
             choices[sheet.geometryKey],
             units,
@@ -354,7 +218,7 @@ export function CadDrawingPanel({
   const updateChoices = (key: string, update: (current: PartChoices) => PartChoices) =>
     setChoices((all) => ({ ...all, [key]: update(all[key] ?? { readings: {} }) }));
 
-  if (AsyncResult.isFailure(lease))
+  if (unavailable)
     return (
       <div className="p-4 text-sm text-muted-foreground">The local CAD scene is unavailable.</div>
     );
@@ -415,6 +279,18 @@ export function CadDrawingPanel({
           ]}
           onChange={setUnits}
         />
+        {/* A plate is cut from sheet, so its drawing offers the DXF export too. */}
+        {!isGroup && entry && routes?.[entry.geometryKey] === "cnc" && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={openDxf}
+            data-testid="cad-drawing-plate-export"
+          >
+            <PlateExportIcon />
+            Export DXF
+          </Button>
+        )}
         <Button variant="outline" size="sm" disabled={!data} onClick={() => void printAll()}>
           <PrinterIcon />
           {sheets.length > 1 ? `Print ${sheets.length}` : "Print"}
@@ -434,7 +310,7 @@ export function CadDrawingPanel({
             </svg>
           ) : (
             <div className="flex aspect-[11/8.5] w-full items-center justify-center text-sm text-muted-foreground">
-              {entry && entry.triangles > MAX_TRIANGLES
+              {entry && entry.triangles > MAX_PREPARED_TRIANGLES
                 ? "This part is too detailed to draw yet."
                 : "Drawing…"}
             </div>
@@ -466,6 +342,15 @@ export function CadDrawingPanel({
             data-testid="cad-drawing-skipped"
           >
             Not drawn: {skippedText(skipped)}
+            {skipped && skipped.cnc > 0 && (
+              <button
+                type="button"
+                className="ml-1 underline-offset-2 hover:text-foreground hover:underline"
+                onClick={openDxf}
+              >
+                Export the plates
+              </button>
+            )}
           </p>
         )}
 
@@ -604,12 +489,12 @@ export function CadDrawingPanel({
   );
 }
 
-/** "3 plates go to the router and 14 printed parts to the printer." for a group's skipped parts. */
+/** "3 plates are cut from sheet and 14 printed parts go to the printer." for a group's skipped parts. */
 const skippedText = (skipped: { cnc: number; print: number } | null) => {
   if (!skipped || skipped.cnc + skipped.print === 0) return "";
   const parts = [
     skipped.cnc
-      ? `${skipped.cnc} ${skipped.cnc === 1 ? "plate goes" : "plates go"} to the router`
+      ? `${skipped.cnc} ${skipped.cnc === 1 ? "plate is" : "plates are"} cut from sheet`
       : null,
     skipped.print
       ? `${skipped.print} printed ${skipped.print === 1 ? "part goes" : "parts go"} to the printer`
