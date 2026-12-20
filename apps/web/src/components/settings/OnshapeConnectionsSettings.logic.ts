@@ -208,6 +208,9 @@ export function safeOnshapeConnectionErrorMessage(error: unknown): string {
   if (Predicate.isTagged(error, "OnshapeInsufficientPermissionsError")) {
     return "This API key cannot read Onshape documents. Grant it document read access in Onshape before saving again.";
   }
+  if (Predicate.isTagged(error, "OnshapeApiBudgetError")) {
+    return "This connection has reached its yearly API call limit. Raise the limit before verifying a new key.";
+  }
   if (Predicate.isTagged(error, "OnshapeAnnualQuotaExceededError")) {
     return "This Onshape account's annual API quota has been used up. Try another connection or wait for the quota to renew.";
   }
