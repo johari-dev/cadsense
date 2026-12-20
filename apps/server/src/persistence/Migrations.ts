@@ -123,6 +123,24 @@ export const migrationEntries = [
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
+/**
+ * The first migration a database recorded under a different name than this app gives its id, or
+ * undefined when every recorded id this app also uses has its name here. A mismatch means the
+ * history came from other code: another branch that claimed the same id, or the older CadSense
+ * app that used the same data folder. Ids this app does not use are ignored, so a database that
+ * is merely behind, or that recorded a since-removed migration, never mismatches.
+ */
+export const findMismatchedMigration = (
+  applied: ReadonlyArray<{ readonly migration_id: number; readonly name: string }>,
+) => {
+  const appliedById = new Map(applied.map((row) => [Number(row.migration_id), row.name]));
+  for (const [id, codeName] of migrationManifest) {
+    const appliedName = appliedById.get(id);
+    if (appliedName !== undefined && appliedName !== codeName) return { id, codeName, appliedName };
+  }
+  return undefined;
+};
+
 export const makeMigrationLoader = (throughId?: number) =>
   Migrator.fromRecord(
     Object.fromEntries(

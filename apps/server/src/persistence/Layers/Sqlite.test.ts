@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -10,9 +11,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { migrationManifest, runMigrations } from "../Migrations.ts";
+import * as NodeSqliteClient from "../NodeSqliteClient.ts";
+import { writeLegacyCadsenseStore } from "../testFixtures/legacyCadsenseStore.ts";
 import {
   SqlitePersistenceMemory,
   acquireServerStoreLock,
+  claimServerStore,
   makeSqlitePersistenceLive,
 } from "./Sqlite.ts";
 
@@ -174,3 +179,168 @@ it.live("waits for a server that is still shutting down", () => {
     Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
   );
 });
+
+/*
+ * A store left by the older CadSense app, which used the same data folder, records migration ids
+ * this app also uses, under other names. Migrating it fails, and the server exits on every start.
+ * `claimServerStore` moves such a store aside before anything migrates it. Ways that can go wrong:
+ *
+ *   1. This app's own store that is behind by N migrations is moved instead of migrated.
+ *   2. This app's own current store is moved, or the check leaves anything new beside it.
+ *   3. A foreign store is migrated and fails, or moved without its data, or deleted.
+ *   4. An empty file (0 bytes, a store nothing wrote yet) is treated as foreign.
+ *   5. A server that does not hold the lock moves the store out from under the one that does.
+ *   6. A foreign store's WAL stays behind, and SQLite replays it into the fresh store, or the
+ *      backup loses the writes that were only in the WAL.
+ *   7. A backup from an earlier start in the same second is overwritten.
+ *   8. The lock files beside the store move with it, and a second server is no longer refused.
+ */
+
+const withTempStore = <A, E, R>(body: (dbPath: string, dir: string) => Effect.Effect<A, E, R>) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-foreign-store-"));
+  return body(NodePath.join(dir, "state.sqlite"), dir).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
+  );
+};
+
+/** Opens the store the way the server does after claiming it: migrations run to the latest. */
+const migrateStore = (dbPath: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly name: string }>`
+      SELECT name FROM effect_sql_migrations ORDER BY migration_id`;
+    return rows.map((row) => row.name);
+  }).pipe(Effect.provide(makeSqlitePersistenceLive(dbPath)));
+
+const readRows = (dbPath: string, query: string) => {
+  const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+  try {
+    return db.prepare(query).all();
+  } finally {
+    db.close();
+  }
+};
+
+const legacyFiles = (dir: string) =>
+  NodeFS.readdirSync(dir)
+    .filter((name) => name.startsWith("state.legacy-"))
+    .toSorted();
+
+const latestName = migrationManifest.at(-1)?.[1];
+
+it.live("migrates this app's own store that is behind, without moving it", () =>
+  withTempStore((dbPath, dir) =>
+    Effect.gen(function* () {
+      yield* Effect.gen(function* () {
+        yield* runMigrations({ toMigrationInclusive: 46 });
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`CREATE TABLE own_probe(id INTEGER PRIMARY KEY)`;
+        yield* sql`INSERT INTO own_probe(id) VALUES (${7})`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+      yield* claimServerStore(dbPath).pipe(Effect.scoped);
+      const names = yield* migrateStore(dbPath);
+      assert.equal(names.at(-1), latestName);
+      assert.deepEqual(readRows(dbPath, "SELECT id FROM own_probe"), [{ id: 7 }]);
+      assert.deepEqual(legacyFiles(dir), []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.live("leaves this app's own current store and an empty file where they are", () =>
+  withTempStore((dbPath, dir) =>
+    Effect.gen(function* () {
+      yield* migrateStore(dbPath);
+      const before = NodeFS.readdirSync(dir).toSorted();
+      yield* claimServerStore(dbPath).pipe(Effect.scoped);
+      // Only the lock files are new.
+      assert.deepEqual(
+        NodeFS.readdirSync(dir)
+          .filter((name) => !name.includes(".server-lock"))
+          .toSorted(),
+        before,
+      );
+      assert.deepEqual(legacyFiles(dir), []);
+
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+      NodeFS.mkdirSync(dir);
+      NodeFS.writeFileSync(dbPath, "");
+      yield* claimServerStore(dbPath).pipe(Effect.scoped);
+      assert.deepEqual(legacyFiles(dir), []);
+      assert.equal((yield* migrateStore(dbPath)).at(-1), latestName);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.live("moves a store from the older CadSense app aside, WAL included, and starts fresh", () =>
+  withTempStore((dbPath, dir) =>
+    Effect.gen(function* () {
+      writeLegacyCadsenseStore(dbPath, { leaveWal: true });
+      assert.isTrue(NodeFS.existsSync(`${dbPath}-wal`));
+
+      yield* Effect.gen(function* () {
+        yield* claimServerStore(dbPath);
+        // The lock stays with the store's path: a second server is still refused.
+        const second = yield* claimServerStore(dbPath).pipe(Effect.scoped, Effect.flip);
+        assert.equal(second._tag, "ServerStoreLockedError");
+        assert.isTrue(NodeFS.existsSync(`${dbPath}.server-lock`));
+        assert.isTrue(NodeFS.existsSync(`${dbPath}.server-lock.pid`));
+
+        const backups = legacyFiles(dir);
+        assert.equal(backups.length, 1);
+        const backup = NodePath.join(dir, backups[0] ?? "");
+        assert.match(backups[0] ?? "", /^state\.legacy-\d{8}T\d{6}Z\.sqlite$/);
+        assert.isFalse(NodeFS.existsSync(dbPath));
+        assert.isFalse(NodeFS.existsSync(`${dbPath}-wal`));
+        assert.isFalse(NodeFS.existsSync(`${dbPath}-shm`));
+        // The backup holds the old data, including the write that was only in the WAL.
+        assert.deepEqual(readRows(backup, "SELECT connection_id FROM onshape_connections"), [
+          { connection_id: "onshape_1" },
+        ]);
+        assert.equal(
+          readRows(backup, "SELECT name FROM effect_sql_migrations WHERE migration_id = 35")[0]
+            ?.name,
+          "SettleTerminalProjectionTurns",
+        );
+
+        const names = yield* migrateStore(dbPath);
+        assert.deepEqual(
+          names,
+          migrationManifest.map(([, name]) => name),
+        );
+      }).pipe(Effect.scoped);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+it.live("leaves a foreign store alone while another server holds the lock", () =>
+  withTempStore((dbPath, dir) =>
+    Effect.gen(function* () {
+      writeLegacyCadsenseStore(dbPath);
+      const holder = yield* spawnServerLockHolder(dbPath);
+      const refused = yield* claimServerStore(dbPath).pipe(Effect.scoped, Effect.flip);
+      assert.equal(refused._tag, "ServerStoreLockedError");
+      assert.isTrue(NodeFS.existsSync(dbPath));
+      assert.deepEqual(legacyFiles(dir), []);
+      yield* killAndWait(holder);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);
+
+// it.effect runs on a test clock that starts at the epoch, so the backup name is known.
+it.effect("never overwrites an earlier backup with the same name", () =>
+  withTempStore((dbPath, dir) =>
+    Effect.gen(function* () {
+      const taken = NodePath.join(dir, "state.legacy-19700101T000000Z.sqlite");
+      NodeFS.writeFileSync(taken, "earlier backup");
+      writeLegacyCadsenseStore(dbPath);
+      yield* claimServerStore(dbPath).pipe(Effect.scoped);
+      assert.equal(NodeFS.readFileSync(taken, "utf8"), "earlier backup");
+      assert.deepEqual(legacyFiles(dir), [
+        "state.legacy-19700101T000000Z-2.sqlite",
+        "state.legacy-19700101T000000Z.sqlite",
+      ]);
+      assert.isFalse(NodeFS.existsSync(dbPath));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  ),
+);

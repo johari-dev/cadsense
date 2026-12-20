@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
@@ -10,7 +11,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 import { SERVER_STORE_LOCKED_EXIT_CODE } from "@cadsense/contracts";
 
-import { runMigrations } from "../Migrations.ts";
+import { findMismatchedMigration, runMigrations } from "../Migrations.ts";
 import { ServerConfig } from "../../config.ts";
 
 type RuntimeSqliteLayerConfig = {
@@ -133,6 +134,80 @@ export const acquireServerStoreLock = Effect.fn("acquireServerStoreLock")(functi
   yield* fs
     .writeFileString(tempPath, String(process.pid))
     .pipe(Effect.andThen(fs.rename(tempPath, pidPath)), Effect.ignore);
+});
+
+/** The migration history recorded in the store at `dbPath`; empty when it has none yet. */
+const readAppliedMigrations = (dbPath: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const tables = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'`;
+    if (tables.length === 0) return [];
+    return yield* sql<{ readonly migration_id: number; readonly name: string }>`
+      SELECT migration_id, name FROM effect_sql_migrations`;
+  }).pipe(Effect.provide(makeRuntimeSqliteLayer({ filename: dbPath })));
+
+/**
+ * Moves the store at `dbPath` aside when its migration history came from other code, so the
+ * server starts on a fresh store instead of failing the same migration on every start. The older
+ * CadSense app used the same data folder and recorded ids 1-37 under other names, so migration 47
+ * met its own `onshape_connections` table. A store with this app's history, even one that is
+ * behind, is never touched.
+ *
+ * The store keeps its `-wal` and `-shm` files under the backup's name: a WAL left beside a fresh
+ * store would be replayed into it. The backup is `<name>.legacy-<UTC time>.sqlite` in the same
+ * folder, with `-2`, `-3`, ... when that name is taken. Nothing deletes it.
+ */
+const setAsideForeignStore = Effect.fn("setAsideForeignStore")(function* (dbPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  if (!(yield* fs.exists(dbPath))) return;
+  // Reading through SQLite includes writes still in the WAL. Closing checkpoints them.
+  const mismatch = findMismatchedMigration(yield* readAppliedMigrations(dbPath));
+  if (mismatch === undefined) return;
+
+  const { dir, name, ext } = path.parse(dbPath);
+  const stamp = DateTime.formatIso(yield* DateTime.now).replace(/[-:]|\.\d+/g, "");
+  const sidecars = ["-wal", "-shm"];
+  let backupPath = path.join(dir, `${name}.legacy-${stamp}${ext}`);
+  for (let attempt = 2; ; attempt++) {
+    const taken = yield* Effect.forEach([backupPath, ...sidecars.map((s) => backupPath + s)], (p) =>
+      fs.exists(p),
+    );
+    if (!taken.includes(true)) break;
+    backupPath = path.join(dir, `${name}.legacy-${stamp}-${attempt}${ext}`);
+  }
+
+  // Sidecars first: if the store itself then fails to move, they go back beside it.
+  const moved: Array<string> = [];
+  for (const sidecar of sidecars) {
+    if (!(yield* fs.exists(dbPath + sidecar))) continue;
+    yield* fs.rename(dbPath + sidecar, backupPath + sidecar);
+    moved.push(sidecar);
+  }
+  yield* fs
+    .rename(dbPath, backupPath)
+    .pipe(
+      Effect.tapError(() =>
+        Effect.forEach(moved, (sidecar) =>
+          fs.rename(backupPath + sidecar, dbPath + sidecar).pipe(Effect.ignore),
+        ),
+      ),
+    );
+  yield* Effect.logWarning(
+    `The data folder held a database from another version of CadSense (migration ${mismatch.id} is ${mismatch.appliedName} there, ${mismatch.codeName} here). Moved it to ${backupPath} and started a fresh database.`,
+  );
+});
+
+/**
+ * Makes the calling server the owner of the store at `dbPath` until its scope closes: takes the
+ * store lock (see `acquireServerStoreLock`), then moves aside a store another app left there (see
+ * `setAsideForeignStore`). The server calls this before anything opens the store. Moving the store
+ * only under the lock means no running server has it open. The lock files stay where they are.
+ */
+export const claimServerStore = Effect.fn("claimServerStore")(function* (dbPath: string) {
+  yield* acquireServerStoreLock(dbPath);
+  yield* setAsideForeignStore(dbPath);
 });
 
 export const SqlitePersistenceMemory = Layer.provideMerge(
