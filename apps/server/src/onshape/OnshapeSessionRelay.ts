@@ -1,25 +1,30 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
  * The client side of a browser session relay. A relay listens on a local socket (a Unix socket,
- * or a named pipe on Windows) and makes each Onshape call in a browser tab signed in to Onshape.
- * The browser extension's host is one (`apps/extension-poc/host/relay.ts`).
- * `OnshapeTransport.OnshapeBrowserSession` sends requests through the relays it holds.
+ * or a named pipe on Windows) and makes each Onshape call in a browser, with its Onshape session.
+ * The browser extension's host is one (`apps/extension-poc/host/relay.ts`): its extension's
+ * background makes the calls, with no Onshape tab, so a browser that is signed out answers with
+ * Onshape's own 204 or 401. `OnshapeTransport.OnshapeBrowserSession` sends requests through the
+ * relays it holds.
  *
  * Protocol: `METHOD /?url=<Onshape URL>` with the Accept header, the relay's secret in
- * `x-cadsense-relay-secret`, and the request body. The answer is the tab's status, Content-Type,
- * Retry-After and body. When the relay itself answers, `x-cadsense-relay` says why:
+ * `x-cadsense-relay-secret`, and the request body. The answer is Onshape's status, Content-Type,
+ * Retry-After and body, as the browser got them. When the relay itself answers,
+ * `x-cadsense-relay` says why:
  *
  * - `refused`: the relay will not pass the call on (502).
  * - `unauthorized`: the secret was missing or wrong (502). The call went nowhere.
- * - `no-tab`: no Onshape tab in the browser could take the call (503).
+ * - `no-tab`: no Onshape tab in the browser could take the call (503). Only an extension from
+ *   before its background made the calls says it.
  * - `wrong-relay` (421) and `wrong-user` (409): the call demanded a relay or an Onshape user
- *   that this one is not (`RelayTarget`). No tab made the call.
+ *   that this one is not (`RelayTarget`). The browser did not make the call.
  *
  * A relay also says who it is (`relayStatus`): its id, which is one host process's for its
  * life, and the Onshape user its browser reports.
  *
- * A bare 502 means a tab took the call and could not make it. The browser's cookies authenticate
- * the call, so signature headers are not sent, and the browser follows redirects itself.
+ * A bare 502 means the browser took the call and could not make it. The browser's cookies
+ * authenticate the call, so signature headers are not sent, and the browser follows redirects
+ * itself.
  *
  * Each call has a connection of its own, made for it and closed after it (`agent: false`). So a
  * call is never sent on a connection kept from an earlier one, where the relay may have taken it

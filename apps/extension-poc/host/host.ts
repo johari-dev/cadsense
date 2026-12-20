@@ -1,8 +1,9 @@
 /**
  * PROTOTYPE. The native messaging host. Chrome starts it when the extension's background calls
  * `chrome.runtime.connectNative`, and it lives as long as that port. The background opens the
- * port for the first Onshape document tab or the first page that asks for the server, and closes
- * it when the last tab and the last extension page have gone (`src/broker.ts`).
+ * port when the browser starts and keeps it open, with or without Onshape tabs and extension
+ * pages, so it ends when the browser closes. A host that exits is started again after a wait
+ * (`src/broker.ts`).
  *
  *   background  <- native messaging (stdin/stdout) ->  this host  -- finds -->  Cadsense server
  *                                                          ^                         |
@@ -14,18 +15,21 @@
  *   extension's pages load the app from. Which server that is depends on the mode, below.
  * - It is that server's session relay (`relay.ts`). The server's `OnshapeTransport` sends each
  *   Onshape call to a local socket here, with a secret. The host passes it to the background as
- *   `onshape_request`, a tab signed in to Onshape makes it, and the tab's answer goes back.
+ *   `onshape_request`, the background makes it with the browser's Onshape cookies, and its
+ *   answer goes back.
  *
  * The host has two modes (`hostMode` in `attach.ts`):
  *
  * - Attach, the default. The server is the Cadsense desktop app's, so the extension and the
  *   desktop app show one database. The host starts nothing: it reads the desktop's runtime file,
  *   proves the server, and gives it the relay through the server's relay route (`attach.ts`).
- *   It does that when it starts, for each `open_backend`, and by itself each time the desktop
- *   writes the file. So a desktop that runs has the relay as soon as an Onshape tab made the
- *   browser start this host, and a server the desktop starts again has it too, with no page
- *   asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
- *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
+ *   It does that once the extension's `hello` says the two work together, for each
+ *   `open_backend`, and by itself each time the desktop writes the file. So a desktop that runs
+ *   has the relay as soon as the browser started this host, and a desktop that starts later, or
+ *   starts its server again, has it too, with no tab and no page. An extension from before the
+ *   handshake, or one too old, gets no relay at all: its page shows a card. With no desktop
+ *   running it answers `backend_failed` with reason `desktop_not_running`. The file is the one
+ *   `--runtime-file <path>` names, which the desktop's launcher passes, else
  *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
  * - Standalone, when `CADSENSE_POC_HOME` is set and the launcher names no runtime file (a named
  *   runtime file always wins). The host starts its own server on that
@@ -33,7 +37,8 @@
  *   already runs there (`backend.ts`), and gives it the relay in its bootstrap envelope on
  *   standard input. It never looks for the desktop. Only the development install script
  *   (`scripts/install-host.ts`) and the end-to-end run set the variable, because Chrome starts
- *   the host without the user's shell environment.
+ *   the host without the user's shell environment. Only a host run from source has this mode:
+ *   the bundle the desktop ships ignores the variable and leaves the mode out (`e2eHooks`).
  *
  * stdout carries native messages only, so logs go to a file only this user can read: `host.log`
  * in the data folder in standalone mode, and `extension-host.log` beside the runtime file in
@@ -58,7 +63,7 @@ import { attachToDesktop, DesktopNotRunning, hostMode, launcherDesktopVersion } 
 import { type Backend, startBackend } from "./backend.ts";
 import { pageCredentials } from "./credential.ts";
 import { makeRelay } from "./relay.ts";
-import { type Server, serverVersionOf } from "./server-lock.ts";
+import type { Server } from "./server-lock.ts";
 
 import {
   ExtensionMessage,
@@ -73,9 +78,26 @@ import {
 /** Whether this runs on Windows, where sockets are named pipes. */
 const onWindows = Effect.runSync(isHostWindows);
 
+/**
+ * Whether this host obeys the development and end-to-end variables
+ * (`BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES` in contracts), standalone mode's
+ * `CADSENSE_POC_HOME` among them. Yes when it runs from source, as the runs and the development
+ * install start it. The bundle the desktop ships is built with this false (`vite.config.ts`), so
+ * such a variable left in a user's environment changes nothing there, and the bundler leaves
+ * standalone mode out of it. The desktop's launcher also unsets them.
+ */
+declare const __CADSENSE_HOST_E2E_HOOKS__: boolean | undefined;
+const e2eHooks = typeof __CADSENSE_HOST_E2E_HOOKS__ === "undefined" || __CADSENSE_HOST_E2E_HOOKS__;
+
 // A launcher written wrong (`--runtime-file` with no path) ends the host here, before it makes a
 // folder or a log. The error is on standard error, and the browser tells the page the host went.
-const mode = hostMode(process.env, process.argv.slice(2), NodeOS.homedir());
+const mode = hostMode(
+  e2eHooks
+    ? process.env
+    : { ...process.env, [BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES.standaloneHome]: undefined },
+  process.argv.slice(2),
+  NodeOS.homedir(),
+);
 const workDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-extension-poc-"));
 /** The relay's local socket: a named pipe on Windows, which has no Unix sockets for Node. */
 const sessionSocketPath = onWindows
@@ -89,7 +111,7 @@ const logDirectory = mode.kind === "standalone" ? mode.home : NodePath.dirname(m
 const createdLogDirectory =
   NodeFS.mkdirSync(logDirectory, { recursive: true, mode: 0o700 }) !== undefined;
 // And this covers a data folder an older host left open.
-if (mode.kind === "standalone") NodeFS.chmodSync(mode.home, 0o700);
+if (e2eHooks && mode.kind === "standalone") NodeFS.chmodSync(mode.home, 0o700);
 /**
  * Modes mean nothing on Windows, where files take their folder's access list. So a data folder
  * this host creates gets a list with this user alone, which the lock (it holds the server's
@@ -108,7 +130,7 @@ const closeHomeOnWindows = (home: string) => {
   }
 };
 const homeAccessError =
-  mode.kind === "standalone" && onWindows && createdLogDirectory
+  e2eHooks && mode.kind === "standalone" && onWindows && createdLogDirectory
     ? closeHomeOnWindows(mode.home)
     : null;
 const logPath = NodePath.join(
@@ -143,14 +165,6 @@ if (homeAccessError) log(`could not close ${logDirectory} to other users: ${home
 // A browser that has gone cannot be told anything. Standard input ending is what shuts the host down.
 process.stdout.on("error", () => {});
 
-/**
- * Whether this host obeys the end-to-end runs' variables (`BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES`
- * in contracts). Yes when it runs from source, as the runs start it. The bundle the desktop ships
- * is built with this false (`vite.config.ts`), so such a variable left in a user's environment
- * changes nothing there. The desktop's launcher also unsets them.
- */
-declare const __CADSENSE_HOST_E2E_HOOKS__: boolean | undefined;
-const e2eHooks = typeof __CADSENSE_HOST_E2E_HOOKS__ === "undefined" || __CADSENSE_HOST_E2E_HOOKS__;
 /** An end-to-end variable's value, or undefined in the bundle the desktop ships. */
 const e2eVariable = (
   name: Exclude<keyof typeof BROWSER_EXTENSION_HOST_DEVELOPMENT_VARIABLES, "standaloneHome">,
@@ -191,7 +205,8 @@ const newRelaySecret = () => e2eRelaySecret || NodeCrypto.randomBytes(32).toStri
 
 /**
  * Where the extension's pages find the server: `open` for each `open_backend`, `close` at exit.
- * `start` runs once the relay listens, before any page has asked.
+ * `start` runs once the relay listens, before any page has asked. None is made until the
+ * extension's hello says it works with this host (`servers` below).
  */
 interface Servers {
   readonly start: () => void;
@@ -251,7 +266,29 @@ const standalone = (home: string): Servers => {
   };
 };
 
-const servers = mode.kind === "standalone" ? standalone(mode.home) : attached(mode.runtimeFile);
+/**
+ * The servers, made when the extension's hello says it works with this host, and not before.
+ * Until then the relay has no secret, so it takes no call, and no server is given it: not at
+ * the start, and not when the desktop writes its runtime file. An extension from before the
+ * handshake, or one too old, shows a card, and the server must not read Onshape through it.
+ */
+let servers: Servers | null = null;
+/** The servers of this host's mode. */
+const forMode = (): Servers => {
+  if (mode.kind === "attach") return attached(mode.runtimeFile);
+  // The shipped bundle is never in standalone mode (`e2eHooks`), and the bundler leaves it out.
+  if (!e2eHooks) throw new Error("Standalone mode is for development and the end-to-end runs.");
+  return standalone(mode.home);
+};
+/** Whether the relay listens, so a server may be given it (`Servers.start`). */
+let relayListens = false;
+/** Makes the servers, once, for an extension the handshake found compatible. */
+const serve = () => {
+  if (servers !== null) return servers;
+  servers = forMode();
+  if (relayListens) servers.start();
+  return servers;
+};
 
 /** The credentials the extension's pages get, in place of the server's token. */
 const pages = pageCredentials({ log });
@@ -309,16 +346,19 @@ const report = (what: string, cause: unknown) =>
 
 const onExtensionMessage = (message: ExtensionMessage) => {
   // The extension says what it is, first. The relay does only what it can, and the host says
-  // what it is in return, before anything else it sends.
+  // what it is in return, before anything else it sends. Only then, and only for an extension
+  // that works with this host, does a server get the relay.
   if (message.type === "hello") {
     const { type: _type, ...said } = message;
     extensionHello = said;
     const verdict = negotiate(said, ownHello);
     relay.useExtension(verdict.kind === "compatible" ? verdict.on : []);
     log(`the extension ${said.version ?? "(no version)"} said hello: ${verdict.kind}`);
-    return send({ type: "hello", ...ownHello });
+    send({ type: "hello", ...ownHello });
+    if (verdict.kind === "compatible") serve();
+    return;
   }
-  // Who the browser's Onshape tabs are signed in as. The relay tells a server that asks.
+  // Who the browser is signed in to Onshape as. The relay tells a server that asks.
   if (message.type === "onshape_user") return relay.setUser(message.userId);
   if (message.type !== "open_backend") return relay.answer(message);
   // An extension too old for this host, or from before the handshake, gets no server and no
@@ -332,24 +372,23 @@ const onExtensionMessage = (message: ExtensionMessage) => {
     log(`no server for this extension: ${message}`);
     return send({ type: "backend_failed", message });
   }
-  servers
+  serve()
     .open()
     .then(async (server) => {
       // The pages get a credential of their own, never the server's token this host holds. A
       // page that checks its server with the one it has is told whether that is stale, and
       // nothing is issued for the check.
       const kept = message.credential;
-      const [token, stale, serverVersion] = await Promise.all([
+      const [token, stale] = await Promise.all([
         kept === undefined ? pages.forPage(server) : kept,
         kept === undefined ? false : pages.isStale(server, kept),
-        serverVersionOf(server.httpUrl),
       ]);
-      return { httpUrl: server.httpUrl, token, stale, serverVersion };
+      return { httpUrl: server.httpUrl, token, stale };
     })
     .then(
-      ({ httpUrl, token, stale, serverVersion }) => {
+      ({ httpUrl, token, stale }) => {
         log(`server ready at ${httpUrl}${stale ? ", and the page's credential is stale" : ""}`);
-        send({ type: "backend", httpUrl, token, ...(stale ? { stale } : {}), serverVersion });
+        send({ type: "backend", httpUrl, token, ...(stale ? { stale } : {}) });
       },
       (cause: unknown) => {
         const message = cause instanceof Error ? cause.message : String(cause);
@@ -367,7 +406,7 @@ let stopping = false;
 const shutdown = () => {
   if (stopping) return;
   stopping = true;
-  // Every way here means the background is gone, so no tab can take a call. The relay stops
+  // Every way here means the background is gone, so nothing can make a call. The relay stops
   // listening first: a call the server sends while the host lets go below then fails to
   // connect, which the server reads as "never ran" and may try on another browser.
   relay.close();
@@ -375,7 +414,7 @@ const shutdown = () => {
   // taken back from the desktop's server. Each is a request on this machine with a 2 second
   // limit, so a server that answers nothing holds the exit for one limit, not two. In standalone
   // mode closing stops the server, whose credentials end with it anyway.
-  void Promise.allSettled([pages.revokeAll(), servers.close()])
+  void Promise.allSettled([pages.revokeAll(), servers?.close()])
     .then((results) => {
       for (const result of results)
         if (result.status === "rejected")
@@ -406,7 +445,7 @@ process.stdin.on("data", (chunk: Buffer) => {
 // The same for failures outside a message.
 process.on("uncaughtException", (cause) => report("The host hit an error", cause));
 process.on("unhandledRejection", (cause) => report("The host hit an error", cause));
-// Chrome closes stdin when the background closes the port or goes away, and the host then shuts
+// Chrome closes stdin when the browser closes or the background goes away, and the host then shuts
 // down in order. A host that is killed outright runs none of this. In standalone mode the server
 // `startBackend` started still stops, because it watches a pipe that closes with this process. In
 // attach mode the desktop's server drops the relay when it next finds its socket gone.
@@ -416,5 +455,6 @@ process.once("SIGINT", shutdown);
 
 relay.server.listen(sessionSocketPath, () => {
   log(`host started in ${mode.kind} mode, relay at ${sessionSocketPath}`);
-  servers.start();
+  relayListens = true;
+  servers?.start();
 });

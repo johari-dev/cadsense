@@ -321,7 +321,6 @@ export async function runExtensionHostSmoke({ platform, executablePath, appImage
     NodeAssert.equal(hello.protocol, 1, "The host speaks the handshake");
     NodeAssert.equal(hello.version, appVersion, "The host names the app that registered it");
     const answer = await host.receive("backend");
-    seen.serverVersion = answer.serverVersion ?? null;
     NodeAssert.equal(answer.httpUrl, server.httpUrl, "The host names the running server");
     NodeAssert.ok(await session(answer.httpUrl, answer.token), "The server accepts the answer");
     // A credential of the pages' own, which the relay route refuses.

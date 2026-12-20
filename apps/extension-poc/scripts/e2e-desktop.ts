@@ -2,8 +2,10 @@
  * PROTOTYPE. End-to-end run of the desktop app in a browser tab, with no fakes: Chromium loads the
  * built extension, its toolbar page (`desktop.html`) asks the native host for the real Cadsense
  * server, and frames the desktop's own web app from it. The run then uses that app as a person
- * would: it adds a CAD file as a model through the setup screen, sends a prompt, and waits for
- * the server's agent to answer. Run `pnpm build` here and `pnpm --filter @cadsense/web build`
+ * would: its setup screen refuses to scan a folder on this computer (only the desktop's token may),
+ * so the run adds the CAD file as the desktop app does, through the setup screen in a plain tab on
+ * the server's address with the server's token. The page then opens the model, sends a prompt,
+ * and waits for the server's agent to answer. Run `pnpm build` here and `pnpm --filter @cadsense/web build`
  * first.
  *
  *   node scripts/e2e-desktop.ts [--out <dir>] [--file <cad file>] [--prompt <text>]
@@ -17,7 +19,8 @@
  *
  * With --onshape-url it sends more calls the same way once an Onshape tab is open: it asks the
  * relay who it is, sends one call that names this relay and one that names another, and sends
- * one that must run as an Onshape user. The profile is signed out, so the tab refuses that one.
+ * one that must run as an Onshape user. The profile is signed out, so the extension's background
+ * refuses that one. The background, not the tab, makes every call that goes through.
  *
  * With --onshape-url it first runs the sidebar as a new user would: a second browser and server
  * with no AI provider ready (Codex on an empty home, Claude turned off). The import card must
@@ -29,6 +32,7 @@
  *   missing-host.png   the page in a browser with no native host registered
  *   server-failed.png  the page when the host starts and its server does not
  *   started.png    the app as it first appears
+ *   page-folder-refused.png  the page's setup after it tried to scan a folder on this computer
  *   model.png      after the model is added
  *   answer.png     after the agent answered
  *   sidebar-*.png  the same thread in the sidebar layout: its chat, its settings, its chat at
@@ -81,6 +85,7 @@ import {
   OnshapeSessionRelayStatus,
 } from "@cadsense/contracts/browserExtension";
 import { onshapeSourceKey } from "@cadsense/contracts/onshapeUrls";
+import { embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
 import * as Schema from "effect/Schema";
 import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 
@@ -104,7 +109,7 @@ const { values } = NodeUtil.parseArgs({
     },
     /**
      * A public Onshape tab to also test the sidebar on: the Cadsense button opens the sidebar
-     * layout bound to that document, and the agent reads it through the tab with no API key.
+     * layout bound to that document, and the agent reads it through the browser with no API key.
      */
     "onshape-url": { type: "string" },
     /** Runs only the first-run sidebar check, which needs --onshape-url. */
@@ -393,10 +398,11 @@ const context = await launch(home, relaySecret);
  * Sends one Onshape call, with the JSON `body` if any, to a host's session relay, as the server
  * does: with `secret` in `x-cadsense-relay-secret`, if given. `status` is what the relay answers
  * with. `verdict` is the relay's own `x-cadsense-relay` header, when the host answered itself:
- * `unauthorized` (no or wrong secret) and `refused` (a call it must not pass on) went nowhere,
- * and `no-tab` went to the browser, which had no Onshape tab for it. `bound` ties the call to
- * one relay and one Onshape user, as the server does for an operation that must stay in one
- * browser: `wrong-relay` then went nowhere, and `wrong-user` was refused by the tab.
+ * `unauthorized` (no or wrong secret) and `refused` (a call it must not pass on) went nowhere.
+ * `bound` ties the call to one relay and one Onshape user, as the server does for an operation
+ * that must stay in one browser: `wrong-relay` then went nowhere, and `wrong-user` was refused
+ * by the extension's background. With no verdict, the background made the call, and `status` is
+ * Onshape's.
  */
 const relayCall = (
   socketPath: string,
@@ -575,6 +581,8 @@ let onshapeAnswer = "";
 let onshapeCalls = 0;
 let onshapeSignedOut = false;
 let relayRefusals: string[] = [];
+/** Each Onshape request the extension's background made: its method and address. */
+const backgroundRequests: string[] = [];
 let withoutServer: Record<string, Awaited<ReturnType<typeof pageWithoutServer>>> = {};
 let homeModes: Record<string, string> = {};
 let followedTo = "";
@@ -715,10 +723,14 @@ try {
     homeModes.log === "600";
 
   // What the host's relay will not pass on, whoever asks. Each call goes in where the server's
-  // do, at the relay's socket, which the host names in its log. No Onshape tab is open, so a
-  // call the host lets through comes back `no-tab` from the browser. A call it stops itself
-  // comes back `unauthorized` or `refused`.
+  // do, at the relay's socket, which the host names in its log. No Onshape tab is open, and a
+  // call the host lets through is made by the extension's background all the same: it comes back
+  // with Onshape's own answer. A call it stops itself comes back `unauthorized` or `refused`.
   const socket = /relay at (.+)$/m.exec(NodeFS.readFileSync(hostLog, "utf8"))?.[1] ?? "";
+  context.on("request", (request) => {
+    if (request.serviceWorker() !== null && request.url().startsWith("https://cad.onshape.com/"))
+      backgroundRequests.push(`${request.method()} ${request.url()}`);
+  });
   const documentPath = `d/${"a".repeat(24)}/w/${"b".repeat(24)}/e/${"c".repeat(24)}`;
   const translations = `https://cad.onshape.com/api/v17/assemblies/${documentPath}/translations`;
   // An export's body as the server sends it (`OnshapeBulkAcquisition.ts`, trimmed).
@@ -752,8 +764,8 @@ try {
     },
     { method: "POST", url: translations },
   ];
-  // Calls the host must let through, with the secret. With no tab to make them, the browser
-  // answers that it has none.
+  // Calls the host must let through, with the secret. The background makes them with no tab
+  // open, and Onshape refuses this signed-out browser a document that is not there.
   const mayPass: ReadonlyArray<RelayCall> = [
     { method: "GET", url: `https://cad.onshape.com/api/v17/documents/${documentPath}/elements` },
     { method: "POST", url: translations, body: JSON.stringify(exportBody) },
@@ -803,20 +815,54 @@ try {
     socket !== "" &&
     answers.every((answer) => answer.status === 502 && answer.verdict === "refused") &&
     (logged.match(/refused onshape call/g) ?? []).length === mustRefuse.length;
-  checks["the host's relay passes on a read and an export, and says when no tab can take them"] =
-    passed.every((answer) => answer.status === 503 && answer.verdict === "no-tab") &&
-    (logged.match(/onshape call \S+: /g) ?? []).length === mayPass.length;
+  checks[
+    "the host's relay passes on a read and an export, which the background makes with no tab"
+  ] =
+    passed.every(
+      (answer) => answer.verdict === null && answer.status >= 400 && answer.status < 500,
+    ) &&
+    (logged.match(/onshape call \S+: /g) ?? []).length === mayPass.length &&
+    mayPass.every((call) => backgroundRequests.includes(`${call.method} ${call.url}`));
 
-  // Add the CAD file as a model through the setup screen, as a person would.
+  // The page's setup screen cannot add a file on this computer: browsing a folder that is no
+  // project's needs the desktop's token, which the page's credential is not.
   await frame.getByText("File on this computer").click();
   await frame.getByPlaceholder("~/cad/my-robot").fill(modelDir);
   await frame.getByRole("button", { name: "Scan" }).click();
-  await frame.getByText(NodePath.basename(modelFile)).first().click();
-  await frame.getByRole("button", { name: "Continue" }).click();
-  // The server imports the file, then setup offers to open the model.
-  await frame
-    .getByRole("button", { name: `Open ${NodePath.basename(modelDir)}` })
-    .click({ timeout: 300_000 });
+  const folderRefusal = frame.getByText(
+    `'${modelDir}' is no project's folder. Only Cadsense desktop may reach it.`,
+  );
+  await folderRefusal.waitFor({ timeout: 30_000 }).catch(() => undefined);
+  await page.screenshot({ path: NodePath.join(out, "page-folder-refused.png") });
+  checks["the page's setup refuses a folder that is no project's"] =
+    (await folderRefusal.count()) > 0;
+
+  // So the model is added as the desktop app adds it: its setup screen in a plain tab on the
+  // server's own address, with the server's token. The host's lock holds both.
+  const hostServer = (
+    JSON.parse(NodeFS.readFileSync(NodePath.join(home, "app", "extension-host.lock"), "utf8")) as {
+      readonly server?: { readonly httpUrl: string; readonly token: string };
+    }
+  ).server;
+  if (!hostServer) throw new Error("The host's lock names no server.");
+  const desktopTab = await context.newPage();
+  await desktopTab.goto(
+    embeddedAppUrl({ server: hostServer.httpUrl, search: "", token: hostServer.token }),
+  );
+  await desktopTab.getByText("File on this computer").click({ timeout: 120_000 });
+  await desktopTab.getByPlaceholder("~/cad/my-robot").fill(modelDir);
+  await desktopTab.getByRole("button", { name: "Scan" }).click();
+  await desktopTab.getByText(NodePath.basename(modelFile)).first().click();
+  await desktopTab.getByRole("button", { name: "Continue" }).click();
+  // The page sees the model on the same server, and once the server has imported the file its
+  // setup offers to open it. If the import ended before the page saw it, the page opens a draft
+  // on it by itself.
+  const composerSurface = frame.locator('[data-chat-composer-surface="true"]');
+  const openModel = frame.getByRole("button", { name: `Open ${NodePath.basename(modelDir)}` });
+  await openModel.or(composerSurface).first().waitFor({ timeout: 300_000 });
+  await desktopTab.close();
+  await page.bringToFront();
+  if (await openModel.isVisible()) await openModel.click();
   await frame.waitForSelector('[data-chat-composer-surface="true"]', { timeout: 60_000 });
   checks["a CAD file becomes a model"] = true;
   await page.screenshot({ path: NodePath.join(out, "model.png") });
@@ -1503,10 +1549,10 @@ try {
     // Onshape sets the title, "Document | Tab", a moment after the page loads. The sidebar names
     // the model after the tab.
     await tab.waitForFunction(() => document.title.includes(" | "), null, { timeout: 120_000 });
-    // The tab relays Onshape calls from the moment it shows a document, before its Cadsense
-    // button is pressed: the desktop app in the toolbar's tab reads Onshape through it too. The
-    // call goes in where the server's do, at the host's relay socket, and the tab's own requests
-    // show that it fetched it.
+    // The extension's background makes the server's Onshape calls, with the Onshape tab open
+    // and its Cadsense button not pressed. The call goes in where the server's do, at the host's
+    // relay socket. The background's requests show that it made it, and the tab's that it did
+    // not.
     const tabRequests: string[] = [];
     tab.on("request", (request) => {
       if (request.url().startsWith("https://cad.onshape.com/"))
@@ -1517,20 +1563,21 @@ try {
       method: "GET",
       url: `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}`,
     });
-    checks["an Onshape read goes through the tab before its Cadsense button is pressed"] =
+    checks["an Onshape read through the relay is made by the background, not the Onshape tab"] =
       read.status >= 200 &&
       read.status < 300 &&
-      tabRequests.some((request) => request.includes(mark));
+      backgroundRequests.some((request) => request.includes(mark)) &&
+      !tabRequests.some((request) => request.includes(mark));
     // One browser, one account. The server can ask who a relay is, send a call to that relay
     // and no other, and name the Onshape user the call must run as. This profile is signed
-    // out: the relay names no user, and the tab refuses a call that must run as one.
+    // out: the relay names no user, and the background refuses a call that must run as one.
     const who = await relayStatus(socket);
     const markedRead = (suffix: string) => ({
       method: "GET",
       url: `https://cad.onshape.com/api/v17/users/sessioninfo?${mark}-${suffix}`,
     });
     const reached = (suffix: string) =>
-      tabRequests.some((request) => request.includes(`${mark}-${suffix}`));
+      backgroundRequests.some((request) => request.includes(`${mark}-${suffix}`));
     const toThisRelay = await relayCall(socket, markedRead("this"), relaySecret, {
       relayId: who?.id ?? "",
     });
@@ -1544,7 +1591,7 @@ try {
     checks["the relay says who it is: an id, and no Onshape user in a signed-out browser"] =
       who !== null && who.id.length > 8 && who.userId === null;
     checks[
-      "a call for this relay goes through the tab, and a call for another relay goes nowhere"
+      "a call for this relay goes through the browser, and a call for another relay goes nowhere"
     ] =
       toThisRelay.status >= 200 &&
       toThisRelay.status < 300 &&
@@ -1552,7 +1599,7 @@ try {
       toAnotherRelay.status === 421 &&
       toAnotherRelay.verdict === "wrong-relay" &&
       !reached("another");
-    checks["a tab that is not signed in as the user a call names refuses to make the call"] =
+    checks["a browser not signed in as the user a call names refuses to make the call"] =
       asSomeUser.status === 409 && asSomeUser.verdict === "wrong-user" && !reached("user");
     await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
     // The page shows its own loading mark until the sidebar has drawn, then the frame.
@@ -1660,11 +1707,11 @@ try {
       checks["the agent answers about the Onshape document"] =
         /\d/.test(onshapeAnswer) && (await inTab.locator('[role="alert"]').count()) === 0;
     }
-    // The host logs each Onshape call it relays to the tab, and the tab's answer. The server's
+    // The host logs each Onshape call it relays to the browser, and the answer. The server's
     // calls carry the secret it got in its bootstrap envelope, so the host refused none.
     const relayed = NodeFS.readFileSync(hostLog, "utf8").slice(logStart);
     onshapeCalls = (relayed.match(/onshape call \S+ answered \d+/g) ?? []).length;
-    checks["the server's Onshape calls went through the tab"] =
+    checks["the server's Onshape calls went through the browser's relay"] =
       onshapeCalls > 0 && !relayed.includes("refused relay request");
     await tab
       .screenshot({ path: NodePath.join(out, "onshape-sidebar.png"), timeout: 60_000 })
