@@ -12,11 +12,16 @@
 import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
+  AuthEnvironmentAdminScope,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentAuthorizationError,
   type EnvironmentId,
   ServerSettings,
   type ServerSettingsPatch,
 } from "@cadsense/contracts";
+import { squashAtomCommandFailure } from "@cadsense/client-runtime/state/runtime";
+import type * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
 import {
   type ClientSettingsPatch,
   type ClientSettings,
@@ -320,8 +325,23 @@ export function usePrimarySettings<T = UnifiedSettings>(
  *
  * Server keys show up in the settings hooks right away (see
  * `UnconfirmedServerSettings`) and are persisted via RPC. A save the server
- * rejects is dropped again. Client keys go through client persistence.
+ * rejects is dropped again, with a toast when only Cadsense desktop may make
+ * it (`settingsSaveRefusalMessage`). Client keys go through client persistence.
  */
+const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
+
+/**
+ * What a settings save the server refused tells the user, or null to say nothing. Only one
+ * refusal is told: a setting only Cadsense desktop may change, which the browser extension's
+ * pages lack `environment:admin` for (a provider's binary, launch, or instances).
+ */
+export function settingsSaveRefusalMessage(failure: { readonly cause: Cause.Cause<unknown> }) {
+  const error = squashAtomCommandFailure(failure);
+  return isAuthorizationError(error) && error.requiredScope === AuthEnvironmentAdminScope
+    ? "Do this in Cadsense desktop."
+    : null;
+}
+
 function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
   const persistServerSettings = useAtomCommand(
     serverEnvironment.updateSettings,
@@ -342,7 +362,13 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
           void persistServerSettings({
             environmentId,
             input: { patch: serverPatch },
-          }).then((result) =>
+          }).then((result) => {
+            const refusal = result._tag === "Failure" ? settingsSaveRefusalMessage(result) : null;
+            // The toast module touches `window` when it loads, so it loads only when needed.
+            if (refusal !== null)
+              void import("~/components/ui/toast").then(({ toastManager }) =>
+                toastManager.add({ type: "error", title: refusal }),
+              );
             registry.update(unconfirmedAtom, (unconfirmed) => ({
               patches: unconfirmed.patches.filter((sent) => sent !== serverPatch),
               answer:
@@ -354,8 +380,8 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
                       ),
                     }
                   : unconfirmed.answer,
-            })),
-          );
+            }));
+          });
         }
       }
       if (Object.keys(clientPatch).length > 0) {
