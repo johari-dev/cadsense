@@ -177,6 +177,7 @@ const makeHarness = <E, R>(
                   },
                 ),
           ),
+          Effect.tap((response) => request.onResponse?.(response.status) ?? Effect.void),
           Effect.tap((response) =>
             response.bytes && request.beforeChunk
               ? request.beforeChunk(response.bytes.length)
@@ -984,6 +985,107 @@ it.layer(NodeServices.layer)("Onshape authenticated reads", (it) => {
     query: "configuration=Size%3DLarge%3BWidth%3D20+mm",
   };
   const read = { path: target.path, query: target.query };
+
+  // A stale usage check can let concurrent reads spend the same last call. A redirect can
+  // cross the limit mid-download. Refunding on transport failure alone loses billed bodies,
+  // while never refunding charges rejected or interrupted requests. A previous year's count
+  // or refund must not affect the next year's calls. Raising the limit must take effect at once.
+  // Each operation's first read (`onKey`) spends one call before the reads under test.
+  it.effect(
+    "holds the last call while a request is in flight and releases it on cancellation",
+    () => {
+      const { state, layer } = makeMemoryHarness();
+      return Effect.gen(function* () {
+        const connections = yield* OnshapeConnections.OnshapeConnections;
+        const { connectionId } = yield* connections.create(createInput);
+        yield* connections.setApiLimit({ connectionId, limit: 3 });
+        const operation = yield* onKey(connectionId, target);
+        const readOnce = operation.readJson(read).pipe(Effect.asVoid);
+        state.verificationStarted = yield* Deferred.make<void>();
+        state.verificationRelease = yield* Deferred.make<void>();
+        const pending = yield* readOnce.pipe(Effect.forkChild);
+        yield* Deferred.await(state.verificationStarted);
+        // The second request must fail before reaching the blocked transport.
+        state.verificationRelease = null;
+        const error = yield* operation.readBinary(read).pipe(Effect.flip);
+        assert.equal(error._tag, "OnshapeApiBudgetError");
+        assert.deepInclude(error, {
+          connectionId,
+          connectionName: createInput.name,
+          used: 3,
+          limit: 3,
+        });
+        assert.lengthOf(state.requests, 3);
+        yield* Fiber.interrupt(pending);
+        assert.equal((yield* connections.apiUsage(connectionId)).used, 2);
+        yield* readOnce;
+        assert.equal((yield* connections.apiUsage(connectionId)).used, 3);
+        assert.lengthOf(state.requests, 4);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("counts the redirect, stops before the next hop, and honors a raised limit", () => {
+    const { state, layer } = makeMemoryHarness();
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const { connectionId } = yield* connections.create(createInput);
+      yield* connections.setApiLimit({ connectionId, limit: 3 });
+      const operation = yield* onKey(connectionId, target);
+      state.responses.push({ status: 307, retryAfter: null, location: "/asset/final" });
+      const error = yield* operation.readBinary(read).pipe(Effect.flip);
+      assert.equal(error._tag, "OnshapeApiBudgetError");
+      assert.match(error.message, /Settings/);
+      assert.lengthOf(state.requests, 3);
+      yield* connections.setApiLimit({ connectionId, limit: 4 });
+      const failure = new ReserveFailure();
+      assert.strictEqual(
+        yield* operation
+          .readBinary({
+            ...read,
+            beforeChunk: () => Effect.fail(failure),
+          })
+          .pipe(Effect.flip),
+        failure,
+      );
+      assert.equal((yield* connections.apiUsage(connectionId)).used, 4);
+      assert.equal(
+        (yield* operation.readJson(read).pipe(Effect.asVoid, Effect.flip))._tag,
+        "OnshapeApiBudgetError",
+      );
+      assert.lengthOf(state.requests, 4);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("refunds unbilled requests without subtracting from the next year", () => {
+    const { state, layer } = makeMemoryHarness();
+    return Effect.gen(function* () {
+      const connections = yield* OnshapeConnections.OnshapeConnections;
+      const { connectionId } = yield* connections.create(createInput);
+      yield* connections.setApiLimit({ connectionId, limit: 3 });
+      const operation = yield* onKey(connectionId, target);
+      const readOnce = operation.readJson(read).pipe(Effect.asVoid);
+      state.status = 402;
+      assert.equal((yield* Effect.flip(readOnce))._tag, "OnshapeAnnualQuotaExceededError");
+      state.failTransport = true;
+      assert.equal((yield* Effect.flip(readOnce))._tag, "OnshapeNetworkError");
+      assert.equal((yield* connections.apiUsage(connectionId)).used, 2);
+      state.failTransport = false;
+      state.verificationStarted = yield* Deferred.make<void>();
+      state.verificationRelease = yield* Deferred.make<void>();
+      const previous = yield* readOnce.pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(state.verificationStarted);
+      yield* TestClock.adjust("366 days");
+      state.status = 200;
+      const release = state.verificationRelease;
+      state.verificationRelease = null;
+      yield* readOnce;
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* Fiber.join(previous))._tag, "OnshapeAnnualQuotaExceededError");
+      assert.equal((yield* connections.apiUsage(connectionId)).used, 1);
+      assert.lengthOf(state.requests, 6);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect(
     "signs an external 3MF translation as POST and rejects other exports and document-writing options",
