@@ -353,6 +353,7 @@ const shell = async (desktop: Desktop) =>
       };
       readonly cad?: {
         readonly lastOutcome?: {
+          readonly operationId?: string;
           readonly apiCalls?: { readonly route?: string };
           readonly kind?: string;
           readonly status?: string;
@@ -779,13 +780,20 @@ async function sendJourneys(step: {
     return {
       completedAt: Date.parse(found?.cad?.lastOutcome?.completedAt ?? "") || 0,
       kind: found?.cad?.lastOutcome?.kind,
+      operationId: found?.cad?.lastOutcome?.operationId,
     };
   };
-  /** A sync the server recorded the end of after `since`, waiting for it. Its end, or 0. */
-  const syncEndedAfter = async (since: number) => {
+  /**
+   * The end of the next sync the server records after the outcome of operation `before`, waiting
+   * for it, or 0. The sync is told by its operation id, not by a time, so no slack lets an older
+   * sync count. Its end is the server's own `completedAt`, in milliseconds of this machine's
+   * clock, the clock `turns` are stamped with: the page sends a held message only once it has the
+   * outcome, so the turn's time is never before that end.
+   */
+  const syncEndedAfter = async (before: string | undefined) => {
     for (let waited = 0; waited < 120_000; waited += 250) {
       const now = await server();
-      if (now.kind === "sync" && now.completedAt >= since - 1_000) return now.completedAt;
+      if (now.kind === "sync" && now.operationId !== before) return now.completedAt;
       await sleep(250);
     }
     return 0;
@@ -905,19 +913,19 @@ async function sendJourneys(step: {
     await typeFresh("Yes journey: sync first.");
     await editor.press("Enter");
     const askedYes = await asked();
-    const yesAt = Date.now();
+    const before = (await server()).operationId;
     // Focus in the sidebar's app, off any button, whose own Enter would press it.
     await drawer("asking").getByText("Onshape has changes").click({ timeout: 10_000 });
     await tab.keyboard.press("Enter");
     const sent = await turnWith("Yes journey:", 120_000);
-    const ended = await syncEndedAfter(yesAt);
+    const ended = await syncEndedAfter(before);
     await drawer("failed")
       .waitFor({ timeout: 30_000 })
       .catch(() => undefined);
     await step.shot(tab, "journey-yes-360.png");
-    seen.journeyYes = { askedYes, yesAt, ended, sentAt: sent?.at ?? null };
+    seen.journeyYes = { askedYes, before, ended, sentAt: sent?.at ?? null };
     checks["step 10: Enter on the question syncs, and the message sends after the sync ended"] =
-      askedYes && ended > 0 && sent !== null && sent.at >= ended - 1_000;
+      askedYes && ended > 0 && sent !== null && sent.at >= ended;
     await settle();
   }
 
@@ -928,10 +936,10 @@ async function sendJourneys(step: {
     await typeFresh("Asks every time: first.");
     await editor.press("Enter");
     const askedFirst = await asked();
-    const yesAt = Date.now();
+    const beforeYes = (await server()).operationId;
     await drawer("asking").getByRole("button", { name: "Yes" }).click({ timeout: 10_000 });
     const first = await turnWith("Asks every time: first.", 120_000);
-    const firstEnded = await syncEndedAfter(yesAt);
+    const firstEnded = await syncEndedAfter(beforeYes);
     await settle();
     step.answerWith("5".repeat(24));
     const before = (await server()).completedAt;
@@ -958,7 +966,7 @@ async function sendJourneys(step: {
       askedFirst &&
       first !== null &&
       firstEnded > 0 &&
-      first.at >= firstEnded - 1_000 &&
+      first.at >= firstEnded &&
       askedNext &&
       !syncedUnasked &&
       !sentUnasked &&
@@ -1309,7 +1317,10 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     seen.turnSyncAnswers = answers;
     checks["step 9: the question offers Yes and No only"] =
       answers.map((label) => label.trim()).join(",") === "Yes,No";
-    const yesAt = Date.now();
+    // The sync Yes starts is the first outcome after this one (see `syncEndedAfter`).
+    const outcomeBefore = (await shell(restarted)).projects.find(
+      (project) => project.id === model.id,
+    )?.cad?.lastOutcome?.operationId;
     await drawer("asking").getByRole("button", { name: "Yes" }).click();
     const syncing = await drawer("syncing")
       .waitFor({ timeout: 5_000 })
@@ -1330,12 +1341,18 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     const failedText = (await drawer("failed").isVisible())
       ? await drawer("failed").innerText()
       : "";
-    seen.turnSyncStale = { syncing, outcome, sentAt: sentStale?.at ?? null, yesAt, failedText };
+    seen.turnSyncStale = {
+      syncing,
+      outcome,
+      outcomeBefore,
+      sentAt: sentStale?.at ?? null,
+      failedText,
+    };
     checks["step 9: Yes syncs through the tab, and the message sends after the sync ended"] =
       outcome?.kind === "sync" &&
+      outcome.operationId !== outcomeBefore &&
       sentStale !== null &&
-      outcomeAt >= yesAt - 1_000 &&
-      sentStale.at >= outcomeAt - 1_000;
+      sentStale.at >= outcomeAt;
     checks["step 9: the failed sync's drawer says the message went with the last synced model"] =
       failedText.includes("Could not sync.") &&
       failedText.includes("Sent with the last synced model.");
