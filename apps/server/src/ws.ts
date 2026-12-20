@@ -95,8 +95,8 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import {
   authorizationError,
+  makeCommandAuthorization,
   makeWorkspaceRootAccess,
-  requiredScopeForCommand,
   requiredScopeForRpcMethod,
   requiredScopeForSettingsPatch,
 } from "./auth/RpcAuthorization.ts";
@@ -468,6 +468,7 @@ const makeWsRpcLayer = (
       const featureScriptPreviews = yield* Effect.serviceOption(FeatureScriptPreviews);
       // A file RPC's `cwd` must be a project's folder unless the session may reach any folder.
       const workspaceRootAccess = yield* makeWorkspaceRootAccess(currentSession);
+      const authorizeCommand = yield* makeCommandAuthorization();
       const authorizeEffect = <A, E, R>(
         requiredScope: AuthEnvironmentScope,
         effect: Effect.Effect<A, E, R>,
@@ -1134,12 +1135,10 @@ const makeWsRpcLayer = (
                       cause,
                     }),
               ),
-              (dispatch) => {
-                const { scope, reason } = requiredScopeForCommand(command);
-                return currentSession.scopes.includes(scope)
-                  ? dispatch
-                  : Effect.fail(authorizationError(scope, reason)).pipe(Effect.andThen(dispatch));
-              },
+              (dispatch) =>
+                authorizeCommand(command, (scope) => currentSession.scopes.includes(scope)).pipe(
+                  Effect.andThen(dispatch),
+                ),
             ),
             { "rpc.aggregate": "orchestration" },
           ),
