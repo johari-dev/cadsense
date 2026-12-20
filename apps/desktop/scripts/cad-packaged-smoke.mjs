@@ -88,6 +88,10 @@ const env = {
   LOCALAPPDATA: NodePath.join(directory, "electron-local"),
   XDG_CONFIG_HOME: NodePath.join(directory, "electron-config"),
   CADSENSE_DISABLE_AUTO_UPDATE: "true",
+  // The CAD launches register no extension host. On Windows that writes the user's registry,
+  // which nothing here puts back, and the extension host part then found that registration in
+  // place of its own (`extension-host-smoke.mjs` turns registration on for its launch).
+  CADSENSE_REGISTER_EXTENSION_HOST: "0",
 };
 delete env.VITE_DEV_SERVER_URL;
 delete env.CADSENSE_PORT;
