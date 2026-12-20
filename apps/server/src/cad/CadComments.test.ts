@@ -425,6 +425,64 @@ it.effect("records each publication in chat, including rejected findings, but no
     });
   }).pipe(Effect.scoped, Effect.provide(dependencies)),
 );
+// Release QA: an agent summed per-call results by hand (3 + 7 sent + 2 retried) and told the
+// student 12 comments when 10 existed. Each result must state the totals so nobody adds them up.
+// Failure modes: the call total counts rejected items or replayed retries; the turn total misses
+// earlier calls in the turn, or counts earlier turns; the open total counts another chat.
+it.effect("states how many comments this call, this turn, and the chat now have", () =>
+  Effect.gen(function* () {
+    const h = yield* harness();
+    const decodeTotals = Schema.decodeUnknownEffect(
+      Schema.Struct({
+        publishedThisCall: Schema.Int,
+        publishedThisTurn: Schema.Int,
+        openComments: Schema.Int,
+      }),
+    );
+    const item = (publicationKey: string, occurrenceId = h.snapshot.nodes.at(-1)!.id) => ({
+      ...makeFinding(h.snapshot),
+      publicationKey,
+      targets: [{ ...makeFinding(h.snapshot).targets[0]!, occurrenceId }],
+    });
+    const publish = (turn: string, expectedCatalogVersion: number, items: unknown[]) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const a = yield* h.service.activate(threadId, "test", TurnId.make(turn));
+          const response = yield* a.invoke("cad_comments_publish", {
+            expectedCatalogVersion,
+            items,
+          });
+          return yield* decodeTotals(response.result);
+        }),
+      );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const other = yield* h.service.activate(otherThreadId, "other", TurnId.make("other"));
+        yield* other.invoke("cad_comments_publish", {
+          expectedCatalogVersion: 0,
+          items: [item("other-chat")],
+        });
+      }),
+    );
+    assert.deepEqual(yield* publish("earlier", 0, [item("earlier")]), {
+      publishedThisCall: 1,
+      publishedThisTurn: 1,
+      openComments: 1,
+    });
+    // One accepted, one rejected for a target that is not a part.
+    assert.deepEqual(yield* publish("review", 1, [item("a"), item("b", "missing")]), {
+      publishedThisCall: 1,
+      publishedThisTurn: 1,
+      openComments: 2,
+    });
+    // Retry: "a" replays its receipt, "b" is fixed and publishes.
+    assert.deepEqual(yield* publish("review", 2, [item("a"), item("b")]), {
+      publishedThisCall: 1,
+      publishedThisTurn: 2,
+      openComments: 3,
+    });
+  }).pipe(Effect.scoped, Effect.provide(dependencies)),
+);
 it.effect("requires severity and category on new findings and lists them back", () =>
   Effect.gen(function* () {
     const h = yield* harness();
