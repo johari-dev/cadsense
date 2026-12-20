@@ -81,7 +81,6 @@ import {
   OnshapeProjectMutationResult,
   OnshapeProjectSetAccessInput,
   OnshapeProjectSetConnectionInput,
-  OnshapeProjectSetSyncBeforeSendInput,
   OnshapeTabProjectFindInput,
   OnshapeTabProjectFindResult,
   OnshapeTabProjectOpenInput,
@@ -202,7 +201,6 @@ export const WS_METHODS = {
   onshapeProjectsCreate: "onshape.projects.create",
   onshapeProjectsSetConnection: "onshape.projects.setConnection",
   onshapeProjectsSetAccess: "onshape.projects.setAccess",
-  onshapeProjectsSetSyncBeforeSend: "onshape.projects.setSyncBeforeSend",
   onshapeSourceCheck: "onshape.source.check",
   onshapeProjectsFindForTab: "onshape.projects.findForTab",
   onshapeProjectsOpenForTab: "onshape.projects.openForTab",
@@ -521,19 +519,6 @@ export const WsOnshapeProjectsSetAccessRpc = Rpc.make(WS_METHODS.onshapeProjects
   success: OnshapeProjectMutationResult,
   error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
 });
-
-/**
- * Sets what the browser extension's sidebar does before a message when the project's document
- * changed since its last sync: ask, or sync without asking (`onshapeSyncBeforeSend`).
- */
-export const WsOnshapeProjectsSetSyncBeforeSendRpc = Rpc.make(
-  WS_METHODS.onshapeProjectsSetSyncBeforeSend,
-  {
-    payload: OnshapeProjectSetSyncBeforeSendInput,
-    success: OnshapeProjectMutationResult,
-    error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
-  },
-);
 
 /**
  * Whether an Onshape project's document changed since a root's current snapshot, read through a
@@ -884,7 +869,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOnshapeProjectsCreateRpc,
   WsOnshapeProjectsSetConnectionRpc,
   WsOnshapeProjectsSetAccessRpc,
-  WsOnshapeProjectsSetSyncBeforeSendRpc,
   WsOnshapeSourceCheckRpc,
   WsOnshapeProjectsFindForTabRpc,
   WsOnshapeProjectsOpenForTabRpc,

@@ -354,7 +354,6 @@ export function projectEvent(
                     : {}),
                   ...((payload.onshapeConnectionId !== undefined ||
                     payload.onshapeAccessMode !== undefined ||
-                    payload.onshapeSyncBeforeSend !== undefined ||
                     payload.onshapeManagedWorkspaceReady !== undefined) &&
                   project.onshapeSource !== undefined
                     ? {
@@ -365,9 +364,6 @@ export function projectEvent(
                             : {}),
                           ...(payload.onshapeAccessMode !== undefined
                             ? { accessMode: payload.onshapeAccessMode }
-                            : {}),
-                          ...(payload.onshapeSyncBeforeSend !== undefined
-                            ? { syncBeforeSend: payload.onshapeSyncBeforeSend }
                             : {}),
                           ...(payload.onshapeManagedWorkspaceReady !== undefined
                             ? {

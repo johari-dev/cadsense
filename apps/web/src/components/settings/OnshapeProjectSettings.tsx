@@ -12,8 +12,6 @@ import {
   isOnshapeProjectError,
   onshapeAccessModeUsesBrowser,
   onshapeProjectAccess,
-  onshapeSyncBeforeSend,
-  type OnshapeSyncBeforeSend,
 } from "@cadsense/contracts";
 import { PlusIcon } from "@cadsense/ui/icons";
 import { Link } from "@tanstack/react-router";
@@ -28,7 +26,6 @@ import { Button } from "@cadsense/ui/button";
 import { cn } from "@cadsense/ui/cn";
 import { Radio, RadioGroup } from "@cadsense/ui/radio-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
-import { Switch } from "@cadsense/ui/switch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useOnshapeConnectionsController } from "./useOnshapeConnectionsController";
 
@@ -72,11 +69,6 @@ const accessKey = (access: OnshapeProjectAccess) =>
  * (`accessMode` absent), so it reads as Browser only (`onshapeProjectAccess`) and says so. The
  * server keeps no other mark of where a project was made: a project the desktop added on the
  * built-in connection reads the same.
- *
- * "Sync before each message" is the sidebar's choice when the document changed before a message
- * (`onshapeSyncBeforeSend`): off asks, on syncs without asking. The sidebar's "Always" turns it
- * on. It saves at once with `onshape.projects.setSyncBeforeSend`, even while CAD runs, and is off
- * and fixed for a key-only project, which the sidebar never checks.
  */
 export function OnshapeProjectSettings({
   project,
@@ -88,9 +80,6 @@ export function OnshapeProjectSettings({
   busy?: boolean;
 }) {
   const catalog = useOnshapeConnectionsController(project.environmentId);
-  const setSyncBeforeSend = useAtomCommand(onshapeProjectEnvironment.setSyncBeforeSend, {
-    reportFailure: false,
-  });
   const setAccess = useAtomCommand(onshapeProjectEnvironment.setAccess, {
     reportFailure: false,
   });
@@ -160,44 +149,6 @@ export function OnshapeProjectSettings({
     } finally {
       pendingRef.current = false;
       setPending(false);
-    }
-  };
-
-  // "Sync before each message": the sidebar's choice before it sends. The sidebar checks through
-  // the browser only, so a key-only project never asks and the switch does nothing there.
-  const savedSyncBeforeSend = onshapeSyncBeforeSend(source);
-  const [syncChoice, setSyncChoice] = useState<{
-    readonly value: OnshapeSyncBeforeSend;
-    readonly from: OnshapeSyncBeforeSend;
-  } | null>(null);
-  const [syncError, setSyncError] = useState<string | null>(null);
-  const syncPendingRef = useRef(false);
-  const shownSyncBeforeSend =
-    syncChoice !== null && syncChoice.from === savedSyncBeforeSend
-      ? syncChoice.value
-      : savedSyncBeforeSend;
-  const checksInSidebar = onshapeAccessModeUsesBrowser(saved.mode);
-  const saveSyncBeforeSend = async (value: OnshapeSyncBeforeSend) => {
-    if (syncPendingRef.current || value === savedSyncBeforeSend) return;
-    syncPendingRef.current = true;
-    setSyncError(null);
-    setSyncChoice({ value, from: savedSyncBeforeSend });
-    try {
-      const result = await setSyncBeforeSend({
-        environmentId: project.environmentId,
-        input: { projectId: project.id, syncBeforeSend: value },
-      });
-      if (result._tag === "Failure") {
-        setSyncChoice(null);
-        if (!isAtomCommandInterrupted(result)) {
-          const cause = squashAtomCommandFailure(result);
-          setSyncError(
-            isOnshapeProjectError(cause) ? cause.message : "Could not save this choice. Try again.",
-          );
-        }
-      }
-    } finally {
-      syncPendingRef.current = false;
     }
   };
 
@@ -313,28 +264,6 @@ export function OnshapeProjectSettings({
             Added from the Onshape sidebar, so it starts as Browser only.
           </p>
         ) : null}
-      </SettingsRow>
-      <SettingsRow
-        title="Sync before each message"
-        description="In the Onshape sidebar, Cadsense checks Onshape for changes when you send. On: it syncs them without asking. Off: it asks first. The desktop app does not check."
-        control={
-          <Switch
-            aria-label="Sync before each message"
-            checked={checksInSidebar && shownSyncBeforeSend === "always"}
-            disabled={!checksInSidebar}
-            onCheckedChange={(checked) => void saveSyncBeforeSend(checked ? "always" : "ask")}
-          />
-        }
-      >
-        {!checksInSidebar ? (
-          <p className="mb-2 text-xs text-muted-foreground">
-            The sidebar checks through the browser, so a key-only project never asks.
-          </p>
-        ) : syncError ? (
-          <p role="alert" className="mb-2 text-xs text-destructive">
-            {syncError}
-          </p>
-        ) : undefined}
       </SettingsRow>
       <div className="space-y-2 px-4 pb-1 text-sm">
         {unavailable ? (

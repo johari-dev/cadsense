@@ -15,7 +15,7 @@
  * What follows a check (`turnSyncStep`)
  * - "unknown" (no browser, a failed read) asks, or blocks the message: it must send.
  * - "unchanged" asks.
- * - "changed" sends without asking while the preference is "ask", or asks while it is "always".
+ * - "changed" sends without asking, or syncs without a click: it must ask.
  * - "changed" asks again about the revision the user said No to.
  * - "changed" while another chat runs asks or syncs, though the sync cannot start: it must send,
  *   with the blocker's own words.
@@ -176,7 +176,6 @@ describe("what follows a check", () => {
   const rows: ReadonlyArray<{
     readonly name: string;
     readonly answer: OnshapeSourceCheckResult;
-    readonly preference: "ask" | "always";
     readonly declined?: string | null;
     readonly blocker?: string | null;
     readonly step: ReturnType<typeof turnSyncStep>;
@@ -184,55 +183,40 @@ describe("what follows a check", () => {
     {
       name: "unknown: no browser",
       answer: { status: "unknown", reason: "no-browser" },
-      preference: "ask",
       step: { kind: "send" },
     },
     {
-      name: "unknown: the read failed, with Always",
+      name: "unknown: the read failed",
       answer: { status: "unknown", reason: "failed" },
-      preference: "always",
       step: { kind: "send" },
     },
     {
       name: "unchanged",
       answer: { status: "unchanged", revision: NEW },
-      preference: "ask",
       step: { kind: "send" },
     },
-    { name: "changed, asking", answer: changed, preference: "ask", step: { kind: "ask" } },
-    { name: "changed, Always", answer: changed, preference: "always", step: { kind: "sync" } },
+    { name: "changed", answer: changed, step: { kind: "ask" } },
     {
       name: "changed to the revision the user said No to",
       answer: changed,
-      preference: "ask",
       declined: NEW,
       step: { kind: "send" },
     },
     {
       name: "changed again after a No",
       answer: changed,
-      preference: "ask",
       declined: OTHER,
       step: { kind: "ask" },
     },
     {
       name: "changed while another chat runs",
       answer: changed,
-      preference: "ask",
-      blocker,
-      step: { kind: "blocked", reason: blocker },
-    },
-    {
-      name: "changed while another chat runs, with Always",
-      answer: changed,
-      preference: "always",
       blocker,
       step: { kind: "blocked", reason: blocker },
     },
     {
       name: "unchanged while another chat runs",
       answer: { status: "unchanged", revision: NEW },
-      preference: "ask",
       blocker,
       step: { kind: "send" },
     },
@@ -242,7 +226,6 @@ describe("what follows a check", () => {
       expect(
         turnSyncStep({
           answer: row.answer,
-          preference: row.preference,
           declined: row.declined ?? null,
           blocker: row.blocker ?? null,
         }),

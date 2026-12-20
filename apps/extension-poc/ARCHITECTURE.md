@@ -551,10 +551,9 @@ revision, or "unknown" with why.
     project and a root with no snapshot are not checked. "Unknown" sends with no question.
   - When it changed, the composer's top drawer asks "Do you want to sync the CAD?": Yes syncs
     and then sends, No sends with the last synced model and remembers that revision in this
-    browser's storage (`rememberDeclined`), so the next question is about the next change, and
-    Always saves the project's choice (`OnshapeProjectSource.syncBeforeSend`, the "Sync before
-    each message" switch in project settings) and syncs. While another chat in the project
-    runs, the message sends with `cadSyncBlocker`'s words.
+    browser's storage (`rememberDeclined`), so the next question is about the next change. It
+    asks on every change: the browser route never syncs without a click. While another chat in
+    the project runs, the message sends with `cadSyncBlocker`'s words.
   - A failed sync still sends the message, and the drawer says why (`cadSyncFailureText`), with
     Retry, which waits until the reply has finished. Past 10 seconds a sync offers "Send now",
     which cancels it: the server starts no turn while a sync holds the project.

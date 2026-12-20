@@ -10,7 +10,6 @@ import {
   projectSource,
   type CadSyncRoot,
   type OnshapeSourceCheckResult,
-  type OnshapeSyncBeforeSend,
 } from "@cadsense/contracts";
 
 import { cadRootVersion, cadSyncTarget } from "../cad/useCadSync";
@@ -46,23 +45,20 @@ export function turnSyncCheck(project: Project, steering: boolean): CadSyncRoot 
  *   revision the user already said No to (`declined`).
  * - "blocked": it changed, and a sync cannot start now (`blocker`, `cadSyncBlocker`'s words): the
  *   message sends with the last synced model, and the sidebar says why.
- * - "ask": it changed, and the project asks ("ask").
- * - "sync": it changed, and the project syncs without asking ("always").
+ * - "ask": it changed: the sidebar asks whether to sync. It never syncs without a click.
  */
 export function turnSyncStep(input: {
   readonly answer: OnshapeSourceCheckResult;
-  readonly preference: OnshapeSyncBeforeSend;
   readonly declined: string | null;
   readonly blocker: string | null;
 }):
   | { readonly kind: "send" }
   | { readonly kind: "blocked"; readonly reason: string }
-  | { readonly kind: "ask" }
-  | { readonly kind: "sync" } {
+  | { readonly kind: "ask" } {
   const { answer } = input;
   if (answer.status !== "changed" || answer.revision === input.declined) return { kind: "send" };
   if (input.blocker !== null) return { kind: "blocked", reason: input.blocker };
-  return input.preference === "always" ? { kind: "sync" } : { kind: "ask" };
+  return { kind: "ask" };
 }
 
 const DECLINED_KEY = "cadsense:turn-sync-declined:";

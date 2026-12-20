@@ -245,20 +245,6 @@ it.effect(
                 accessMode: "browser-then-key",
               });
               assert.strictEqual(connectionState.requests, 2);
-
-              // "Always" is kept on the stored source, beside its access, and asks no one.
-              yield* projects.setSyncBeforeSend({ projectId, syncBeforeSend: "always" });
-              const always = (yield* query.getSnapshot()).projects.find(
-                (project) => project.id === projectId,
-              );
-              assert.deepStrictEqual(always?.onshapeSource, {
-                ...source,
-                connectionId: replacement.connectionId,
-                managedWorkspaceReady: true,
-                accessMode: "browser-then-key",
-                syncBeforeSend: "always",
-              });
-              assert.strictEqual(connectionState.requests, 2);
             }).pipe(Effect.provide(context));
           }).pipe(Effect.scoped);
         });

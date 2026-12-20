@@ -68,8 +68,9 @@
  *    model's row of its own database (`projection_projects.cad_json` under `--out`), with
  *    Onshape's current revision of the document, as the tab reads it. A message sent then shows
  *    no question. Then it writes another revision there, as if Onshape had changed since: a
- *    message asks "Do you want to sync the CAD?", Yes starts a sync through the tab (refused,
- *    signed out), and the message sends after it, with the drawer saying the sync failed. The
+ *    message asks "Do you want to sync the CAD?" with Yes and No only. Yes starts a sync through
+ *    the tab (refused, signed out), and the message sends after it, with the drawer saying the
+ *    sync failed. The
  *    same message from the desktop layout, a plain tab on the server, is never held and asks
  *    nothing. The browser holds back each turn it sends, so no agent runs: this script rewrites
  *    the turn's command, on its way to the server, to name a thread that does not exist, and the
@@ -820,6 +821,11 @@ async function turnSyncInSidebar(onshapeUrl: string) {
       askingText.includes("Do you want to sync the CAD?") &&
       askingText.includes("Onshape has changes since the last sync.");
     checks["step 8: the message waits while the question is open"] = heldWhileAsking;
+    // The browser route syncs only on a click: the question has no way to stop asking.
+    const answers = await drawer("asking").getByRole("button").allInnerTexts();
+    seen.turnSyncAnswers = answers;
+    checks["step 8: the question offers Yes and No only"] =
+      answers.map((label) => label.trim()).join(",") === "Yes,No";
     const yesAt = Date.now();
     await drawer("asking").getByRole("button", { name: "Yes" }).click();
     const syncing = await drawer("syncing")
