@@ -3,6 +3,7 @@ import type {
   OrchestrationThreadActivity,
   OrchestrationThreadDetailSnapshot,
 } from "@cadsense/contracts";
+import { NO_MATCHES_DETAIL } from "@cadsense/shared/searchCommand";
 import { toolCallFactsForActivity } from "@cadsense/shared/toolCallFacts";
 import { clip } from "@cadsense/shared/String";
 
@@ -348,9 +349,13 @@ export function projectActivityPayload(
   // Chat's tool call facts need the output this projection drops, so they are read first.
   // Persisted in-progress updates are already projected and keep the facts they carry.
   const toolCall = payload.toolCall ?? toolCallFactsForActivity(activity.kind, payload);
+  // Older rows say completed while the provider item failed. A search that found nothing is
+  // completed on purpose: the adapter overrode the provider's failed status.
   const projectedPayload = {
     ...payload,
-    ...(payload.status === "completed" && (itemStatus === "failed" || itemStatus === "declined")
+    ...(payload.status === "completed" &&
+    payload.detail !== NO_MATCHES_DETAIL &&
+    (itemStatus === "failed" || itemStatus === "declined")
       ? { status: itemStatus }
       : {}),
     ...(toolCall !== undefined ? { toolCall } : {}),

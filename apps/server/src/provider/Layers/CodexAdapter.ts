@@ -48,6 +48,7 @@ import * as CodexErrors from "effect-codex-app-server/errors";
 import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 import { getModelSelectionStringOptionValue } from "@cadsense/shared/model";
+import { isSearchWithNoMatches, NO_MATCHES_DETAIL } from "@cadsense/shared/searchCommand";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 
@@ -488,12 +489,22 @@ function mapItemLifecycle(
     return undefined;
   }
 
-  const detail = itemDetail(itemType, item);
+  // Codex marks every nonzero exit failed, including a search that found nothing.
+  const noMatches =
+    lifecycle === "item.completed" &&
+    item.type === "commandExecution" &&
+    item.status === "failed" &&
+    isSearchWithNoMatches({
+      command: item.command,
+      exitCode: item.exitCode,
+      output: item.aggregatedOutput ?? "",
+    });
+  const detail = noMatches ? NO_MATCHES_DETAIL : itemDetail(itemType, item);
   const status =
     lifecycle === "item.started"
       ? "inProgress"
       : lifecycle === "item.completed"
-        ? "status" in item && (item.status === "failed" || item.status === "declined")
+        ? !noMatches && "status" in item && (item.status === "failed" || item.status === "declined")
           ? item.status
           : "completed"
         : undefined;

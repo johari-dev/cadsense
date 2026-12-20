@@ -805,6 +805,96 @@ lifecycleLayer("CodexAdapterLive lifecycle", (it) => {
     }),
   );
 
+  // Codex marks every nonzero exit `failed`. The first item matches a recorded rollout:
+  // `rg` exit 1 with empty output inside the `bash -lc` wrapper Codex reports.
+  it.effect("reports searches that find nothing as completed with No matches", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startLifecycleRuntime();
+      const command = (id: string, cmd: string, exitCode: number, aggregatedOutput: string) => ({
+        type: "commandExecution",
+        id,
+        command: cmd,
+        commandActions: [],
+        cwd: "/tmp",
+        aggregatedOutput,
+        exitCode,
+        status: "failed",
+      });
+      const cases = [
+        {
+          item: command("rg-none", `/bin/bash -lc 'rg -n "zone identifier|zoneId" .'`, 1, ""),
+          status: "completed",
+          detail: "No matches",
+        },
+        {
+          item: command(
+            "findstr-none",
+            '"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "findstr zzz a.txt"',
+            1,
+            "",
+          ),
+          status: "completed",
+          detail: "No matches",
+        },
+        {
+          item: command("rg-bad-regex", "/bin/bash -lc 'rg \"(\" .'", 2, "regex parse error"),
+          status: "failed",
+          detail: "/bin/bash -lc 'rg \"(\" .'",
+        },
+        {
+          item: command(
+            "grep-missing",
+            "/bin/bash -lc 'grep zzz missing.txt'",
+            1,
+            "grep: missing.txt: No such file or directory\n",
+          ),
+          status: "failed",
+          detail: "/bin/bash -lc 'grep zzz missing.txt'",
+        },
+        {
+          item: command("false", "/bin/bash -lc false", 1, ""),
+          status: "failed",
+          detail: "/bin/bash -lc false",
+        },
+        {
+          item: { ...command("declined-rg", "rg zzz", 1, ""), status: "declined" },
+          status: "declined",
+          detail: "rg zzz",
+        },
+      ] as const;
+
+      for (const testCase of cases) {
+        const firstEventFiber = yield* Stream.runHead(adapter.streamEvents).pipe(Effect.forkChild);
+        yield* runtime.emit({
+          id: asEventId(`evt-${testCase.item.id}`),
+          kind: "notification",
+          provider: ProviderDriverKind.make("codex"),
+          createdAt: "2026-01-01T00:00:00.000Z",
+          method: "item/completed",
+          threadId: asThreadId("thread-1"),
+          turnId: asTurnId("turn-1"),
+          itemId: asItemId(testCase.item.id),
+          payload: {
+            completedAtMs: 1_778_000_000_000,
+            threadId: "thread-1",
+            turnId: "turn-1",
+            item: testCase.item,
+          },
+        });
+        const firstEvent = yield* Fiber.join(firstEventFiber);
+        NodeAssert.equal(firstEvent._tag, "Some");
+        if (firstEvent._tag !== "Some" || firstEvent.value.type !== "item.completed") {
+          return;
+        }
+        NodeAssert.deepStrictEqual(
+          { status: firstEvent.value.payload.status, detail: firstEvent.value.payload.detail },
+          { status: testCase.status, detail: testCase.detail },
+          testCase.item.id,
+        );
+      }
+    }),
+  );
+
   it.effect("preserves failed and declined outcomes on completed tool items", () =>
     Effect.gen(function* () {
       const { adapter, runtime } = yield* startLifecycleRuntime();

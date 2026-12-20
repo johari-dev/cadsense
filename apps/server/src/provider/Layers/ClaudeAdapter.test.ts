@@ -1866,6 +1866,137 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  // Result shapes recorded from Claude Code 2.1.340. It passes most no-match searches as success
+  // with `returnCodeInterpretation`. The bare "Exit code 1" error is what it sends for commands it
+  // flags (`false`, `rg -l zzz && echo found`); the second case pairs it with a search.
+  it.effect("reports Bash searches that find nothing as completed with No matches", () => {
+    const harness = makeHarness();
+    const cases = [
+      {
+        command: "rg zzz a.txt",
+        result: { content: "(Bash completed with no output)", is_error: false },
+        extras: {
+          stdout: "",
+          stderr: "",
+          interrupted: false,
+          isImage: false,
+          returnCodeInterpretation: "No matches found",
+          noOutputExpected: false,
+        },
+        status: "completed",
+        detail: "No matches",
+      },
+      {
+        command: "cat a.txt | grep zzz",
+        result: { content: "Exit code 1", is_error: true },
+        extras: "Error: Exit code 1",
+        status: "completed",
+        detail: "No matches",
+      },
+      {
+        command: 'grep -E "(" a.txt',
+        result: {
+          content:
+            "Exit code 2\nugrep: error: error at position 5\n(?m)(\n     \\___mismatched ( )",
+          is_error: true,
+        },
+        extras: "Error: Exit code 2\nugrep: error: error at position 5",
+        status: "failed",
+        detail: 'Bash: grep -E "(" a.txt',
+      },
+      {
+        command: "grep zzz missing.txt",
+        result: {
+          content: "Exit code 1\ngrep: missing.txt: No such file or directory",
+          is_error: true,
+        },
+        extras: "Error: Exit code 1\ngrep: missing.txt: No such file or directory",
+        status: "failed",
+        detail: "Bash: grep zzz missing.txt",
+      },
+      {
+        command: "false",
+        result: { content: "Exit code 1", is_error: true },
+        extras: "Error: Exit code 1",
+        status: "failed",
+        detail: "Bash: false",
+      },
+      {
+        command: "rg zzz a.txt || true",
+        result: { content: "(Bash completed with no output)", is_error: false },
+        extras: { stdout: "", stderr: "", interrupted: false, isImage: false },
+        status: "completed",
+        detail: "Bash: rg zzz a.txt || true",
+      },
+    ] as const;
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const completedFiber = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "item.completed"),
+        Stream.take(cases.length),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId: session.threadId, input: "search", attachments: [] });
+
+      for (const [index, testCase] of cases.entries()) {
+        const toolUseId = `toolu-search-${index}`;
+        harness.query.emit({
+          type: "stream_event",
+          session_id: "sdk-session-search",
+          uuid: `search-start-${index}`,
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_start",
+            index,
+            content_block: {
+              type: "tool_use",
+              id: toolUseId,
+              name: "Bash",
+              input: { command: testCase.command },
+            },
+          },
+        } as unknown as SDKMessage);
+        harness.query.emit({
+          type: "stream_event",
+          session_id: "sdk-session-search",
+          uuid: `search-stop-${index}`,
+          parent_tool_use_id: null,
+          event: { type: "content_block_stop", index },
+        } as unknown as SDKMessage);
+        harness.query.emit({
+          type: "user",
+          session_id: "sdk-session-search",
+          uuid: `search-result-${index}`,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: toolUseId, ...testCase.result }],
+          },
+          tool_use_result: testCase.extras,
+        } as unknown as SDKMessage);
+      }
+
+      const completed = Array.from(yield* Fiber.join(completedFiber));
+      assert.deepEqual(
+        completed.map((event) =>
+          event.type === "item.completed"
+            ? { status: event.payload.status, detail: event.payload.detail }
+            : null,
+        ),
+        cases.map(({ status, detail }) => ({ status, detail })),
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("treats aborted_tools results as interrupted and hides ede_diagnostic errors", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
