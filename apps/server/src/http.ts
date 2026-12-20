@@ -536,9 +536,10 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const headers: Record<string, string> = {
       "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
     };
-    // The app's pages say who may frame them. Scripts, styles and images are not framed.
-    if (path.extname(filePath) === ".html")
+    // The app's pages say who may frame them: app routes, SPA fallbacks and cached responses.
+    if (HTML_ASSET_PATH_PATTERN.test(filePath.toLowerCase())) {
       headers["Content-Security-Policy"] = APP_FRAME_ANCESTORS_POLICY;
+    }
     const modifiedAt = Option.getOrUndefined(fileInfo.mtime);
     const etag = modifiedAt
       ? `W/"${fileInfo.size.toString(16)}-${modifiedAt.getTime().toString(16)}"`

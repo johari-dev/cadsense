@@ -133,6 +133,44 @@ const render = (runActive = false, current = project) => {
 const button = (text: string, active = false, current = project) =>
   find(render(active, current), (props) => props.children === text)[0]!;
 
+/**
+ * The line under a root that says when it was synced. Ways it could be wrong, written before
+ * the code:
+ *
+ * 1. It shows when the root's snapshot was made. A sync that found nothing changed keeps the
+ *    snapshot, so a user who just synced reads an old time.
+ * 2. A root synced before the server recorded the sync's own time shows no time at all.
+ */
+describe("the time a root was synced", () => {
+  const rootLine = (root: { readonly syncedAt?: string }) => {
+    const synced: typeof project = {
+      ...project,
+      cad: {
+        ...project.cad!,
+        // A root with a snapshot, as the server sends one.
+        roots: [{ ...solidWorksProject.cad!.roots[0]!, ...root }],
+      },
+    };
+    return find(
+      render(false, synced),
+      (props) => typeof props.children === "string" && props.children.startsWith("Synced "),
+    ).map((props) => props.children);
+  };
+
+  it("is when the last sync succeeded, not when the snapshot it kept was made (1)", () => {
+    hooks.reset();
+    const [line] = rootLine({ syncedAt: "2026-09-07T10:30:00Z" });
+    expect(line).toContain(new Date("2026-09-07T10:30:00Z").toLocaleString());
+    expect(line).not.toContain(new Date(snapshot.createdAt).toLocaleString());
+  });
+
+  it("is when the snapshot was made, for a root synced before that was recorded (2)", () => {
+    hooks.reset();
+    const [line] = rootLine({});
+    expect(line).toContain(new Date(snapshot.createdAt).toLocaleString());
+  });
+});
+
 describe("manual CAD project controls", () => {
   it("honors the retry deadline without retrying automatically or disabling local settings", async () => {
     hooks.reset();
