@@ -22,6 +22,8 @@ export interface ThreadTitlePromptInput {
   message: string;
   previousTitle?: string | undefined;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  /** The thread's project, which is also the CAD model's name. */
+  projectTitle?: string | undefined;
 }
 
 // Keep shared editorial rules in these two prompts in sync. Regeneration
@@ -46,7 +48,9 @@ Editorial rules:
 - For research, name the question domain rather than the requested research process.
 - Do not claim the work is complete.
 - Do not copy and truncate the user's message.
-- Do not repeat the project's or model's name (for example "Elevator cascade"); the sidebar already groups threads under the project. Name the task instead, such as "Motor cradle review".
+- The project is the CAD model the thread is about. "This design", "this assembly", and "the model" mean the project.
+- When the request names a part or subsystem, title that and leave out the project name, such as "Motor cradle review".
+- When the request names nothing more specific than the whole design, use the project name and the task, such as "Disc transfer design review".
 - Avoid quotes, labels, filler, and trailing punctuation.
 - Use attached images as primary context for UI issues.
 - When a URL or attachment is the only source of the subject, use available tools to inspect it. If it cannot be resolved, remain accurate rather than guessing.`;
@@ -74,7 +78,9 @@ Editorial rules:
 - For research, name the question domain rather than the research process.
 - Do not claim the work is complete.
 - Do not copy and truncate a thread message.
-- Do not repeat the project's or model's name (for example "Elevator cascade"); the sidebar already groups threads under the project. Name the task instead, such as "Motor cradle review".
+- The project is the CAD model the thread is about. "This design", "this assembly", and "the model" mean the project.
+- When the request names a part or subsystem, title that and leave out the project name, such as "Motor cradle review".
+- When the request names nothing more specific than the whole design, use the project name and the task, such as "Disc transfer design review".
 - Avoid quotes, labels, filler, and trailing punctuation.
 - Use attached images as primary context for UI issues.
 - When a URL or attachment is the only source of the subject, use available tools to inspect it. If it cannot be resolved, remain accurate rather than guessing.
@@ -103,6 +109,9 @@ function threadTitlePromptSuffix(input: ThreadTitlePromptInput): string {
   );
 
   let suffix = "";
+  if (input.projectTitle) {
+    suffix += `\n\nProject: ${JSON.stringify(input.projectTitle)}`;
+  }
   if (attachmentLines.length > 0) {
     suffix += `\n\nAttachment metadata:\n${limitSection(attachmentLines.join("\n"), 4_000)}`;
   }
