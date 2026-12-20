@@ -253,7 +253,8 @@ import {
 import { sanitizeThreadErrorMessage } from "~/rpc/transportError";
 import { RightPanelSheet } from "./RightPanelSheet";
 import { isSidebarEmbed } from "../embed/embedMode";
-import type { TurnSyncGateHandle, TurnSyncHold } from "../embed/TurnSyncGate";
+import type { TurnSyncHold } from "../embed/TurnSyncGate";
+import { turnSyncGateSlot } from "../embed/turnSyncGateSlot";
 import { useEmbedPanelSlot } from "../embed/EmbedPanelSlot";
 import { previewEnvironment } from "../state/preview";
 import { clampFileAttachmentUploadBytes } from "@cadsense/client-runtime/state/attachments";
@@ -361,6 +362,30 @@ const CadAutoPreview = lazy(() =>
 );
 // The sidebar's hold at Send. Only the browser extension's sidebar loads it.
 const TurnSyncGate = lazy(() => import("../embed/TurnSyncGate"));
+type ComposerSendContext = ReturnType<ChatComposerHandle["getSendContext"]>;
+/**
+ * A sidebar message as it stood when Send was pressed, while `TurnSyncGate` holds it: its text,
+ * attachments and model, and the thread and project it was written in. It sends as taken, and
+ * only there.
+ */
+interface HeldSubmission {
+  readonly threadKey: string;
+  readonly projectKey: string;
+  readonly context: ComposerSendContext;
+}
+/** Whether the composer (`live`) still holds exactly the draft that was taken at Send. */
+const composerStillHolds = (taken: ComposerSendContext, live: ComposerSendContext | undefined) => {
+  const ids = (items: ReadonlyArray<{ readonly id: string }>) =>
+    items.map((item) => item.id).join();
+  return (
+    live !== undefined &&
+    live.prompt === taken.prompt &&
+    ids(live.images) === ids(taken.images) &&
+    ids(live.files) === ids(taken.files) &&
+    ids(live.elementContexts) === ids(taken.elementContexts) &&
+    ids(live.previewAnnotations) === ids(taken.previewAnnotations)
+  );
+};
 const EMPTY_PENDING_FILE_PATHS: ReadonlySet<string> = new Set();
 const TYPE_TO_FOCUS_EDITABLE_SELECTOR = [
   "input",
@@ -746,20 +771,12 @@ function ChatViewContent(props: ChatViewProps) {
   const attachmentPreviewHandoffByMessageIdRef = useRef<Record<string, string[]>>({});
   const attachmentPreviewPromotionInFlightByMessageIdRef = useRef<Record<string, true>>({});
   const sendInFlightRef = useRef(false);
-  // In the sidebar, the gate that holds a message while it checks Onshape (`TurnSyncGate`), and
-  // what it holds the composer for.
-  const turnSyncGateRef = useRef<TurnSyncGateHandle | null>(null);
+  // In the sidebar, the gate that holds a message while it checks Onshape (`TurnSyncGate`), or a
+  // turn waiting for it to mount (`turnSyncGateSlot`), and what it holds the composer for.
+  const [turnSyncGate] = useState(() => turnSyncGateSlot(() => routeThreadKeyRef.current));
   const [turnSyncHold, setTurnSyncHold] = useState<TurnSyncHold>("none");
-  // A turn sent before the gate was mounted (its chunk loads lazily). It goes through the gate
-  // as soon as the gate is there, so no turn skips the check.
-  const turnSyncQueuedRef = useRef<(() => void) | null>(null);
-  const registerTurnSyncGate = useCallback((handle: TurnSyncGateHandle | null) => {
-    turnSyncGateRef.current = handle;
-    const queued = turnSyncQueuedRef.current;
-    if (handle === null || queued === null) return;
-    turnSyncQueuedRef.current = null;
-    queued();
-  }, []);
+  const registerTurnSyncGate = turnSyncGate.register;
+  const holdForTurnSync = turnSyncGate.hold;
   const feedbackUploadsInFlightRef = useRef(new Set<string>());
   const fallbackDraftProjectRef = draftThread
     ? scopeProjectRef(draftThread.environmentId, draftThread.projectId)
@@ -2582,10 +2599,20 @@ function ChatViewContent(props: ChatViewProps) {
           image: ComposerImageAttachment | null;
         }
       | { kind: "prompt"; text: string },
-    // The sidebar's gate already settled whether to sync first (`TurnSyncGate`).
-    syncChecked = false,
+    // The sidebar's message as it stood at Send, once its gate settled whether to sync first
+    // (`TurnSyncGate`). It sends instead of what the composer holds now.
+    held?: HeldSubmission,
   ) => {
     e?.preventDefault();
+    // Only to the thread and project it was written in. Otherwise it stays in its own composer.
+    if (
+      held &&
+      (held.threadKey !== routeThreadKey ||
+        !activeProject ||
+        held.projectKey !==
+          scopedProjectKey(scopeProjectRef(activeProject.environmentId, activeProject.id)))
+    )
+      return;
     const directAnnotation = direct?.kind === "annotation" ? direct : undefined;
     const directPrompt = direct?.kind === "prompt" ? direct.text : undefined;
     const notifyDirectAnnotationAttached = () => {
@@ -2628,7 +2655,7 @@ function ChatViewContent(props: ChatViewProps) {
       onAdvanceActivePendingUserInput();
       return;
     }
-    const sendCtx = composerRef.current?.getSendContext();
+    const sendCtx = held?.context ?? composerRef.current?.getSendContext();
     if (!sendCtx?.providerAvailable) {
       notifyDirectAnnotationAttached();
       return;
@@ -2680,10 +2707,12 @@ function ChatViewContent(props: ChatViewProps) {
             },
           ]
         : sendContextPreviewAnnotations;
-    const promptForSend = directPrompt ?? promptRef.current;
-    // The composer only empties when its own draft is what went out.
+    const promptForSend = directPrompt ?? held?.context.prompt ?? promptRef.current;
+    // The composer only empties when its own draft is what went out. A held message's composer
+    // may hold an edit made after Send, which is a draft of its own and stays.
     const clearSentComposerDraft = () => {
       if (directPrompt !== undefined) return;
+      if (held && !composerStillHolds(held.context, composerRef.current?.getSendContext())) return;
       promptRef.current = "";
       clearComposerDraftContent(composerDraftTarget);
       composerRef.current?.resetCursorState();
@@ -2794,18 +2823,21 @@ function ChatViewContent(props: ChatViewProps) {
       composerImages.length === 0 &&
       composerFiles.length === 0;
     // In the browser extension's sidebar, a turn first asks whether the Onshape model changed
-    // since its last sync. The gate holds the message and sends it again from here once that is
-    // settled. Before the gate is mounted, the send waits for it (`registerTurnSyncGate`).
-    if (isSidebarEmbed && !syncChecked && activeProject && (planFollowUp || hasSendableContent)) {
-      const gate = turnSyncGateRef.current;
-      if (gate)
-        gate.hold(
-          () => void onSendRef.current(undefined, submissionIntent, direct, true),
-          phase === "running",
-        );
-      else
-        turnSyncQueuedRef.current = () =>
-          void onSendRef.current(undefined, submissionIntent, direct);
+    // since its last sync. The message is taken as it stands now, with its thread and project:
+    // the gate holds it and sends it from here once that is settled (`holdForTurnSync`).
+    if (isSidebarEmbed && !held && activeProject && (planFollowUp || hasSendableContent)) {
+      const submission: HeldSubmission = {
+        threadKey: routeThreadKey,
+        projectKey: scopedProjectKey(
+          scopeProjectRef(activeProject.environmentId, activeProject.id),
+        ),
+        context: { ...sendCtx, prompt: promptForSend },
+      };
+      holdForTurnSync(
+        () => void onSendRef.current(undefined, submissionIntent, direct, submission),
+        phase === "running",
+        routeThreadKey,
+      );
       return;
     }
     if (planFollowUp && activeProposedPlan) {
@@ -3622,9 +3654,11 @@ function ChatViewContent(props: ChatViewProps) {
       }
       // A turn in the sidebar first asks whether the Onshape model changed, as `onSend` does.
       if (isSidebarEmbed && !syncChecked) {
-        const gate = turnSyncGateRef.current;
-        if (gate) gate.hold(() => void onImplementPlanInNewThreadRef.current(true), false);
-        else turnSyncQueuedRef.current = () => void onImplementPlanInNewThreadRef.current();
+        holdForTurnSync(
+          () => void onImplementPlanInNewThreadRef.current(true),
+          false,
+          routeThreadKeyRef.current,
+        );
         return;
       }
       const {
@@ -3988,14 +4022,15 @@ function ChatViewContent(props: ChatViewProps) {
     setDragActive: setIsWorkspaceFileDragActive,
     addFiles: (files) => composerRef.current?.addDroppedFiles(files),
   });
-  // The sidebar's hold at Send, in the composer's top drawer. One per thread.
+  // The sidebar's hold at Send, in the composer's top drawer. One per thread and project: a
+  // gate that goes away drops the message it held, which stays in its own composer.
   const replyRunning = phase === "running";
   const turnSyncDrawer = useMemo(
     () =>
       isSidebarEmbed && activeProject ? (
         <Suspense fallback={null}>
           <TurnSyncGate
-            key={activeThreadKey ?? "draft"}
+            key={`${activeThreadKey ?? "draft"} ${scopedProjectKey(scopeProjectRef(activeProject.environmentId, activeProject.id))}`}
             project={activeProject}
             replyRunning={replyRunning}
             onReady={registerTurnSyncGate}

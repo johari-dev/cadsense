@@ -670,6 +670,43 @@
     z-index: 0;
   }
 
+  /* The sidebar's sync drawer (TurnSyncGate.tsx) glides shut once its flow ends: its body's row
+     folds to nothing and its top padding goes, so the composer shrinks over a few frames and the
+     chat over it follows down instead of jumping. It eases out, so its last frames, the ones
+     that land the chat on the composer, are its smallest. CLOSE_MS there removes the drawer
+     40ms after these 160ms. */
+  .turn-sync-drawer-body {
+    display: grid;
+    grid-template-rows: 1fr;
+  }
+
+  .turn-sync-drawer[data-turn-sync="closing"] {
+    animation: turn-sync-drawer-close-top 160ms ease-out forwards;
+
+    & > .turn-sync-drawer-body {
+      animation: turn-sync-drawer-close 160ms ease-out forwards;
+    }
+  }
+
+  @keyframes turn-sync-drawer-close {
+    to {
+      grid-template-rows: 0fr;
+    }
+  }
+
+  @keyframes turn-sync-drawer-close-top {
+    to {
+      padding-top: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .turn-sync-drawer[data-turn-sync="closing"],
+    .turn-sync-drawer[data-turn-sync="closing"] > .turn-sync-drawer-body {
+      animation: none;
+    }
+  }
+
   :is(.chat-composer-drawer-surface, .chat-composer-top-drawer)[data-variant="error"] {
     --chat-composer-attached-outline: color-mix(in srgb, var(--error) 32%, transparent);
     --chat-composer-attached-tint: color-mix(in srgb, var(--error) 8%, transparent);

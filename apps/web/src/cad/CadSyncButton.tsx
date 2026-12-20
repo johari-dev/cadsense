@@ -208,7 +208,8 @@ export function CadSyncButton({
       if (toastId) toastManager.update(toastId, options);
       else toastManager.add(options);
     };
-    if (outcome.status !== "failed" && outcome.status !== "succeeded") {
+    // Cancelled, or over with no outcome the server kept (`useCadSync`): nothing to say.
+    if (outcome === null || (outcome.status !== "failed" && outcome.status !== "succeeded")) {
       if (toastId) toastManager.close(toastId);
       return;
     }
@@ -257,13 +258,13 @@ export function CadSyncButton({
     setDiscovering(true);
     const { outcome, project: after } = await started.settled;
     setDiscovering(false);
-    if (outcome.status === "failed")
+    if (outcome?.status === "failed")
       toastManager.add({
         type: "error",
         title: "Could not sync CAD",
         description: outcome.reason ?? "The CAD catalog could not be refreshed.",
       });
-    if (outcome.status !== "succeeded") return;
+    if (outcome?.status !== "succeeded") return;
     // The refreshed catalog now says which kind the linked element is, so the sync can start.
     const root = cadSyncTarget(after, rootId);
     if (root) void sync(root, after);

@@ -14,7 +14,7 @@
  * relay is half of what attach mode is for, and a run that skipped it would pass without it.
  * `--onshape-configuration` is a second configuration of that tab, as Onshape writes one in a
  * link's `configuration` parameter. Its default is one of `pnpm e2e:attach`'s document.
- * `--only turn-sync` runs step 8 alone, which has a browser and a base dir of its own.
+ * `--only turn-sync` runs steps 8 and 9 alone, which have a browser and a base dir of their own.
  *
  * The real desktop app is Electron and needs a display, so the stand-in does what the desktop
  * does for its server and nothing else: it starts `apps/server/src/bin.ts` with the desktop's
@@ -75,6 +75,20 @@
  *    nothing. The browser holds back each turn it sends, so no agent runs: this script rewrites
  *    the turn's command, on its way to the server, to name a thread that does not exist, and the
  *    server refuses it.
+ *    The drawer's layout, with `layout-shifts.ts` recording the sidebar's app: the step writes a
+ *    chat of ten messages into the model's read tables, which the sidebar opens. The flows above
+ *    run at 420 px; at 360 px, over that chat, Escape closes the question, Yes starts a sync whose
+ *    Onshape reads this script holds past 10 seconds ("Send now" shows), Retry syncs again, and No
+ *    sends from the failed note. The check's read is held 1.5 seconds, so "Checking" shows. The
+ *    drawer must keep one height through each flow and never close and reopen within one, the
+ *    chat must glide, not jump, as the drawer closes on Escape, and the sidebar's total layout
+ *    shift must stay under `TURN_SYNC_SHIFT_LIMIT`.
+ * 9. On step 8's sidebar, after its layout checks (`sendJourneys`): a message sends as it stood
+ *    at Send, and text typed after stays a draft; a message whose thread is left before it sends
+ *    never sends and stays that thread's draft; No, Yes (by Enter), and Yes followed by the next
+ *    change, each against an Onshape revision of its own, with what the server recorded: no sync
+ *    for No, a sync that ended before the message for Yes, and a question again, with no sync
+ *    before the click, at the change after a Yes. `--only turn-sync` runs it with step 8.
  *
  * The profile is signed out of Onshape, and the run never signs in. No agent runs, so it spends
  * nothing of a Claude or Codex plan.
@@ -102,6 +116,14 @@
  *   turn-sync-syncing.png     the drawer while the sync runs, when the run catches it
  *   turn-sync-failed.png      the drawer after the sync failed and the message went out
  *   turn-sync-desktop.png     the desktop layout after the same kind of message, with no question
+ *   turn-sync-asking-360.png  the question at 360 px, over the written chat
+ *   turn-sync-slow-360.png    the sync past 10 seconds, with "Send now"
+ *   turn-sync-failed-360.png  the failed note at 360 px
+ *   journey-taken-360.png     step 9: after No, the composer holding the text typed after Send
+ *   journey-yes-360.png      step 9: the drawer after Enter's sync failed and the message went
+ *   journey-asks-again-360.png  step 9: the question again at the change after a Yes
+ *   layout-shifts-turn-sync.json  step 8's layout shifts and composer samples, raw
+ *   layout-shifts-turn-sync.txt   the same, ranked by element, with the chat's moves
  *   turn-sync-base/           step 8's base dir, with its server log, host log and database
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
@@ -128,12 +150,21 @@ import type { BrowserContext, FrameLocator, Page, Route } from "playwright-core"
 
 import { launchWithExtension } from "./chromium.ts";
 import { extensionId } from "./install-host.ts";
+import {
+  chatMoves,
+  dragSidebar,
+  drawerFlows,
+  rankShiftSources,
+  recordLayoutShifts,
+  totalShift,
+  type LayoutShiftRecording,
+} from "./layout-shifts.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
-    /** "turn-sync" runs step 8 alone. */
+    /** "turn-sync" runs steps 8 and 9 alone. */
     only: { type: "string" },
     file: { type: "string", default: "../server/src/localCad/testFixtures/dm1-id-214.stp" },
     /** A public Onshape tab to open the sidebar on, and to read through. Required. */
@@ -191,6 +222,31 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 const LIST_FADE_MS = 1_000;
 /** How long an open page is left alone to see that it sends its server nothing. */
 const IDLE_MS = 20_000;
+/** How long step 8 holds Onshape's answer to the check: past the drawer's half second. */
+const CHECK_ANSWER_MS = 1_500;
+/** How long step 8 holds Onshape's answers during a slow sync: past "Send now"'s 10 seconds. */
+const SLOW_SYNC_MS = 13_000;
+/**
+ * The longest move between two frames the chat may make while the drawer closes over it. The
+ * drawer is about 93 px tall: closing at once moved the chat that far in one frame.
+ */
+const CHAT_STEP_LIMIT_PX = 30;
+/**
+ * The most layout shift step 8's sidebar may add up. A run measured 1.08 once the drawer kept
+ * one height, against 1.32 before; the limit leaves a margin for timing. Most of what is left
+ * comes from this run itself: the error banner of each refused turn, and the server's restarts.
+ */
+const TURN_SYNC_SHIFT_LIMIT = 1.25;
+/** The chat step 8 writes into the sidebar model's read tables, to check the drawer over. */
+const SEEDED_THREAD = {
+  id: NodeCrypto.randomUUID(),
+  title: "Roller layout check",
+  messages: Array.from({ length: 10 }, (_, index) =>
+    index % 2 === 0
+      ? `Question ${index / 2 + 1}: how thick is the roller's wall at the bearing seat, and does it clear the frame?`
+      : `Answer ${(index + 1) / 2}: the wall is 3 mm at the bearing seat. It clears the frame by 4 mm on each side. The bearing sits flush with the end face, and the shaft runs the full length. Nothing here needs a change.`,
+  ),
+};
 
 // --- The stand-in desktop -----------------------------------------------------------------------
 
@@ -312,6 +368,7 @@ const shell = async (desktop: Desktop) =>
       };
       readonly cad?: {
         readonly lastOutcome?: {
+          readonly operationId?: string;
           readonly apiCalls?: { readonly route?: string };
           readonly kind?: string;
           readonly status?: string;
@@ -551,6 +608,247 @@ async function desktopFirst(onshapeUrl: string) {
     await coldDesktop?.close().catch(() => undefined);
   }
 }
+
+/**
+ * 9. What a message sends, and the Yes and No journeys, on step 8's sidebar in the seeded
+ * chat at 360 px. Onshape's answer to each check is a revision named here (`answerWith`), so each
+ * journey meets a change it has not met before. Syncs fail, signed out, so a journey asserts what
+ * the server recorded (a sync's outcome) and when each turn went out.
+ *
+ * - Taken at Send: text typed in the half second before the drawer shows is not sent, and stays
+ *   in the composer.
+ * - Left behind: a message whose thread is left while it is checked never sends, and is still in
+ *   that thread's composer on return.
+ * - No: sends with no sync; the same revision then sends without asking; a new one asks again.
+ * - Enter on the question is Yes: a sync runs, and the message sends after it ended.
+ * - Asks every time: after a Yes, the next change asks again, and nothing syncs before a click.
+ */
+async function sendJourneys(step: {
+  readonly tab: Page;
+  readonly sidebar: FrameLocator;
+  readonly composer: ReturnType<FrameLocator["locator"]>;
+  readonly drawer: (state: string) => ReturnType<FrameLocator["locator"]>;
+  readonly turns: ReadonlyArray<{ readonly at: number; readonly text: string }>;
+  readonly turnWith: (
+    text: string,
+    limitMs: number,
+  ) => Promise<{ readonly at: number; readonly text: string } | null>;
+  readonly model: string;
+  readonly desktop: Desktop;
+  readonly answerWith: (revision: string) => void;
+  readonly shot: (page: Page, name: string) => Promise<unknown>;
+}) {
+  const { tab, sidebar, composer, drawer, turns, turnWith } = step;
+  const editor = composer.locator("[contenteditable]");
+  const draft = async () => (await editor.innerText()).trim();
+  /** Empties the composer and types `text`. Pressing Enter is left to the journey. */
+  const typeFresh = async (text: string) => {
+    await editor.click({ timeout: 60_000 });
+    await editor.press("ControlOrMeta+a");
+    await editor.press("Backspace");
+    await editor.pressSequentially(text);
+  };
+  /** The model's last outcome, as the server holds it. */
+  const server = async () => {
+    const found = (await shell(step.desktop)).projects.find((project) => project.id === step.model);
+    return {
+      completedAt: Date.parse(found?.cad?.lastOutcome?.completedAt ?? "") || 0,
+      kind: found?.cad?.lastOutcome?.kind,
+      operationId: found?.cad?.lastOutcome?.operationId,
+    };
+  };
+  /**
+   * The end of the next sync the server records after the outcome of operation `before`, waiting
+   * for it, or 0. The sync is told by its operation id, not by a time, so no slack lets an older
+   * sync count. Its end is the server's own `completedAt`, in milliseconds of this machine's
+   * clock, the clock `turns` are stamped with: the page sends a held message only once it has the
+   * outcome, so the turn's time is never before that end.
+   */
+  const syncEndedAfter = async (before: string | undefined) => {
+    for (let waited = 0; waited < 120_000; waited += 250) {
+      const now = await server();
+      if (now.kind === "sync" && now.operationId !== before) return now.completedAt;
+      await sleep(250);
+    }
+    return 0;
+  };
+  /**
+   * Waits for the question; whether it showed. Then a moment more: the composer is held as the
+   * question shows, and a click in the same frame can land where its buttons were.
+   */
+  const asked = (timeout = 30_000) =>
+    drawer("asking")
+      .waitFor({ timeout })
+      .then(
+        async () => {
+          await sleep(300);
+          return true;
+        },
+        () => false,
+      );
+  /** Lets a failed note from the journey before go, so the next one starts from nothing. */
+  const settle = async () => {
+    await drawer("failed")
+      .getByRole("button", { name: "Dismiss" })
+      .click({ timeout: 2_000 })
+      .catch(() => undefined);
+    await sleep(800);
+  };
+
+  // Taken at Send: the drawer shows only past half a second, and the composer stays editable
+  // until then. Text typed in that time is a draft of its own.
+  {
+    step.answerWith("9".repeat(24));
+    await typeFresh("Taken at send: the original question.");
+    await editor.press("Enter");
+    await editor.pressSequentially(" EDITED", { delay: 0 });
+    const editLanded = (await draft()).includes("EDITED");
+    const askedTaken = await asked();
+    await drawer("asking").getByRole("button", { name: "No" }).click({ timeout: 10_000 });
+    const sent = await turnWith("Taken at send:", 30_000);
+    await sleep(1_000);
+    const left = await draft();
+    await step.shot(tab, "journey-taken-360.png");
+    seen.journeyTaken = { editLanded, askedTaken, sent: sent?.text ?? null, left };
+    checks["step 9: a message sends as it stood at Send, and an edit typed after stays a draft"] =
+      editLanded &&
+      askedTaken &&
+      sent !== null &&
+      sent.text.includes("the original question.") &&
+      !sent.text.includes("EDITED") &&
+      left.includes("EDITED");
+    await settle();
+  }
+
+  // Left behind: the thread changes while the check runs. The check then says "unchanged",
+  // which would send at once.
+  {
+    step.answerWith("0".repeat(24));
+    const text = "Left behind: this stays in its thread.";
+    await typeFresh(text);
+    await editor.press("Enter");
+    await sidebar.getByRole("button", { name: "New thread" }).click({ timeout: 5_000 });
+    await sleep(4_000);
+    const sentAnyway = turns.some((turn) => turn.text.includes("Left behind:"));
+    await sidebar.locator('[data-embed-tab="threads"]').click({ timeout: 60_000 });
+    await sidebar
+      .locator('[data-embed-panel="threads"] [data-thread-item]', { hasText: SEEDED_THREAD.title })
+      .locator('[data-testid^="thread-title-"]')
+      .click({ timeout: 60_000 });
+    await sidebar
+      .locator('[data-message-role="assistant"]', { hasText: "Answer 5:" })
+      .waitFor({ timeout: 60_000 });
+    await sleep(1_000);
+    const kept = await draft();
+    seen.journeyLeftBehind = { sentAnyway, kept };
+    checks[
+      "step 9: a message whose thread is left before it sends never sends, and stays its draft"
+    ] = !sentAnyway && kept.includes(text);
+  }
+
+  // No: nothing syncs, the same revision is not asked about again, and the next one is.
+  {
+    step.answerWith("1".repeat(24));
+    const before = (await server()).completedAt;
+    await typeFresh("No journey: first.");
+    await editor.press("Enter");
+    const askedFirst = await asked();
+    await drawer("asking").getByRole("button", { name: "No" }).click({ timeout: 10_000 });
+    const first = await turnWith("No journey: first.", 30_000);
+    await sleep(1_000);
+    await typeFresh("No journey: same revision.");
+    await editor.press("Enter");
+    const again = await turnWith("No journey: same revision.", 30_000);
+    const askedAgain = (await drawer("asking").count()) > 0;
+    const synced = (await server()).completedAt !== before;
+    step.answerWith("2".repeat(24));
+    await typeFresh("No journey: a new revision.");
+    await editor.press("Enter");
+    const askedNew = await asked();
+    await tab.keyboard.press("Escape");
+    await drawer("asking").waitFor({ state: "detached", timeout: 10_000 });
+    seen.journeyNo = {
+      askedFirst,
+      first: first !== null,
+      again: again !== null,
+      askedAgain,
+      synced,
+      askedNew,
+    };
+    checks[
+      "step 9: No sends with no sync, asks nothing more of that revision, and asks of the next"
+    ] = askedFirst && first !== null && again !== null && !askedAgain && !synced && askedNew;
+    await settle();
+  }
+
+  // Enter on the question means Yes: a sync runs, and the message goes after it ended.
+  {
+    step.answerWith("3".repeat(24));
+    await typeFresh("Yes journey: sync first.");
+    await editor.press("Enter");
+    const askedYes = await asked();
+    const before = (await server()).operationId;
+    // Focus in the sidebar's app, off any button, whose own Enter would press it.
+    await drawer("asking").getByText("Onshape has changes").click({ timeout: 10_000 });
+    await tab.keyboard.press("Enter");
+    const sent = await turnWith("Yes journey:", 120_000);
+    const ended = await syncEndedAfter(before);
+    await drawer("failed")
+      .waitFor({ timeout: 30_000 })
+      .catch(() => undefined);
+    await step.shot(tab, "journey-yes-360.png");
+    seen.journeyYes = { askedYes, before, ended, sentAt: sent?.at ?? null };
+    checks["step 9: Enter on the question syncs, and the message sends after the sync ended"] =
+      askedYes && ended > 0 && sent !== null && sent.at >= ended;
+    await settle();
+  }
+
+  // Asks every time: a Yes covers its own sync only. The next change asks again, and nothing
+  // syncs before the click.
+  {
+    step.answerWith("4".repeat(24));
+    await typeFresh("Asks every time: first.");
+    await editor.press("Enter");
+    const askedFirst = await asked();
+    const beforeYes = (await server()).operationId;
+    await drawer("asking").getByRole("button", { name: "Yes" }).click({ timeout: 10_000 });
+    const first = await turnWith("Asks every time: first.", 120_000);
+    const firstEnded = await syncEndedAfter(beforeYes);
+    await settle();
+    step.answerWith("5".repeat(24));
+    const before = (await server()).completedAt;
+    await typeFresh("Asks every time: next change.");
+    await editor.press("Enter");
+    const askedNext = await asked();
+    const syncedUnasked = (await server()).completedAt !== before;
+    const sentUnasked = turns.some((turn) => turn.text.includes("Asks every time: next change."));
+    await step.shot(tab, "journey-asks-again-360.png");
+    await drawer("asking").getByRole("button", { name: "No" }).click({ timeout: 10_000 });
+    const next = await turnWith("Asks every time: next change.", 30_000);
+    seen.journeyAsksAgain = {
+      askedFirst,
+      firstEnded,
+      firstAt: first?.at,
+      askedNext,
+      syncedUnasked,
+      sentUnasked,
+      nextAt: next?.at,
+    };
+    checks[
+      "step 9: after a Yes, the next change asks again, and nothing syncs or sends before the click"
+    ] =
+      askedFirst &&
+      first !== null &&
+      firstEnded > 0 &&
+      first.at >= firstEnded &&
+      askedNext &&
+      !syncedUnasked &&
+      !sentUnasked &&
+      next !== null;
+    await settle();
+  }
+}
+
 /**
  * 8. The sidebar's check before a message, with a desktop, browser and base dir of its own (see
  * the list at the top). Returns nothing: it records its checks in `checks`.
@@ -560,12 +858,16 @@ async function turnSyncInSidebar(onshapeUrl: string) {
   const dbPath = NodePath.join(base.dir, "userdata", "state.sqlite");
   let turnBrowser: BrowserContext | null = null;
   let turnDesktop: Desktop | null = null;
+  let layout: LayoutShiftRecording | null = null;
   const shot = (page: Page, name: string) =>
     page.screenshot({ path: NodePath.join(out, name), timeout: 60_000 }).catch(() => undefined);
   try {
     turnDesktop = await startDesktop(base);
     const { port, token } = turnDesktop;
     turnBrowser = await launchWithExtension({ runtimeFile: base.runtimeFile });
+    // What moves in the sidebar's app while the drawer opens, changes and closes.
+    const recording = await recordLayoutShifts(turnBrowser, out);
+    layout = recording;
     /**
      * Each turn a page sent, with its text and when. The command goes on with a thread id no
      * thread has, and no bootstrap, so the server refuses it and no agent runs.
@@ -624,11 +926,14 @@ async function turnSyncInSidebar(onshapeUrl: string) {
       NodeFS.existsSync(base.hostLog) ? NodeFS.readFileSync(base.hostLog, "utf8") : "";
 
     const tab = turnBrowser.pages()[0] ?? (await turnBrowser.newPage());
+    recording.label(tab, "onshape sidebar");
     await tab.setViewportSize({ width: 1440, height: 900 });
     await tab.goto(onshapeUrl, { waitUntil: "domcontentloaded" });
     await tab.waitForFunction(() => document.title.includes(" | "), null, { timeout: 120_000 });
     await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
     await tab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
+    // The drawer is checked at the two widths the sidebar is used at most.
+    await dragSidebar(tab, 420);
     const sidebar = tab.frameLocator("#cadsense-poc-panel iframe").frameLocator("#app");
     // Signed out, the first download ends asking to sign in. The model and its catalog exist.
     await sidebar
@@ -659,17 +964,38 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     // The browser then answers the check's read with that revision, as a signed-in browser is
     // answered. Routed for the whole browser, so the read is caught whichever part of the
     // extension makes it: the tab, or the background service worker. Only this run's browser
-    // sees the answer; the read still goes server, host, extension.
+    // sees the answer; the read still goes server, host, extension. The answer waits
+    // `CHECK_ANSWER_MS`, so the drawer shows its "Checking" state, which waits half a second.
+    // Step 9 sets `answeredRevision` to stand for later edits in Onshape.
     const revisionReads: string[] = [];
+    let answeredRevision = current;
     await turnBrowser.route(
       (url) => url.pathname.endsWith("/currentmicroversion"),
-      (route) => {
+      async (route) => {
         revisionReads.push(new URL(route.request().url()).pathname);
+        const microversion = answeredRevision;
+        await sleep(CHECK_ANSWER_MS);
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify({ microversion: current }),
+          body: JSON.stringify({ microversion }),
         });
+      },
+    );
+    // While `slowSync` is on, Onshape's answers to every other API call wait `SLOW_SYNC_MS`, so a
+    // sync runs past the point where the drawer offers "Send now".
+    let slowSync = false;
+    await turnBrowser.route(
+      // Not the session read, which the server gives up on after five seconds.
+      (url) =>
+        slowSync &&
+        url.hostname === "cad.onshape.com" &&
+        url.pathname.startsWith("/api/") &&
+        !url.pathname.endsWith("/currentmicroversion") &&
+        !url.pathname.endsWith("/users/sessioninfo"),
+      async (route) => {
+        await sleep(SLOW_SYNC_MS);
+        return route.fallback();
       },
     );
 
@@ -714,6 +1040,30 @@ async function turnSyncInSidebar(onshapeUrl: string) {
           JSON.stringify({ ...cad, roots: [root], operation: null, lastOutcome: null }),
           model.id,
         );
+        // A chat of the model with a transcript taller than the sidebar, written into the
+        // server's read tables once: the drawer is also checked over a chat at its end.
+        const seeded = db
+          .prepare("SELECT count(*) AS threads FROM projection_threads WHERE thread_id = ?")
+          .get(SEEDED_THREAD.id);
+        if (seeded?.threads === 0) {
+          const at = (minute: number) => new Date(Date.UTC(2026, 0, 1, 12, minute)).toISOString();
+          // The thread takes the model's own default AI, as a new thread does.
+          db.prepare(
+            "INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at, runtime_mode, interaction_mode, model_selection_json, latest_user_message_at, pending_approval_count, pending_user_input_count, has_actionable_proposed_plan) SELECT ?, project_id, ?, ?, ?, 'auto', 'default', default_model_selection_json, ?, 0, 0, 0 FROM projection_projects WHERE project_id = ?",
+          ).run(SEEDED_THREAD.id, SEEDED_THREAD.title, at(0), at(20), at(18), model.id);
+          const insert = db.prepare(
+            "INSERT INTO projection_thread_messages (message_id, thread_id, role, text, is_streaming, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+          );
+          for (const [index, text] of SEEDED_THREAD.messages.entries())
+            insert.run(
+              NodeCrypto.randomUUID(),
+              SEEDED_THREAD.id,
+              index % 2 === 0 ? "user" : "assistant",
+              text,
+              at(index * 2),
+              at(index * 2),
+            );
+        }
       } finally {
         db.close();
       }
@@ -786,8 +1136,22 @@ async function turnSyncInSidebar(onshapeUrl: string) {
           .match(/onshape call \S+: GET \S*\/currentmicroversion/g) ?? []
       ).length;
 
+    /**
+     * Waits until the sidebar's drawer has shown `state` since `since` (a wall-clock time), as
+     * the composer samples saw it: a state that lasts a frame is seen too. Whether it showed.
+     */
+    const drawerShown = async (state: string, since: number, limitMs: number) => {
+      const shown = () =>
+        recording
+          .composer("onshape sidebar")
+          .some((sample) => sample.drawer === state && sample.at >= since);
+      for (let waited = 0; !shown() && waited < limitMs; waited += 100) await sleep(100);
+      return shown();
+    };
+
     // Up to date: the message goes out with no question.
     await withSnapshotAt(current);
+    recording.phase("step 8: up to date, 420 px");
     let logFrom = logged().length;
     let asked = false;
     await send("Up to date: is the wall thick enough?");
@@ -810,6 +1174,7 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     // Stale: Onshape has a revision the model was not synced at.
     const stale = "0".repeat(24);
     const restarted = await withSnapshotAt(stale);
+    recording.phase("step 8: stale, Yes, failed, 420 px");
     logFrom = logged().length;
     await send("Stale: check the wall again.");
     await drawer("asking").waitFor({ timeout: 60_000 });
@@ -826,7 +1191,10 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     seen.turnSyncAnswers = answers;
     checks["step 8: the question offers Yes and No only"] =
       answers.map((label) => label.trim()).join(",") === "Yes,No";
-    const yesAt = Date.now();
+    // The sync Yes starts is the first outcome after this one (see `syncEndedAfter`).
+    const outcomeBefore = (await shell(restarted)).projects.find(
+      (project) => project.id === model.id,
+    )?.cad?.lastOutcome?.operationId;
     await drawer("asking").getByRole("button", { name: "Yes" }).click();
     const syncing = await drawer("syncing")
       .waitFor({ timeout: 5_000 })
@@ -847,15 +1215,96 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     const failedText = (await drawer("failed").isVisible())
       ? await drawer("failed").innerText()
       : "";
-    seen.turnSyncStale = { syncing, outcome, sentAt: sentStale?.at ?? null, yesAt, failedText };
+    seen.turnSyncStale = {
+      syncing,
+      outcome,
+      outcomeBefore,
+      sentAt: sentStale?.at ?? null,
+      failedText,
+    };
     checks["step 8: Yes syncs through the tab, and the message sends after the sync ended"] =
       outcome?.kind === "sync" &&
+      outcome.operationId !== outcomeBefore &&
       sentStale !== null &&
-      outcomeAt >= yesAt - 1_000 &&
-      sentStale.at >= outcomeAt - 1_000;
+      sentStale.at >= outcomeAt;
     checks["step 8: the failed sync's drawer says the message went with the last synced model"] =
       failedText.includes("Could not sync.") &&
       failedText.includes("Sent with the last synced model.");
+
+    // At 360 px, over the seeded chat at its end. Escape on the question closes the drawer with
+    // nothing sent. Then Yes starts a sync that runs past 10 seconds, which offers "Send now", and
+    // fails; Retry syncs again, and fails again. Then a message sent while the failed note shows:
+    // the drawer goes from the note to the check and the question without closing, and No sends.
+    recording.phase("step 8: drag to 360 px, open the seeded chat");
+    await dragSidebar(tab, 360);
+    await sidebar.locator('[data-embed-tab="threads"]').click({ timeout: 60_000 });
+    await sidebar
+      .locator('[data-embed-panel="threads"] [data-thread-item]', { hasText: SEEDED_THREAD.title })
+      .locator('[data-testid^="thread-title-"]')
+      .click({ timeout: 60_000 });
+    await sidebar
+      .locator('[data-message-role="assistant"]', { hasText: "Answer 5:" })
+      .waitFor({ timeout: 60_000 });
+    await sleep(1_000);
+    recording.phase("step 8: seeded chat, stale, Escape, 360 px");
+    const narrowFrom = Date.now();
+    await send("Narrow: and the bolts?");
+    await drawer("asking").waitFor({ timeout: 60_000 });
+    await sleep(300);
+    await shot(tab, "turn-sync-asking-360.png");
+    await tab.keyboard.press("Escape");
+    const escaped = await drawer("asking")
+      .waitFor({ state: "detached", timeout: 10_000 })
+      .then(
+        () => !turns.some((turn) => turn.text.includes("Narrow:")),
+        () => false,
+      );
+    await sleep(1_000);
+    recording.phase("step 8: seeded chat, stale, Yes, slow sync, failed, Retry, 360 px");
+    await send("Narrow: and the bolts?");
+    await drawer("asking").waitFor({ timeout: 60_000 });
+    slowSync = true;
+    await drawer("asking").getByRole("button", { name: "Yes" }).click();
+    const sendNowShown = await drawer("syncing")
+      .getByRole("button", { name: "Send now" })
+      .waitFor({ timeout: 30_000 })
+      .then(
+        () => true,
+        () => false,
+      );
+    await shot(tab, "turn-sync-slow-360.png");
+    slowSync = false;
+    await drawer("failed").waitFor({ timeout: 60_000 });
+    await sleep(300);
+    await shot(tab, "turn-sync-failed-360.png");
+    const retryFrom = Date.now();
+    await drawer("failed").getByRole("button", { name: "Retry" }).click();
+    const retried =
+      (await drawerShown("syncing", retryFrom, 10_000)) &&
+      (await drawerShown("failed", retryFrom, 60_000));
+    await sleep(1_000);
+    recording.phase("step 8: seeded chat, from the failed note, No, 360 px");
+    await send("Narrow again: and the nuts?");
+    await drawer("asking").waitFor({ timeout: 60_000 });
+    await drawer("asking").getByRole("button", { name: "No" }).click();
+    const sentAfterNo = (await turnWith("Narrow again:", 30_000)) !== null;
+    await sleep(1_500);
+    const narrowStates = new Set(
+      recording
+        .composer("onshape sidebar")
+        .filter((sample) => sample.at >= narrowFrom)
+        .map((sample) => sample.drawer),
+    );
+    seen.turnSyncNarrow = { escaped, sendNowShown, retried, sentAfterNo };
+    checks[
+      "step 8: at 360 px over a chat the drawer asks, closes on Escape, syncs, offers Send now, fails, retries, and sends on No"
+    ] =
+      escaped &&
+      sendNowShown &&
+      retried &&
+      sentAfterNo &&
+      ["checking", "asking", "syncing", "failed"].every((state) => narrowStates.has(state));
+    recording.phase("step 8: desktop layout");
 
     // The desktop layout: a plain tab on the server, on the same model, never asks.
     const sidebarApp = tab
@@ -863,7 +1312,9 @@ async function turnSyncInSidebar(onshapeUrl: string) {
       .find((frame) => frame.url().startsWith(restarted.httpUrl.replace(/\/$/, "")));
     const threadPath = sidebarApp ? new URL(sidebarApp.url()).pathname : "/";
     const desktopTab = await turnBrowser.newPage();
-    await desktopTab.setViewportSize({ width: 1280, height: 800 });
+    recording.label(desktopTab, "desktop");
+    // At the browser's own size: a smaller one would shrink the window under the Onshape tab,
+    // whose sidebar then loses clicks (see `launchWithExtension`).
     await desktopTab.goto(
       embeddedAppUrl({
         server: restarted.httpUrl,
@@ -883,6 +1334,55 @@ async function turnSyncInSidebar(onshapeUrl: string) {
     await desktopTab.screenshot({ path: NodePath.join(out, "turn-sync-desktop.png") });
     checks["step 8: the desktop layout sends at once and never shows the prompt or checks"] =
       sentDesktop !== null && !desktopAsked && checksSince(desktopLogFrom) === 0;
+
+    // The drawer's heights in each flow, and what moved in the sidebar.
+    const flows = drawerFlows(recording.composer("onshape sidebar"));
+    const sidebarShifts = recording.shifts("onshape sidebar");
+    const moves = chatMoves(recording.composer("onshape sidebar"));
+    // The drawer closing on Escape over the seeded chat, with nothing sent: the chat follows the
+    // composer down. One step of the whole drawer's height is a jump.
+    const escapeClose = moves.filter((move) => move.shrank && move.phase.includes("Escape"));
+    seen.turnSyncLayout = {
+      flows,
+      chatMoves: moves,
+      sidebarShift: totalShift(sidebarShifts),
+      desktopShift: totalShift(recording.shifts("desktop")),
+      ranked: rankShiftSources(sidebarShifts).slice(0, 12),
+    };
+    const widths = (low: number, high: number) =>
+      flows.some((flow) => flow.viewportWidth >= low && flow.viewportWidth <= high);
+    checks["step 8: the drawer keeps one height through each flow, at 420 and 360 px"] =
+      widths(400, 420) &&
+      widths(340, 360) &&
+      flows.every(
+        (flow) =>
+          Math.max(...flow.heights) - Math.min(...flow.heights) <= 1 &&
+          flow.reopenedAfterMs === undefined,
+      );
+    checks["step 8: when the drawer closes over a chat, the chat glides down with no jump"] =
+      escapeClose.length > 0 &&
+      escapeClose.every((move) => move.largestStep <= CHAT_STEP_LIMIT_PX) &&
+      escapeClose.reduce((sum, move) => sum + move.net, 0) > 0;
+    checks[
+      `step 8: the sidebar's layout shift stays at or under ${TURN_SYNC_SHIFT_LIMIT} for the whole step`
+    ] = totalShift(sidebarShifts) <= TURN_SYNC_SHIFT_LIMIT;
+
+    // Step 9 runs after step 8's layout checks, on the same sidebar, back in the seeded chat.
+    await tab.bringToFront();
+    checks["step 9: the step finished"] = false;
+    await sendJourneys({
+      tab,
+      sidebar,
+      composer,
+      drawer,
+      turns,
+      turnWith,
+      model: model.id,
+      desktop: restarted,
+      answerWith: (revision) => (answeredRevision = revision),
+      shot,
+    });
+    checks["step 9: the step finished"] = true;
   } catch (cause) {
     checks["step 8: the step finished"] = false;
     console.error(cause);
@@ -891,6 +1391,7 @@ async function turnSyncInSidebar(onshapeUrl: string) {
         .screenshot({ path: NodePath.join(out, `turn-sync-failed-${index}.png`), timeout: 30_000 })
         .catch(() => {});
   } finally {
+    layout?.write("layout-shifts-turn-sync");
     await turnBrowser?.close().catch(() => undefined);
     await turnDesktop?.close().catch(() => undefined);
   }
