@@ -336,7 +336,9 @@ export function CadProjectSettings({
               ) : null}
               <p className="text-xs text-muted-foreground">
                 {root.current
-                  ? `${copy.synced} ${timestamp(root.current.createdAt)} · ${size(root.current.assetBytes + root.current.manifestBytes)}`
+                  ? // When the last sync succeeded. The snapshot's own time is older after a sync
+                    // that found nothing changed, and is all a root from before `syncedAt` has.
+                    `${copy.synced} ${timestamp(root.syncedAt ?? root.current.createdAt)} · ${size(root.current.assetBytes + root.current.manifestBytes)}`
                   : copy.missing}
               </p>
               {root.rollback ? (

@@ -128,7 +128,7 @@ export function CadViewChanges({
   const summary = changes.map((group) => CHANGES[group.kind].summary(group.ids.length));
   const chipLabel = changeCount
     ? summary.slice(0, 2).join(" · ") + (summary.length > 2 ? ` +${summary.length - 2}` : "")
-    : `${partCount} parts`;
+    : `${partCount} ${partCount === 1 ? "part" : "parts"}`;
 
   return (
     <div

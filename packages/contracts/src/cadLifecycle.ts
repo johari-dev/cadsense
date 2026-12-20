@@ -68,6 +68,14 @@ export const CadRootLineage = Schema.Struct({
   current: Schema.NullOr(CadSnapshotMetadata),
   rollback: Schema.NullOr(CadSnapshotMetadata),
   lastOutcome: Schema.NullOr(CadOperationOutcome),
+  /**
+   * When the last sync of this root succeeded: the time to show a user as "synced". It is not
+   * `current.createdAt`, which is when the snapshot was made. A sync that finds the model
+   * unchanged keeps the snapshot it has, and still moves this.
+   *
+   * Absent on a root last synced before the field. Then `current.createdAt` is the best known.
+   */
+  syncedAt: Schema.optionalKey(IsoDateTime),
 });
 /**
  * The steps of an Onshape sync, in order. A sync of a microversion skips `checking` and
