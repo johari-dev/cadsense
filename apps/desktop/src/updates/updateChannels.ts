@@ -9,3 +9,11 @@ export function isNightlyDesktopVersion(version: string): boolean {
 export function resolveDefaultDesktopUpdateChannel(appVersion: string): DesktopUpdateChannel {
   return isNightlyDesktopVersion(appVersion) ? "nightly" : "latest";
 }
+
+/** Whether `channel` takes `version`: stable takes only stable builds, nightly takes both. */
+export function desktopUpdateChannelAccepts(
+  channel: DesktopUpdateChannel,
+  version: string,
+): boolean {
+  return channel === "nightly" || !isNightlyDesktopVersion(version);
+}
