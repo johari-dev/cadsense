@@ -1,12 +1,13 @@
 // The right panel's DXF section. Each plate's outline, holes, cutouts, and pockets are read
 // from its mesh and drawn the way the DXF lays them out, coloured by layer. Export DXF downloads the
-// file, or every plate's file in a zip for a group. Cadsense makes no toolpaths, so the panel's one line of text tells the user to check the file before cutting.
+// file, or every plate's file in a zip for a group. The warning lists known geometry omissions.
 // A group keeps only its plates.
 import type { ProjectId, ScopedThreadRef } from "@cadsense/contracts";
 import { CaretDownIcon, CaretLeftIcon, CaretRightIcon, WarningIcon } from "~/lib/icons";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { toastManager } from "../../components/ui/toast";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore, type RightPanelDrawing } from "../../rightPanelStore";
 import type { Vec2 } from "../drawing/analysis";
@@ -117,15 +118,38 @@ export function CadDxfPanel({
   };
 
   const exportAll = async () => {
+    if (!parts.length) return;
     setZipping(true);
     try {
       const [{ zipSync, strToU8 }, read] = await Promise.all([import("fflate"), readAll(parts)]);
       const files: Record<string, Uint8Array> = {};
+      const failed: DrawingSheetEntry[] = [];
+      const warnings: string[] = [];
       for (const { part, state } of read) {
-        if (!isPlate(state)) continue;
+        if (!isPlate(state)) {
+          failed.push(part);
+          continue;
+        }
         let name = `${fileName(part.name)}.dxf`;
         for (let n = 2; files[name]; n++) name = `${fileName(part.name)}-${n}.dxf`;
         files[name] = strToU8(plateDxf(state));
+        if (state.warnings.length) warnings.push(`${name}: ${state.warnings.join(" ")}`);
+      }
+      if (failed[0]) {
+        setIndex(parts.indexOf(failed[0]));
+        toastManager.add({
+          type: "error",
+          title: "ZIP export stopped",
+          description: `Could not export ${failed.map((part) => part.name).join(", ")}. Export the other plates individually.`,
+        });
+        return;
+      }
+      if (warnings.length) {
+        toastManager.add({
+          type: "warning",
+          title: "Check these DXFs before cutting",
+          description: warnings.join(" "),
+        });
       }
       download(
         `${fileName(dxf.title)}.zip`,
@@ -206,7 +230,11 @@ export function CadDxfPanel({
         )}
         {showChips ? (
           <Menu>
-            <MenuTrigger render={<Button size="sm" disabled={zipping || !parts.length} />}>
+            <MenuTrigger
+              render={
+                <Button size="sm" disabled={zipping || !parts.length || (isGroup && !routes)} />
+              }
+            >
               Export DXF
               <CaretDownIcon />
             </MenuTrigger>
@@ -264,7 +292,14 @@ export function CadDxfPanel({
         data-testid="cad-dxf-warning"
       >
         <WarningIcon className="size-3.5 shrink-0" aria-hidden />
-        Check the generated file before running it on any machine.
+        <span>
+          {ready?.warnings.map((message) => (
+            <span key={message} className="block">
+              {message}
+            </span>
+          ))}
+          Check the generated file before running it on any machine.
+        </span>
       </p>
     </div>
   );

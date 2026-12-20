@@ -1,5 +1,6 @@
 // One CAD snapshot's manifest and part meshes, for right-panel views that work on parts outside
 // the 3D viewer (part drawings, plate exports). Holding the scene lease keeps its ticket valid.
+import type { Vec3 } from "@cadsense/shared/cadPartFrame";
 import { useAtomValue } from "@effect/atom-react";
 import {
   CadSnapshotManifest,
@@ -12,14 +13,10 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useMemo, useState } from "react";
 import { cadPanelEnvironment } from "../state/cadPanel";
 import { useEnvironmentHttpBaseUrl } from "../state/environments";
+import { shopRoute, type DrawingSheetEntry, type ShopRoute } from "./drawing/drawingModel";
 import {
-  glbExtents,
-  shopRoute,
-  type DrawingSheetEntry,
-  type ShopRoute,
-} from "./drawing/drawingModel";
-import {
-  preparePart,
+  runPartJob,
+  type PartResult,
   type Prepared,
   type PrepareReply,
   type PrepareRequest,
@@ -44,8 +41,8 @@ let lastJob = 0;
 const jobs = new Map<
   number,
   {
-    bytes: ArrayBuffer;
-    resolve: (value: Prepared | Promise<Prepared>) => void;
+    request: PrepareRequest;
+    resolve: (value: PartResult | Promise<PartResult>) => void;
     reject: (cause: Error) => void;
   }
 >();
@@ -53,11 +50,16 @@ const failWorker = () => {
   workerFailed = true;
   worker?.terminate();
   worker = null;
-  for (const job of jobs.values()) job.resolve(preparePart(job.bytes));
+  for (const job of jobs.values()) job.resolve(runPartJob(job.request));
   jobs.clear();
 };
-const prepareOffThread = (bytes: ArrayBuffer): Promise<Prepared> => {
-  if (workerFailed) return preparePart(bytes);
+const prepareOffThread = (
+  bytes: ArrayBuffer,
+  kind: PrepareRequest["kind"],
+): Promise<PartResult> => {
+  const id = ++lastJob;
+  const request: PrepareRequest = { id, bytes, kind };
+  if (workerFailed) return runPartJob(request);
   if (!worker) {
     try {
       worker = new Worker(new URL("./drawing/preparePart.worker.ts", import.meta.url), {
@@ -65,7 +67,7 @@ const prepareOffThread = (bytes: ArrayBuffer): Promise<Prepared> => {
       });
     } catch {
       failWorker();
-      return preparePart(bytes);
+      return runPartJob(request);
     }
     worker.addEventListener("message", (event: MessageEvent<PrepareReply>) => {
       const job = jobs.get(event.data.id);
@@ -80,12 +82,10 @@ const prepareOffThread = (bytes: ArrayBuffer): Promise<Prepared> => {
     worker.addEventListener("error", failWorker);
     worker.addEventListener("messageerror", failWorker);
   }
-  const id = ++lastJob;
-  const request: PrepareRequest = { id, bytes };
   // The bytes are copied, not transferred: assetBySha keeps them for sorting and later parts.
   // eslint-disable-next-line unicorn/require-post-message-target-origin -- a dedicated worker has no target origin.
   worker.postMessage(request);
-  return new Promise((resolve, reject) => jobs.set(id, { bytes, resolve, reject }));
+  return new Promise((resolve, reject) => jobs.set(id, { request, resolve, reject }));
 };
 
 /**
@@ -141,7 +141,11 @@ export const useCadSnapshotAssets = (
     return (sha256: string) => {
       const cached = preparedBySha.get(sha256);
       if (cached) return cached;
-      const work = fetchAsset(sha256).then(prepareOffThread);
+      const work = fetchAsset(sha256).then(async (bytes) => {
+        const result = await prepareOffThread(bytes, "drawing");
+        if (!("part" in result)) throw new Error("Missing part analysis");
+        return result;
+      });
       work.catch(() => preparedBySha.delete(sha256));
       preparedBySha.set(sha256, work);
       return work;
@@ -170,9 +174,23 @@ export const useCadSnapshotAssets = (
   };
 };
 
+// Measuring the frame does not prepare views or extract features. Even an oversized
+// plate must reach the panel so it can report why the full export is unavailable.
+const sizeByAsset = new WeakMap<ArrayBuffer, Promise<Vec3>>();
+const measureAsset = (bytes: ArrayBuffer) => {
+  const cached = sizeByAsset.get(bytes);
+  if (cached) return cached;
+  const size = prepareOffThread(bytes, "size").then((result) =>
+    "size" in result ? result.size : result.part.frame.size,
+  );
+  size.catch(() => sizeByAsset.delete(bytes));
+  sizeByAsset.set(bytes, size);
+  return size;
+};
+
 /**
  * Where each candidate part goes in the shop (drawing, sheet cutting, printer), read from its
- * mesh's bounding box, keyed by geometry key. Null until every candidate is routed, or when
+ * oriented mesh bounds, keyed by geometry key. Null until every candidate is routed, or when
  * `enabled` is false.
  */
 export const useShopRoutes = (
@@ -187,7 +205,11 @@ export const useShopRoutes = (
     let live = true;
     Promise.all(
       candidates.map(async (candidate) => {
-        const extents = glbExtents(new Uint8Array(await fetchAsset(candidate.sha256)));
+        const extents = await fetchAsset(candidate.sha256)
+          .then(measureAsset)
+          .catch((cause: unknown) => {
+            throw new Error(`Could not measure ${candidate.name}: ${String(cause)}`);
+          });
         // By part, not mesh: two parts can share a mesh and differ in material.
         return [candidate.geometryKey, shopRoute(candidate.material, extents)] as const;
       }),

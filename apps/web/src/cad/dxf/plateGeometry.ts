@@ -1,6 +1,7 @@
 // The 2D features of a plate cut from sheet: its outline, and the holes, cutouts, and pockets
 // reached from the top face. Read from the part mesh: every flat crease loop is a rim, a pocket
 // floor, a bottom exit, or the outline, depending on which side its flat face lies.
+import { boxFrame, scale, type PartFrame } from "@cadsense/shared/cadPartFrame";
 import { METERS_PER_INCH, rayLeaves, type PartAnalysis, type Vec2 } from "../drawing/analysis";
 
 export type PlateFeature =
@@ -140,8 +141,12 @@ const circleOf = (points: readonly Vec2[]) => {
 /** Plate geometry, or null when the part is not flat enough to be a plate. */
 export const plateGeometry = (part: PartAnalysis): PlateGeometry | null => {
   if (part.shape.kind !== "plate") return null;
+  return readFace(part, part.frame);
+};
+
+const readFace = (part: PartAnalysis, frame: PartFrame): PlateGeometry | null => {
   const { positions, triangles } = part.mesh;
-  const { u, v, w } = part.frame;
+  const { u, v, w } = frame;
   const vertexCount = positions.length / 3;
   const inch = 1 / METERS_PER_INCH;
   const at = (i: number, axis: readonly number[]) =>
@@ -149,12 +154,12 @@ export const plateGeometry = (part: PartAnalysis): PlateGeometry | null => {
       positions[i * 3 + 1]! * axis[1]! +
       positions[i * 3 + 2]! * axis[2]!) *
     inch;
-  const x0 = part.frame.min[0] * inch,
-    y0 = part.frame.min[1] * inch,
-    z0 = part.frame.min[2] * inch;
+  const x0 = frame.min[0] * inch,
+    y0 = frame.min[1] * inch,
+    z0 = frame.min[2] * inch;
   const xy = (i: number): Vec2 => [at(i, u) - x0, at(i, v) - y0];
   const z = (i: number) => at(i, w) - z0;
-  const thickness = part.frame.size[2] * inch;
+  const thickness = frame.size[2] * inch;
   const flatTol = 0.0005;
   const normalW = (f: number) =>
     part.faceNormals[f * 3]! * w[0] +
@@ -250,6 +255,17 @@ export const plateGeometry = (part: PartAnalysis): PlateGeometry | null => {
     loops.push({ points, z: z(a), area: Math.abs(area), centroid, role });
   }
 
+  // Sorting the long and short axes can put the pocketed side underneath. Turn the
+  // sheet over about u so the projection stays right-handed. Two-sided plates still
+  // get the bottom-feature warning below.
+  if (
+    frame === part.frame &&
+    loops.some((loop) => loop.role === "ceiling") &&
+    !loops.some((loop) => loop.role === "floor")
+  ) {
+    return readFace(part, boxFrame(positions, u, scale(v, -1)));
+  }
+
   const span = (loop: Loop) => {
     const xs = loop.points.map((p) => p[0]);
     const ys = loop.points.map((p) => p[1]);
@@ -283,8 +299,8 @@ export const plateGeometry = (part: PartAnalysis): PlateGeometry | null => {
   // The profile follows the widest loop around the part, which is the top edge unless an edge is
   // chamfered or rounded. A larger change through the thickness (a step, an ear, a boss) is not
   // a plate a top-down cut can make.
-  const frameWidth = part.frame.size[0] * inch;
-  const frameHeight = part.frame.size[1] * inch;
+  const frameWidth = frame.size[0] * inch;
+  const frameHeight = frame.size[1] * inch;
   const outline = loops
     .filter((loop) => {
       const [w0, h0] = span(loop);
@@ -462,7 +478,7 @@ export const plateGeometry = (part: PartAnalysis): PlateGeometry | null => {
     );
   if (bottomOnly > 0)
     warnings.push(
-      `${bottomOnly} feature${bottomOnly === 1 ? "" : "s"} open only on the bottom face and ${bottomOnly === 1 ? "is" : "are"} left out of the DXF.`,
+      `${bottomOnly} feature${bottomOnly === 1 ? " opens" : "s open"} only on the bottom face and ${bottomOnly === 1 ? "is" : "are"} left out of the DXF.`,
     );
   return {
     thickness,

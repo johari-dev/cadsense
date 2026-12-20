@@ -75,6 +75,7 @@ import {
   updateCadView,
   indexCadSnapshot,
 } from "./CadViewState.ts";
+import { partFrame, type Vec3 } from "@cadsense/shared/cadPartFrame";
 import { readCadHierarchy } from "./CadHierarchy.ts";
 import {
   glbExtents,
@@ -96,6 +97,7 @@ import {
   loadCadBounds,
   loadCadMeshes,
   readCadChecks,
+  readCadTriangleMesh,
   type CadBounds,
   type CadCheckRuns,
 } from "./CadChecks.ts";
@@ -505,7 +507,7 @@ export const make = Effect.gen(function* () {
         const boundsCache = new Map<string, CadBounds | null>();
         // Part mesh extents for shop routing, read the way the web panels read them so a card and
         // its panel always route a part the same way. Keyed by mesh hash.
-        const extentsCache = new Map<string, [number, number, number] | null>();
+        const extentsCache = new Map<string, Vec3 | null>();
         // A full robot's pass takes minutes, so paging and repeat calls reuse it.
         const checkRuns: CadCheckRuns = new Map();
         const checks: CadAgentTools["checks"] = (input) =>
@@ -717,7 +719,10 @@ export const make = Effect.gen(function* () {
                     const bytes = yield* initialized.binding
                       .readAsset(candidate.sha256)
                       .pipe(Effect.mapError(unavailable));
-                    extents = glbExtents(bytes);
+                    const mesh = readCadTriangleMesh(bytes);
+                    extents = mesh
+                      ? partFrame(mesh.positions, mesh.indices).size
+                      : glbExtents(bytes);
                     extentsCache.set(candidate.sha256, extents);
                   }
                   return { candidate, route: shopRoute(candidate.material, extents) };

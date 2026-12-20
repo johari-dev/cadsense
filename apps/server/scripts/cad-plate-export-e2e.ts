@@ -12,7 +12,9 @@
  *   2. Exports every plate in the assembly as one zip: one DXF per plate, each read cleanly.
  *   3. The preview and the warning must not move between the plate's states, or between a
  *      group's plates.
- *   4. The page must log no errors.
+ *   4. Replace one spacer with rotated and tilted pocketed meshes. Check the ZIP's count and
+ *      layers, the warning for a two-sided plate, and no partial ZIP for an open mesh.
+ *   5. The page must log no errors.
  *
  *   node apps/server/scripts/cad-plate-export-e2e.ts --out .cadsense/e2e/cad-plate-export-$(date +%s)
  *
@@ -29,6 +31,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import { toGlb } from "@cadsense/featurescript";
 import { isolatedCliEnv, parseE2eArgs, repo, runE2e } from "./e2e-harness.ts";
 
 const { out } = parseE2eArgs("--out <dir>", {});
@@ -92,6 +95,62 @@ const readDxf = (path: string): DxfReport[] =>
     ),
   ) as DxfReport[];
 
+// A 4 × 2 × 0.25 inch plate with a 1 × 0.5 inch pocket. The four rings go from the
+// base up to the top, across to the pocket rim, then down to its floor.
+const pocketPlate = (scenario: "rotated" | "tilted" | "two-sided" | "open") => {
+  const tilt = scenario === "tilted" ? Math.PI / 4 : 0;
+  const points: number[] = [];
+  const indices: number[] = [];
+  const c = Math.cos(tilt);
+  const s = Math.sin(tilt);
+  const rings: [number, number, number][] = [
+    [2, 1, 0],
+    [2, 1, 0.25],
+    [0.5, 0.25, 0.25],
+    [0.5, 0.25, 0.125],
+  ];
+  if (scenario === "two-sided") rings.unshift([0.25, 0.125, 0.0625], [0.25, 0.125, 0]);
+  const last = (rings.length - 1) * 4;
+  for (const [w, h, z] of rings) {
+    for (const [x, y] of [
+      [-w, -h],
+      [w, -h],
+      [w, h],
+      [-w, h],
+    ] as const) {
+      // Quarter turn in the sheet plane switches the drawing frame's thickness direction.
+      points.push(-y, x * c - z * s, x * s + z * c);
+    }
+  }
+  for (let ring = 0; ring < last; ring += 4) {
+    if (scenario === "open" && ring === 4) continue;
+    for (let i = 0; i < 4; i++) {
+      const a = ring + i;
+      const b = ring + ((i + 1) % 4);
+      indices.push(a, b, b + 4, a, b + 4, a + 4);
+    }
+  }
+  if (scenario !== "open")
+    indices.push(0, 2, 1, 0, 3, 2, last, last + 1, last + 2, last, last + 2, last + 3);
+  return Buffer.from(
+    toGlb([
+      {
+        bodyId: "plate",
+        name: "plate",
+        groups: [
+          {
+            material: 0,
+            positions: Float32Array.from(points, (n) => n * 0.0254),
+            normals: new Float32Array(points.length),
+            faces: new Float32Array(points.length / 3),
+            indices: Uint32Array.from(indices),
+          },
+        ],
+      },
+    ]),
+  );
+};
+
 /** Text the panel may show: plate names, its controls, chips, and the one warning. */
 const ALLOWED_TEXT = [
   /^Export DXF$/,
@@ -146,12 +205,12 @@ await runE2e(out, async (run) => {
     await rows.first().waitFor({ timeout: 30_000 });
   };
   /** Saves a download the action starts under downloads/ and returns its path. */
-  const saved = async (action: () => Promise<void>) => {
+  const saved = async (action: () => Promise<void>, prefix = "") => {
     const [download] = await Promise.all([
       page.waitForEvent("download", { timeout: 120_000 }),
       action(),
     ]);
-    const path = NodePath.join(downloads, download.suggestedFilename());
+    const path = NodePath.join(downloads, prefix + download.suggestedFilename());
     await download.saveAs(path);
     return path;
   };
@@ -202,10 +261,14 @@ await runE2e(out, async (run) => {
   // The plate's size in inches, from the preview's viewBox (the plate plus 0.35" on each side).
   let plateSize: readonly [number, number] = [0, 0];
   let spacerName = "";
+  const partAsset = /\/api\/cad-panel\/[^/]+\/[a-f0-9]{64}$/;
+  let spacerHash = "";
   await step("plate-opened", async () => {
+    const mesh = page.waitForRequest(partAsset);
     await rows.nth(spacerRow).click({ button: "right" });
     await page.getByRole("menuitem", { name: "Export plate as DXF" }).click();
     await preview.waitFor({ timeout: 120_000 });
+    spacerHash = (await mesh).url().split("/").at(-1)!;
     await record("plate-opened");
     const [, , w, h] = ((await preview.getAttribute("viewBox")) ?? "").split(" ").map(Number);
     plateSize = [w! - 0.7, h! - 0.7];
@@ -265,7 +328,7 @@ await runE2e(out, async (run) => {
     const reports = readDxf(path);
     run.check(
       "the group exports one clean R12 DXF per plate in a zip",
-      chips > 1 &&
+      chips === 3 &&
         reports.length === chips &&
         reports.every((r) => r.version === "AC1009" && r.errors === 0 && r.layers.OUTLINE),
       { chips, path, reports },
@@ -284,6 +347,64 @@ await runE2e(out, async (run) => {
       group.every((entry) => same(entry.box, group[0]!.box)),
     { layouts },
   );
+
+  // Swap only the spacer asset. Reload to clear the session mesh cache between orientations.
+  for (const scenario of ["rotated", "tilted", "two-sided", "open"] as const) {
+    await step(`${scenario}-pocket`, async () => {
+      await page.getByRole("button", { name: /^Back to / }).click();
+      await showModel();
+      await page.route(partAsset, (route) =>
+        route.request().url().endsWith(spacerHash)
+          ? route.fulfill({ contentType: "model/gltf-binary", body: pocketPlate(scenario) })
+          : route.continue(),
+      );
+      await page.reload({ waitUntil: "networkidle" });
+      await showModel();
+      await showPartsList();
+      await rows.nth(groupRow).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Export plates as DXF" }).click();
+      const exportZip = async () => {
+        await exportPanel.getByRole("button", { name: "Export DXF" }).click();
+        await page.getByRole("menuitem", { name: /^All / }).click();
+      };
+      if (scenario === "open") {
+        const downloads: string[] = [];
+        page.on("download", (file) => downloads.push(file.suggestedFilename()));
+        await exportZip();
+        await page.getByText("ZIP export stopped", { exact: true }).first().waitFor();
+        await exportPanel.getByText("Not a flat plate.").waitFor();
+        run.check(
+          "unreadable plate stops the ZIP and identifies the error",
+          downloads.length === 0,
+          { downloads },
+        );
+      } else {
+        const path = await saved(exportZip, `${scenario}-`);
+        const reports = readDxf(path);
+        if (scenario === "two-sided") {
+          await page
+            .getByText("Check these DXFs before cutting", { exact: true })
+            .first()
+            .waitFor();
+          const text = await warning.innerText();
+          run.check(
+            "the panel reports the omitted bottom pocket",
+            text.includes("left out of the DXF"),
+            { text },
+          );
+        } else {
+          run.check(
+            `all three plates and the 0.125 inch pocket survive the ${scenario} model`,
+            reports.length === 3 &&
+              reports.filter((r) => r.layers.POCKET_125?.POLYLINE === 1).length === 1 &&
+              reports.every((r) => r.errors === 0),
+            { scenario, reports },
+          );
+        }
+      }
+      await page.unroute(partAsset);
+    });
+  }
 
   run.check("the page logged no errors", pageErrors.length === 0, { pageErrors });
 });
