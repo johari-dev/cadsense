@@ -386,16 +386,22 @@ export type TurnSyncFlow = ReturnType<typeof turnSyncFlow>;
 
 /** The composer's form, which holds the composer and its top drawer, where the question shows. */
 export const COMPOSER_FORM = '[data-chat-composer-form="true"]';
+/** What takes text: a key typed there is the field's, unless it is the composer's own. */
+export const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
+/** What its own Enter presses. */
+export const BUTTONS = "button, a[href]";
 
 /**
  * What a key means to the open question: Enter is Yes, Escape is back to editing, else null.
  *
- * Only a key pressed in the composer or its drawer counts, or with nothing focused (`target`
- * null: the page's body). The composer's editor is disabled while it holds the message, so focus
- * falls to the body after Send, and a click on the drawer's text leaves it there too. Enter in
- * another input of the page starts no sync. Nor does a key that ends an IME composition
- * (`isComposing`, or key code 229, which Safari sends for it): the Enter that confirms a word.
- * Enter on a button presses that button, and Shift+Enter is the editor's new line.
+ * A key typed into another field of the page is that field's (`EDITABLE` outside
+ * `COMPOSER_FORM`), and starts no sync. Anywhere else it answers: in the composer or its drawer,
+ * with nothing focused (`target` null, the page's body), or on a part of the page that takes no
+ * text. The composer's editor is disabled while it holds the message, so focus leaves it after
+ * Send, and a click on the drawer's words can leave focus on a part of the sidebar around it.
+ * A key that ends an IME composition (`isComposing`, or key code 229, which Safari sends for it)
+ * is the composition's: the Enter that confirms a word. Enter on a button or link presses it,
+ * and Shift+Enter is the editor's new line.
  */
 export function turnSyncKeyAnswer(event: {
   readonly key: string;
@@ -406,8 +412,8 @@ export function turnSyncKeyAnswer(event: {
 }): "yes" | "escape" | null {
   const { target } = event;
   if (event.isComposing || event.keyCode === 229) return null;
-  if (target !== null && target.closest(COMPOSER_FORM) === null) return null;
+  if (target?.closest(EDITABLE) && target.closest(COMPOSER_FORM) === null) return null;
   if (event.key === "Escape") return "escape";
-  if (event.key !== "Enter" || event.shiftKey || target?.closest("button")) return null;
+  if (event.key !== "Enter" || event.shiftKey || target?.closest(BUTTONS)) return null;
   return "yes";
 }

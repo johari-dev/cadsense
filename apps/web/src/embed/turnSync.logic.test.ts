@@ -36,8 +36,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { CadOperationOutcome, CadOperationStart } from "../cad/useCadSync";
 import {
+  BUTTONS,
   COMPOSER_FORM,
   declinedRevision,
+  EDITABLE,
   rememberDeclined,
   turnSyncCheck,
   turnSyncFlow,
@@ -529,15 +531,21 @@ describe("the flow that holds a message", () => {
  * IME user's Enter that confirms a word (`isComposing`, or Safari's key code 229) starts a sync;
  * Enter in another input on the page starts one; Enter on a button presses it and answers Yes as
  * well; Shift+Enter, a new line, answers Yes; and the fix stops Enter from meaning Yes in the
- * composer, in the drawer, or with nothing focused, where focus is once the held composer's
- * editor is disabled.
+ * composer, in the drawer, with nothing focused (where focus is once the held composer's editor
+ * is disabled), or on a part of the page that takes no text, where a click on the drawer's own
+ * words left it in a real sidebar (e2e-attach step 10).
  */
 describe("turnSyncKeyAnswer", () => {
-  /** An element inside the composer's form (the drawer is in it too), on a button, or neither. */
-  const at = (where: "composer" | "button" | "elsewhere") => ({
+  /**
+   * An element inside the composer's form (the drawer is in it too), a button there, another
+   * input of the page, or a part of the page outside the form that takes no text.
+   */
+  const at = (where: "composer" | "editor" | "button" | "input" | "page") => ({
     closest: (selector: string) =>
-      (where === "composer" && selector === COMPOSER_FORM) ||
-      (where === "button" && (selector === "button" || selector === COMPOSER_FORM))
+      (selector === COMPOSER_FORM &&
+        (where === "composer" || where === "editor" || where === "button")) ||
+      (selector === BUTTONS && where === "button") ||
+      (selector === EDITABLE && (where === "input" || where === "editor"))
         ? {}
         : null,
   });
@@ -557,6 +565,8 @@ describe("turnSyncKeyAnswer", () => {
     expect(turnSyncKeyAnswer(key({ key: "Escape", keyCode: 27 }))).toBe("escape");
     expect(turnSyncKeyAnswer(key({ target: null }))).toBe("yes");
     expect(turnSyncKeyAnswer(key({ key: "Escape", target: null }))).toBe("escape");
+    expect(turnSyncKeyAnswer(key({ target: at("page") }))).toBe("yes");
+    expect(turnSyncKeyAnswer(key({ target: at("editor") }))).toBe("yes");
   });
 
   it("ignores an Enter or Escape that ends an IME composition", () => {
@@ -566,8 +576,8 @@ describe("turnSyncKeyAnswer", () => {
   });
 
   it("ignores keys in another input of the page", () => {
-    expect(turnSyncKeyAnswer(key({ target: at("elsewhere") }))).toBeNull();
-    expect(turnSyncKeyAnswer(key({ key: "Escape", target: at("elsewhere") }))).toBeNull();
+    expect(turnSyncKeyAnswer(key({ target: at("input") }))).toBeNull();
+    expect(turnSyncKeyAnswer(key({ key: "Escape", target: at("input") }))).toBeNull();
   });
 
   it("leaves Enter on a button to the button, and Shift+Enter to the editor", () => {

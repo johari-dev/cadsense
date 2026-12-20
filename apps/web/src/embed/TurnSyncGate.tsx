@@ -6,8 +6,8 @@
  *
  * 1. Checking: nothing for the first half second, then "Checking Onshape for changes".
  * 2. The question, "Do you want to sync the CAD?", with Yes and No. Enter means Yes, and Escape
- *    returns to editing with nothing sent, unless focus is in another input of the page or an IME
- *    composition takes the key (`turnSyncKeyAnswer`). It asks every time: no sync starts without
+ *    returns to editing with nothing sent, unless the key is typed into another field of the
+ *    page or ends an IME composition (`turnSyncKeyAnswer`). It asks every time: no sync starts without
  *    a click or that Enter.
  * 3. Syncing, with the sync's step, until the message sends on its own. Past 10 seconds "Send
  *    now" cancels the sync, and the message sends once it stopped: the server starts no turn
@@ -130,7 +130,7 @@ export default function TurnSyncGate({
   }, [held]);
   // Another thread's gate starts with nothing held.
   useEffect(() => () => onHoldChange("none"), []);
-  // The question takes Enter as Yes and Escape as back to editing, not from another input of the
+  // The question takes Enter as Yes and Escape as back to editing, not from another field of the
   // page (`turnSyncKeyAnswer`).
   const asking = view.kind === "asking";
   useEffect(() => {
