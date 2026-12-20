@@ -48,6 +48,7 @@ import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
 
 import { TAB_PORT_NAME } from "./ports.ts";
 import type { TabMessage, TabRequest } from "./protocol.ts";
+import { tabAddress } from "./tab-address.ts";
 import { makeTabCalls } from "./tab-calls.ts";
 import { followStep, type FollowState } from "./tab-follow.ts";
 
@@ -96,6 +97,17 @@ squeeze.textContent = SQUEEZE_CSS;
  * Empty off a document's tab.
  */
 const boundTo = () => onshapeTabKey(location.href) ?? "";
+/**
+ * The address this page was loaded at, which the browser keeps. A link to one configuration of
+ * a tab names it here. `location.href` soon does not: Onshape takes `?configuration=` out of the
+ * address once it has opened the tab.
+ */
+const loadedAt = performance.getEntriesByType("navigation")[0]?.name ?? location.href;
+/**
+ * The address of the tab this page shows, as the sidebar is told it: with the configuration the
+ * tab was opened in (see `tab-address.ts`). The server keeps a project for each configuration.
+ */
+const shownTabAddress = () => tabAddress(location.href, loadedAt);
 /** The name of the tab this page shows. An Onshape title is "Document | Tab". */
 const tabTitle = () => {
   const at = document.title.indexOf(" | ");
@@ -348,7 +360,7 @@ function createPanel() {
   }
   shell.append(mark);
   const frame = document.createElement("iframe");
-  told = { url: location.href, title: knownTabTitle() };
+  told = { url: shownTabAddress(), title: knownTabTitle() };
   frame.src = panelUrl(told);
   // With no name yet, the name goes out once the title changes (see `follow`).
   following = { bound: boundTo(), boundTitle: document.title, named: titleKnown(), waited: 0 };
@@ -428,7 +440,7 @@ function follow(settled: boolean): boolean {
   // follows once the title changes.
   const named = step.send === "named" && titleKnown();
   if (step.send === "named" && !named) following = { ...following, named: false };
-  tellSidebar({ url: location.href, title: named ? tabTitle() : "" }, opened);
+  tellSidebar({ url: shownTabAddress(), title: named ? tabTitle() : "" }, opened);
   return true;
 }
 

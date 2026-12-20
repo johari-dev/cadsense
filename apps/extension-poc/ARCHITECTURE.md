@@ -46,6 +46,10 @@ Runs in every `https://cad.onshape.com/*` page.
 
 - Adds the Cadsense button on a document tab and opens the sidebar at the right edge. The sidebar
   is an iframe of `desktop.html?embed=sidebar&onshape=<tab url>&title=<tab name>`.
+- Gives the sidebar the tab's address with the configuration the tab was opened in
+  (`tab-address.ts`). Onshape opens a tab in the configuration a link names (`?configuration=`)
+  and takes it out of the address once the tab is up, so the script reads it from the address
+  the page was loaded at, which the browser keeps.
 - Squeezes the Onshape page into the space beside the sidebar instead of covering it
   (`SQUEEZE_CSS`).
 - Resizes the sidebar from its left edge, between 360 and 900 px, and keeps the width in
@@ -364,6 +368,22 @@ that read on it.
 - Only `https://cad.onshape.com` goes to a relay. A document on another Onshape host uses its
   key.
 
+**The project of an Onshape tab** (`OnshapeProjects.findForTab` and `openForTab`). Only the
+server says which project an Onshape tab belongs to. A client sends the tab's address, and the
+server reads its source with the identity that refuses a duplicate project
+(`onshapeProjectSourceIdentity`): the Onshape host, the document, the workspace, version or
+microversion, the tab, and the configuration. The saved connection is not part of it, so a
+project the desktop app made with an API key is its tab's project in the sidebar too.
+
+- `findForTab` answers with the project, or with none. It writes nothing, so the sidebar asks
+  it for every tab it comes to.
+- `openForTab` answers with the tab's project, and makes one on the built-in connection when
+  the tab has none. Two callers at once get one project. The engine takes one command at a
+  time, so the second add is refused as a duplicate source, and that caller then gets the
+  first one's project, with no error.
+- An address that names no one source fails with `OnshapeTabNotDocumentError`. The sidebar
+  shows its message.
+
 **Also.**
 
 - `OnshapeConnections.readJson` refuses any POST that is not an allowed export
@@ -392,11 +412,14 @@ that read on it.
 - `onshapeTabStore.ts`: the Onshape tab the page shows, and the page's Onshape sign-in. The sidebar
   follows the tab, except while the agent works on the open thread. Then it asks "Switch to ...?".
   A tab is asked for when the sidebar first opened on it, the Cadsense button was pressed on it,
-  or the user pressed Review.
-- `OnshapeTabBinding.tsx`: finds or creates the document's project on the built-in browser-session
-  connection, runs the desktop's import step, then opens the project's latest thread or a new one.
-  It creates a project only for an asked-for tab. A tab the sidebar only followed to shows
-  "Review <tab>" in the import card's place, and nothing downloads until the user presses it.
+  or the user pressed Review. Another configuration of a tab counts as another tab (`tabKey`),
+  because the server keeps a project for each.
+- `OnshapeTabBinding.tsx`: asks the server which project the tab belongs to
+  (`useOnshapeTabProject`), and compares no Onshape ids of its own. For an asked-for tab with no
+  project it asks the server to open one, which the server makes on the built-in
+  browser-session connection. Then it runs the desktop's import step and opens the project's
+  latest thread or a new one. A tab the sidebar only followed to shows "Review <tab>" in the
+  import card's place, and nothing downloads until the user presses it.
 - `EmbedSetup.tsx`: the import card shown in the Chat tab until the thread is open.
 - `EmbedServerReport.tsx`, mounted at the app's root in both layouts when an extension page
   frames it: tells `desktop.html` that the app has connected, and when its connection has been
@@ -551,8 +574,9 @@ On the first open of an Onshape document:
    with a loading mark.
 2. `desktop.html` asks the background for the server. The host finds the desktop's, proves it,
    and gives it this browser's relay.
-3. The app loads in the sidebar layout, bound to the tab's document. It finds the document's
-   project, or creates one on the built-in browser-session connection, named after the tab.
+3. The app loads in the sidebar layout, bound to the tab. It asks the server for the tab's
+   project. When the tab has none, the server makes one on the built-in browser-session
+   connection, named after the tab.
 4. The Chat tab shows the import card ("Importing <name>"). It lists:
    - "Onshape session": "Signed in as <name>", "Signed in" or "Signed out", from the page's
      `sessioninfo`.
@@ -607,9 +631,17 @@ brings back the Cadsense button.
 - The end-to-end runs use a fresh, signed-out profile. Signed-in Onshape import and review, and
   private documents, are not covered. Nor is a sync that falls back from the browser to an API
   key against Onshape itself: tests cover that decision with a stand-in for Onshape.
-- A project whose route changes between syncs reads all its geometry again under the other
-  route's fetch profile. A user whose browser is open on some days and closed on others pays a
-  full import on each change.
+- A change of route costs a full import in one case only (see "The route of an operation"). A
+  model that did not change keeps the snapshot the other route made, for one call. A model that
+  changed carries its unchanged parts forward from this route's own last snapshot. That snapshot
+  is gone once two syncs on the other route have both changed the root, because the store keeps
+  a root's current and rollback snapshots. Then the route reads all its geometry again, under
+  its own fetch profile.
+- The sidebar knows the configuration a tab was opened in, and not one the user picks later.
+  Onshape keeps a tab's configuration out of its address, and a change in its Configurations
+  panel reaches a Part Studio only over Onshape's own websocket, which a content script cannot
+  read. After such a change the sidebar stays on the project of the configuration the tab was
+  opened in. The sidebar's header names the tab, and not its configuration.
 - With several browsers, a call goes to the one whose host registered last. Only a browser with
   no Onshape tab for the call passes it on. When a tab takes the call and Onshape refuses it,
   such as a signed-out tab, that is the answer, and no other browser is asked.

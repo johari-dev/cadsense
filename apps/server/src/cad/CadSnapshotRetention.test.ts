@@ -86,6 +86,7 @@ const run = (input: { operating?: boolean; pinned?: boolean; targetOnly?: boolea
           : model,
       ),
     getProjectShellById: unused,
+    getActiveProjectIdByOnshapeSource: unused,
     getSnapshot: unused,
     getShellSnapshot: unused,
     listPendingOnshapeProjects: unused,

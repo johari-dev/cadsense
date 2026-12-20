@@ -119,7 +119,12 @@ const onshape = Layer.mergeAll(
     replaceCredentials: onshapeUnused,
     remove: onshapeUnused,
   }),
-  Layer.succeed(OnshapeProjects, { create: onshapeUnused, setConnection: onshapeUnused }),
+  Layer.succeed(OnshapeProjects, {
+    create: onshapeUnused,
+    setConnection: onshapeUnused,
+    findForTab: onshapeUnused,
+    openForTab: onshapeUnused,
+  }),
   Layer.succeed(OnshapeCadRoots, { discover: onshapeUnused }),
   Layer.succeed(OnshapeSnapshotAcquisition, { acquire: onshapeUnused }),
   CadOperationProgress.layer,

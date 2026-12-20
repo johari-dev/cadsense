@@ -7,10 +7,13 @@
  * mode, standalone.
  *
  *   node scripts/e2e-attach.ts --onshape-url <public Onshape tab url>
+ *                              [--onshape-configuration <a configuration of that tab>]
  *                              [--out <dir>] [--file <cad file>]
  *
  * `pnpm e2e:attach` passes a public document. Without `--onshape-url` the run stops at once: the
  * relay is half of what attach mode is for, and a run that skipped it would pass without it.
+ * `--onshape-configuration` is a second configuration of that tab, as Onshape writes one in a
+ * link's `configuration` parameter. Its default is one of `pnpm e2e:attach`'s document.
  *
  * The real desktop app is Electron and needs a display, so the stand-in does what the desktop
  * does for its server and nothing else: it starts `apps/server/src/bin.ts` with the desktop's
@@ -51,6 +54,11 @@
  * 6. The extension's own page asks the server nothing, idle or not. It learns that the server is
  *    gone from the app it frames. An open page left alone for 20 seconds sends no request that
  *    asks whether the server is there.
+ * 7. Two configurations of one Onshape tab are two models. The tab is opened by a link to each
+ *    configuration, and the Cadsense button is pressed after Onshape has taken the configuration
+ *    out of the address. The sidebar shows a model of its own for each, the server holds one for
+ *    each, and each is the same model again after the page is loaded again and after the sidebar
+ *    is closed and opened.
  *
  * The profile is signed out of Onshape, and the run never signs in. No agent runs, so it spends
  * nothing of a Claude or Codex plan.
@@ -71,6 +79,8 @@
  *   closed-toolbar.png        the toolbar page after the desktop closed
  *   closed-stuck.png          a page whose frame never got the app, after the desktop closed
  *   restarted-toolbar.png     the toolbar page on the restarted server
+ *   configuration-default.png the Onshape tab in its default configuration, with its model
+ *   configuration-other.png   the same tab in the other configuration, with that one's model
  *   failed-N.png              each open tab, when the run stopped early
  *   summary.json              pass or fail for each check, and what the run saw
  *   base/                     the stand-in desktop's base dir: the server's data, its log
@@ -89,7 +99,7 @@ import {
   DESKTOP_SERVER_RUNTIME_FILE_SEGMENTS,
   type DesktopServerRuntimeFile,
 } from "@cadsense/contracts/browserExtension";
-import { parseOnshapeTabUrl } from "@cadsense/contracts/onshapeUrls";
+import { onshapeSourceKey, parseOnshapeTabUrl } from "@cadsense/contracts/onshapeUrls";
 import { embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
 import type { BrowserContext, FrameLocator, Page, Route } from "playwright-core";
 
@@ -103,6 +113,14 @@ const { values } = NodeUtil.parseArgs({
     file: { type: "string", default: "../server/src/localCad/testFixtures/dm1-id-214.stp" },
     /** A public Onshape tab to open the sidebar on, and to read through. Required. */
     "onshape-url": { type: "string" },
+    /**
+     * Another configuration of that tab than its default: the value of a link's `configuration`
+     * parameter. This one sets the Effective Length of the public document's roller to 30 in.
+     */
+    "onshape-configuration": {
+      type: "string",
+      default: "EffectiveLength=0.7620000000000001+meter",
+    },
   },
 });
 const onshapeUrl = values["onshape-url"];
@@ -260,7 +278,12 @@ const shell = async (desktop: Desktop) =>
     readonly projects: ReadonlyArray<{
       readonly id: string;
       readonly title: string;
-      readonly onshapeSource?: { readonly documentId: string; readonly connectionId: string };
+      readonly onshapeSource?: {
+        readonly documentId: string;
+        readonly connectionId: string;
+        readonly elementId?: string;
+        readonly configuration: string;
+      };
     }>;
     readonly threads: ReadonlyArray<{ readonly id: string; readonly projectId: string }>;
   };
@@ -958,6 +981,104 @@ try {
   seen.secondServerRead = readOnSecond;
   checks["after the restart on another port, the new server's Onshape read went through the tab"] =
     readOnSecond.answered;
+
+  // 7. Two configurations of one tab. A link names the configuration, Onshape opens the tab in
+  // it and then takes it out of the address, and only then is the Cadsense button pressed: the
+  // sidebar must still be told the configuration, and the server must name that one's model.
+  const defaultUrl = new URL(onshapeUrl);
+  defaultUrl.searchParams.delete("configuration");
+  const configuredUrl = new URL(defaultUrl);
+  configuredUrl.searchParams.set("configuration", values["onshape-configuration"]);
+  const shownShell = inTab.locator("[data-embed-shell][data-embed-project]");
+  /** Loads the Onshape tab at `url`, presses the Cadsense button, and reads what the sidebar is on. */
+  const sidebarOn = async (url: URL, picture?: string) => {
+    await tab.goto(url.href, { waitUntil: "domcontentloaded" });
+    await tab.waitForFunction(() => document.title.includes(" | "), null, { timeout: 120_000 });
+    const bareAddress = await tab
+      .waitForFunction(() => !new URLSearchParams(location.search).has("configuration"), null, {
+        timeout: 60_000,
+      })
+      .then(
+        () => true,
+        () => false,
+      );
+    await tab.locator("#cadsense-poc-button").click({ timeout: 120_000 });
+    await tab.locator("#cadsense-poc-panel[data-ready]").waitFor({ timeout: 120_000 });
+    await shownShell.waitFor({ timeout: 120_000 });
+    if (picture) {
+      // The import card settles on the signed-out download.
+      await inTab
+        .locator('[data-embed-import] [data-embed-failure="sign-in"]')
+        .waitFor({ timeout: 300_000 })
+        .catch(() => undefined);
+      await tab
+        .screenshot({ path: NodePath.join(out, picture), timeout: 60_000 })
+        .catch(() => undefined);
+    }
+    return {
+      project: (await shownShell.getAttribute("data-embed-project")) ?? "",
+      source: (await shownShell.getAttribute("data-embed-onshape-tab")) ?? "",
+      addressAtPress: tab.url(),
+      bareAddress,
+    };
+  };
+  const defaultFirst = await sidebarOn(defaultUrl, "configuration-default.png");
+  const configuredFirst = await sidebarOn(configuredUrl, "configuration-other.png");
+  // Each again, after a new load of the page.
+  const defaultAgain = await sidebarOn(defaultUrl);
+  const configuredAgain = await sidebarOn(configuredUrl);
+  // And after the sidebar is closed and opened on the page as it is.
+  // The close is sent as a DOM event, not a pointer click. Headless Chromium gave a pointer click
+  // on the sidebar's frame, just after a load of the page, to the frame's element in the Onshape
+  // page: the click never reached the app, and the sidebar stayed open. This check is of the
+  // model after a reopen, whatever closed the sidebar.
+  await inTab.getByRole("button", { name: "Close Cadsense" }).dispatchEvent("click");
+  await tab.locator("#cadsense-poc-panel:not([data-open])").waitFor({ timeout: 10_000 });
+  await tab.locator("#cadsense-poc-button").click();
+  await tab.locator("#cadsense-poc-panel[data-open]").waitFor({ timeout: 10_000 });
+  await shownShell.waitFor({ timeout: 60_000 });
+  const configuredReopened = (await shownShell.getAttribute("data-embed-project")) ?? "";
+  const elementId = parseOnshapeTabUrl(defaultUrl.href)?.elementId;
+  const tabModels = (await shell(second)).projects.flatMap((project) =>
+    project.onshapeSource?.documentId === documentId &&
+    project.onshapeSource.elementId === elementId
+      ? [{ id: project.id, configuration: project.onshapeSource.configuration }]
+      : [],
+  );
+  seen.configurations = {
+    configuration: values["onshape-configuration"],
+    defaultFirst,
+    configuredFirst,
+    defaultAgain,
+    configuredAgain,
+    configuredReopened,
+    tabModels,
+  };
+  checks["Onshape had taken the configuration out of the address when the button was pressed"] =
+    configuredFirst.bareAddress &&
+    configuredAgain.bareAddress &&
+    onshapeSourceKey(configuredFirst.addressAtPress) === onshapeSourceKey(defaultUrl.href);
+  checks["the sidebar is on the configuration each link opened the tab in"] =
+    defaultFirst.source === (onshapeSourceKey(defaultUrl.href) ?? "") &&
+    configuredFirst.source === (onshapeSourceKey(configuredUrl.href) ?? "") &&
+    defaultFirst.source !== configuredFirst.source;
+  checks["two configurations of one Onshape tab show two different models"] =
+    defaultFirst.project.length > 0 &&
+    configuredFirst.project.length > 0 &&
+    defaultFirst.project !== configuredFirst.project;
+  checks["each configuration's model is the same after the page is loaded again"] =
+    defaultAgain.project === defaultFirst.project &&
+    configuredAgain.project === configuredFirst.project;
+  checks["and after the sidebar is closed and opened"] =
+    configuredReopened === configuredFirst.project;
+  checks["the server holds one model for each configuration of the tab, and no more"] =
+    tabModels.length === 2 &&
+    tabModels.some((model) => model.id === defaultFirst.project && model.configuration === "") &&
+    tabModels.some(
+      (model) =>
+        model.id === configuredFirst.project &&
+        model.configuration === values["onshape-configuration"],
+    );
   const hostsAtEnd = hostProcesses();
   seen.hostProcesses = { atStart: hostsAtStart, afterKill: hostsAfterKill, atEnd: hostsAtEnd };
   // One host from the start until this run killed it, and its replacement from then on.
