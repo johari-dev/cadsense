@@ -818,6 +818,7 @@ const make = Effect.gen(function* () {
       readonly messageText: string;
       readonly attachments?: ReadonlyArray<ChatAttachment>;
       readonly titleSeed?: string;
+      readonly projectTitle?: string;
       readonly chatModelSelection?: ModelSelection;
     }) {
       const attachments = input.attachments ?? [];
@@ -830,6 +831,7 @@ const make = Effect.gen(function* () {
             cwd: input.cwd,
             message: input.messageText,
             ...(attachments.length > 0 ? { attachments } : {}),
+            projectTitle: input.projectTitle,
             modelSelection,
             chatModelSelection: input.chatModelSelection,
           })
@@ -899,6 +901,7 @@ const make = Effect.gen(function* () {
       message,
       previousTitle,
       ...(attachments.length > 0 ? { attachments } : {}),
+      projectTitle: project?.title,
       modelSelection,
       chatModelSelection: thread.modelSelection,
     });
@@ -1081,6 +1084,7 @@ const make = Effect.gen(function* () {
         messageText: message.text,
         ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
         ...(event.payload.titleSeed !== undefined ? { titleSeed: event.payload.titleSeed } : {}),
+        ...(project !== undefined ? { projectTitle: project.title } : {}),
       };
 
       if (canReplaceThreadTitle(thread.title, event.payload.titleSeed)) {

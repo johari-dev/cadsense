@@ -290,6 +290,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         message: input.message,
         previousTitle: input.previousTitle,
         attachments: input.attachments,
+        projectTitle: input.projectTitle,
       });
 
       const generated = yield* runCodexJson({

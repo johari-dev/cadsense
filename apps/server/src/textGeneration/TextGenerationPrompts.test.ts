@@ -24,6 +24,27 @@ describe("buildThreadTitlePrompt", () => {
     expect(result.prompt).toContain("thread.png (image/png, 67890 bytes)");
   });
 
+  // Failure modes: a message that says "this design" leaves the model without a subject when the
+  // project name is missing; regeneration drops the name; a thread without a project gets an
+  // empty project line the model may echo.
+  it("names the project in initial and regenerated title prompts", () => {
+    const initial = buildThreadTitlePrompt({
+      message: "Review this design",
+      projectTitle: "Disc transfer",
+    });
+    const regenerated = buildThreadTitlePrompt({
+      message: "USER:\nReview this design",
+      previousTitle: "Design review",
+      projectTitle: "Disc transfer",
+    });
+
+    expect(initial.prompt).toContain('Project: "Disc transfer"');
+    expect(regenerated.prompt).toContain('Project: "Disc transfer"');
+    expect(buildThreadTitlePrompt({ message: "Review this design" }).prompt).not.toContain(
+      "Project:",
+    );
+  });
+
   it("preserves the latest context when regenerating a title", () => {
     const result = buildThreadTitlePrompt({
       message: `${"old context ".repeat(1_000)}\n\nASSISTANT:\nCurrent thread state`,

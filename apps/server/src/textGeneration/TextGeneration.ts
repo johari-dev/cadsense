@@ -36,6 +36,8 @@ export interface ThreadTitleGenerationInput {
   /** Present when replacing an existing title from the current thread history. */
   previousTitle?: string | undefined;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
+  /** The thread's project, which is also the CAD model's name. Lets "this design" resolve. */
+  projectTitle?: string | undefined;
   /** What model and provider to use for generation. */
   modelSelection: ModelSelection;
   /**
