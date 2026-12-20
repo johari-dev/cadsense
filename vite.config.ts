@@ -22,8 +22,9 @@ export default defineConfig({
   },
   staged: {
     // Format, then lint the formatted files. One list so the two run in that
-    // order. No typecheck on commit.
-    "*": ["vp fmt --no-error-on-unmatched-pattern", "vp lint"],
+    // order. No typecheck on commit. Both skip commits with no files they
+    // handle, such as a release's package.json version bump.
+    "*": ["vp fmt --no-error-on-unmatched-pattern", "vp lint --no-error-on-unmatched-pattern"],
   },
   fmt: {
     ignorePatterns: [
