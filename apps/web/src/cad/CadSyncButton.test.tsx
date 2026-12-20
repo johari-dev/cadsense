@@ -46,8 +46,11 @@ vi.mock("../components/ui/toast", () => ({
   toastManager: { add: toast, update: toastUpdate, close: toastClose },
 }));
 vi.mock("../hooks/useSettings", () => ({
-  useClientSettings: (select: (settings: { showOnshapeSyncApiCalls: boolean }) => unknown) =>
-    select({ showOnshapeSyncApiCalls: false }),
+  useClientSettings: (
+    select: (settings: { showOnshapeSyncApiCalls: boolean; cadSyncHint: null }) => unknown,
+  ) => select({ showOnshapeSyncApiCalls: false, cadSyncHint: null }),
+  useClientSettingsHydrated: () => true,
+  useUpdateClientSettings: () => () => {},
 }));
 vi.mock("../state/cadProgress", () => ({ cadProgressEnvironment: { watch: () => null } }));
 import { CadSyncButton } from "./CadSyncButton";
