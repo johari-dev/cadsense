@@ -102,6 +102,8 @@ const harness = Effect.fn(function* (options?: {
           ).values(),
         ];
       }),
+    // These tests decide reuse by geometry key alone.
+    findShapes: () => Effect.succeed(new Map()),
     checkReserve: () =>
       Effect.gen(function* () {
         assert.isTrue(active);

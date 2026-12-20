@@ -61,6 +61,26 @@
  * 23. Geometry waits for the BOM, though the definition already names every part it fetches: on
  *     the real model the BOM took 6.4 of a first import's 19.7 seconds.
  * 24. The key's syncs make other calls than before (every `describe` above checks them).
+ *
+ * What a sync fetches when parts come back into the assembly (the last `describe`). Measured
+ * December 2026 on a real model of 134 instances, a browser sync that unsuppressed a folder of
+ * two parts from the workspace Part Studio made 5 calls in 1.3 to 4.0 seconds: the session, the
+ * definition, the elements list, the whole assembly's BOM (353 KB, 0.8 to 3.2 seconds) for those
+ * two parts' look, and their studio's geometry (778 KB), though the snapshot from before the
+ * suppression held both.
+ *
+ * 25. A part comes back from a studio that did not change, and the sync reads the whole BOM for
+ *     its look, though a stored snapshot has the part at that studio revision.
+ * 26. It fetches the part's geometry again, though a stored snapshot of this route has it.
+ * 27. A part edited in its studio while it was out comes back with its old geometry or look.
+ * 28. A part that comes back looks otherwise than a BOM read says: its color or opacity differs.
+ * 29. A part comes back with geometry from the other route's tessellation.
+ * 30. A part that comes back unchanged reads "geometry-changed" against the snapshot from before
+ *     it left, or parts of other studios are fetched again or read changed.
+ * 31. The snapshot that held the part is gone from the store, and the sync fails, or publishes
+ *     the part without geometry or look.
+ * 32. The sync makes a call a browser tab refuses (`allowedOnshapeCall`).
+ * 33. The key's syncs make a call they did not make before.
  */
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
@@ -68,6 +88,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  allowedOnshapeCall,
   type CadSnapshotManifest,
   initialCadProjectState,
   type OrchestrationReadModel,
@@ -2011,6 +2032,218 @@ describe("a browser sync after the first import", () => {
             [5, 1],
           ] as const)
             assert.closeTo(yield* assetAlpha(h, manifest, part), alpha, 1e-6);
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+});
+
+/** Brings part `i`'s instance back into the assembly: an edit of the assembly alone. */
+const unsuppress = (h: Harness, i: number, microversion: string) => {
+  advanceRevision(h, microversion);
+  editRootAssembly(h);
+  h.definition.rootAssembly.instances[i]!.suppressed = false;
+};
+const partOf = (manifest: CadSnapshotManifest, part: number) =>
+  manifest.parts.find((p) => p.source.partId === `part-${part}`)!;
+/** The browser's calls since `from` that a tab refuses to make. */
+const refusedByTab = (h: Harness, from: number) =>
+  h.requests
+    .slice(from)
+    .filter(
+      (request) =>
+        !request.onKey &&
+        allowedOnshapeCall(
+          request.method ?? "GET",
+          `https://cad.onshape.com${request.path}${request.query ? `?${request.query}` : ""}`,
+          request.method === "POST" ? JSON.stringify(request.body) : undefined,
+        ) === null,
+    );
+
+describe("a sync after parts came back into the assembly", () => {
+  it.effect(
+    "takes a returning part's look from a stored snapshot, not the BOM (25, 28, 29, 32)",
+    () =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            authorMixed(h);
+            h.metadata[0]!.appearance.opacity = 127;
+            h.options.grayMaterial = true;
+            // The key imports the model, then the browser syncs it with part 0 suppressed.
+            const keyed = yield* h.sync();
+            suppress(h, 0, "dddddddddddddddddddddddd");
+            yield* h.sync(viaBrowser);
+            // Part 0 comes back. Its studio did not change, so the key's snapshot knows its look,
+            // and only the browser's tessellation of it is missing.
+            unsuppress(h, 0, "eeeeeeeeeeeeeeeeeeeeeeee");
+            const mark = h.requests.length;
+            const returned = yield* h.sync(viaBrowser);
+            assert.deepEqual(callKinds(h, mark), { assemblies: 1, elements: 1, geometry: 1 });
+            assert.deepEqual(geometryCalls(h, mark), [
+              { studio: studioId(0), configuration: "default", parts: ["part-0"] },
+            ]);
+            assert.deepEqual(refusedByTab(h, 0), []);
+            assert.equal(returned.root.tessellationProfile, BROWSER_PROFILE);
+            // The look the key's BOM read gave.
+            assert.deepEqual(partOf(returned, 0).metadata, partOf(keyed, 0).metadata);
+            assert.deepEqual(partOf(returned, 0).metadata?.appearance, h.metadata[0]!.appearance);
+            assert.closeTo(yield* assetAlpha(h, returned, 0), 127 / 255, 1e-6);
+          }),
+        6,
+        mixedStudios,
+      ),
+  );
+
+  it.effect("fetches a part edited in its studio while it was out, with its new look (27)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          h.options.grayMaterial = true;
+          const first = yield* h.sync(viaBrowser);
+          suppress(h, 0, "dddddddddddddddddddddddd");
+          yield* h.sync(viaBrowser);
+          // Studio 0 changes while part 0 is out: its shape and its opacity.
+          advanceRevision(h, "eeeeeeeeeeeeeeeeeeeeeeee");
+          editElement(h, "PARTSTUDIO");
+          h.geometryEdits.set(studioId(0), 1);
+          h.metadata[0]!.appearance.opacity = 127;
+          yield* h.sync(viaBrowser);
+          unsuppress(h, 0, "a1a1a1a1a1a1a1a1a1a1a1a1");
+          const mark = h.requests.length;
+          const returned = yield* h.sync(viaBrowser);
+          assert.deepEqual(callKinds(h, mark), {
+            assemblies: 1,
+            elements: 1,
+            bom: 1,
+            geometry: 1,
+          });
+          assert.deepEqual(geometryCalls(h, mark), [
+            { studio: studioId(0), configuration: "default", parts: ["part-0"] },
+          ]);
+          assert.equal(partOf(returned, 0).metadata?.appearance?.opacity, 127);
+          assert.closeTo(yield* assetAlpha(h, returned, 0), 127 / 255, 1e-6);
+          // Against the import, the edited studio's parts read changed, and no others.
+          assert.sameDeepMembers(
+            changedOccurrences(first, returned),
+            partOccurrences(returned)
+              .filter(({ studio }) => studio === studioId(0))
+              .map(({ node }) => ({
+                occurrenceId: node.id,
+                status: "modified" as const,
+                changes: ["geometry-changed" as const],
+              })),
+          );
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
+  it.effect(
+    "reuses a returning part's stored geometry, for the definition and elements (26, 30)",
+    () =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            authorMixed(h);
+            h.metadata[0]!.appearance.opacity = 127;
+            h.options.grayMaterial = true;
+            const first = yield* h.sync(viaBrowser);
+            // Parts 0 (studio 0) and 4 (linked at a version) leave, and come back.
+            suppress(h, 0, "dddddddddddddddddddddddd");
+            h.definition.rootAssembly.instances[4]!.suppressed = true;
+            const suppressed = yield* h.sync(viaBrowser);
+            assert.lengthOf(suppressed.assets, 4);
+            unsuppress(h, 0, "eeeeeeeeeeeeeeeeeeeeeeee");
+            h.definition.rootAssembly.instances[4]!.suppressed = false;
+            const mark = h.requests.length;
+            const returned = yield* h.sync(viaBrowser);
+            assert.deepEqual(callKinds(h, mark), { assemblies: 1, elements: 1 });
+            assert.lengthOf(returned.assets, 6);
+            // The same bytes and look as before the parts left, under this revision's keys.
+            for (const part of [0, 4]) {
+              const was = partOf(first, part);
+              const is = partOf(returned, part);
+              assert.deepEqual(is.metadata, was.metadata);
+              assert.equal(
+                returned.assets.find((a) => a.geometryKey === is.geometryKey)?.sha256,
+                first.assets.find((a) => a.geometryKey === was.geometryKey)?.sha256,
+              );
+            }
+            assert.closeTo(yield* assetAlpha(h, returned, 0), 127 / 255, 1e-6);
+            // Nothing changed since the import, so the diff and the comments say so.
+            assert.deepEqual(changedOccurrences(first, returned), []);
+            const outdated = cadCommentOutdatedCheck(first, returned);
+            for (const { node } of partOccurrences(first)) assert.isNull(outdated(commentOn(node)));
+            // Against the snapshot without them, the two came back, and only they.
+            assert.sameMembers(
+              changedOccurrences(suppressed, returned).map((entry) => entry.occurrenceId),
+              [0, 4].map(
+                (part) =>
+                  partOccurrences(returned).find(
+                    ({ node }) => node.sourcePartKey === partOf(returned, part).geometryKey,
+                  )!.node.id,
+              ),
+            );
+          }),
+        6,
+        mixedStudios,
+      ),
+  );
+
+  it.effect("syncs a returning part in full once no stored snapshot holds it (31)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          yield* h.sync(viaBrowser);
+          suppress(h, 0, "dddddddddddddddddddddddd");
+          yield* h.sync(viaBrowser);
+          // A second edit while part 0 is out: retention keeps the root's current and rollback
+          // snapshots and the route's last one, and none of them holds part 0.
+          advanceRevision(h, "eeeeeeeeeeeeeeeeeeeeeeee");
+          h.elements[0]!.microversionId = "7".repeat(24);
+          yield* h.sync(viaBrowser);
+          unsuppress(h, 0, "a1a1a1a1a1a1a1a1a1a1a1a1");
+          const mark = h.requests.length;
+          const returned = yield* h.sync(viaBrowser);
+          assert.deepEqual(callKinds(h, mark), {
+            assemblies: 1,
+            elements: 1,
+            bom: 1,
+            geometry: 1,
+          });
+          assert.deepEqual(geometryCalls(h, mark), [
+            { studio: studioId(0), configuration: "default", parts: ["part-0"] },
+          ]);
+          assert.lengthOf(returned.assets, 6);
+        }),
+      6,
+      mixedStudios,
+    ),
+  );
+
+  it.effect("makes the key's calls of before when a part comes back on its route (33)", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          authorMixed(h);
+          yield* h.sync();
+          suppress(h, 0, "dddddddddddddddddddddddd");
+          yield* h.sync();
+          unsuppress(h, 0, "eeeeeeeeeeeeeeeeeeeeeeee");
+          const mark = h.requests.length;
+          const returned = yield* h.sync();
+          // At most what it made before: the definition, the elements list, the BOM, and the
+          // part's studio. Its own snapshot from before the suppression holds the part.
+          const calls = callKinds(h, mark);
+          assert.deepEqual(calls, { assemblies: 1, elements: 1 });
+          assert.isTrue(h.requests.slice(mark).every((request) => request.onKey));
+          assert.lengthOf(returned.assets, 6);
+          assert.equal(returned.root.tessellationProfile, KEY_PROFILE);
         }),
       6,
       mixedStudios,

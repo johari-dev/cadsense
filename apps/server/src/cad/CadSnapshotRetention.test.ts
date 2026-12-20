@@ -123,6 +123,7 @@ const run = (input: {
   const store = CadSnapshotStore.of({
     checkReserve: unused,
     findGeometry: unused,
+    findShapes: unused,
     putAsset: unused,
     putThumbnail: unused,
     publish: unused,
