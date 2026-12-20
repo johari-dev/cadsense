@@ -87,6 +87,11 @@ import {
 import { useOnshapeConnectionsFocus } from "./useOnshapeConnectionsFocus";
 
 const onshapeSearchMetadata = searchableSetting("onshape-connections");
+/** The Onshape mark, shown on the Onshape section header and its empty state. */
+function OnshapeLogo({ className }: { className: string }) {
+  return <img src="/onshape.svg" alt="" className={cn("shrink-0 object-contain", className)} />;
+}
+
 const verifiedAtFormatter = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
@@ -909,7 +914,7 @@ function EnvironmentOnshapeConnections({
           {staleWarning}
           <Empty className="rounded-2xl border border-dashed border-border/70 py-10 md:p-10">
             <EmptyMedia variant="icon">
-              <LinkIcon aria-hidden />
+              <OnshapeLogo className="size-4.5" />
             </EmptyMedia>
             <EmptyHeader>
               <EmptyTitle>No Onshape connections</EmptyTitle>
@@ -969,7 +974,7 @@ function EnvironmentOnshapeConnections({
     <SettingsSection
       id={onshapeSearchMetadata.id}
       title="Onshape"
-      icon={<LinkIcon className="size-4 text-muted-foreground" aria-hidden />}
+      icon={<OnshapeLogo className="size-4" />}
       headerAction={
         connected ? (
           <div className="flex items-center gap-2">
@@ -1159,7 +1164,7 @@ export function OnshapeConnectionsSettings({
       <SettingsSection
         id={onshapeSearchMetadata.id}
         title="Onshape"
-        icon={<LinkIcon className="size-4 text-muted-foreground" aria-hidden />}
+        icon={<OnshapeLogo className="size-4" />}
       >
         <SettingsRow
           title={isReady ? "No connected devices" : "Loading devices"}
