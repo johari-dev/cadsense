@@ -108,8 +108,48 @@ afterAll(async () => {
 
 it("refuses the page what reaches past the projects, and not the desktop", async () => {
   // [rpc, payload, whether the desktop may run it here]. The desktop's file manager would open
-  // a window on this machine, so it is not run.
+  // a window on this machine, and its turn would start an agent, so they are not run.
+  const fullAccessThread = id("thread");
+  const createdAt = new Date().toISOString();
   const restricted: ReadonlyArray<readonly [string, unknown, boolean]> = [
+    [
+      "orchestration.dispatchCommand",
+      {
+        type: "thread.create",
+        commandId: id("command"),
+        threadId: fullAccessThread,
+        projectId,
+        title: "Full access",
+        modelSelection: { instanceId: "codex", model: "gpt-5" },
+        runtimeMode: "full-access",
+        createdAt,
+      },
+      true,
+    ],
+    [
+      "orchestration.dispatchCommand",
+      {
+        type: "thread.runtime-mode.set",
+        commandId: id("command"),
+        threadId: fullAccessThread,
+        runtimeMode: "full-access",
+        createdAt,
+      },
+      true,
+    ],
+    [
+      "orchestration.dispatchCommand",
+      {
+        type: "thread.turn.start",
+        commandId: id("command"),
+        threadId: fullAccessThread,
+        message: { messageId: id("message"), role: "user", text: "hi", attachments: [] },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        createdAt,
+      },
+      false,
+    ],
     ["orchestration.dispatchCommand", createProject(NodePath.join(outer, "ws-created")), true],
     [
       "orchestration.dispatchCommand",
@@ -148,6 +188,9 @@ it("refuses the page what reaches past the projects, and not the desktop", async
     const what = `${tag} ${JSON.stringify(payload)}`;
     const refused = await page.rpc(tag, payload);
     assert.equal(refused.error, REFUSED, describeOutcome(`page ${what}`, refused));
+    // The sidebar shows the refusal's message as it is.
+    if (what.includes('"full-access"'))
+      assert.include(refused.text, "Full access runs only from Cadsense desktop.");
     if (!desktopRuns) continue;
     const allowed = await desktop.rpc(tag, payload);
     assert.notEqual(allowed.error, REFUSED, describeOutcome(`desktop ${what}`, allowed));

@@ -4,8 +4,8 @@
  * The desktop's token has every scope. The browser extension's pages lack
  * `environment:admin` (`AuthEnvironmentAdminScope`), so they get the app inside its projects:
  * - an RPC that reaches the computer outside the projects needs it (`RPC_REQUIRED_SCOPES`);
- * - so does a command that registers a folder as a project (`requiredScopeForCommand`), and a
- *   settings change that decides what the server runs or where it sends data
+ * - so does a command that registers a folder as a project or runs a thread in Full access
+ *   (`requiredScopeForCommand`), and a settings change that decides what the server runs or where it sends data
  *   (`requiredScopeForSettingsPatch`);
  * - a file RPC without it must name a registered project's root, which must not hold the
  *   server's base dir (`makeWorkspaceRootAccess`).
@@ -138,17 +138,37 @@ export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope 
   return requiredScope;
 }
 
-/** The scope a client command needs. Registering a folder as a project needs admin. */
-export function requiredScopeForCommand(command: ClientOrchestrationCommand): AuthEnvironmentScope {
+/** What the sidebar shows when it asks for a Full access turn. */
+export const FULL_ACCESS_REFUSAL =
+  "Full access runs only from Cadsense desktop. Pick another mode, or send this from the desktop.";
+
+/**
+ * The scope a client command needs, and the words of its refusal when the scope alone does not
+ * say. Registering a folder as a project needs admin. So does any command that creates, sets or
+ * runs a thread in `full-access`: `thread.create`, `thread.runtime-mode.set`, and
+ * `thread.turn.start` with its mode and the thread its bootstrap creates.
+ */
+export function requiredScopeForCommand(command: ClientOrchestrationCommand): {
+  readonly scope: AuthEnvironmentScope;
+  readonly reason?: string;
+} {
+  const operate = { scope: AuthOrchestrationOperateScope };
+  const fullAccess = { scope: AuthEnvironmentAdminScope, reason: FULL_ACCESS_REFUSAL };
   switch (command.type) {
     case "project.create":
-      return AuthEnvironmentAdminScope;
+      return { scope: AuthEnvironmentAdminScope };
     case "project.meta.update":
-      return command.workspaceRoot === undefined
-        ? AuthOrchestrationOperateScope
-        : AuthEnvironmentAdminScope;
+      return command.workspaceRoot === undefined ? operate : { scope: AuthEnvironmentAdminScope };
+    case "thread.create":
+    case "thread.runtime-mode.set":
+      return command.runtimeMode === "full-access" ? fullAccess : operate;
+    case "thread.turn.start":
+      return command.runtimeMode === "full-access" ||
+        command.bootstrap?.createThread?.runtimeMode === "full-access"
+        ? fullAccess
+        : operate;
     default:
-      return AuthOrchestrationOperateScope;
+      return operate;
   }
 }
 
@@ -175,13 +195,13 @@ export function requiredScopeForSettingsPatch(patch: ServerSettingsPatch): AuthE
     : AuthOrchestrationOperateScope;
 }
 
-/** The refusal of a call that needs `requiredScope`, with why when the scope alone does not say. */
+/**
+ * The refusal of a call that needs `requiredScope`. `reason`, when given, is the whole message,
+ * which the app shows as it is.
+ */
 export const authorizationError = (requiredScope: AuthEnvironmentScope, reason?: string) =>
   new EnvironmentAuthorizationError({
-    message:
-      reason === undefined
-        ? `The authenticated token is missing required scope: ${requiredScope}.`
-        : `${reason} That needs scope: ${requiredScope}.`,
+    message: reason ?? `The authenticated token is missing required scope: ${requiredScope}.`,
     requiredScope,
   });
 
@@ -210,7 +230,12 @@ export const makeWorkspaceRootAccess = Effect.fn("RpcAuthorization.makeWorkspace
       );
     };
     const refuse = (cwd: string, why: string) =>
-      Effect.fail(authorizationError(AuthEnvironmentAdminScope, `'${cwd}' ${why}.`));
+      Effect.fail(
+        authorizationError(
+          AuthEnvironmentAdminScope,
+          `'${cwd}' ${why}. Only Cadsense desktop may reach it.`,
+        ),
+      );
 
     return (cwd: string): Effect.Effect<void, EnvironmentAuthorizationError> => {
       if (session.scopes.includes(AuthEnvironmentAdminScope)) return Effect.void;
