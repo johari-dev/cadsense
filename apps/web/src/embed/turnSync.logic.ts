@@ -383,3 +383,31 @@ export function turnSyncFlow(deps: TurnSyncFlowDeps) {
   };
 }
 export type TurnSyncFlow = ReturnType<typeof turnSyncFlow>;
+
+/** The composer's form, which holds the composer and its top drawer, where the question shows. */
+export const COMPOSER_FORM = '[data-chat-composer-form="true"]';
+
+/**
+ * What a key means to the open question: Enter is Yes, Escape is back to editing, else null.
+ *
+ * Only a key pressed in the composer or its drawer counts, or with nothing focused (`target`
+ * null: the page's body). The composer's editor is disabled while it holds the message, so focus
+ * falls to the body after Send, and a click on the drawer's text leaves it there too. Enter in
+ * another input of the page starts no sync. Nor does a key that ends an IME composition
+ * (`isComposing`, or key code 229, which Safari sends for it): the Enter that confirms a word.
+ * Enter on a button presses that button, and Shift+Enter is the editor's new line.
+ */
+export function turnSyncKeyAnswer(event: {
+  readonly key: string;
+  readonly shiftKey: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
+  readonly target: { readonly closest: (selector: string) => unknown } | null;
+}): "yes" | "escape" | null {
+  const { target } = event;
+  if (event.isComposing || event.keyCode === 229) return null;
+  if (target !== null && target.closest(COMPOSER_FORM) === null) return null;
+  if (event.key === "Escape") return "escape";
+  if (event.key !== "Enter" || event.shiftKey || target?.closest("button")) return null;
+  return "yes";
+}
