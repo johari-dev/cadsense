@@ -195,6 +195,9 @@ const makeHarness = <E, R>(
       changes: Effect.succeed(0),
       register: () => Effect.void,
       remove: () => Effect.void,
+      // `OnshapeConnections` binds no operation to a browser yet, so these two are never run.
+      relays: Effect.succeed([]),
+      executeOn: ({ relayId }) => Effect.fail(new OnshapeTransport.OnshapeRelayGone({ relayId })),
       execute: (request) =>
         Effect.sync(() => {
           const { beforeChunk: _guard, ...recorded } = request;
