@@ -157,26 +157,29 @@ const gap = {
 
     <h2 id="platforms" data-toc-sub data-toc-label="Onshape, SolidWorks, STEP">Onshape, SolidWorks, or a STEP file</h2>
     <p>
-      Onshape documents sync through the Onshape API or the browser extension. SolidWorks parts and assemblies open
+      Onshape documents sync through the Onshape API. SolidWorks parts and assemblies open
       through the SolidWorks install on your computer.
     </p>
     <figure class="wide">
       <LoopVideo src={img("solidworks")} poster={img("solidworks-poster.webp")} width={1920} height={1200} label="Adding a project from a SolidWorks drivebase assembly. Cadsense converts its 181 parts with the SolidWorks installed on Windows and opens the model." />
     </figure>
 
-    <h2 id="extension" data-toc-sub data-toc-label="Browser extension">Right inside Onshape</h2>
-    <p>
-      The browser extension adds a Cadsense sidebar to your Onshape tab in Chrome, Edge, or Helium. It connects to the
-      desktop app on the same computer, so the chats and models in the sidebar are the same ones you see there.
-    </p>
-    <p>
-      The sidebar syncs the model through your own Onshape sign-in, so you don't need an API key, and syncs don't use
-      up a key's yearly calls. If you've changed the model since the last sync, it asks whether to sync before it sends
-      your message.
-    </p>
-    <figure class="wide">
-      <LoopVideo src={img("extension")} poster={img("extension-poster.webp")} width={1920} height={1200} label="An elevator open in Onshape with the Cadsense sidebar beside it. A question about how the carriage is driven goes into the sidebar, and the agent answers after reading the model." />
-    </figure>
+    <section class="soon-section">
+      <span class="soon-tag">Coming soon</span>
+      <h2 id="extension" data-toc-sub data-toc-label="Browser extension">Right inside Onshape</h2>
+      <p>
+        The browser extension will add a Cadsense sidebar to your Onshape tab in Chrome, Edge, or Helium. It will connect to the
+        desktop app on the same computer, so the chats and models in the sidebar are the same ones you see there.
+      </p>
+      <p>
+        The sidebar will sync the model through your own Onshape sign-in, so you won't need an API key, and syncs won't
+        use up a key's yearly calls. If you've changed the model since the last sync, it will ask whether to sync before it
+        sends your message.
+      </p>
+      <figure>
+        <LoopVideo src={img("extension")} poster={img("extension-poster.webp")} width={1920} height={1200} label="An elevator open in Onshape with the Cadsense sidebar beside it. A question about how the carriage is driven goes into the sidebar, and the agent answers after reading the model." />
+      </figure>
+    </section>
 
     <section class="soon-section">
       <span class="soon-tag">Coming soon</span>
@@ -272,12 +275,12 @@ const gap = {
 
     <h2 id="try">Try it</h2>
     <p>
-      Download the desktop builds and the unpacked extension <a href="/download">here</a>. To get started you will
+      Download the desktop builds <a href="/download">here</a>. To get started you will
       need:
     </p>
     <ul>
       <li>The Claude Code CLI or the Codex CLI, signed in on any plan.</li>
-      <li>For Onshape, the browser extension, or an API key that can read documents.</li>
+      <li>For Onshape, an API key that can read documents.</li>
       <li>For SolidWorks, SolidWorks installed on the same computer.</li>
     </ul>
     <figure class="wide">
@@ -447,14 +450,27 @@ const gap = {
     width: min(860px, calc(100vw - 32px));
   }
 
-  /* The one feature that is not built yet, set apart as a card. The card reaches past the column so
-     its text lines up with the body text around it. */
+  /* Features that are not out yet, each set apart as a card a little narrower than the wide figures.
+     The card's text keeps the reading column's width and position, so it lines up with the body text
+     around it, and its figure fills the card. */
   .soon-section {
-    margin: 64px -25px 24px;
+    width: min(1020px, calc(100vw - 32px));
+    margin: 64px 0 24px 50%;
+    transform: translateX(-50%);
     padding: 26px 24px 8px;
     border: 1px solid var(--divide);
     border-radius: var(--round-card);
     background: var(--elev);
+  }
+
+  .soon-section > :not(figure) {
+    max-width: 640px;
+    margin-left: auto;
+    margin-right: auto;
+  }
+
+  .soon-section > figure {
+    margin: 28px 0 24px;
   }
 
   .soon-section > h2 {
@@ -521,8 +537,7 @@ const gap = {
 
   @media (max-width: 760px) {
     .soon-section {
-      margin-inline: -12px;
-      padding-inline: 11px;
+      padding-inline: 12px;
     }
 
     .gap {
