@@ -2,29 +2,38 @@
  * PROTOTYPE. The native messaging host. Chrome starts it when the extension's background calls
  * `chrome.runtime.connectNative`, and it lives as long as that port.
  *
- *   background  <- native messaging (stdin/stdout) ->  this host  -- starts -->  Cadsense server
- *                                                          ^                          |
- *                                                          +---- session relay <------+
+ *   background  <- native messaging (stdin/stdout) ->  this host  -- finds -->  Cadsense server
+ *                                                          ^                         |
+ *                                                          +---- session relay <-----+
  *
  * It does two things:
  *
- * - On `open_backend` it starts the real Cadsense server, or attaches to the one another host
- *   already runs on the same data directory, and answers with its address and token. See
- *   `backend.ts`.
- * - It is the server's session relay (`relay.ts`). The server's `OnshapeTransport` sends each
+ * - On `open_backend` it answers with the address and token of the Cadsense server the
+ *   extension's pages load the app from. Which server that is depends on the mode, below.
+ * - It is that server's session relay (`relay.ts`). The server's `OnshapeTransport` sends each
  *   Onshape call to a local socket here, with a secret. The host passes it to the background as
- *   `onshape_request`, a tab signed in to Onshape makes it, and the tab's answer goes back. The
- *   socket's path and the secret go to the server in its bootstrap envelope on standard input.
+ *   `onshape_request`, a tab signed in to Onshape makes it, and the tab's answer goes back.
  *
- * stdout carries native messages only, so logs go to `host.log` in the data directory, a file only
- * this user can read.
+ * The host has two modes (`hostMode` in `attach.ts`):
  *
- * The launcher from `scripts/install-host.ts` sets this, because Chrome starts the host without
- * the user's shell environment:
+ * - Attach, the default. The server is the Cadsense desktop app's, so the extension and the
+ *   desktop app show one database. The host starts nothing: it reads the desktop's runtime file,
+ *   proves the server, and gives it the relay through the server's relay route (`attach.ts`).
+ *   It does that for each `open_backend`, and by itself each time the desktop writes the file,
+ *   so a server the desktop starts again has the relay with no page asking. With no desktop running it answers `backend_failed` with reason `desktop_not_running`. The
+ *   file is the one `--runtime-file <path>` names, which the desktop's launcher passes, else
+ *   `runtime/server.json` under `CADSENSE_HOME` or `~/.cadsense`.
+ * - Standalone, exactly when `CADSENSE_POC_HOME` is set. The host starts its own server on that
+ *   data folder (the server's data is in `app/` under it), or attaches to the one another host
+ *   already runs there (`backend.ts`), and gives it the relay in its bootstrap envelope on
+ *   standard input. It never looks for the desktop. Only the development install script
+ *   (`scripts/install-host.ts`) and the end-to-end run set the variable, because Chrome starts
+ *   the host without the user's shell environment.
  *
- *   CADSENSE_POC_HOME   the data directory. The server's own data is in `app/` under it.
- *                       Without it: %LOCALAPPDATA%\CadsenseExtensionPoc\home on Windows, and
- *                       `~/.cadsense-extension-poc` elsewhere.
+ * stdout carries native messages only, so logs go to a file only this user can read: `host.log`
+ * in the data folder in standalone mode, and `extension-host.log` beside the runtime file in
+ * attach mode. That log, and the runtime folder if it is not there yet, are all an attached host
+ * writes. The log does not grow without end (`LOG_LIMIT_BYTES`).
  *
  * The relay socket is a Unix socket in a temporary folder, or a named pipe on Windows. Its path
  * is easy to find. The secret is what keeps other programs out.
@@ -38,39 +47,43 @@ import * as Schema from "effect/Schema";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
 import * as Effect from "effect/Effect";
 
+import { attachToDesktop, DesktopNotRunning, hostMode } from "./attach.ts";
 import { type Backend, startBackend } from "./backend.ts";
 import { makeRelay } from "./relay.ts";
+import type { Server } from "./server-lock.ts";
 
 import { ExtensionMessage, type HostMessage } from "../src/protocol.ts";
 
 /** Whether this runs on Windows, where sockets are named pipes. */
 const onWindows = Effect.runSync(isHostWindows);
 
-/** On Windows beside the installed host files, so the user's data is not in a source checkout. */
-const defaultHome = () =>
-  onWindows && process.env.LOCALAPPDATA
-    ? NodePath.join(process.env.LOCALAPPDATA, "CadsenseExtensionPoc", "home")
-    : NodePath.join(NodeOS.homedir(), ".cadsense-extension-poc");
-const cadsenseHome = process.env.CADSENSE_POC_HOME ?? defaultHome();
+// A launcher written wrong (`--runtime-file` with no path) ends the host here, before it makes a
+// folder or a log. The error is on standard error, and the browser tells the page the host went.
+const mode = hostMode(process.env, process.argv.slice(2), NodeOS.homedir());
 const workDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-extension-poc-"));
 /** The relay's local socket: a named pipe on Windows, which has no Unix sockets for Node. */
 const sessionSocketPath = onWindows
   ? `\\\\.\\pipe\\${NodePath.basename(workDir)}-onshape-session`
   : NodePath.join(workDir, "onshape-session.sock");
-// The log names Onshape documents, so it lives with the user's data and only they can read it.
-// The modes on creation cover a new folder and file, and the chmods ones an older host left.
-const createdHome = NodeFS.mkdirSync(cadsenseHome, { recursive: true, mode: 0o700 }) !== undefined;
-NodeFS.chmodSync(cadsenseHome, 0o700);
+
+// The log names Onshape documents, so it lives with the user's data and only they can read it:
+// in the host's own data folder, or in attach mode in the desktop's, beside its runtime file.
+const logDirectory = mode.kind === "standalone" ? mode.home : NodePath.dirname(mode.runtimeFile);
+// The mode on creation covers a new folder. The desktop makes its own folder the same way.
+const createdLogDirectory =
+  NodeFS.mkdirSync(logDirectory, { recursive: true, mode: 0o700 }) !== undefined;
+// And this covers a data folder an older host left open.
+if (mode.kind === "standalone") NodeFS.chmodSync(mode.home, 0o700);
 /**
- * Modes mean nothing on Windows, where files take their folder's access list. So a folder this
- * host creates gets a list with this user alone, which the lock (it holds the server's token)
- * and the log inherit. A folder that was already there keeps the list it has.
+ * Modes mean nothing on Windows, where files take their folder's access list. So a data folder
+ * this host creates gets a list with this user alone, which the lock (it holds the server's
+ * token) and the log inherit. A folder that was already there keeps the list it has.
  */
-const closeHomeOnWindows = () => {
+const closeHomeOnWindows = (home: string) => {
   try {
     NodeChildProcess.execFileSync(
       NodePath.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe"),
-      [cadsenseHome, "/inheritance:r", "/grant:r", `${NodeOS.userInfo().username}:(OI)(CI)F`],
+      [home, "/inheritance:r", "/grant:r", `${NodeOS.userInfo().username}:(OI)(CI)F`],
       { stdio: "ignore", windowsHide: true },
     );
     return null;
@@ -78,14 +91,38 @@ const closeHomeOnWindows = () => {
     return String(cause);
   }
 };
-const homeAccessError = onWindows && createdHome ? closeHomeOnWindows() : null;
-const logPath = NodePath.join(cadsenseHome, "host.log");
-const logFile = NodeFS.createWriteStream(logPath, { flags: "a", mode: 0o600 });
-logFile.on("open", () => NodeFS.chmod(logPath, 0o600, () => {}));
-// A log that cannot be written, such as on a full disk, must not stop the host.
-logFile.on("error", () => {});
-const log = (line: string) => logFile.write(`${new Date().toISOString()} ${line}\n`);
-if (homeAccessError) log(`could not close ${cadsenseHome} to other users: ${homeAccessError}`);
+const homeAccessError =
+  mode.kind === "standalone" && onWindows && createdLogDirectory
+    ? closeHomeOnWindows(mode.home)
+    : null;
+const logPath = NodePath.join(
+  logDirectory,
+  mode.kind === "standalone" ? "host.log" : "extension-host.log",
+);
+/**
+ * How large the log gets before a new one starts. The old one is kept as `<log>.1`, in place of
+ * the one kept before, so a host leaves about 2 MiB of logs at most in the user's data folder. A
+ * relayed Onshape call is three lines, about 250 bytes, so 1 MiB is the last 4,000 calls or so.
+ */
+const LOG_LIMIT_BYTES = 1024 ** 2;
+/**
+ * Appends to the log. Each write opens the file, so several hosts (one for each browser) can
+ * share it and any of them can start a new one. A log that cannot be written, such as on a full
+ * disk, must not stop the host.
+ */
+const writeLog = (text: string | Uint8Array) => {
+  try {
+    if ((NodeFS.statSync(logPath, { throwIfNoEntry: false })?.size ?? 0) > LOG_LIMIT_BYTES)
+      NodeFS.renameSync(logPath, `${logPath}.1`);
+    NodeFS.appendFileSync(logPath, text, { mode: 0o600 });
+  } catch {
+    // The host goes on without this line.
+  }
+};
+// The mode above covers a new log. This covers one an older host left open to others.
+if (NodeFS.existsSync(logPath)) NodeFS.chmod(logPath, 0o600, () => {});
+const log = (line: string) => writeLog(`${new Date().toISOString()} ${line}\n`);
+if (homeAccessError) log(`could not close ${logDirectory} to other users: ${homeAccessError}`);
 
 // A browser that has gone cannot be told anything. Standard input ending is what shuts the host down.
 process.stdout.on("error", () => {});
@@ -100,7 +137,7 @@ const send = (message: HostMessage) => {
 
 // --- Onshape through the browser session --------------------------------------------------------
 
-/** The session relay. Only the server this host started knows its secret. See `relay.ts`. */
+/** The session relay. Only a server this host gave its secret to can use it. See `relay.ts`. */
 const relay = makeRelay({ send, log });
 
 /**
@@ -111,35 +148,67 @@ const relay = makeRelay({ send, log });
  */
 const e2eRelaySecret = process.env.CADSENSE_POC_E2E_RELAY_SECRET;
 if (e2eRelaySecret) log("the relay secret comes from CADSENSE_POC_E2E_RELAY_SECRET (e2e only)");
+const newRelaySecret = () => e2eRelaySecret || NodeCrypto.randomBytes(32).toString("base64url");
 
 // --- The Cadsense server ------------------------------------------------------------------------
 
-/**
- * The real Cadsense server, started on the first `open_backend`, and again by a later one if it
- * has stopped. Its data lives in `app/` under the home directory.
- */
-let backend: Promise<Backend> | null = null;
+/** Where the extension's pages find the server: `open` for each `open_backend`, `close` at exit. */
+interface Servers {
+  readonly open: () => Promise<Server>;
+  readonly close: () => Promise<void>;
+}
 
 /**
- * The server for an `open_backend`: the one from `earlier` while it still answers, or a new one.
- * A server can be gone because it crashed, or because the host that owned it closed.
+ * Attach mode: the desktop app's server. The relay has one secret for this host's life, which
+ * each server it attaches to is given once that server is proven. It lives in this process and
+ * travels in a request body to a loopback server, never in an environment or a file.
  */
-const openBackend = async (earlier: Promise<Backend> | null) => {
-  const current = await earlier?.catch(() => null);
-  if (current && (await current.alive())) return current;
-  // A new secret for each server, accepted before the server starts, so it is in place for its
-  // first call. It lives in this process and goes to the server on its standard input, never in
-  // an environment or a file. The earlier server's secret stops working, and that server has
-  // stopped. When `startBackend` attaches to another host's server instead, that server uses
-  // the other host's relay, and no one holds this secret.
-  const secret = e2eRelaySecret || NodeCrypto.randomBytes(32).toString("base64url");
+const attached = (runtimeFile: string): Servers => {
+  const secret = newRelaySecret();
   relay.useSecret(secret);
-  return startBackend({
-    baseDir: NodePath.join(cadsenseHome, "app"),
-    relay: { socket: sessionSocketPath, secret },
-    log: (chunk) => logFile.write(chunk),
-  });
+  return attachToDesktop({ runtimeFile, relay: { socketPath: sessionSocketPath, secret }, log });
 };
+
+/**
+ * Standalone mode: the real Cadsense server on the data folder `home`, started on the first
+ * `open_backend`, and again by a later one if it has stopped. Its data lives in `app/` under
+ * `home`.
+ */
+const standalone = (home: string): Servers => {
+  let backend: Promise<Backend> | null = null;
+  /**
+   * The server for an `open_backend`: the one from `earlier` while it still answers, or a new one.
+   * A server can be gone because it crashed, or because the host that owned it closed.
+   */
+  const openBackend = async (earlier: Promise<Backend> | null) => {
+    const current = await earlier?.catch(() => null);
+    if (current && (await current.alive())) return current;
+    // A new secret for each server, accepted before the server starts, so it is in place for its
+    // first call. It lives in this process and goes to the server on its standard input, never in
+    // an environment or a file. The earlier server's secret stops working, and that server has
+    // stopped. When `startBackend` attaches to another host's server instead, that server uses
+    // the other host's relay, and no one holds this secret.
+    const secret = newRelaySecret();
+    relay.useSecret(secret);
+    return startBackend({
+      baseDir: NodePath.join(home, "app"),
+      relay: { socket: sessionSocketPath, secret },
+      log: writeLog,
+    });
+  };
+  return {
+    open: () => (backend = openBackend(backend)),
+    // Not waited for: a server still starting is stopped when this process exits (`backend.ts`).
+    close: async () => {
+      void backend?.then(
+        (started) => started.stop(),
+        () => {},
+      );
+    },
+  };
+};
+
+const servers = mode.kind === "standalone" ? standalone(mode.home) : attached(mode.runtimeFile);
 
 // --- The native messaging port ----------------------------------------------------------------
 
@@ -151,30 +220,37 @@ const report = (what: string, cause: unknown) =>
 
 const onExtensionMessage = (message: ExtensionMessage) => {
   if (message.type !== "open_backend") return relay.answer(message);
-  backend = openBackend(backend);
-  backend.then(
+  servers.open().then(
     ({ httpUrl, token }) => {
       log(`server ready at ${httpUrl}`);
       send({ type: "backend", httpUrl, token });
     },
     (cause: unknown) => {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (cause instanceof DesktopNotRunning) {
+        log(`the desktop is not running: ${message}`);
+        return send({ type: "backend_failed", reason: "desktop_not_running", message });
+      }
       log(`server failed to start: ${String(cause)}`);
-      send({
-        type: "backend_failed",
-        message: cause instanceof Error ? cause.message : String(cause),
-      });
+      send({ type: "backend_failed", message });
     },
   );
 };
 
+let stopping = false;
 const shutdown = () => {
-  void backend?.then(
-    (started) => started.stop(),
-    () => {},
-  );
-  relay.close();
-  NodeFS.rmSync(workDir, { recursive: true, force: true });
-  logFile.end(() => process.exit(0));
+  if (stopping) return;
+  stopping = true;
+  // In attach mode this takes the relay back from the desktop's server, which is a request on
+  // this machine with a short deadline. In standalone mode it stops the server.
+  void servers
+    .close()
+    .catch((cause: unknown) => report("The host could not let go of its server", cause))
+    .finally(() => {
+      relay.close();
+      NodeFS.rmSync(workDir, { recursive: true, force: true });
+      process.exit(0);
+    });
 };
 
 let buffered: Buffer = Buffer.alloc(0);
@@ -197,10 +273,13 @@ process.stdin.on("data", (chunk: Buffer) => {
 process.on("uncaughtException", (cause) => report("The host hit an error", cause));
 process.on("unhandledRejection", (cause) => report("The host hit an error", cause));
 // Chrome closes stdin when the background closes the port or goes away, and the host then shuts
-// down in order. A host that is killed outright runs none of this. The server `startBackend`
-// started still stops, because it watches a pipe that closes with this process.
+// down in order. A host that is killed outright runs none of this. In standalone mode the server
+// `startBackend` started still stops, because it watches a pipe that closes with this process. In
+// attach mode the desktop's server drops the relay when it next finds its socket gone.
 process.stdin.on("end", shutdown);
 process.once("SIGTERM", shutdown);
 process.once("SIGINT", shutdown);
 
-relay.server.listen(sessionSocketPath, () => log(`host started, relay at ${sessionSocketPath}`));
+relay.server.listen(sessionSocketPath, () =>
+  log(`host started in ${mode.kind} mode, relay at ${sessionSocketPath}`),
+);

@@ -1,10 +1,13 @@
 /**
- * Finds the Chromium the extension's scripts run: the end-to-end run, the demo recording and the
+ * The Chromium the extension's scripts run: the end-to-end runs, the demo recording and the
  * package check. It must be a full Chromium. Playwright's headless shell cannot load extensions.
  */
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { chromium } from "playwright-core";
+
+import { type HostLaunch, installForUserDataDir } from "./install-host.ts";
 
 /**
  * `CADSENSE_CHROMIUM_PATH` if set, else the newest full Chromium that Playwright has downloaded
@@ -22,4 +25,26 @@ export function findChromium(): string {
   if (!newest)
     throw new Error(`No Chromium in the Playwright cache (${cache}). Set CADSENSE_CHROMIUM_PATH.`);
   return NodePath.join(cache, newest, "chrome-linux64", "chrome");
+}
+
+/**
+ * A headless Chromium with the built extension (`dist`), on a new profile in a temporary folder.
+ * With `host`, the native host is registered for that profile and starts as `host` says: in
+ * standalone mode on a data folder, or attached to a desktop's runtime file (see `HostLaunch`).
+ * With null no host is registered, as in a browser on a machine without Cadsense desktop.
+ */
+export function launchWithExtension(host: HostLaunch | null) {
+  const dist = NodePath.resolve(import.meta.dirname, "..", "dist");
+  const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-profile-"));
+  if (host !== null) installForUserDataDir(profile, host);
+  return chromium.launchPersistentContext(profile, {
+    executablePath: findChromium(),
+    headless: true,
+    viewport: { width: 1280, height: 800 },
+    args: [
+      `--disable-extensions-except=${dist}`,
+      `--load-extension=${dist}`,
+      "--enable-unsafe-swiftshader",
+    ],
+  });
 }

@@ -78,6 +78,7 @@ const makeHarness = Effect.fn(function* (options?: {
             connections: options?.connections ?? [connection],
             catalogUpdatedAt: connection.updatedAt,
           }),
+        begin: unsupported,
         create: unsupported,
         rename: unsupported,
         setApiLimit: unsupported,

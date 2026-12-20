@@ -100,6 +100,7 @@ const onshape = Layer.mergeAll(
   Layer.succeed(OnshapeCadRoots, { discover: unused }),
   Layer.succeed(OnshapeSnapshotAcquisition, { acquire: unused }),
   Layer.succeed(OnshapeConnections, {
+    begin: unused,
     readBinary: unused,
     readJson: unused,
     list: unused,

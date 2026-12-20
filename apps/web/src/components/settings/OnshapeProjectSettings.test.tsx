@@ -203,7 +203,7 @@ describe("Onshape project connection recovery", () => {
     state.catalog.mockReturnValue({ ...catalog, connections: [replacement] });
     const tree = render({ ...source, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID });
     expect(findAll(tree, (props) => props.role === "status")[0]?.children).toContain(
-      "Open the project from the extension to sync",
+      "To sync, open the document in Onshape in a browser that has the extension",
     );
   });
 });

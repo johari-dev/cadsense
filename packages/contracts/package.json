@@ -22,6 +22,10 @@
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
+    },
+    "./browserExtension": {
+      "types": "./src/browserExtension.ts",
+      "import": "./src/browserExtension.ts"
     }
   },
   "scripts": {

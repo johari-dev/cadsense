@@ -148,7 +148,7 @@ describe("Onshape connection rows", () => {
 
   it("tells a browser session project opened without the extension how to sync again", () => {
     expect(missingOnshapeProjectConnectionMessage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).toBe(
-      "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. Open the project from the extension to sync, or choose a saved connection.",
+      "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. To sync, open the document in Onshape in a browser that has the extension. Without it, a sync uses your saved connection when there is only one.",
     );
   });
 });

@@ -40,12 +40,13 @@ export function onshapeConnectionRow(connectionId: OnshapeConnectionId): {
 
 /**
  * What a project says when the connection it names is not in the list for its host. The built-in
- * connection is absent whenever the server has no browser extension relay, so the project then
- * needs the extension or a saved connection.
+ * connection is absent whenever no browser's extension is connected to the server. A sync then
+ * runs on the saved connection for the project's host when there is exactly one (see
+ * `OnshapeConnections.begin` in the server), and otherwise needs the extension or a choice.
  */
 export function missingOnshapeProjectConnectionMessage(connectionId: OnshapeConnectionId): string {
   return isBrowserSessionConnectionId(connectionId)
-    ? "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. Open the project from the extension to sync, or choose a saved connection."
+    ? "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. To sync, open the document in Onshape in a browser that has the extension. Without it, a sync uses your saved connection when there is only one."
     : "This project's saved connection is unavailable for its Onshape host. Existing CAD stays available offline. Choose a compatible connection before a future sync.";
 }
 

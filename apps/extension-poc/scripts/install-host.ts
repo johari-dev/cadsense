@@ -7,15 +7,25 @@
  *                                                        as Helium on Windows. Run from WSL, the
  *                                                        host runs in WSL. Run with Windows Node,
  *                                                        it runs natively.
+ *   ... --attach [--runtime-file <path>]                 with either: a host that attaches to the
+ *                                                        Cadsense desktop app's server
  *
  * Each writes a launcher with the absolute path to node, because a browser starts the host
  * without the user's shell PATH. From WSL it is `.cadsense/run-host.sh`. Natively it is `host.bat`.
- * A native host needs this repo's dependencies installed with Windows pnpm, and the built
- * `apps/web/dist`, which the server serves. It keeps its data in
- * %LOCALAPPDATA%\CadsenseExtensionPoc\home. Set CADSENSE_POC_HOME when installing to keep it
- * somewhere else, and PLAYWRIGHT_BROWSERS_PATH to keep the headless Chromium it downloads
- * somewhere other than %LOCALAPPDATA%\ms-playwright. A host in WSL keeps its data in
- * `.cadsense/home` here.
+ *
+ * Without --attach the host is standalone: the launcher sets CADSENSE_POC_HOME, so the host
+ * starts a server of its own on that data folder, apart from the desktop app's (see the two
+ * modes in `host/host.ts`). The folder is the CADSENSE_POC_HOME set when installing, else
+ * `~/.cadsense-extension-poc` on Linux, %LOCALAPPDATA%\CadsenseExtensionPoc\home natively on
+ * Windows, and `.cadsense/home` here for a host in WSL. A standalone native host needs this
+ * repo's dependencies installed with Windows pnpm, and the built `apps/web/dist`, which its server
+ * serves. Set PLAYWRIGHT_BROWSERS_PATH to keep the headless Chromium it downloads somewhere other
+ * than %LOCALAPPDATA%\ms-playwright.
+ *
+ * With --attach the launcher sets no data folder, so the host uses the server of a running
+ * Cadsense desktop app. --runtime-file names that app's `runtime/server.json`. Without it the
+ * host looks under CADSENSE_HOME, else `~/.cadsense`. A desktop app started with
+ * `CADSENSE_REGISTER_EXTENSION_HOST=1` registers such a host by itself.
  *
  * --windows writes to %LOCALAPPDATA%\CadsenseExtensionPoc: `host.bat`, the host manifest, and
  * a copy of the built extension in `extension\` to load unpacked. It adds two HKCU registry
@@ -28,9 +38,11 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { isHostWindows } from "@cadsense/shared/hostProcess";
+import { batArgument, batSet, shellWord } from "@cadsense/shared/launcherQuoting";
 import * as Effect from "effect/Effect";
 
 import manifest from "../public/manifest.json" with { type: "json" };
@@ -69,76 +81,60 @@ const hostManifest = (path: string) =>
   );
 
 /**
- * The variables the host reads, as `host/host.ts` documents them. Unset ones are left out.
- * `e2eRelaySecret` is for the end-to-end run's launcher only: see `host.ts`.
+ * How a launcher starts the host, which decides the host's mode (`host/host.ts`):
+ *
+ * - With `home`, standalone: the host starts its own server on that data folder.
+ *   `e2eRelaySecret` fixes its relay's secret, so the end-to-end run can call the relay as the
+ *   server does. Only that run passes it.
+ * - With `runtimeFile`, attach: the host uses the server of the Cadsense desktop app that
+ *   publishes that file, or with null the app at the desktop's default place.
  */
-function hostEnvironment(home?: string, e2eRelaySecret?: string) {
+export type HostLaunch =
+  | { readonly home: string; readonly e2eRelaySecret?: string }
+  | { readonly runtimeFile: string | null };
+
+/** The variables a launcher sets for the host, as `host/host.ts` documents them. */
+function hostEnvironment(launch: HostLaunch) {
   return Object.entries({
-    CADSENSE_POC_HOME: home,
+    CADSENSE_POC_HOME: "home" in launch ? launch.home : undefined,
     // Where Playwright keeps the headless Chromium that draws the agent's pictures.
     PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
-    CADSENSE_POC_E2E_RELAY_SECRET: e2eRelaySecret,
+    CADSENSE_POC_E2E_RELAY_SECRET: "home" in launch ? launch.e2eRelaySecret : undefined,
   }).flatMap(([name, value]) => (value ? [[name, value] as const] : []));
 }
 
-/**
- * One word for a POSIX shell, whatever `value` holds. Inside single quotes nothing is special but
- * the quote itself, which is written as: close the quotes, an escaped quote, open them again.
- */
-const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+/** The host's command line: node, the host, and in attach mode the runtime file to read. */
+const hostCommand = (launch: HostLaunch) => [
+  process.execPath,
+  NodePath.join(packageDir, "host", "host.ts"),
+  ...("runtimeFile" in launch && launch.runtimeFile !== null
+    ? ["--runtime-file", launch.runtimeFile]
+    : []),
+];
 
-/** Refuses what cmd.exe cannot hold inside double quotes: a quote, or a line break. */
-const batQuotable = (value: string) => {
-  if (/["\r\n]/.test(value))
-    throw new Error(`${JSON.stringify(value)} cannot be quoted for host.bat.`);
-  // In a batch file `%%` is one percent sign, and a single one starts a variable.
-  return value.replaceAll("%", "%%");
-};
-
-/**
- * One argument of a command in `host.bat`, whatever `value` holds: in double quotes, where
- * cmd.exe reads spaces and `& | < > ^ ( )` as text. Backslashes before the closing quote are
- * doubled, because the program that gets the argument reads `\"` as a quote.
- */
-export const batArgument = (value: string) =>
-  `"${batQuotable(value).replace(/\\+$/, (ending) => ending + ending)}"`;
-
-/** A `host.bat` line that sets a variable to exactly `value`. The quotes are not part of it. */
-export const batSet = (name: string, value: string) => {
-  if (!/^\w+$/.test(name)) throw new Error(`${JSON.stringify(name)} is not a variable name.`);
-  return `set "${name}=${batQuotable(value)}"`;
-};
-
-/**
- * Writes the shell script a browser starts as the host. It sets the host's environment, which
- * `host/host.ts` documents. `home` is the host's data directory; without it the host uses its
- * default.
- */
-function writeLauncher(launcher: string, home?: string, e2eRelaySecret?: string) {
-  const environment = hostEnvironment(home, e2eRelaySecret).map(
-    ([name, value]) => `${name}=${shellQuote(value)}`,
-  );
-  const command = [process.execPath, NodePath.join(packageDir, "host", "host.ts")].map(shellQuote);
+/** Writes the shell script a browser starts as the host. */
+function writeLauncher(launcher: string, launch: HostLaunch) {
+  const environment = hostEnvironment(launch).map(([name, value]) => `${name}=${shellWord(value)}`);
   NodeFS.mkdirSync(NodePath.dirname(launcher), { recursive: true });
-  NodeFS.writeFileSync(launcher, `#!/bin/sh\n${[...environment, "exec", ...command].join(" ")}\n`, {
-    mode: 0o755,
-  });
+  NodeFS.writeFileSync(
+    launcher,
+    `#!/bin/sh\n${[...environment, "exec", ...hostCommand(launch).map(shellWord)].join(" ")}\n`,
+    { mode: 0o755 },
+  );
   return launcher;
 }
 
 /**
  * Registers the host for a Chromium on Linux that runs with `--user-data-dir <userDataDir>`. The
- * launcher lives in that directory too, so each profile can have its own `home`.
- * `e2eRelaySecret` fixes the relay's secret, so the end-to-end run can call the relay as the
- * server does. Only that run passes it.
+ * launcher lives in that directory too, so each profile can have its own.
  */
-export function installForUserDataDir(userDataDir: string, home?: string, e2eRelaySecret?: string) {
+export function installForUserDataDir(userDataDir: string, launch: HostLaunch) {
   const directory = NodePath.join(userDataDir, "NativeMessagingHosts");
   NodeFS.mkdirSync(directory, { recursive: true });
   const path = NodePath.join(directory, `${HOST_NAME}.json`);
   NodeFS.writeFileSync(
     path,
-    hostManifest(writeLauncher(NodePath.join(userDataDir, "run-host.sh"), home, e2eRelaySecret)),
+    hostManifest(writeLauncher(NodePath.join(userDataDir, "run-host.sh"), launch)),
   );
   return path;
 }
@@ -180,15 +176,20 @@ function registerOnWindows(
   return windowsDir;
 }
 
-/** Registers a host that runs in WSL, from inside WSL. */
-function installForWindowsFromWsl() {
+/**
+ * Registers a host that runs in WSL, from inside WSL. `attach` is the attach-mode launch, or
+ * null for a standalone host on `CADSENSE_POC_HOME`, else `.cadsense/home` here.
+ */
+function installForWindowsFromWsl(attach: Extract<HostLaunch, { runtimeFile: unknown }> | null) {
   // `wslpath -w /` prints the UNC root, whose third segment is the distro name. WSL_DISTRO_NAME is
   // not set in every shell.
   const distro = run("wslpath", ["-w", "/"]).split("\\")[3];
   if (!distro) throw new Error("--windows must run inside WSL or on Windows.");
   const launcher = writeLauncher(
     NodePath.join(packageDir, ".cadsense", "run-host.sh"),
-    NodePath.join(packageDir, ".cadsense", "home"),
+    attach ?? {
+      home: process.env.CADSENSE_POC_HOME || NodePath.join(packageDir, ".cadsense", "home"),
+    },
   );
   const windowsDir = `${runWindows("cmd.exe", ["/c", "echo %LOCALAPPDATA%"])}\\CadsenseExtensionPoc`;
   // A browser may start host.bat with a PATH that lacks System32, or as a 32-bit process that only
@@ -213,9 +214,10 @@ export const isUncPath = (path: string) => /^[\\/]{2}/.test(path);
 
 /**
  * Registers a host that runs natively on Windows, with this Node.
- * Run it with Windows Node from this repo on the Windows machine.
+ * Run it with Windows Node from this repo on the Windows machine. `attach` is the attach-mode
+ * launch, or null for a standalone host.
  */
-function installForWindowsNatively() {
+function installForWindowsNatively(attach: Extract<HostLaunch, { runtimeFile: unknown }> | null) {
   // pnpm's links in a WSL checkout are Linux symlinks, which Windows Node cannot follow: the host
   // would exit at its first import.
   if (isUncPath(packageDir))
@@ -243,16 +245,18 @@ function installForWindowsNatively() {
       stdio: "inherit",
     },
   );
-  // Without CADSENSE_POC_HOME the host uses its default, %LOCALAPPDATA%\CadsenseExtensionPoc\home.
+  // A standalone host keeps its data beside its files unless CADSENSE_POC_HOME says otherwise.
   // The importer wants 2 GiB free where it keeps its data, so a full system drive needs another.
-  const environment = hostEnvironment(process.env.CADSENSE_POC_HOME);
+  const launch = attach ?? {
+    home: process.env.CADSENSE_POC_HOME || NodePath.join(windowsDir, "home"),
+  };
   return registerOnWindows(
     windowsDir,
     windowsDir,
     [
       "@echo off",
-      ...environment.map(([name, value]) => batSet(name, value)),
-      `${batArgument(process.execPath)} ${batArgument(NodePath.join(packageDir, "host", "host.ts"))} 2>nul`,
+      ...hostEnvironment(launch).map(([name, value]) => batSet(name, value)),
+      `${hostCommand(launch).map(batArgument).join(" ")} 2>nul`,
     ],
     (args) => run("reg.exe", args),
   );
@@ -260,15 +264,34 @@ function installForWindowsNatively() {
 
 if (import.meta.main) {
   const { values } = NodeUtil.parseArgs({
-    options: { "user-data-dir": { type: "string" }, windows: { type: "boolean" } },
+    options: {
+      "user-data-dir": { type: "string" },
+      windows: { type: "boolean" },
+      attach: { type: "boolean" },
+      "runtime-file": { type: "string" },
+    },
   });
+  if (values["runtime-file"] && !values.attach) throw new Error("--runtime-file needs --attach.");
+  const attach = values.attach
+    ? { runtimeFile: values["runtime-file"] ? NodePath.resolve(values["runtime-file"]) : null }
+    : null;
   if (values.windows) {
-    const windowsDir = onWindows ? installForWindowsNatively() : installForWindowsFromWsl();
+    const windowsDir = onWindows
+      ? installForWindowsNatively(attach)
+      : installForWindowsFromWsl(attach);
     console.log(`Registered ${HOST_NAME}. Host files: ${windowsDir}`);
     console.log(`Now load the unpacked extension from ${windowsDir}\\extension`);
   } else if (values["user-data-dir"]) {
-    console.log(`Wrote ${installForUserDataDir(NodePath.resolve(values["user-data-dir"]))}`);
+    const launch = attach ?? {
+      home:
+        process.env.CADSENSE_POC_HOME || NodePath.join(NodeOS.homedir(), ".cadsense-extension-poc"),
+    };
+    console.log(
+      `Wrote ${installForUserDataDir(NodePath.resolve(values["user-data-dir"]), launch)}`,
+    );
   } else {
-    throw new Error("Usage: install-host.ts --user-data-dir <dir> | --windows");
+    throw new Error(
+      "Usage: install-host.ts (--user-data-dir <dir> | --windows) [--attach [--runtime-file <path>]]",
+    );
   }
 }

@@ -808,6 +808,8 @@ await Effect.runPromise(
     Effect.provide(
       Layer.mergeAll(
         traceLayer,
+        // A script has no browser: every read here is on the API key under test.
+        Transport.layerNoBrowserSession,
         Signer.layer,
         SqlitePersistenceMemory,
         Layer.succeed(ServerSecretStore, secrets),

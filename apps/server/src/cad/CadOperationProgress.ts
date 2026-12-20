@@ -2,19 +2,32 @@ import type {
   CadOperationId,
   CadOperationProgress as CadOperationProgressEntry,
   CadSyncStep,
+  OnshapeConnectionId,
+  OnshapeRoute,
   ProjectId,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 /**
+ * The way one operation reaches Onshape, which `OnshapeConnections.begin` decides once: through a
+ * browser tab or with an API key, and the connection every one of its calls names.
+ */
+export interface OnshapeOperationRoute {
+  readonly route: OnshapeRoute;
+  readonly connectionId: OnshapeConnectionId;
+}
+
+/**
  * What Onshape code reports while a CAD operation runs. `step` names the current sync step, with
- * the units it has finished when it counts them; `apiCall` records one call Onshape bills.
- * Outside a tracked operation both do nothing, so the same code serves scripts and tests.
+ * the units it has finished when it counts them; `apiCall` records one call the operation made on
+ * its route; `route` records that route, once it is decided. Outside a tracked operation all
+ * three do nothing, so the same code serves scripts and tests.
  */
 export interface CadProgressReporterShape {
   readonly step: (
@@ -22,16 +35,27 @@ export interface CadProgressReporterShape {
     progress?: { readonly done: number; readonly total?: number },
   ) => Effect.Effect<void>;
   readonly apiCall: Effect.Effect<void>;
+  readonly route: (route: OnshapeOperationRoute) => Effect.Effect<void>;
 }
 export const CadProgressReporter = Context.Reference<CadProgressReporterShape>(
   "@cadsense/server/cad/CadProgressReporter",
-  { defaultValue: () => ({ step: () => Effect.void, apiCall: Effect.void }) },
+  {
+    defaultValue: () => ({
+      step: () => Effect.void,
+      apiCall: Effect.void,
+      route: () => Effect.void,
+    }),
+  },
 );
 
-/** One tracked operation: provide `reporter` to its work, read `apiCalls`, then `end` it. */
+/**
+ * One tracked operation: provide `reporter` to its work, read `apiCalls` and `route`, then `end`
+ * it. `route` is none until the operation's first Onshape read decided it.
+ */
 export interface CadProgressTracking {
   readonly reporter: CadProgressReporterShape;
   readonly apiCalls: Effect.Effect<number>;
+  readonly route: Effect.Effect<Option.Option<OnshapeOperationRoute>>;
   readonly end: Effect.Effect<void>;
 }
 
@@ -59,6 +83,7 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId,
   ) {
     let apiCalls = 0;
+    let route = Option.none<OnshapeOperationRoute>();
     // Updates only a tracked entry, so a report after `end` cannot bring it back.
     const update = (next: (entry: CadOperationProgressEntry) => CadOperationProgressEntry) =>
       SubscriptionRef.update(state, (current) => {
@@ -93,10 +118,15 @@ export const make = Effect.gen(function* () {
         apiCalls++;
         return update((entry) => ({ ...entry, apiCalls }));
       }),
+      route: (decided) =>
+        Effect.sync(() => {
+          route = Option.some(decided);
+        }),
     };
     return {
       reporter,
       apiCalls: Effect.sync(() => apiCalls),
+      route: Effect.sync(() => route),
       end: SubscriptionRef.update(state, (current) => {
         if (!current.has(operationId)) return current;
         const next = new Map(current);

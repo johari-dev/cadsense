@@ -71,12 +71,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { onshapeTabKey } from "@cadsense/contracts/onshapeUrls";
-import { chromium, type Frame, type FrameLocator, type Locator, type Page } from "playwright-core";
+import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 
-import { findChromium } from "./chromium.ts";
-import { extensionId, installForUserDataDir } from "./install-host.ts";
+import { launchWithExtension } from "./chromium.ts";
+import { extensionId } from "./install-host.ts";
 
 const packageDir = NodePath.resolve(import.meta.dirname, "..");
+/**
+ * How long after a part drawing arrives a page that first shows its card opens the drawing by
+ * itself: `AUTO_OPEN_WINDOW_MS` in `apps/web/src/cad/CadChatRows.tsx` (20 seconds), and a margin.
+ */
+const DRAWING_OPENS_ITSELF_MS = 25_000;
 const { values } = NodeUtil.parseArgs({
   options: {
     out: { type: "string" },
@@ -113,27 +118,19 @@ const modelDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-des
 const modelFile = NodePath.join(modelDir, NodePath.basename(values.file));
 NodeFS.copyFileSync(NodePath.resolve(packageDir, values.file), modelFile);
 
-const dist = NodePath.join(packageDir, "dist");
 /**
  * A headless Chromium with the built extension, on a new profile. With `home`, the native host is
- * registered for that profile and keeps its data there. Without, no host is registered. With
- * `relaySecret`, the host's relay takes that secret (see `host/host.ts`), so this run can call it
- * as the server does.
+ * registered for that profile in its standalone mode and keeps its data there: this run is of a
+ * host that starts its own server. (`e2e-attach.ts` is the run of a host that attaches to the
+ * desktop's.) Without, no host is registered. With `relaySecret`, the host's relay takes that
+ * secret (see `host/host.ts`), so this run can call it as the server does.
  */
-const launch = (home: string | null, relaySecret?: string) => {
-  const profile = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-desktop-profile-"));
-  if (home !== null) installForUserDataDir(profile, home, relaySecret);
-  return chromium.launchPersistentContext(profile, {
-    executablePath: findChromium(),
-    headless: true,
-    viewport: { width: 1280, height: 800 },
-    args: [
-      `--disable-extensions-except=${dist}`,
-      `--load-extension=${dist}`,
-      "--enable-unsafe-swiftshader",
-    ],
-  });
-};
+const launch = (home: string | null, relaySecret?: string) =>
+  launchWithExtension(
+    home === null
+      ? null
+      : { home, ...(relaySecret === undefined ? {} : { e2eRelaySecret: relaySecret }) },
+  );
 
 /**
  * What `desktop.html` shows in a browser that gets no server: one with no host registered
@@ -1258,8 +1255,8 @@ try {
 
   // Enter sends at the sidebar's width, as on a desktop, and the composer keeps the focus. A
   // phone as narrow gets a new line and loses the focus.
-  const sent = sidebar.locator('[data-message-role="user"]');
-  const sentBefore = await sent.count();
+  // The agent's part drawing is the chat card the Model tab is checked with below.
+  const drawingPrompt = "Make a part drawing of one bolt, and reply in one sentence.";
   // The desktop layout shows the same thread. With its model panel closed, the agent's CAD work
   // floats a view over its chat, as before. The sidebar has the Model tab for that, so a view
   // floating over its 420 px chat covered the chat's cards. Each frame notes whether one showed.
@@ -1284,22 +1281,47 @@ try {
       };
       new MutationObserver(note).observe(body, { childList: true, subtree: true });
     }, floatingSelector);
+  // What the chat shows of the sent message: whether the composer holds the focus at the moment
+  // its row arrives, and the most rows with its text that showed together in the two seconds
+  // from then. One row is one send: a second send would show its row with the first or just
+  // after it. Null when the message never shows. The page itself looks, for two reasons. A quick
+  // agent's drawing card opens the Model tab a second or two after the message is sent, which
+  // hides the chat and its composer. And the timeline is a virtual list, so an earlier message
+  // can leave the page as this one arrives: the rows are found by their text, and the count of
+  // all rows before and after says nothing.
+  const sent = sidebar.locator("body").evaluate(
+    (body, text) =>
+      new Promise<{ readonly focused: boolean; readonly rows: number } | null>((resolve) => {
+        let seen: { focused: boolean; rows: number } | null = null;
+        const look = () => {
+          const rows = [...body.querySelectorAll('[data-message-role="user"]')].filter((message) =>
+            message.textContent?.includes(text),
+          ).length;
+          if (rows === 0) return;
+          if (seen !== null) {
+            seen.rows = Math.max(seen.rows, rows);
+            return;
+          }
+          const composer = body.querySelector('[data-chat-composer-surface="true"]');
+          seen = { focused: composer?.contains(document.activeElement) === true, rows };
+          setTimeout(() => {
+            observer.disconnect();
+            resolve(seen);
+          }, 2_000);
+        };
+        const observer = new MutationObserver(look);
+        observer.observe(body, { childList: true, subtree: true, characterData: true });
+        look();
+        setTimeout(() => resolve(seen), 30_000);
+      }),
+    drawingPrompt,
+  );
   await seeded.click();
-  // The agent's part drawing is the chat card the Model tab is checked with below.
-  await seeded.pressSequentially(" Make a part drawing of one bolt, and reply in one sentence.", {
-    delay: 5,
-  });
+  await seeded.pressSequentially(` ${drawingPrompt}`, { delay: 5 });
   await seeded.press("Enter");
-  await sidebar
-    .locator('[data-message-role="user"]')
-    .nth(sentBefore)
-    .waitFor({ timeout: 30_000 })
-    .catch(() => undefined);
-  checks["Enter sends from the sidebar at 420 px, and the composer keeps the focus"] =
-    (await sent.count()) === sentBefore + 1 &&
-    (await sidebar
-      .locator('[data-chat-composer-surface="true"]')
-      .evaluate((surface) => surface.contains(document.activeElement)));
+  const sentRows = await sent;
+  checks["Enter sends from the sidebar at 420 px, once, and the composer keeps the focus"] =
+    sentRows !== null && sentRows.rows === 1 && sentRows.focused;
   // Once the desktop floats its view, the agent is at work on the CAD, and the sidebar's chat
   // shows its tool rows with nothing over them.
   await frame
@@ -1317,6 +1339,7 @@ try {
     () => true,
     () => false,
   );
+  const drawingArrivedAt = Date.now();
   const floatingSeen = (view: Frame | FrameLocator) =>
     view.locator("body").evaluate((body) => "e2eFloatingSeen" in body.dataset);
   floatingView.sidebar = await floatingSeen(sidebar);
@@ -1707,6 +1730,12 @@ try {
     );
     checks["archiving from a thread row archives it, and Undo brings it back"] =
       archivedGone && undoneBack;
+    // The local thread holds the drawing card from the run above. A page that first shows a card
+    // under 20 seconds old opens its drawing in the Model tab by itself, and this check is of the
+    // Chat tab, so it waits that time out. A quick agent leaves less than that between the two.
+    await tab.waitForTimeout(
+      Math.max(0, DRAWING_OPENS_ITSELF_MS - (Date.now() - drawingArrivedAt)),
+    );
     await localThreadRow.locator('[data-testid^="thread-title-"]').click();
     await inTab
       .locator('[data-embed-tab="chat"][aria-selected="true"]')

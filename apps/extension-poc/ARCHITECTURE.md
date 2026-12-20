@@ -1,8 +1,10 @@
 # Extension architecture
 
-The browser extension has no UI of its own. It frames the Cadsense web app, served by a real
-Cadsense server, in a toolbar tab and in a sidebar beside Onshape. The server reads Onshape through
-the user's signed-in browser tab, so the extension needs no Onshape API key.
+The browser extension has no UI of its own. It frames the Cadsense web app in a toolbar tab and in
+a sidebar beside Onshape. The app comes from the server the Cadsense desktop app runs, so the
+extension and the desktop app show one database: the same projects, threads and review comments.
+That server reads Onshape through the user's signed-in browser tab when it can, so the extension
+needs no Onshape API key.
 
 This is a prototype. The native host runs from this repo, and no packaged build ships it.
 
@@ -18,12 +20,23 @@ cad.onshape.com tab                               toolbar tab
         +---------------- background.js --------------+
                                |  native messaging (stdin/stdout, JSON)
                           host/host.ts
-                               |  starts or attaches, fd 3 lifeline
+                               |  reads <base dir>/runtime/server.json, proves the server,
+                               |  PUT /api/onshape/session-relay
                                v
-                     Cadsense server (apps/server)
-                               |  OnshapeTransport, browser-session connection
+        Cadsense desktop app --> its Cadsense server (apps/server), its one database
+                               |  OnshapeConnections: the tab first, else an API key
                                +--> relay socket or named pipe --> host --> background --> tab
 ```
+
+One database:
+
+- The desktop app owns the server and its data folder. The host starts nothing. It finds the
+  server through the file the desktop publishes, and the extension's pages load the app from that
+  address with that token.
+- The host is still the server's way to the browser: it gives the running server a relay, and the
+  server sends Onshape calls through it.
+- A second mode, standalone, keeps the earlier design for development and one end-to-end run: the
+  host starts a server of its own on its own data folder. See "Native host".
 
 ### Content script (`src/content.ts`)
 
@@ -54,8 +67,9 @@ Runs in every `https://cad.onshape.com/*` page.
 The service worker. It holds the one native messaging port.
 
 - Answers `open_backend` from extension pages with the server's address and token, or with why
-  there is none (`not_installed`, `host_stopped`, `server_failed`). It answers only senders whose
-  origin is the extension's own, so a content script never gets the token.
+  there is none (`not_installed`, `desktop_not_running`, `host_stopped`, `server_failed`). It asks
+  the host each time, because the desktop may have closed or restarted its server. It answers only
+  senders whose origin is the extension's own, so a content script never gets the token.
 - Accepts a port named `onshape-tab` only from the `https://cad.onshape.com` origin. It
   disconnects every other port.
 - Sends each `onshape_request` from the host to one tab, chosen by `relayTab` in
@@ -75,34 +89,94 @@ The page the toolbar button opens, and the page the sidebar frames.
 - With no server it shows a card instead:
   - "Cadsense desktop isn't installed", with a "Get Cadsense desktop" link to the site's download
     page.
-  - "Cadsense desktop is installed, but its server did not start", with the host's reason.
+  - "Cadsense desktop isn't running": "Open Cadsense on this computer, then try again." The
+    extension does not start the desktop app.
+  - "Cadsense desktop is installed, but its server did not start", with the host's reason. Only a
+    standalone host starts a server.
   - "Cadsense desktop stopped before it answered".
   - Each card has Try again, and in the Onshape sidebar also Close, so a card never traps the page.
+- A page that shows the app learns from the app when its server is gone. The app holds a
+  connection to the server, and tells this page `cadsenseServer: "connected"` once it has it, and
+  `"lost"` when it has been gone for 10 seconds. That is past the app's own first two reconnects,
+  3 and 7 seconds after a drop, so a blip sends nothing. On "lost" the page asks the host again
+  (`recheckServer`), and unless the host still proves the same server, the page starts over. It
+  then shows the desktop's new server, or the card. So a desktop that closes or restarts leaves
+  no dead frame. The reload loses the page's place in the app.
+- A frame whose app never says "connected" within 20 seconds of loading gets that check once.
+  That is a browser error page in the frame, when the server went away between the host's answer
+  and the load.
+- The page sends the server nothing and runs no repeating timer. An idle sidebar costs the
+  desktop's server no requests.
 - Passes sidebar messages between the Onshape page and the app. It checks each message's source
   window and origin.
 
 ### Native host (`host/`)
 
-`host.ts`, `backend.ts`, `relay.ts`, `server-lock.ts` and `server-lifeline.ts`.
+`host.ts`, `attach.ts`, `relay.ts`, and for standalone mode `backend.ts`, `server-lock.ts` and
+`server-lifeline.ts`.
 
 Chrome starts the host when the background calls `connectNative`. It lives as long as that port.
+It has two modes (`hostMode` in `attach.ts`).
+
+**Attach, the default.** The server is the desktop app's.
+
+- On each `open_backend` the host reads the desktop's runtime file, `runtime/server.json` under
+  the desktop's base folder (`httpUrl`, `token`, `pid`). The file is the one `--runtime-file <path>`
+  names, which the desktop's launcher passes. Without that argument it is under `CADSENSE_HOME`,
+  else under `~/.cadsense`. With the argument and no path after it, the host exits with an error
+  and makes no folder: it does not fall back to the default, which is another database.
+- The file alone is not trusted. Its `pid` must be a running process, and the server must pass
+  `provesToken`: it is on `http://127.0.0.1`, refuses a random token, and accepts its own. The
+  real token is sent only after the random one was refused.
+- Then the host gives the server its relay: `PUT /api/onshape/session-relay` with the relay's
+  socket path and secret. It does this on every `open_backend`, which also makes this browser
+  the first the server tries. A server that will not take the relay still serves the app, so
+  that failure is only logged.
+- A server keeps its relays in memory, so one that starts has none, and not every start has a
+  page that asks. The desktop's server process can stop and start again on the same port with
+  the same token: the app in an open page reconnects by itself and asks nothing. So the host
+  also watches the runtime file's folder (`fs.watch`, an event from the file system, with no
+  timer and no request). The desktop removes its file when its server stops and writes it each
+  time a server is ready (`DesktopBackendPool.ts`). At each write the host proves that server
+  the same way and gives it the relay, and tells the browser nothing.
+- It answers with the file's `httpUrl` and `token`.
+- No file, a `pid` that is gone, a token the server refuses, or a server that does not answer:
+  the host answers `backend_failed` with reason `desktop_not_running`. It starts nothing.
+- When the browser closes the port, the host takes its relay back (`DELETE` on the same route,
+  with a 2 second limit) and exits. A host that is killed leaves the relay. The server drops it
+  when a call next finds its socket gone.
+- It writes one thing, its log: `extension-host.log` beside the runtime file, in the
+  desktop's `runtime` folder, which the host makes (mode 0700) when the desktop has not yet. The
+  log names servers and Onshape documents, and never a token or a secret. When it has passed
+  1 MiB, the next line starts a new one and the old one becomes `extension-host.log.1`, in place
+  of the one before, so the two hold about 2 MiB at most. The host keeps no database, no
+  settings and no lock.
+
+**Standalone, exactly when `CADSENSE_POC_HOME` is set.** For development and the standalone
+end-to-end run. Only `scripts/install-host.ts` and that run set the variable. The host never
+looks for the desktop.
 
 - On `open_backend` it starts the Cadsense server (`apps/server/src/bin.ts`) on a free loopback
   port with a fresh random token, or attaches to the server another host already runs on the same
   data folder. The token goes to the server on stdin in the desktop's bootstrap envelope, never on
-  the command line.
+  the command line. The envelope also holds the relay's socket and secret (`onshapeSessionRelay`).
 - One server per data folder. `<home>/app/extension-host.lock` names the owning host's pid and,
-  once it is ready, its server. A second host uses that server only after `provesToken` checks
-  that it is on `http://127.0.0.1`, refuses a random token, and accepts its own. A lock whose host
-  is gone is taken over.
+  once it is ready, its server. A second host uses that server only after `provesToken`. A lock
+  whose host is gone is taken over.
 - The server gets a lifeline pipe on fd 3. When the host process goes away for any reason, the
   pipe closes and the server stops itself. The same pipe carries `listening <port>`, so the host
   sends the token only after it knows the server holds the port.
-- Runs the Onshape relay (`relay.ts`), an HTTP server on a Unix socket in a fresh temp folder, or
-  a named pipe on Windows. The server sends each Onshape call there as
-  `<method> /?url=<Onshape URL>`, with the relay's secret in `x-cadsense-relay-secret`. The host
-  makes a new random secret for each server it starts, and sends it with the socket's path in the
-  bootstrap envelope on the server's stdin.
+- The data folder (`<home>`) is `CADSENSE_POC_HOME`. The server's data is in `<home>/app`, apart
+  from the desktop app's, so this mode is two databases. The host logs to `<home>/host.log`, with
+  the server's stdout and stderr in it.
+
+**In both modes**, the host runs the Onshape relay (`relay.ts`).
+
+- It is an HTTP server on a Unix socket in a fresh temp folder, or a named pipe on Windows. The
+  server sends each Onshape call there as `<method> /?url=<Onshape URL>`, with the relay's secret
+  in `x-cadsense-relay-secret`.
+- The host makes the secret: one for its life in attach mode, and a new one for each server it
+  starts in standalone mode.
 - For each call, the relay first compares the secret (SHA-256 of each side, then
   `timingSafeEqual`). A call without the right secret gets 502 with
   `x-cadsense-relay: unauthorized`, goes nowhere, and is logged. Then it checks the call with
@@ -111,35 +185,100 @@ Chrome starts the host when the background calls `connectNative`. It lives as lo
   has no Onshape tab for it, the answer is 503 with `x-cadsense-relay: no-tab`.
 - A call the server stops waiting for (its 60 second deadline, or the server went away) is
   forgotten when its request closes. A tab's late answer to it is dropped.
-- Writes `<home>/host.log`, with the server's stdout and stderr in it. stdout is the native
-  messaging channel, so nothing else may write there.
-- The data folder (`<home>`) is `CADSENSE_POC_HOME` if the launcher sets it, else
-  `%LOCALAPPDATA%\CadsenseExtensionPoc\home` on Windows and `~/.cadsense-extension-poc`
-  elsewhere. The server's data is in `<home>/app`.
+- stdout is the native messaging channel, so nothing else may write there.
 
 ### Server (`apps/server`)
 
-The same server the desktop app runs. The host starts it with `CADSENSE_TELEMETRY_ENABLED=false`
-and a bootstrap envelope on stdin that holds its port, its token and `onshapeSessionRelay` (the
-relay's socket and secret).
+The server the desktop app runs. In standalone mode the host starts the same server, with
+`CADSENSE_TELEMETRY_ENABLED=false` and a bootstrap envelope on stdin.
 
-- `onshapeSessionRelay` turns on the browser-session transport
-  (`OnshapeTransport.layerBrowserSessionFromConfig`). It sends requests through the relay
-  (`OnshapeSessionRelay.ts`), with the secret on each, and with the same size limits and metrics
-  as a direct call. A relayed read gets 60 seconds instead of 15, because the answer crosses the
-  host and a busy tab. A server started without it has no browser-session transport.
-- A relay answer of `no-tab` fails the call as `OnshapeResponseError` with reason
-  `no-browser-tab`. The import shows "Open the document in Onshape in this browser, then try
-  again." instead of the network message.
-- The connection id decides how a call travels, not the process. Only the built-in connection
-  `BROWSER_SESSION_ONSHAPE_CONNECTION_ID` uses the relay. The server creates its row at startup
-  when it has a relay, and hides it when it has none. Every API-key connection still signs its
-  calls and goes straight to Onshape. The built-in connection cannot be renamed, re-keyed or
-  removed.
+**Relays** (`OnshapeBrowserSession` in `OnshapeTransport.ts`, routes in `sessionRelayHttp.ts`).
+
+- A host registers its relay with `PUT /api/onshape/session-relay` and the JSON body
+  `{ "socketPath", "secret" }`, and removes it with `DELETE` on the same path and
+  `{ "socketPath" }`. Both need the server's bearer token with the `orchestration:operate`
+  scope, and answer 204. A body of another shape gets 400. The path and the two body schemas are
+  in `packages/contracts/src/browserExtension.ts`.
+- The server keeps relays in memory only: not on disk, not in its environment, not in a log.
+  A PUT on a socket it already holds replaces that relay.
+- Several browsers can each run a host, so the server keeps the relays in order, the most recent
+  first. A call goes to the first. If that host answers `no-tab`, the call goes to the next. A
+  relay whose socket cannot be reached, or which refuses the secret, is dropped. A tab's own
+  answer, whatever its status, is the call's answer.
+- When no relay hands a call to a tab, the call fails as `OnshapeResponseError` with reason
+  `no-browser-tab`: "Open the document in Onshape in this browser, then try again."
+- The relay in a standalone server's bootstrap envelope is that server's first registration.
+- A relayed call has the size limits and metrics of a direct call. A relayed read gets 60
+  seconds instead of 15, because the answer crosses the host and a busy tab.
+
+**Connections.** Each call travels by the connection it names. The built-in connection
+`BROWSER_SESSION_ONSHAPE_CONNECTION_ID` goes through a relay, unsigned. Every API-key connection
+signs its calls and goes straight to Onshape. The built-in connection is listed only while the
+server holds a relay, and it cannot be renamed, re-keyed or removed. Calls through it count on
+its own row, never on a key.
+
+**The route of an operation** (`OnshapeConnections.begin`). A catalog refresh and a CAD sync are
+each one operation. Its first read goes through `begin`, which decides the route once and makes
+that read on it.
+
+- The browser first. The tab can read the document when the operation's first read answers
+  through a relay. When an API key could be used instead, the tab must also be signed in, which
+  the server asks Onshape's `sessioninfo` through the relay. That check is needed because a
+  signed-out tab can list a public document and is then refused its geometry. The tab has 5
+  seconds to answer it (`SESSION_CHECK_DEADLINE`). A frozen tab that takes the call and never
+  answers would otherwise add the relay's full minute to every operation.
+- Else an API key: the connection the project saved. For a project saved on the built-in
+  connection (made in the sidebar) it is the one saved connection for the project's Onshape
+  host. With none or several, the operation fails and says what to do: sign in or open the
+  document in the browser, add an API key, or choose a saved connection.
+- `begin` returns the connection the operation runs on. `OnshapeCadRoots` and
+  `OnshapeSnapshotAcquisition` pass it to every later read, and `OnshapeBulkAcquisition` picks
+  its fetch profile and geometry key from it. No caller chooses a route.
+- The route is fixed for the operation. A read through the built-in connection never falls back
+  to a key: the browser's fetch profile reads every Part Studio, 16 at a time, and would spend
+  hundreds of metered calls on a key. An operation whose route fails mid-way fails, and the next
+  one decides again.
+- Onshape limits each route by itself. After a 429 with Retry-After the server makes no call
+  on that route until the time has passed, and the other route goes on. A limited tab counts as
+  a tab that cannot read, so the operation runs on the key. A project is held back from its
+  next start (`retryAt`) only for a limit on a key.
+- A sync does not get stuck on the tab. A tab can pass both checks and still be refused a later
+  read: its user may view a shared document and not export it. When Onshape answers a read
+  through the tab with 401 or 403, the server remembers that document, in memory, for 12 hours
+  or until a browser registers a relay. `begin` leaves the tab out for it while a key can be
+  used instead, so the next sync runs on the key. With no key the tab is still tried, because
+  its refusal is what the user must see. A 404, a 5xx, a timeout and a missing tab are not
+  remembered.
+- The two routes tessellate differently, so the same part has other geometry keys and other
+  bytes on each. Three rules keep a change of route from looking like a change of the model.
+  - A model that did not change gets no second snapshot. A sync that finds the other route
+    already made a snapshot of this revision keeps it, for the one call that told the revision
+    (`OnshapeBulkAcquisition`). Nothing the user sees changes but the time of the sync
+    (`syncedAt` on the root, which the settings show).
+  - Each route keeps its own sync checkpoint for a root. A key sync after a browser sync of an
+    edit carries the unchanged parts forward from the key's last snapshot, and an export the key
+    had not finished is not submitted again. This holds while the store still has that
+    snapshot, which is while it is the root's current or rollback snapshot: after one sync on
+    the other route, and not after two that both changed the root. Then the route syncs in
+    full.
+  - A snapshot's parts carry `shapeKeys`, names for the shape that do not depend on the
+    tessellation: the source at its document microversion, and for a part of the root's own
+    workspace its Part Studio at the studio's revision. The diff (`diffCadManifests`) uses them
+    for two snapshots of different tessellations, where bytes prove nothing. So after an edit
+    synced on the other route, `cad_diff` and the outdated mark on comments name the parts of
+    the studios that changed, and no others. Snapshots made before the field have none, and
+    such a pair reads all changed, as bytes say.
+- The operation's outcome records its route (`CadOperationApiCalls.route`). The sync toast says
+  "Through your browser, not metered" or "With your API key", with that key's remaining calls.
+- Only `https://cad.onshape.com` goes to a relay. A document on another Onshape host uses its
+  key.
+
+**Also.**
+
 - `OnshapeConnections.readJson` refuses any POST that is not an allowed export
   (`allowedOnshapeExport`), before it chooses a transport.
 - `serverOnlyEnvironment.ts` removes `CADSENSE_BOOTSTRAP_FD` from `process.env` before anything
-  spawns. Nothing about the relay is in the server's environment.
+  spawns. Nothing about a relay is in the server's environment.
 - In `http.ts`, a server bound to loopback answers 421 to a request whose Host is a DNS name other
   than `localhost` (DNS rebinding). The app's HTML responses send
   `frame-ancestors 'self' chrome-extension://<this extension's ID> https://cad.onshape.com`, so only
@@ -168,7 +307,12 @@ relay's socket and secret).
   It creates a project only for an asked-for tab. A tab the sidebar only followed to shows
   "Review <tab>" in the import card's place, and nothing downloads until the user presses it.
 - `EmbedSetup.tsx`: the import card shown in the Chat tab until the thread is open.
-- `embedHost.ts`: messages to `desktop.html` (ready, close, open a full tab). It only talks to a
+- `EmbedServerReport.tsx`, mounted at the app's root in both layouts when an extension page
+  frames it: tells `desktop.html` that the app has connected, and when its connection has been
+  gone for 10 seconds (`embedServerReport.logic.ts`). It reads the connection the app already
+  keeps. It is in the desktop's startup code too, so it imports nothing heavy.
+- `embedHost.ts`: messages to `desktop.html` (ready, close, open a full tab, the server
+  connection). It only talks to a
   `chrome-extension://` parent.
 - `apps/web/src/platform`: the extension's frame uses the browser platform. It has no native
   pickers, and `openExternal` needs a click (`openExternalNeedsUserGesture`), so sign-in shows a
@@ -179,11 +323,15 @@ relay's socket and secret).
 - `DesktopServerRuntimeFile.ts` writes `<baseDir>/runtime/server.json` (`httpUrl`, `token`, `pid`,
   mode 0600) while the primary server is ready, and removes it when the server stops. Like host
   registration, it runs only with `CADSENSE_REGISTER_EXTENSION_HOST=1` (`extensionCompanion.ts`),
-  so a desktop user without the extension never has the token on disk. No reader uses it yet.
+  so a desktop user without the extension never has the token on disk. The host reads it.
 - `NativeHostRegistration.ts` writes a launcher and host manifest for Chrome, Edge and Chromium. It
   runs only when `CADSENSE_REGISTER_EXTENSION_HOST=1` is set, and it skips packaged builds
   (`host-not-packaged`), because no build bundles the host. It leaves a manifest alone when that
   manifest names another launcher that still exists.
+- The launcher passes the host `--runtime-file` with this app's own `runtime/server.json`. A
+  development app keeps its data in a folder of its checkout, which the host could not guess.
+  The path is quoted for sh or for cmd.exe (`@cadsense/shared/launcherQuoting`). A path cmd.exe
+  cannot quote registers nothing.
 - The web app hides its extension entries in settings and onboarding while
   `BROWSER_EXTENSION_OFFERED` (`apps/web/src/browserExtension.ts`) is false. It is false until a
   store listing exists.
@@ -208,7 +356,10 @@ except on the content script's port.
 - **Onshape addresses and the allowed-call rule.** `packages/contracts/src/onshapeUrls.ts`. The
   server, the host, the content script and the web app all read Onshape addresses through it.
 - **Desktop and host.** `packages/contracts/src/browserExtension.ts` (`server.json` shape, host
-  name, extension ID). Only the desktop uses `server.json` today.
+  name, extension ID). The desktop writes `server.json` and the host reads it.
+- **Host and server.** The same file: `ONSHAPE_SESSION_RELAY_PATH` and the bodies of its PUT and
+  DELETE (`OnshapeSessionRelayRegistration`, `OnshapeSessionRelayRemoval`). In standalone mode
+  the relay goes in the bootstrap envelope instead (`desktopBootstrap.ts`).
 
 `onshapeUrls.ts` has no runtime imports, and `sidebarEmbed.ts` imports only it, so the content
 script can bundle both into the Onshape page without Effect. `HOST_NAME` in `src/protocol.ts` must
@@ -228,26 +379,35 @@ equal `BROWSER_EXTENSION_NATIVE_HOST_NAME` in contracts.
 - **Only Onshape pages make Onshape calls.** The background accepts tab ports only from
   `https://cad.onshape.com`.
 - **A loopback server answers only loopback names.** The Host check stops a DNS-rebinding page.
-- **The relay answers only the server the host started.** Its socket's path is easy to find in
-  the temp folder, so the path protects nothing. Each call must carry the secret the host made for
-  that server. The host keeps the secret in memory and gives it to the server on the server's
-  stdin, a pipe. It is never in an environment (any process of the same user can read
-  `/proc/<pid>/environ`), on a command line, or in a file. A call without it never reaches a tab.
+- **The relay answers only the server the host gave its secret to.** Its socket's path is easy to
+  find in the temp folder, so the path protects nothing. Each call must carry the secret the host
+  made. The host keeps the secret in memory. In attach mode it sends it in the body of the PUT,
+  to a server on `127.0.0.1` that has just passed `provesToken`. In standalone mode it sends it
+  on the server's stdin, a pipe. The secret is never in an environment (any process of the same
+  user can read `/proc/<pid>/environ`), on a command line, or in a file, and the server keeps it
+  in memory only. A call without it never reaches a tab.
+- **Only the holder of the server's token registers a relay.** The relay routes need the bearer
+  token. Without that, any local program could point the server's Onshape calls at a socket of
+  its own.
 - **This does not stop a program that runs as the user.** Such a program can still read the
-  browser profile, with its Onshape cookies. It can read the server's token in
-  `<home>/app/extension-host.lock` and ask the server to import any document the user can open.
-  It can edit the host's launcher. The secret closes the relay socket, not those.
+  browser profile, with its Onshape cookies. It can read the server's token in the desktop's
+  `runtime/server.json` (or a standalone host's `<home>/app/extension-host.lock`) and ask the
+  server to import any document the user can open, or register a relay of its own. It can edit
+  the host's launcher. The secret closes the relay socket, not those.
 - **The end-to-end run's secret is not secret.** `scripts/e2e-desktop.ts` sets the host's
   `CADSENSE_POC_E2E_RELAY_SECRET` in the launcher it writes, so it can call the relay as the server
   does. That puts the secret in a file and in the host's environment. A real launcher never sets
   it.
-- **The host trusts a server only after a token proof.** It never sends the token to a port until
-  the server it started has reported that port, and it reuses another host's server only after
-  `provesToken`.
-- **Only the user can read the data folder.** The host sets `<home>` and `<home>/app` to 0700, and
-  the lock (which holds the token) and `host.log` (which names documents) to 0600. Windows ignores
-  modes, so when the host creates `<home>` it runs `icacls` to give the user alone full control. A
-  folder that already existed keeps its access list.
+- **The host trusts a server only after a token proof.** In attach mode it uses the runtime
+  file's server, and gives it the relay's secret, only after `provesToken`. In standalone mode
+  it never sends the token to a port until the server it started has reported that port, and it
+  reuses another host's server only after `provesToken`.
+- **Only the user can read the token and the logs.** The desktop writes `server.json` with mode
+  0600 in a 0700 folder, and an attached host writes `extension-host.log` (which names
+  documents) there with mode 0600. A standalone host sets `<home>` and `<home>/app` to 0700, and
+  the lock (which holds the token) and `host.log` to 0600. Windows ignores modes, so when a
+  standalone host creates `<home>` it runs `icacls` to give the user alone full control. A folder
+  that already existed keeps its access list.
 - **Only this extension may start the host.** The host manifest's `allowed_origins` lists one
   extension ID, fixed by the `key` in `public/manifest.json`.
 
@@ -264,16 +424,31 @@ Nothing points the user to the extension today. `BROWSER_EXTENSION_OFFERED` is f
 and onboarding hide the install entries, and the desktop does not register the native host unless
 `CADSENSE_REGISTER_EXTENSION_HOST=1` is set.
 
+### Both, and the desktop is closed
+
+The toolbar page and the sidebar show "Cadsense desktop isn't running". The user opens Cadsense
+and presses Try again. Nothing starts the desktop app for them.
+
 ### Both
 
-Today the host starts its own server, with its own data folder. It does not attach to the
-desktop's server, so the extension and the desktop app keep separate projects and threads.
+The extension shows the desktop app's own server. A project, thread or review comment made in one
+shows in the other, because there is one database.
+
+- A project made in the sidebar is saved on the built-in connection. In the desktop app it syncs
+  through the browser while a browser with the extension has the document open. Without one it
+  syncs with the saved API-key connection for its Onshape host, when there is exactly one.
+- A project made in the desktop app with an API key syncs through the browser when a signed-in
+  tab can read its document, and spends nothing of the key's yearly allowance. Otherwise it uses
+  its key, as before.
+- The desktop closing, or restarting its server, sends an open extension page to the card or to
+  the new server.
 
 On the first open of an Onshape document:
 
 1. The user presses the Cadsense button on a part studio or assembly tab. The sidebar slides in
    with a loading mark.
-2. `desktop.html` asks the background for the server. The host starts it, or reuses a running one.
+2. `desktop.html` asks the background for the server. The host finds the desktop's, proves it,
+   and gives it this browser's relay.
 3. The app loads in the sidebar layout, bound to the tab's document. It finds the document's
    project, or creates one on the built-in browser-session connection, named after the tab.
 4. The Chat tab shows the import card ("Importing <name>"). It lists:
@@ -302,22 +477,40 @@ brings back the Cadsense button.
 
 ### Not built yet
 
-- The host reading the desktop's `server.json` to attach to the desktop's server.
-- Shipping the host in packaged desktop builds. `NativeHostRegistration` skips packaged apps.
+- Shipping the host in packaged desktop builds. `NativeHostRegistration` skips packaged apps
+  (`host-not-packaged`), so today only a desktop app run from this repo registers a host.
+- Turning the desktop's side on by default. The runtime file and host registration still need
+  `CADSENSE_REGISTER_EXTENSION_HOST=1`.
+- Starting the desktop app from the extension. With the desktop closed, the card asks the user
+  to open it.
 - The store listing and the upload to it. Releases already build, verify and keep the store zip
   (see "Package a release" in the README), but nothing sends it to the store, and
   `BROWSER_EXTENSION_INSTALL_URL` is a placeholder.
 
 ## Known limits
 
-- Windows has had one hand run in a scratch setup. The end-to-end run is Linux only.
-- On Windows the server's stop is a hard kill, so its orderly shutdown, which stops its agents,
-  does not run.
+- Windows has had one hand run in a scratch setup, of standalone mode. Attach mode has not run
+  on Windows. The end-to-end runs are Linux only.
+- The host and the desktop app must run on the same side of WSL. The host checks the runtime
+  file's `pid` and its `127.0.0.1` address in its own system, so a host in WSL does not find a
+  desktop app on Windows.
+- The real desktop app (Electron) has not run against the extension here. `scripts/e2e-attach.ts`
+  stands in for it: it starts the server with the desktop's bootstrap envelope and writes the
+  runtime file as the desktop does.
+- On Windows a standalone host's server stop is a hard kill, so its orderly shutdown, which stops
+  its agents, does not run.
 - Only `https://cad.onshape.com` works. The content script, the relay rule and the built-in
-  connection are all fixed to that origin, so enterprise Onshape hosts are unsupported.
-- The end-to-end run uses a fresh, signed-out profile. Signed-in Onshape import and review, and
-  private documents, are not covered.
-- Two browsers on one data folder share one server. Its Onshape calls go through the browser whose
-  host started it.
+  connection are all fixed to that origin, so enterprise Onshape hosts are unsupported in the
+  browser. A project on such a host syncs with its API key.
+- The end-to-end runs use a fresh, signed-out profile. Signed-in Onshape import and review, and
+  private documents, are not covered. Nor is a sync that falls back from the browser to an API
+  key against Onshape itself: tests cover that decision with a stand-in for Onshape.
+- A project whose route changes between syncs reads all its geometry again under the other
+  route's fetch profile. A user whose browser is open on some days and closed on others pays a
+  full import on each change.
+- With several browsers, a call goes to the one whose host registered last. Only a browser with
+  no Onshape tab for the call passes it on. When a tab takes the call and Onshape refuses it,
+  such as a signed-out tab, that is the answer, and no other browser is asked.
+- A page whose server went away starts over, and loses its place in the app.
 - Onshape's API terms do not clearly allow automated calls through a browser session. Check them
   before shipping this.

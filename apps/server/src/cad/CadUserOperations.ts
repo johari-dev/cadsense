@@ -79,8 +79,9 @@ const isLocalCadImportError = Schema.is(LocalCadImportError);
 /** `CadOperationOutcome.reason`'s maximum length. */
 const MAX_OUTCOME_REASON_LENGTH = 256;
 /**
- * `browserSession` is whether the project reads Onshape through the built-in browser session
- * connection, which has no API key for the user to check.
+ * `browserSession` is whether the operation read Onshape through a browser tab, where there is no
+ * API key for the user to check: the route it ran on, or for an operation that failed before it
+ * had one, whether the project is saved on the built-in browser session connection.
  */
 const failureReason = (
   error: unknown,
@@ -195,10 +196,15 @@ const failureReason = (
         detail = "This Onshape connection does not have the required read access.";
         break;
       case "OnshapeConnectionNotFoundError":
-        // The browser session connection exists only in a server the browser extension started.
+        // The browser session connection exists only while a browser's extension is connected.
+        // Through it, this is an operation whose browser went away mid-way.
         detail = browserSession
-          ? "This project reads Onshape through the Cadsense browser extension. Open it from the extension, or choose another Onshape connection in project settings."
+          ? "The browser that was reading Onshape for this project is no longer connected. Open the document in Onshape in that browser, then try again."
           : "Choose an available Onshape connection in project settings.";
+        break;
+      case "OnshapeApiKeyRequiredError":
+        // Its message says which of the two the user can do.
+        detail = error.message;
         break;
       case "OnshapeNetworkError":
         detail = "Could not reach Onshape. Check your network connection.";
@@ -222,6 +228,7 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeInvalidCredentialsError: "cad_import_errors_onshape_auth",
   OnshapeInsufficientPermissionsError: "cad_import_errors_onshape_auth",
   OnshapeConnectionNotFoundError: "cad_import_errors_onshape_auth",
+  OnshapeApiKeyRequiredError: "cad_import_errors_onshape_auth",
   OnshapeInvalidHostError: "cad_import_errors_onshape_auth",
   OnshapeApiBudgetError: "cad_import_errors_onshape_limit",
   OnshapeAnnualQuotaExceededError: "cad_import_errors_onshape_limit",
@@ -369,14 +376,41 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(() => new CadUserOperationError({ reason: "busy" })));
         const ready = yield* Deferred.make<void>();
         let completed = false;
-        // Onshape operations report live progress, and record the API calls they made.
+        // Onshape operations report live progress, and record the route they took and the calls
+        // they made on it.
         const tracking =
           source.kind === "onshape" ? yield* progress.begin(operationId, input.projectId) : null;
         const apiCalls = Effect.gen(function* () {
           if (tracking === null || source.kind !== "onshape") return {};
           const calls = yield* tracking.apiCalls;
-          const usage = yield* connections.apiUsage(source.source.connectionId).pipe(Effect.option);
-          return Option.isSome(usage) ? { apiCalls: { calls, usage: usage.value } } : {};
+          // The usage is the connection's the operation ran on, which `OnshapeConnections.begin`
+          // chose. An operation that failed before that names the project's own.
+          const route = yield* tracking.route;
+          const usage = yield* connections
+            .apiUsage(
+              Option.match(route, {
+                onNone: () => source.source.connectionId,
+                onSome: (decided) => decided.connectionId,
+              }),
+            )
+            .pipe(Effect.option);
+          return Option.isSome(usage)
+            ? {
+                apiCalls: {
+                  calls,
+                  usage: usage.value,
+                  ...(Option.isSome(route) ? { route: route.value.route } : {}),
+                },
+              }
+            : {};
+        });
+        const readThroughBrowser = Effect.gen(function* () {
+          if (source.kind !== "onshape") return false;
+          const route = tracking === null ? Option.none() : yield* tracking.route;
+          return Option.match(route, {
+            onNone: () => isBrowserSessionConnectionId(source.source.connectionId),
+            onSome: (decided) => decided.route === "browser-session",
+          });
         });
         const work = Effect.gen(function* () {
           yield* Deferred.await(ready);
@@ -483,8 +517,12 @@ export const make = Effect.gen(function* () {
                 yield* Effect.logWarning("CAD operation failed", {
                   cause: Cause.pretty(exit.cause),
                 });
+              const throughBrowser = yield* readThroughBrowser;
+              // The deadline stops this project's next start. A limit Onshape put on the
+              // browser's route is not recorded: it does not limit a key, which the next
+              // operation may run on, and `OnshapeConnections` keeps that route's wait itself.
               const retryAfter =
-                isOnshapeConnectionError(error) && "retryAfterSeconds" in error
+                !throughBrowser && isOnshapeConnectionError(error) && "retryAfterSeconds" in error
                   ? error.retryAfterSeconds
                   : undefined;
               const retryAt =
@@ -515,12 +553,7 @@ export const make = Effect.gen(function* () {
                     : {}),
                   reason: cancelled
                     ? "CAD operation cancelled."
-                    : failureReason(
-                        error,
-                        source.kind,
-                        source.kind === "onshape" &&
-                          isBrowserSessionConnectionId(source.source.connectionId),
-                      ),
+                    : failureReason(error, source.kind, throughBrowser),
                   ...(yield* apiCalls),
                 })
                 .pipe(

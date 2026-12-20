@@ -9,7 +9,7 @@ import {
 } from "./baseSchemas.ts";
 import type { OrchestrationProjectShell, OrchestrationThread } from "./orchestration.ts";
 import { CadCaptureId, CadHash, CadRootKind, CadSnapshotId, CadUuid } from "./cad.ts";
-import { OnshapeApiUsage, OnshapeElementId, OnshapeWorkspaceId } from "./onshape.ts";
+import { OnshapeApiUsage, OnshapeElementId, OnshapeRoute, OnshapeWorkspaceId } from "./onshape.ts";
 
 export const CadOperationId = CadUuid.pipe(Schema.brand("CadOperationId"));
 export type CadOperationId = typeof CadOperationId.Type;
@@ -47,10 +47,17 @@ export const CadSnapshotMetadata = Schema.Struct({
   assetBytes: NonNegativeInt,
 });
 export type CadSnapshotMetadata = typeof CadSnapshotMetadata.Type;
-/** The Onshape API calls one CAD operation made, and its connection's yearly usage after it. */
+/**
+ * The Onshape calls one CAD operation made on its route, and the yearly usage after it of the
+ * connection it ran on. Through a browser tab (`route` "browser-session") Onshape meters none of
+ * them, and `usage` is the built-in connection's own count, which has no real limit.
+ */
 export const CadOperationApiCalls = Schema.Struct({
   calls: NonNegativeInt,
   usage: OnshapeApiUsage,
+  // Absent on an operation that failed before it had a route, and on outcomes recorded before
+  // operations chose one.
+  route: Schema.optionalKey(OnshapeRoute),
 });
 export type CadOperationApiCalls = typeof CadOperationApiCalls.Type;
 export const CadOperationOutcome = Schema.Struct({

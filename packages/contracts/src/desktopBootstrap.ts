@@ -3,10 +3,11 @@ import * as Schema from "effect/Schema";
 import { PortSchema, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 /**
- * The browser session relay a server sends its Onshape calls to. The browser extension's host
+ * A browser session relay a server sends its Onshape calls to. The browser extension's host
  * listens on `socket` (a Unix socket, or a named pipe on Windows) and answers only requests that
- * carry `secret`. It comes in the bootstrap envelope, not the environment, because any process of
- * the same user can read another's starting environment.
+ * carry `secret`. A host gives it to a server it starts in the bootstrap envelope, not the
+ * environment, because any process of the same user can read another's starting environment. A
+ * host gives it to a server that already runs through `ONSHAPE_SESSION_RELAY_PATH`.
  */
 export const OnshapeSessionRelayBootstrap = Schema.Struct({
   socket: TrimmedNonEmptyString,
@@ -27,7 +28,10 @@ export const DesktopBackendBootstrap = Schema.Struct({
   desktopTelemetryFd: Schema.optionalKey(PositiveInt),
   desktopTelemetryControlFd: Schema.optionalKey(PositiveInt),
   resourceMonitorPath: Schema.optionalKey(TrimmedNonEmptyString),
-  /** Only the browser extension's host sets it. Without it the server has no browser session. */
+  /**
+   * Only the browser extension's host sets it, for a server it starts itself. It is that server's
+   * first relay. A server started without it has none until a host registers one.
+   */
   onshapeSessionRelay: Schema.optionalKey(OnshapeSessionRelayBootstrap),
 });
 

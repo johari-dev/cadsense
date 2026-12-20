@@ -1,9 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
- * The client side of the browser session relay. A relay listens on a local socket (a Unix socket,
+ * The client side of a browser session relay. A relay listens on a local socket (a Unix socket,
  * or a named pipe on Windows) and makes each Onshape call in a browser tab signed in to Onshape.
  * The browser extension's host is one (`apps/extension-poc/host/relay.ts`).
- * `OnshapeTransport.layerBrowserSession` sends requests through it.
+ * `OnshapeTransport.OnshapeBrowserSession` sends requests through the relays it holds.
  *
  * Protocol: `METHOD /?url=<Onshape URL>` with the Accept header, the relay's secret in
  * `x-cadsense-relay-secret`, and the request body. The answer is the tab's status, Content-Type,
@@ -30,13 +30,25 @@ export const RELAY_VERDICT_HEADER = "x-cadsense-relay";
 const BODILESS_STATUSES = new Set([204, 205, 304]);
 
 /**
+ * Why a relay, not a tab, decided a call:
+ *
+ * - `no-tab`: its browser has no Onshape tab for the call. Another browser's relay may.
+ * - `unauthorized`: it refuses this server's secret, so no call through it can work.
+ * - `unreachable`: nothing listens on its socket. Its host has gone.
+ */
+export type RelayVerdict = "no-tab" | "unauthorized" | "unreachable";
+
+const isRelayVerdict = (value: unknown): value is Exclude<RelayVerdict, "unreachable"> =>
+  value === "no-tab" || value === "unauthorized";
+
+/**
  * A `fetch` for Effect's fetch client that sends every request through `relay`, with its secret.
- * `onNoTab` runs when the relay answers that no Onshape tab could take the call. An abort of
+ * `onVerdict` runs when the relay itself decided the call (see `RelayVerdict`). An abort of
  * `init.signal` destroys the relay request, until the answer has fully arrived.
  */
 export const relayFetch = (
   relay: OnshapeSessionRelayBootstrap,
-  onNoTab: () => void = () => {},
+  onVerdict: (verdict: RelayVerdict) => void = () => {},
 ): typeof globalThis.fetch =>
   Object.assign(
     (input: string | URL | Request, init?: RequestInit) =>
@@ -53,7 +65,8 @@ export const relayFetch = (
             },
           },
           (answer) => {
-            if (answer.headers[RELAY_VERDICT_HEADER] === "no-tab") onNoTab();
+            const verdict = answer.headers[RELAY_VERDICT_HEADER];
+            if (isRelayVerdict(verdict)) onVerdict(verdict);
             const status = answer.statusCode ?? 502;
             const headers = new Headers();
             for (const name of ["content-type", "retry-after"]) {
@@ -68,11 +81,26 @@ export const relayFetch = (
             );
           },
         );
-        const abort = () => request.destroy();
+        // A request that fails before it has a connection found no relay on the socket, unless
+        // this side gave up first.
+        let connected = false;
+        let aborted = false;
+        request.on("socket", (socket) =>
+          socket.once("connect", () => {
+            connected = true;
+          }),
+        );
+        const abort = () => {
+          aborted = true;
+          request.destroy();
+        };
         init?.signal?.addEventListener("abort", abort, { once: true });
         // `close` comes once the answer is read to its end, or the request failed or was destroyed.
         request.on("close", () => init?.signal?.removeEventListener("abort", abort));
-        request.on("error", reject);
+        request.on("error", (error) => {
+          if (!connected && !aborted) onVerdict("unreachable");
+          reject(error);
+        });
         const body = init?.body;
         request.end(typeof body === "string" || body instanceof Uint8Array ? body : undefined);
       }),
