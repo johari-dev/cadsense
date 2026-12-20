@@ -26,3 +26,8 @@ export const CadPartDrawingCard = Schema.Struct({
 });
 export type CadPartDrawingCard = typeof CadPartDrawingCard.Type;
 export const CAD_PART_DRAWING_ACTIVITY = "cad.drawing.opened";
+
+/** Opens plates for export, or every plate under an assembly; same input as drawings. */
+export const CadPlateDxfInput = CadPartDrawingInput;
+/** The chat card for plates the agent opened for export; `sheets` lists the plates. */
+export const CAD_PLATE_DXF_ACTIVITY = "cad.dxf.opened";

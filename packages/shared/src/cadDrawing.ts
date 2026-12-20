@@ -143,12 +143,15 @@ export type ShopRoute = "drawing" | "cnc" | "print";
 
 const INCH = 0.0254;
 
+export const isPlateSize = (extents: readonly number[]) => {
+  const [thin, middle] = [...extents].sort((a, b) => a - b);
+  return thin! <= 0.5 * INCH && thin! <= 0.25 * middle!;
+};
+
 /** `extents` are the part's own bounding-box sizes in meters, any order. */
 export const shopRoute = (material: string, extents: readonly number[] | null): ShopRoute => {
   if (/3d print|pla\b|petg|onyx|nylon|tpu/i.test(material)) return "print";
-  if (!extents) return "drawing";
-  const [thin, middle] = [...extents].sort((a, b) => a - b);
-  return thin! <= 0.5 * INCH && thin! <= 0.25 * middle! ? "cnc" : "drawing";
+  return extents && isPlateSize(extents) ? "cnc" : "drawing";
 };
 
 /**
