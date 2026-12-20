@@ -8,6 +8,7 @@ import {
   onshapeProjectAccess,
   type OnshapeProjectAccess,
   projectSource,
+  TURN_INTERRUPTED_ACTIVITY,
   type OrchestrationCommand,
   type OrchestrationEvent,
   type OrchestrationReadModel,
@@ -1190,7 +1191,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         command,
         threadId: command.threadId,
       });
-      return {
+      const interruptRequestedEvent: PlannedOrchestrationEvent = {
         ...(yield* withEventBase({
           aggregateKind: "thread",
           aggregateId: command.threadId,
@@ -1204,6 +1205,34 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           createdAt: command.createdAt,
         },
       };
+      // A stop without a turn id ends background work, not a turn, so it leaves no marker.
+      if (command.turnId === undefined) {
+        return interruptRequestedEvent;
+      }
+      const stoppedMarkerBase = yield* withEventBase({
+        aggregateKind: "thread",
+        aggregateId: command.threadId,
+        occurredAt: command.createdAt,
+        commandId: command.commandId,
+      });
+      const stoppedMarkerEvent: PlannedOrchestrationEvent = {
+        ...stoppedMarkerBase,
+        causationEventId: interruptRequestedEvent.eventId,
+        type: "thread.activity-appended",
+        payload: {
+          threadId: command.threadId,
+          activity: {
+            id: stoppedMarkerBase.eventId,
+            tone: "info",
+            kind: TURN_INTERRUPTED_ACTIVITY,
+            summary: "You stopped this response",
+            payload: {},
+            turnId: command.turnId,
+            createdAt: command.createdAt,
+          },
+        },
+      };
+      return [interruptRequestedEvent, stoppedMarkerEvent];
     }
 
     case "thread.approval.respond": {

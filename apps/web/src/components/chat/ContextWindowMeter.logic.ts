@@ -8,18 +8,18 @@ import { getDisplayModelName, type ModelEsque } from "./providerIconUtils";
 export function hasAvailableClaudeCompactionProvider(input: {
   readonly providers: ReadonlyArray<ProviderInstanceEntry>;
   readonly instanceId: ProviderInstanceId | null;
-  readonly lockedInstanceId: ProviderInstanceId | null;
+  readonly boundInstanceId: ProviderInstanceId | null;
 }): boolean {
   const claudeProviders = input.providers.filter(
     (provider) => provider.driverKind === "claudeAgent",
   );
-  const lockedContinuationGroupKey = input.lockedInstanceId
-    ? claudeProviders.find((provider) => provider.instanceId === input.lockedInstanceId)
+  const boundContinuationGroupKey = input.boundInstanceId
+    ? claudeProviders.find((provider) => provider.instanceId === input.boundInstanceId)
         ?.continuationGroupKey
     : undefined;
-  const compatibleProviders = lockedContinuationGroupKey
+  const compatibleProviders = boundContinuationGroupKey
     ? claudeProviders.filter(
-        (provider) => provider.continuationGroupKey === lockedContinuationGroupKey,
+        (provider) => provider.continuationGroupKey === boundContinuationGroupKey,
       )
     : claudeProviders;
 

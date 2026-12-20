@@ -1,9 +1,5 @@
 import { settingsLocation } from "../settings/settingsLocation";
-import {
-  type ProviderInstanceId,
-  type ProviderDriverKind,
-  type ResolvedKeybindingsConfig,
-} from "@cadsense/contracts";
+import { type ProviderInstanceId, type ResolvedKeybindingsConfig } from "@cadsense/contracts";
 import { memo, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
 import { Badge } from "@cadsense/ui/badge";
@@ -41,8 +37,6 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    */
   activeInstanceId: ProviderInstanceId;
   model: string;
-  lockedProvider: ProviderDriverKind | null;
-  lockedContinuationGroupKey?: string | null;
   /** Configured instances, displayed as provider submenu triggers. */
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   keybindings?: ResolvedKeybindingsConfig;
@@ -139,51 +133,43 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         </span>
       </MenuTrigger>
       <MenuPopup align="start" side="top" sideOffset={8} className="composer-model-menu w-48">
-        {props.instanceEntries
-          .filter(
-            (entry) =>
-              !props.lockedProvider ||
-              (entry.driverKind === props.lockedProvider &&
-                (!props.lockedContinuationGroupKey ||
-                  entry.continuationGroupKey === props.lockedContinuationGroupKey)),
-          )
-          .map((entry) => {
-            const icon = (
-              <ProviderInstanceIcon
-                driverKind={entry.driverKind}
-                displayName={entry.displayName}
-                className="size-3.5"
-                iconClassName="size-3.5"
-              />
-            );
-            if (!isProviderInstancePickerReady(entry))
-              return (
-                <MenuItem key={entry.instanceId} disabled>
-                  {icon}
-                  <span className="truncate">{entry.displayName}</span>
-                  <span className="ml-auto text-[10px] text-muted-foreground">Unavailable</span>
-                </MenuItem>
-              );
+        {props.instanceEntries.map((entry) => {
+          const icon = (
+            <ProviderInstanceIcon
+              driverKind={entry.driverKind}
+              displayName={entry.displayName}
+              className="size-3.5"
+              iconClassName="size-3.5"
+            />
+          );
+          if (!isProviderInstancePickerReady(entry))
             return (
-              <MenuSub key={entry.instanceId}>
-                <MenuSubTrigger>
-                  {icon}
-                  <span className="truncate">{entry.displayName}</span>
-                </MenuSubTrigger>
-                <MenuSubPopup sideOffset={6} alignOffset={-4} className="composer-model-menu w-64">
-                  <ProviderModelSubmenu
-                    keybindings={props.keybindings}
-                    entry={entry}
-                    models={props.modelOptionsByInstance.get(entry.instanceId) ?? []}
-                    activeInstanceId={activeInstanceId}
-                    model={props.model}
-                    getModelDisabledReason={props.getModelDisabledReason}
-                    onSelect={handleInstanceModelChange}
-                  />
-                </MenuSubPopup>
-              </MenuSub>
+              <MenuItem key={entry.instanceId} disabled>
+                {icon}
+                <span className="truncate">{entry.displayName}</span>
+                <span className="ml-auto text-[10px] text-muted-foreground">Unavailable</span>
+              </MenuItem>
             );
-          })}
+          return (
+            <MenuSub key={entry.instanceId}>
+              <MenuSubTrigger>
+                {icon}
+                <span className="truncate">{entry.displayName}</span>
+              </MenuSubTrigger>
+              <MenuSubPopup sideOffset={6} alignOffset={-4} className="composer-model-menu w-64">
+                <ProviderModelSubmenu
+                  keybindings={props.keybindings}
+                  entry={entry}
+                  models={props.modelOptionsByInstance.get(entry.instanceId) ?? []}
+                  activeInstanceId={activeInstanceId}
+                  model={props.model}
+                  getModelDisabledReason={props.getModelDisabledReason}
+                  onSelect={handleInstanceModelChange}
+                />
+              </MenuSubPopup>
+            </MenuSub>
+          );
+        })}
         <MenuSeparator />
         <MenuItem
           render={<Link {...settingsLocation("providers")} />}

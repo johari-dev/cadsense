@@ -139,7 +139,9 @@ const makeProviderSessionDirectory = Effect.gen(function* () {
         resumeCursor:
           binding.resumeCursor !== undefined
             ? binding.resumeCursor
-            : (existingRuntime?.resumeCursor ?? null),
+            : existingRuntime?.providerInstanceId === providerInstanceId
+              ? (existingRuntime.resumeCursor ?? null)
+              : null,
         runtimePayload: mergeRuntimePayload(
           existingRuntime?.runtimePayload ?? null,
           binding.runtimePayload,
