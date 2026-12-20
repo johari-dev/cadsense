@@ -353,6 +353,7 @@ export function projectEvent(
                     ? { defaultModelSelection: payload.defaultModelSelection }
                     : {}),
                   ...((payload.onshapeConnectionId !== undefined ||
+                    payload.onshapeAccessMode !== undefined ||
                     payload.onshapeManagedWorkspaceReady !== undefined) &&
                   project.onshapeSource !== undefined
                     ? {
@@ -360,6 +361,9 @@ export function projectEvent(
                           ...project.onshapeSource,
                           ...(payload.onshapeConnectionId !== undefined
                             ? { connectionId: payload.onshapeConnectionId }
+                            : {}),
+                          ...(payload.onshapeAccessMode !== undefined
+                            ? { accessMode: payload.onshapeAccessMode }
                             : {}),
                           ...(payload.onshapeManagedWorkspaceReady !== undefined
                             ? {

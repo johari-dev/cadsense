@@ -11,10 +11,12 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
-import { isElectron } from "../env";
+import { isSidebarEmbed } from "../embed/embedMode";
+import { platform } from "../platform";
 import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "../keybindings";
-import { cn, isMacPlatform } from "../lib/utils";
+import { cn } from "@cadsense/ui/cn";
+import { isMacPlatform } from "../lib/utils";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { useEnvironmentIdentificationMode } from "../hooks/useSettings";
 import ThreadSidebar from "./Sidebar";
@@ -45,7 +47,7 @@ import {
   useSidebar,
   useSidebarVisibility,
 } from "./ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "90px";
 
@@ -139,7 +141,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const isSettingsOpen = useLocation({
     select: (location) => parseSettingsSearch(location.search).settings !== undefined,
   });
-  const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
+  const isMacosDesktop = platform.kind === "desktop" && isMacPlatform(navigator.platform);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // Subscribed rather than read once: the clamp must track live window size,
   // and a clamped drag ends with an unchanged width, which skips the re-render
@@ -173,7 +175,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
     [],
   );
   const [isWindowFullscreen, setIsWindowFullscreen] = useState(() => {
-    const getWindowFullscreenState = window.desktopBridge?.getWindowFullscreenState;
+    const getWindowFullscreenState = platform.desktop?.window.getWindowFullscreenState;
     return isMacosDesktop && typeof getWindowFullscreenState === "function"
       ? getWindowFullscreenState()
       : false;
@@ -187,9 +189,9 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!isMacosDesktop) return;
-    const bridge = window.desktopBridge;
-    if (!bridge) return;
-    const { getWindowFullscreenState, onWindowFullscreenStateChange } = bridge;
+    const desktopWindow = platform.desktop?.window;
+    if (!desktopWindow) return;
+    const { getWindowFullscreenState, onWindowFullscreenStateChange } = desktopWindow;
     if (
       typeof getWindowFullscreenState !== "function" ||
       typeof onWindowFullscreenStateChange !== "function"
@@ -203,7 +205,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   }, [isMacosDesktop]);
 
   useEffect(() => {
-    const onMenuAction = window.desktopBridge?.onMenuAction;
+    const onMenuAction = platform.desktop?.window.onMenuAction;
     if (typeof onMenuAction !== "function") {
       return;
     }
@@ -226,28 +228,32 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
       onOpenChange={handleSidebarOpenChange}
       style={sidebarProviderStyle}
     >
-      <Sidebar
-        side="left"
-        // Collapsing hides the sidebar entirely, so its full-height edge never meets the
-        // window controls: they sit on the page's title bar instead.
-        collapsible="offcanvas"
-        data-app-sidebar=""
-        className="border-r border-border bg-sidebar text-sidebar-foreground"
-        resizable={{
-          maxWidth: sidebarMaximumWidth,
-          minWidth: THREAD_SIDEBAR_MIN_WIDTH,
-          shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
-            nextWidth <= currentWidth ||
-            wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
-          storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-          onResize: setSidebarWidth,
-        }}
-      >
-        <ThreadSidebar />
-        <SidebarRail onDoubleClick={resetSidebarWidth} />
-      </Sidebar>
+      {/* The sidebar embed shows the sidebar in its Threads tab (`embed/EmbedThreads.tsx`), which
+          stands in for the mobile sheet: this provider's open state is that tab's. */}
+      {isSidebarEmbed ? null : (
+        <Sidebar
+          side="left"
+          // Collapsing hides the sidebar entirely, so its full-height edge never meets the
+          // window controls: they sit on the page's title bar instead.
+          collapsible="offcanvas"
+          data-app-sidebar=""
+          className="border-r border-border bg-sidebar text-sidebar-foreground"
+          resizable={{
+            maxWidth: sidebarMaximumWidth,
+            minWidth: THREAD_SIDEBAR_MIN_WIDTH,
+            shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
+              nextWidth <= currentWidth ||
+              wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
+            storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+            onResize: setSidebarWidth,
+          }}
+        >
+          <ThreadSidebar />
+          <SidebarRail onDoubleClick={resetSidebarWidth} />
+        </Sidebar>
+      )}
       {children}
-      <SidebarControl />
+      {isSidebarEmbed ? null : <SidebarControl />}
     </SidebarProvider>
   );
 }

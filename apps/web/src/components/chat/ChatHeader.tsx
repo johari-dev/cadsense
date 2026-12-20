@@ -14,14 +14,15 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { OpenInExplorerButton } from "./OpenInExplorerButton";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "../WorkspaceBreadcrumb";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
+import { platform } from "../../platform";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -157,7 +158,7 @@ export const ChatHeader = memo(function ChatHeader({
       // the first half of a double-click, so they open without waiting.
       const clickedChevron =
         (event.target as HTMLElement).closest("[data-thread-title-chevron]") !== null;
-      if (event.detail === 0 || clickedChevron || window.desktopBridge === undefined) {
+      if (event.detail === 0 || clickedChevron || platform.kind !== "desktop") {
         openTitleMenuNow();
         return;
       }

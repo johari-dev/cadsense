@@ -28,23 +28,17 @@ import {
   ArrowCounterClockwiseIcon as RotateCcwIcon,
   WarningIcon as TriangleAlertIcon,
   XIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ChunkLoadBoundary, lazyChunk } from "../components/ChunkLoadBoundary";
-import { Button } from "../components/ui/button";
-import { Checkbox } from "../components/ui/checkbox";
-import { Input } from "../components/ui/input";
-import {
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "../components/ui/select";
-import { Toggle, ToggleGroup } from "../components/ui/toggle-group";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import { cn } from "../lib/utils";
+import { Button } from "@cadsense/ui/button";
+import { Checkbox } from "@cadsense/ui/checkbox";
+import { Input } from "@cadsense/ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
+import { Toggle, ToggleGroup } from "@cadsense/ui/toggle-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
 import {
   inputExpression,
   faceAt,

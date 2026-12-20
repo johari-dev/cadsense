@@ -23,10 +23,10 @@ import {
   CircleNotchIcon as LoaderCircleIcon,
   WarningIcon as TriangleAlertIcon,
   XIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 
-import { cn } from "~/lib/utils";
-import { Button, buttonVariants } from "~/components/ui/button";
+import { cn } from "@cadsense/ui/cn";
+import { Button, buttonVariants } from "@cadsense/ui/button";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { resolveThreadRouteTarget } from "~/threadRoutes";
@@ -36,7 +36,7 @@ import {
   shouldHideCollapsedToastContent,
   shouldRenderThreadScopedToast,
 } from "./toast.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 export type ThreadToastData = {
   threadRef?: ScopedThreadRef | null;

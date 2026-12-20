@@ -6,6 +6,7 @@ import {
   OnshapeConnectionError,
   CommandId,
   isSolidWorksFile,
+  onshapeProjectAccess,
   projectSource,
   type CadRootIdentity,
   type CadUserStartInput,
@@ -77,6 +78,11 @@ const isLocalCadError = Schema.is(LocalCadError);
 const isLocalCadImportError = Schema.is(LocalCadImportError);
 /** `CadOperationOutcome.reason`'s maximum length. */
 const MAX_OUTCOME_REASON_LENGTH = 256;
+/**
+ * A failed operation's outcome reason, for people. An Onshape error is told by the access that
+ * made it (`OnshapeConnections.begin`), so a key's says to check the key and the browser's says
+ * to sign in; the outcome's `onshapeFailure` carries the same error with its data.
+ */
 const failureReason = (error: unknown, source: "onshape" | "local"): string => {
   let detail = "CAD operation failed.";
   if (isLocalCadError(error)) {
@@ -173,7 +179,11 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
         break;
       case "OnshapeRateLimitError":
       case "OnshapeVerificationThrottledError":
-        detail = "Onshape is limiting requests. No automatic retry will occur.";
+        detail = `Onshape is limiting requests.${
+          error.retryAfterSeconds === undefined
+            ? ""
+            : ` Try again in ${error.retryAfterSeconds} seconds.`
+        } No automatic retry will occur.`;
         break;
       case "OnshapeInvalidCredentialsError":
         detail = "Check this connection's credentials in Settings.";
@@ -184,11 +194,18 @@ const failureReason = (error: unknown, source: "onshape" | "local"): string => {
       case "OnshapeConnectionNotFoundError":
         detail = "Choose an available Onshape connection in project settings.";
         break;
+      case "OnshapeBrowserRefusedError":
+      case "OnshapeBrowserUnavailableError":
+      case "OnshapeApiBudgetError":
+        // Its message says what to do.
+        detail = error.message;
+        break;
       case "OnshapeNetworkError":
         detail = "Could not reach Onshape. Check your network connection.";
         break;
-      case "OnshapeApiBudgetError":
       case "OnshapeResponseError":
+        // Its message says what to do. For `no-browser-tab`, a browser session call that found no
+        // Onshape tab, that is to open the document in this browser, not to check the network.
         detail = error.message;
         break;
     }
@@ -204,15 +221,18 @@ const ONSHAPE_FAILURE_COUNTER = {
   OnshapeInvalidCredentialsError: "cad_import_errors_onshape_auth",
   OnshapeInsufficientPermissionsError: "cad_import_errors_onshape_auth",
   OnshapeConnectionNotFoundError: "cad_import_errors_onshape_auth",
+  OnshapeBrowserRefusedError: "cad_import_errors_onshape_auth",
+  OnshapeBrowserUnavailableError: "cad_import_errors_onshape_auth",
   OnshapeInvalidHostError: "cad_import_errors_onshape_auth",
-  OnshapeApiBudgetError: "cad_import_errors_onshape_limit",
   OnshapeAnnualQuotaExceededError: "cad_import_errors_onshape_limit",
+  OnshapeApiBudgetError: "cad_import_errors_onshape_limit",
   OnshapeRateLimitError: "cad_import_errors_onshape_limit",
   OnshapeVerificationThrottledError: "cad_import_errors_onshape_limit",
   OnshapeNetworkError: "cad_import_errors_onshape_network",
   OnshapeResponseError: "cad_import_errors_onshape_network",
   OnshapeRedirectError: "cad_import_errors_onshape_network",
   OnshapeConnectionConflictError: "cad_import_errors_other",
+  OnshapeBuiltInConnectionError: "cad_import_errors_other",
   OnshapeConnectionPersistenceError: "cad_import_errors_other",
 } as const satisfies Record<OnshapeConnectionError["_tag"], DailyCounter>;
 
@@ -256,8 +276,12 @@ export const make = Effect.gen(function* () {
   const analytics = yield* AnalyticsService;
   const scope = yield* Scope.Scope;
   const jobs = new Map<string, { projectId: ProjectId; fiber: Fiber.Fiber<void> }>();
+  // Each Onshape route's last snapshot of a root stays too. One that cannot be read is pruned, which
+  // costs only that route's next sync of an edit: it downloads the model in full.
   const prune = (projectId?: ProjectId) =>
-    pruneCadSnapshots(projectId).pipe(
+    acquisition.baselines().pipe(
+      Effect.orElseSucceed(() => []),
+      Effect.flatMap((baselines) => pruneCadSnapshots(projectId, baselines)),
       Effect.provideService(CadSnapshotStore, store),
       Effect.provideService(ProjectionSnapshotQuery, query),
       Effect.catch(() => Effect.logWarning("CAD storage cleanup is pending a local retry.")),
@@ -279,12 +303,10 @@ export const make = Effect.gen(function* () {
     }
   });
   const start = Effect.fn("CadUserOperations.start")(function* (input: CadUserStartInput) {
+    // A wait Onshape asked of one access does not hold the project back here: it may run on
+    // another (`OnshapeConnections.begin` keeps each access's wait, and fails at once without a
+    // call while the access it would use waits).
     const { project, source } = yield* getProject(input.projectId);
-    if (
-      project.cad?.lastOutcome?.retryAt &&
-      Date.parse(project.cad.lastOutcome.retryAt) > DateTime.toEpochMillis(yield* DateTime.now)
-    )
-      return yield* new CadUserOperationError({ reason: "throttled" });
     let root: CadRootIdentity | null = null;
     // The file a local sync imports. The catalog names roots by workspace-relative path.
     let localFilePath: string | null = null;
@@ -350,15 +372,32 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(() => new CadUserOperationError({ reason: "busy" })));
         const ready = yield* Deferred.make<void>();
         let completed = false;
-        // Onshape operations report live progress, and record the API calls they made.
+        // Onshape operations report live progress, and record the route they took and the calls
+        // they made on it.
         const tracking =
           source.kind === "onshape" ? yield* progress.begin(operationId, input.projectId) : null;
         const apiCalls = Effect.gen(function* () {
           if (tracking === null || source.kind !== "onshape") return {};
           const calls = yield* tracking.apiCalls;
-          const usage = yield* connections.apiUsage(source.source.connectionId).pipe(Effect.option);
-          return Option.isSome(usage) ? { apiCalls: { calls, usage: usage.value } } : {};
+          // The usage is that of the connection the chosen access counts on, which
+          // `OnshapeConnections.begin` chose. An operation that failed before that names the
+          // project's own.
+          const route = yield* tracking.route;
+          const counted = Option.match(route, {
+            onNone: () => source.source.connectionId,
+            onSome: (decided) => decided.connectionId,
+          });
+          const usage =
+            counted === null
+              ? Option.none()
+              : yield* connections.apiUsage(counted).pipe(Effect.option);
+          if (Option.isNone(usage)) return {};
+          if (Option.isNone(route)) return { apiCalls: { calls, usage: usage.value } };
+          const { connectionId: _counted, chosen: _chosen, ...recorded } = route.value;
+          return { apiCalls: { calls, usage: usage.value, ...recorded } };
         });
+        // The last access reported: whether the operation chose it, and why it passed others.
+        const lastRoute = tracking === null ? Effect.succeed(Option.none()) : tracking.route;
         const work = Effect.gen(function* () {
           yield* Deferred.await(ready);
           yield* store.checkReserve();
@@ -464,8 +503,14 @@ export const make = Effect.gen(function* () {
                 yield* Effect.logWarning("CAD operation failed", {
                   cause: Cause.pretty(exit.cause),
                 });
+              // The time the project can be tried again, for its settings to show. Only when no
+              // access could be chosen for a wait Onshape asked: an operation that chose one and
+              // was limited part way may run on another next time, which `begin` decides.
+              const reported = yield* lastRoute;
               const retryAfter =
-                isOnshapeConnectionError(error) && "retryAfterSeconds" in error
+                !Option.exists(reported, (route) => route.chosen) &&
+                isOnshapeConnectionError(error) &&
+                "retryAfterSeconds" in error
                   ? error.retryAfterSeconds
                   : undefined;
               const retryAt =
@@ -498,6 +543,19 @@ export const make = Effect.gen(function* () {
                     ? "CAD operation cancelled."
                     : failureReason(error, source.kind),
                   ...(yield* apiCalls),
+                  // What the reason says, as data: the project's access mode, and the error.
+                  ...(!cancelled && source.kind === "onshape" && isOnshapeConnectionError(error)
+                    ? {
+                        onshapeFailure: {
+                          mode: onshapeProjectAccess(source.source).mode,
+                          error,
+                          ...Option.match(reported, {
+                            onNone: () => ({}),
+                            onSome: ({ fallback }) => (fallback === undefined ? {} : { fallback }),
+                          }),
+                        },
+                      }
+                    : {}),
                 })
                 .pipe(
                   Effect.catch(() =>

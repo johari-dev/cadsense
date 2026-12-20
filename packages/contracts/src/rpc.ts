@@ -17,6 +17,8 @@ import {
   CadUserOperationInput,
   CadUserEnabledInput,
   CadUserOperationError,
+  OnshapeSourceCheckInput,
+  OnshapeSourceCheckResult,
 } from "./cadUser.ts";
 import { CadRenderError, CadRenderEvent } from "./cadRender.ts";
 import { CadStorageEntry, CadStorageInput, CadThumbnailSaveInput } from "./cadStorage.ts";
@@ -77,7 +79,11 @@ import {
   OnshapeProjectCreateBaseInput,
   OnshapeProjectError,
   OnshapeProjectMutationResult,
+  OnshapeProjectSetAccessInput,
   OnshapeProjectSetConnectionInput,
+  OnshapeTabProjectFindInput,
+  OnshapeTabProjectFindResult,
+  OnshapeTabProjectOpenInput,
 } from "./onshape.ts";
 import {
   LocalCadError,
@@ -194,6 +200,10 @@ export const WS_METHODS = {
   onshapeConnectionsRemove: "onshape.connections.remove",
   onshapeProjectsCreate: "onshape.projects.create",
   onshapeProjectsSetConnection: "onshape.projects.setConnection",
+  onshapeProjectsSetAccess: "onshape.projects.setAccess",
+  onshapeSourceCheck: "onshape.source.check",
+  onshapeProjectsFindForTab: "onshape.projects.findForTab",
+  onshapeProjectsOpenForTab: "onshape.projects.openForTab",
   localCadFilesList: "localCad.files.list",
   localCadProjectsCreate: "localCad.projects.create",
   localCadProjectsSetFile: "localCad.projects.setFile",
@@ -494,6 +504,52 @@ export const WsOnshapeProjectsCreateRpc = Rpc.make(WS_METHODS.onshapeProjectsCre
 
 export const WsOnshapeProjectsSetConnectionRpc = Rpc.make(WS_METHODS.onshapeProjectsSetConnection, {
   payload: OnshapeProjectSetConnectionInput,
+  success: OnshapeProjectMutationResult,
+  error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
+});
+
+/**
+ * Sets how a project's operations reach Onshape: through the browser and then a named API key,
+ * the browser only, or a named key only. The project's current choice is
+ * `onshapeProjectAccess(project.onshapeSource)`, and the keys it may name are the saved
+ * connections for its host (`onshape.connections.list`).
+ */
+export const WsOnshapeProjectsSetAccessRpc = Rpc.make(WS_METHODS.onshapeProjectsSetAccess, {
+  payload: OnshapeProjectSetAccessInput,
+  success: OnshapeProjectMutationResult,
+  error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
+});
+
+/**
+ * Whether an Onshape project's document changed since a root's current snapshot, read through a
+ * browser and never with a key. It never fails: what it cannot tell is "unknown".
+ */
+export const WsOnshapeSourceCheckRpc = Rpc.make(WS_METHODS.onshapeSourceCheck, {
+  payload: OnshapeSourceCheckInput,
+  success: OnshapeSourceCheckResult,
+  error: EnvironmentAuthorizationError,
+});
+
+/**
+ * Which project an Onshape tab belongs to, by the tab's address. It never makes one: the sidebar
+ * asks it for every tab it follows to. An address that is no Onshape document fails with
+ * `OnshapeTabNotDocumentError`.
+ */
+export const WsOnshapeProjectsFindForTabRpc = Rpc.make(WS_METHODS.onshapeProjectsFindForTab, {
+  payload: OnshapeTabProjectFindInput,
+  success: OnshapeTabProjectFindResult,
+  error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
+});
+
+/**
+ * The project of an Onshape tab, made on the built-in browser session connection when the tab
+ * has none. Asking again, or from two clients at once, answers with the same project.
+ */
+export const WsOnshapeProjectsOpenForTabRpc = Rpc.make(WS_METHODS.onshapeProjectsOpenForTab, {
+  payload: Schema.Struct({
+    ...OnshapeTabProjectOpenInput.fields,
+    defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  }),
   success: OnshapeProjectMutationResult,
   error: Schema.Union([OnshapeProjectError, EnvironmentAuthorizationError]),
 });
@@ -812,6 +868,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsOnshapeConnectionsRemoveRpc,
   WsOnshapeProjectsCreateRpc,
   WsOnshapeProjectsSetConnectionRpc,
+  WsOnshapeProjectsSetAccessRpc,
+  WsOnshapeSourceCheckRpc,
+  WsOnshapeProjectsFindForTabRpc,
+  WsOnshapeProjectsOpenForTabRpc,
   WsLocalCadFilesListRpc,
   WsLocalCadProjectsCreateRpc,
   WsLocalCadProjectsSetFileRpc,

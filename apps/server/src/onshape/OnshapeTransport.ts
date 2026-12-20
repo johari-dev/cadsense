@@ -1,11 +1,20 @@
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
+import type { OnshapeSessionRelayBootstrap } from "@cadsense/contracts";
 import { MAX_ASSEMBLY_EXPORT_BYTES } from "../cad/CadGeometry.ts";
+import { ServerConfig } from "../config.ts";
+import {
+  relayFetch,
+  relayStatus,
+  type RelayTarget,
+  type RelayVerdict,
+} from "./OnshapeSessionRelay.ts";
 
 export interface OnshapeTransportRequest<E = never, R = never> {
   readonly method: "GET" | "POST";
@@ -40,6 +49,20 @@ export const OnshapeRequestMetrics = Context.Reference<OnshapeApiMetrics | undef
   "@cadsense/server/onshape/OnshapeRequestMetrics",
   { defaultValue: () => undefined },
 );
+/**
+ * How long `layer` waits for a GET that is not a binary download. A direct call to Onshape gets 15
+ * seconds. `OnshapeBrowserSession` raises it for calls it relays to a browser tab.
+ */
+const ReadDeadline = Context.Reference<Duration.Input>(
+  "@cadsense/server/onshape/OnshapeTransport/ReadDeadline",
+  { defaultValue: () => "15 seconds" },
+);
+/**
+ * The read deadline of a relayed call. The answer crosses the relay socket, the extension's host
+ * and a page fetch in a tab that may be busy rendering CAD, and one such 401 took 17 seconds. A
+ * minute is about three times that, and still under the two minutes an export submission gets.
+ */
+const RELAYED_READ_DEADLINE: Duration.Input = "60 seconds";
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const responseContentType = (header: string | undefined): string | null => {
   const mediaType = header?.split(";")[0]?.trim().toLowerCase();
@@ -50,10 +73,13 @@ const responseContentType = (header: string | undefined): string | null => {
     : null;
 };
 
-/** Deliberately contains no underlying exception or request data. */
+/**
+ * Deliberately contains no underlying exception or request data. `no-browser-tab` comes only from
+ * `OnshapeBrowserSession`, when no browser has an Onshape tab to make the call.
+ */
 export class OnshapeTransportFailure extends Schema.TaggedErrorClass<OnshapeTransportFailure>()(
   "OnshapeTransportFailure",
-  { reason: Schema.optionalKey(Schema.Literals(["too-large", "timeout"])) },
+  { reason: Schema.optionalKey(Schema.Literals(["too-large", "timeout", "no-browser-tab"])) },
 ) {}
 const isTransportFailure = Schema.is(OnshapeTransportFailure);
 
@@ -75,6 +101,7 @@ export const layer = Layer.effect(
       function* <E = never, R = never>(request: OnshapeTransportRequest<E, R>) {
         let guardFailure: Option.Option<E> = Option.none();
         const metrics = yield* OnshapeRequestMetrics;
+        const readDeadline = yield* ReadDeadline;
         return yield* HttpClientRequest.make(request.method)(request.url).pipe(
           (req) =>
             request.body === undefined
@@ -115,10 +142,12 @@ export const layer = Layer.effect(
                     }
                   : {}),
               };
+              // A 204 has no content: Onshape's `sessioninfo` answers a visitor with one.
               if (
                 request.responseType === undefined ||
                 response.status < 200 ||
-                response.status >= 300
+                response.status >= 300 ||
+                response.status === 204
               ) {
                 return result;
               }
@@ -169,7 +198,7 @@ export const layer = Layer.effect(
               ? "3 minutes"
               : request.method === "POST"
                 ? "2 minutes"
-                : "15 seconds",
+                : readDeadline,
           ),
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
           Effect.mapError((error) =>
@@ -186,4 +215,302 @@ export const layer = Layer.effect(
     );
     return OnshapeTransport.of({ execute });
   }),
+);
+
+/**
+ * Onshape through a browser's signed-in session, by way of the relays this server holds. A relay
+ * is the browser extension's host: it passes each call to an Onshape tab, whose cookies
+ * authenticate it. Onshape does not count such a call against any API key.
+ *
+ *   yield* session.register({ socket, secret })   // a host offers its browser, or offers it again
+ *   yield* session.remove(socket)                 // that host is closing
+ *   yield* session.available                      // whether any relay is held now
+ *   yield* session.changes                        // a count that grows when the relays change
+ *   yield* session.relays                         // the browsers there now
+ *   yield* session.executeOn(target, request)     // one call, in one named browser only
+ *
+ * Every call names its browser: an operation stays in one browser and one Onshape account. See
+ * "One browser, one account" at `OnshapeBrowserRelay`.
+ *
+ * Hidden behind that:
+ *
+ * - Several browsers can each run a host. The relays are kept most recent first. `register` on
+ *   a socket already held replaces that relay and moves it to the front.
+ * - A relay nothing listens on, or one that refuses this server's secret, is dropped when a call
+ *   or `relays` finds it so.
+ * - A tab's own answer is the call's answer, whatever its status.
+ * - A call that may have been delivered is never sent again. When a relay took the connection
+ *   and the answer did not come (the connection broke, or the deadline passed), the call fails
+ *   and the relay stays. A POST therefore runs once at most.
+ * - Relays live in this process's memory only: never on disk, in the environment or in a log.
+ * - `changes` grows with every `register`, `remove` and dropped relay, a new offer of a relay
+ *   the session holds included. What a caller learned about the browsers behind one count, such
+ *   as that their tab may not read a document, may not hold for the next.
+ *
+ * A call has the limits and metrics of `OnshapeTransport.execute`, with the longer
+ * `RELAYED_READ_DEADLINE`.
+ */
+export class OnshapeBrowserSession extends Context.Service<
+  OnshapeBrowserSession,
+  {
+    readonly available: Effect.Effect<boolean>;
+    readonly changes: Effect.Effect<number>;
+    readonly register: (relay: OnshapeSessionRelayBootstrap) => Effect.Effect<void>;
+    readonly remove: (socket: string) => Effect.Effect<void>;
+    /** See "One browser, one account" below. */
+    readonly relays: Effect.Effect<ReadonlyArray<OnshapeBrowserRelay>>;
+    readonly executeOn: <E = never, R = never>(
+      target: OnshapeRelayTarget,
+      request: OnshapeTransportRequest<E, R>,
+    ) => Effect.Effect<
+      OnshapeTransportResponse,
+      | OnshapeTransportFailure
+      | OnshapeRelayGone
+      | OnshapeRelayUnanswered
+      | OnshapeRelayWrongUser
+      | E,
+      R
+    >;
+  }
+>()("@cadsense/server/onshape/OnshapeTransport/OnshapeBrowserSession") {}
+
+/**
+ * One browser, one account. An operation stays in the browser it started in, and under the
+ * Onshape account it started as:
+ *
+ *   const [browser] = yield* session.relays;                 // who is there now
+ *   const target = { relayId: browser.id, userId: account.id };
+ *   yield* session.executeOn(target, request);               // each call of the operation
+ *
+ * - `relays` asks each held relay its id, the most recent first. The id belongs to one host
+ *   process for its life. A relay that has gone is left out, and dropped. The Onshape user a
+ *   relay also reports is not passed on: who a browser is signed in as is Onshape's own
+ *   `sessioninfo` answer, which the caller asks through `executeOn` (`OnshapeBrowserAccess`).
+ * - `executeOn` sends the call to the relay with `target.relayId` and to no other. With
+ *   `target.userId`, the tab runs it only while it is signed in to Onshape as that user: the
+ *   relay holds the call against the user its browser last reported.
+ *
+ * `executeOn` knows nothing of connections or routes: a caller that has chosen a route names
+ * the browser, and this keeps the call there. How it fails:
+ *
+ * - `OnshapeRelayGone`: the named relay is not held, cannot be reached, refuses this server, or
+ *   its socket now belongs to another host. The browser that started the operation went away.
+ *   The call ran nowhere. Every later call with that target fails the same way, so the
+ *   operation ends, and a new one must choose a browser again.
+ * - `OnshapeRelayUnanswered`: no relay is known by that id yet, and one that has not said who
+ *   it is did not answer in time, so it may be the one. The call ran nowhere. A later call may
+ *   find it. A caller that lists `relays` first has every id it can learn, and rarely sees this.
+ * - `OnshapeRelayWrongUser`: the browser is there, and its tab is signed in as another Onshape
+ *   user, as none, or has not learned who. The call ran nowhere.
+ * - `OnshapeTransportFailure` with reason `no-browser-tab`: the browser is there and has no
+ *   Onshape tab for the call. No other browser is asked.
+ * - Any other `OnshapeTransportFailure`, as from `OnshapeTransport.execute`: the call may have
+ *   run. It is not sent again, and the relay stays.
+ *
+ * A tab's own answer, an Onshape 401 or 403 included, is a response with a status, as always.
+ */
+export interface OnshapeBrowserRelay {
+  readonly id: string;
+}
+
+/** The browser, and with `userId` the Onshape account, that a call must run in. */
+export interface OnshapeRelayTarget {
+  readonly relayId: string;
+  readonly userId?: string | undefined;
+}
+
+/** The relay a call named is not there any more. The call ran nowhere. */
+export class OnshapeRelayGone extends Schema.TaggedErrorClass<OnshapeRelayGone>()(
+  "OnshapeRelayGone",
+  { relayId: Schema.String },
+) {
+  override get message(): string {
+    return "The browser that started this went away.";
+  }
+}
+
+/**
+ * No held relay is known by the named id, and at least one did not say who it is in time, so
+ * the named one may still be there. The call ran nowhere. A later call may find it.
+ */
+export class OnshapeRelayUnanswered extends Schema.TaggedErrorClass<OnshapeRelayUnanswered>()(
+  "OnshapeRelayUnanswered",
+  { relayId: Schema.String },
+) {
+  override get message(): string {
+    return "The browser that started this did not answer in time.";
+  }
+}
+
+/** The named browser is not signed in to Onshape as `userId`. The call ran nowhere. */
+export class OnshapeRelayWrongUser extends Schema.TaggedErrorClass<OnshapeRelayWrongUser>()(
+  "OnshapeRelayWrongUser",
+  { relayId: Schema.String, userId: Schema.String },
+) {
+  override get message(): string {
+    return "The browser is not signed in to Onshape as the account that started this.";
+  }
+}
+
+/**
+ * `bootstrap` is the relay of the host that started this server, which is its first relay. A
+ * relayed call is `OnshapeTransport`'s own, with its fetch replaced by one that goes to a relay.
+ */
+export const makeBrowserSession = Effect.fn("OnshapeBrowserSession.make")(function* (
+  bootstrap?: OnshapeSessionRelayBootstrap,
+) {
+  const http = yield* OnshapeTransport;
+  let relays: ReadonlyArray<OnshapeSessionRelayBootstrap> = bootstrap ? [bootstrap] : [];
+  let changes = 0;
+  const change = (next: ReadonlyArray<OnshapeSessionRelayBootstrap>) => {
+    relays = next;
+    changes++;
+  };
+  const drop = (relay: OnshapeSessionRelayBootstrap, verdict: RelayVerdict) =>
+    Effect.suspend(() => {
+      // By identity: a host that registered again since this call began keeps its new relay.
+      change(relays.filter((held) => held !== relay));
+      // The log names no relay: a socket's path and secret stay in memory.
+      return Effect.logInfo("Dropped an Onshape browser session relay.", {
+        verdict,
+        remaining: relays.length,
+      });
+    });
+  /**
+   * One call through `relay`, with what `target` demands of it: how the call ended, and what
+   * the relay itself said of it, if anything.
+   */
+  const attempt = <E, R>(
+    relay: OnshapeSessionRelayBootstrap,
+    request: OnshapeTransportRequest<E, R>,
+    target: RelayTarget,
+  ) =>
+    Effect.suspend(() => {
+      // Per attempt, so one relay's verdict never decides another's call.
+      const decided: { verdict: RelayVerdict | null } = { verdict: null };
+      return http.execute(request).pipe(
+        Effect.provideService(
+          FetchHttpClient.Fetch,
+          relayFetch(
+            relay,
+            (verdict) => {
+              decided.verdict = verdict;
+            },
+            target,
+          ),
+        ),
+        Effect.provideService(ReadDeadline, RELAYED_READ_DEADLINE),
+        Effect.exit,
+        Effect.map((exit) => ({ exit, verdict: decided.verdict })),
+      );
+    });
+  /**
+   * The id each held relay gave when it was last asked who it is. By relay object, so a host
+   * that registers again is asked again. A relay's own word decides in the end: a bound call
+   * names the id, and a relay with another id refuses it.
+   */
+  const ids = new WeakMap<OnshapeSessionRelayBootstrap, string>();
+  /** Asks `relay` who it is. A relay that has gone, or refuses this server, is dropped. */
+  const identify = Effect.fn("OnshapeBrowserSession.identify")(function* (
+    relay: OnshapeSessionRelayBootstrap,
+  ) {
+    const status = yield* Effect.promise(() => relayStatus(relay));
+    if (status === "unknown") return null;
+    if (status === "unreachable" || status === "unauthorized") {
+      yield* drop(relay, status);
+      return null;
+    }
+    ids.set(relay, status.id);
+    return status;
+  });
+  const listRelays = Effect.gen(function* () {
+    const listed: Array<OnshapeBrowserRelay> = [];
+    for (const relay of relays) {
+      const status = yield* identify(relay);
+      if (status !== null) listed.push({ id: status.id });
+    }
+    return listed;
+  });
+  const executeOn: OnshapeBrowserSession["Service"]["executeOn"] = Effect.fn(
+    "OnshapeBrowserSession.executeOn",
+  )(function* <E = never, R = never>(
+    target: OnshapeRelayTarget,
+    request: OnshapeTransportRequest<E, R>,
+  ) {
+    const named = () => relays.find((held) => ids.get(held) === target.relayId);
+    let relay = named();
+    let unanswered = false;
+    if (relay === undefined) {
+      // A relay that has not said who it is yet may be the one: a caller need not list first.
+      for (const held of relays) {
+        if (ids.has(held)) continue;
+        // `identify` drops a relay that has gone. One it keeps without an id was only slow.
+        if ((yield* identify(held)) === null && relays.includes(held)) unanswered = true;
+      }
+      relay = named();
+    }
+    if (relay === undefined) {
+      return yield* unanswered
+        ? new OnshapeRelayUnanswered({ relayId: target.relayId })
+        : new OnshapeRelayGone({ relayId: target.relayId });
+    }
+    const { exit, verdict } = yield* attempt(relay, request, {
+      relayId: target.relayId,
+      ...(target.userId === undefined ? {} : { userId: target.userId }),
+    });
+    switch (verdict) {
+      case null:
+        return yield* exit;
+      case "no-tab":
+        return yield* new OnshapeTransportFailure({ reason: "no-browser-tab" });
+      case "wrong-user":
+        // Only a call that named a user is refused for one.
+        return yield* target.userId === undefined
+          ? new OnshapeTransportFailure()
+          : new OnshapeRelayWrongUser({ relayId: target.relayId, userId: target.userId });
+      case "wrong-relay":
+        // Another host answers on that socket. It may be asked who it is, and named.
+        ids.delete(relay);
+        return yield* new OnshapeRelayGone({ relayId: target.relayId });
+      case "unreachable":
+      case "unauthorized":
+        yield* drop(relay, verdict);
+        return yield* new OnshapeRelayGone({ relayId: target.relayId });
+    }
+  });
+  return OnshapeBrowserSession.of({
+    available: Effect.sync(() => relays.length > 0),
+    changes: Effect.sync(() => changes),
+    register: (relay) =>
+      Effect.sync(() => change([relay, ...relays.filter((held) => held.socket !== relay.socket)])),
+    remove: (socket) => Effect.sync(() => change(relays.filter((held) => held.socket !== socket))),
+    relays: listRelays,
+    executeOn,
+  });
+});
+
+/**
+ * For a process no browser reaches, such as a script: it holds no relay and takes none, so every
+ * operation runs on an API key.
+ */
+export const layerNoBrowserSession = Layer.succeed(
+  OnshapeBrowserSession,
+  OnshapeBrowserSession.of({
+    available: Effect.succeed(false),
+    changes: Effect.succeed(0),
+    register: () => Effect.void,
+    remove: () => Effect.void,
+    relays: Effect.succeed([]),
+    executeOn: ({ relayId }) => Effect.fail(new OnshapeRelayGone({ relayId })),
+  }),
+);
+
+/**
+ * The browser session of this process. Its first relay is the one in the bootstrap envelope
+ * (`ServerConfig.onshapeSessionRelay`), which the extension's host sets for a server it starts
+ * itself. A server the desktop app started has none until a host registers one.
+ */
+export const layerBrowserSession = Layer.effect(
+  OnshapeBrowserSession,
+  Effect.flatMap(ServerConfig, (config) => makeBrowserSession(config.onshapeSessionRelay)),
 );

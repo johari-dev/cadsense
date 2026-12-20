@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { isMacPlatform } from "../lib/utils";
+import { platform } from "../platform";
 
 // Matches the hold duration in apps/desktop/src/window/QuitHold.ts: the hint
 // from a quick tap lingers for as long as a full hold would have taken.
@@ -15,7 +16,7 @@ export function QuitHoldOverlay() {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    const subscribe = window.desktopBridge?.onQuitShortcut;
+    const subscribe = platform.desktop?.window.onQuitShortcut;
     if (!subscribe) return;
     let hideTimer: number | undefined;
     const unsubscribe = subscribe((state) => {

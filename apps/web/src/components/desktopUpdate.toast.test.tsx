@@ -65,7 +65,7 @@ describe("showDesktopUpdateDownloadedToast", () => {
   });
 
   it("opens the downloaded version's release notes", async () => {
-    const openExternal = vi.fn().mockResolvedValue(true);
+    const openExternal = vi.fn().mockResolvedValue(undefined);
 
     showDesktopUpdateDownloadedToast({ openExternal }, downloadedState());
     const link = findReleaseNotesLink(getDescription());
@@ -79,7 +79,7 @@ describe("showDesktopUpdateDownloadedToast", () => {
   });
 
   it("falls back to the version the download was started for", async () => {
-    const openExternal = vi.fn().mockResolvedValue(true);
+    const openExternal = vi.fn().mockResolvedValue(undefined);
 
     // The `update-downloaded` event can land after the download RPC resolves.
     showDesktopUpdateDownloadedToast(
@@ -104,10 +104,8 @@ describe("showDesktopUpdateDownloadedToast", () => {
     expect(findReleaseNotesLink(getDescription())).toBeNull();
   });
 
-  it.each([
-    ["returns false", vi.fn().mockResolvedValue(false)],
-    ["rejects", vi.fn().mockRejectedValue(new Error("open failed"))],
-  ])("shows an error when opening release notes %s", async (_description, openExternal) => {
+  it("shows an error when the release notes cannot be opened", async () => {
+    const openExternal = vi.fn().mockRejectedValue(new Error("open failed"));
     showDesktopUpdateDownloadedToast({ openExternal }, downloadedState());
     findReleaseNotesLink(getDescription())?.props.onClick?.();
 

@@ -103,7 +103,7 @@ const CREASE_COS = Math.cos((40 * Math.PI) / 180);
  * with equal results share an output vertex, so flat fans and smooth surfaces stay indexed while
  * a flat face and the wall of a hole through it split. `groups` are index lists (one per color)
  * into the shared positions. The web viewer repairs assets converted before this with the same
- * algorithm (`creaseNormals` in apps/web/src/cad/CadNormals.ts); keep the two in step.
+ * algorithm (`creaseNormals` in packages/cad-viewer/src/CadNormals.ts); keep the two in step.
  */
 const creaseNormals = (positions: Float32Array, groups: readonly Uint32Array[]) => {
   const vertices = positions.length / 3;

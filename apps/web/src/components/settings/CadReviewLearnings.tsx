@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { XIcon } from "~/lib/icons";
+import { XIcon } from "@cadsense/ui/icons";
 import { useState } from "react";
 import { newCommandId } from "../../lib/utils";
 import { cadPanelEnvironment } from "../../state/cadPanel";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Project } from "../../types";
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 /** Lists the reasons users gave when dismissing findings in this project, each removable. */

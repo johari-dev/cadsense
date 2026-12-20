@@ -1,7 +1,7 @@
 // The comment number badge and its severity colors, apart from CadCommentsCard so the chat
 // timeline can draw a badge without loading the card, whose pin layout imports three.js.
 import type { CadCommentSeverity } from "@cadsense/contracts";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 /**
  * Pin, badge and legend dot fill per severity, so the list and the scene match: concern

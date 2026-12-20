@@ -1,9 +1,7 @@
 import {
-  CadUserOperationError,
   isSolidWorksFile,
   projectSource,
-  type CadProjectState,
-  type CadUserStartInput,
+  type CadSyncRoot,
   type LocalCadSourceStatus,
 } from "@cadsense/contracts";
 import {
@@ -12,78 +10,33 @@ import {
   type AtomCommandResult,
 } from "@cadsense/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
-import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useRef, useState } from "react";
-import { ArrowsClockwiseIcon } from "~/lib/icons";
+import { ArrowsClockwiseIcon } from "@cadsense/ui/icons";
 
-import { Button } from "../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import { toastManager } from "../components/ui/toast";
 import { useClientSettings } from "../hooks/useSettings";
 import { cadProgressEnvironment } from "../state/cadProgress";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { useThreadShells } from "../state/entities";
 import { localCadProjectEnvironment } from "../state/localCadProjects";
-import { onshapeProjectEnvironment } from "../state/onshapeProjects";
 import { useAtomCommand } from "../state/use-atom-command";
 import type { Project } from "../types";
 import { cadSyncBlocker } from "./CadProjectState";
+import { CadSyncApiBadge, CadSyncProgressDescription } from "./CadSyncToast";
+import type * as CadSyncSentences from "./CadSyncToast.logic";
 import {
-  CadSyncOutcomeDescription,
-  CadSyncProgressDescription,
-  cadSyncFailureText,
-} from "./CadSyncToast";
+  cadRootVersion,
+  cadSyncPlan,
+  cadSyncTarget,
+  refusedDescription,
+  useCadSync,
+  type CadOperationOutcome,
+} from "./useCadSync";
 
-type CadSyncRoot = Extract<CadUserStartInput, { kind: "sync" }>["root"];
-type CadOperationId = NonNullable<CadProjectState["lastOutcome"]>["operationId"];
+type CadOperationId = CadOperationOutcome["operationId"];
 type ToastId = ReturnType<typeof toastManager.add>;
-const isCadUserOperationError = Schema.is(CadUserOperationError);
-
-/**
- * The root one click syncs: the one the panel shows, in its own configuration. Before anything is
- * shown, the project's own element from the catalog: a local project's linked file, or the Onshape
- * element its link named, in the project's configuration. Null when the panel has nothing to sync.
- */
-function cadSyncTarget(project: Project, rootId: string | null): CadSyncRoot | null {
-  const cad = project.cad;
-  const root = cad?.roots.find((entry) => entry.rootId === rootId);
-  if (root)
-    return { elementId: root.elementId, kind: root.kind, configuration: root.configuration };
-  const element = cad?.catalog?.sourceElement;
-  if (!element) return null;
-  const source = projectSource(project);
-  switch (source.kind) {
-    // The catalog names a local project's file even when its first import failed.
-    case "local-cad":
-      return { elementId: element.elementId, kind: "assembly", configuration: "default" };
-    case "onshape": {
-      const entry = cad?.catalog?.roots.find((item) => item.elementId === element.elementId);
-      if (!entry) return null;
-      return {
-        elementId: entry.elementId,
-        kind: entry.kind,
-        configuration: source.source.configuration || "default",
-      };
-    }
-    case "folder":
-      return null;
-  }
-}
-
-/**
- * What one click on the panel's Sync button does: sync a root, or first refresh the catalog of an
- * Onshape project that was never refreshed, as only the catalog says whether its linked element is
- * an Assembly or a Part Studio. Null when the panel has nothing to sync.
- */
-export function cadSyncPlan(
-  project: Project,
-  rootId: string | null,
-): { kind: "sync"; root: CadSyncRoot } | { kind: "discover" } | null {
-  const root = cadSyncTarget(project, rootId);
-  if (root) return { kind: "sync", root };
-  if (project.onshapeSource?.elementId && !project.cad?.catalog) return { kind: "discover" };
-  return null;
-}
 
 /** Why a refreshed catalog leaves nothing to sync for the project's linked Onshape element. */
 function unsyncableDescription(project: Project): string {
@@ -92,26 +45,19 @@ function unsyncableDescription(project: Project): string {
     : "The Onshape tab this project links to is not an Assembly or Part Studio. Choose CAD in project settings.";
 }
 
-/** Why the server refused to start a CAD operation. Busy and throttled are expected, so they explain. */
-export function refusedDescription(cause: unknown): string {
-  if (isCadUserOperationError(cause) && cause.reason === "busy")
-    return "CAD is busy. Wait for agent runs and the current CAD operation to finish.";
-  if (isCadUserOperationError(cause) && cause.reason === "throttled")
-    return "Onshape is limiting requests. Try again in a few minutes.";
-  return cause instanceof Error && cause.message ? cause.message : "The sync could not start.";
-}
-
 /** Keeps a running Onshape sync's loading toast on the step the server reports. */
 function CadSyncProgressToast({
   environmentId,
   operationId,
   toastId,
   showApiCalls,
+  onshapeHost,
 }: {
   environmentId: Project["environmentId"];
   operationId: CadOperationId;
   toastId: ToastId;
   showApiCalls: boolean;
+  onshapeHost: string | undefined;
 }) {
   const state = useAtomValue(cadProgressEnvironment.watch({ environmentId, input: {} }));
   const progress = AsyncResult.isSuccess(state)
@@ -120,9 +66,15 @@ function CadSyncProgressToast({
   useEffect(() => {
     if (!progress) return;
     toastManager.update(toastId, {
-      description: <CadSyncProgressDescription progress={progress} showApiCalls={showApiCalls} />,
+      description: (
+        <CadSyncProgressDescription
+          progress={progress}
+          showApiCalls={showApiCalls}
+          onshapeHost={onshapeHost}
+        />
+      ),
     });
-  }, [progress, toastId, showApiCalls]);
+  }, [progress, toastId, showApiCalls, onshapeHost]);
   return null;
 }
 
@@ -177,12 +129,15 @@ function useLocalSourceStatus(
  * disabled while any chat in the project runs, as the server would refuse the sync, and its tooltip
  * names those chats. While an Onshape sync runs, a loading toast shows its step. Once the server
  * records the outcome of a sync it started, that toast (a new one for a local file) says whether
- * the model changed, stayed the same, or failed and why, and how many of the Onshape connection's
- * yearly API calls remain. The calls the sync used show only with `showOnshapeSyncApiCalls`. For an
+ * the model changed, stayed the same, or failed and why, with one sentence on how it reached
+ * Onshape or why it stopped (`CadSyncToast.logic.ts`): through the browser, or with which API key
+ * and how many of its yearly calls are left. The running count of calls shows in the loading toast
+ * only with `showOnshapeSyncApiCalls`. For an
  * Onshape project that was never refreshed, the click refreshes the catalog and then syncs the
  * linked element. Renders nothing
  * without a root to sync. While `prompted`, the panel's empty state tells the user to press Sync,
- * so the button shows its label in the accent color until the first download.
+ * so the button shows its label in the accent color until the first download. It starts and
+ * awaits its operations with `useCadSync`, which the sidebar's sync before a message shares.
  */
 export function CadSyncButton({
   project,
@@ -195,28 +150,18 @@ export function CadSyncButton({
   disabled: boolean;
   prompted: boolean;
 }) {
-  const start = useAtomCommand(onshapeProjectEnvironment.startCadOperation, {
-    reportFailure: false,
-  });
+  const cadSync = useCadSync(project);
   const threads = useThreadShells();
   const showApiCalls = useClientSettings((settings) => settings.showOnshapeSyncApiCalls);
   const sourceStatus = useLocalSourceStatus(project, rootId);
-  // The operation this button started, until the server records its outcome.
-  const [started, setStarted] = useState<
-    | {
-        kind: "sync";
-        operationId: CadOperationId;
-        root: CadSyncRoot;
-        name: string;
-        before: string | null;
-        // The loading toast of an Onshape sync. Local imports report no progress.
-        toastId: ToastId | null;
-      }
-    | { kind: "discover"; operationId: CadOperationId }
-    | null
-  >(null);
+  // The Onshape sync this button started and its loading toast, until its outcome replaces it.
+  const [running, setRunning] = useState<{
+    operationId: CadOperationId;
+    toastId: ToastId;
+  } | null>(null);
+  // A catalog refresh this button started, until its outcome.
+  const [discovering, setDiscovering] = useState(false);
   const cad = project.cad;
-  const outcome = cad?.lastOutcome;
   // A loading toast that no outcome replaced yet. Closed if the button goes away first, as nothing
   // would end its spinner.
   const loadingToast = useRef<ToastId | null>(null);
@@ -226,19 +171,9 @@ export function CadSyncButton({
     },
     [],
   );
-  /**
-   * The CAD version of `root`'s current snapshot (a root is one element in one configuration). A
-   * re-import of unchanged CAD can write a new snapshot, but its microversion stays the same: the
-   * Onshape document's, or a hash of the local file's bytes.
-   */
-  const currentVersion = (root: CadSyncRoot) =>
-    cad?.roots.find(
-      (entry) => entry.elementId === root.elementId && entry.configuration === root.configuration,
-    )?.current?.microversionId ?? null;
-  const startedVersion = started?.kind === "sync" ? currentVersion(started.root) : null;
-  const nameOf = (root: CadSyncRoot) =>
-    cad?.catalog?.roots.find((entry) => entry.elementId === root.elementId)?.name ??
-    project.localCadSource?.filePath ??
+  const nameOf = (root: CadSyncRoot, from: Project = project) =>
+    from.cad?.catalog?.roots.find((entry) => entry.elementId === root.elementId)?.name ??
+    from.localCadSource?.filePath ??
     "CAD";
   /** The toast for a start the server refused, from the start command's settled result. */
   const refused = (name: string, result: AtomCommandResult<unknown, unknown>) => {
@@ -249,14 +184,12 @@ export function CadSyncButton({
       description: refusedDescription(squashAtomCommandFailure(result)),
     });
   };
-  const sync = async (root: CadSyncRoot) => {
-    const name = nameOf(root);
-    const before = currentVersion(root);
-    const result = await start({
-      environmentId: project.environmentId,
-      input: { projectId: project.id, kind: "sync", root },
-    });
-    if (result._tag !== "Success") return refused(name, result);
+  // `from` is the project as it is now: after a catalog refresh, newer than this render's.
+  const sync = async (root: CadSyncRoot, from: Project = project) => {
+    const name = nameOf(root, from);
+    const before = cadRootVersion(from, root);
+    const started = await cadSync.sync(root);
+    if (started.kind === "refused") return refused(name, started.result);
     const toastId =
       projectSource(project).kind === "onshape"
         ? toastManager.add({
@@ -266,96 +199,82 @@ export function CadSyncButton({
           })
         : null;
     loadingToast.current = toastId;
-    setStarted({
-      kind: "sync",
-      operationId: result.value.operationId,
-      root,
-      name,
-      before,
-      toastId,
-    });
-  };
-  const discover = async () => {
-    const result = await start({
-      environmentId: project.environmentId,
-      input: { projectId: project.id, kind: "discover" },
-    });
-    if (result._tag === "Success")
-      setStarted({ kind: "discover", operationId: result.value.operationId });
-    else refused("CAD", result);
-  };
-  useEffect(() => {
-    if (!started || !outcome || outcome.operationId !== started.operationId) return;
-    setStarted(null);
-    if (started.kind === "discover") {
-      if (outcome.status === "failed")
-        toastManager.add({
-          type: "error",
-          title: "Could not sync CAD",
-          description: outcome.reason ?? "The CAD catalog could not be refreshed.",
-        });
-      if (outcome.status !== "succeeded") return;
-      // The refreshed catalog now says which kind the linked element is, so the sync can start.
-      const root = cadSyncTarget(project, rootId);
-      if (root) void sync(root);
-      else
-        toastManager.add({
-          type: "error",
-          title: "Could not sync CAD",
-          description: unsyncableDescription(project),
-        });
-      return;
-    }
-    const { toastId } = started;
+    if (toastId) setRunning({ operationId: started.operationId, toastId });
+    const { outcome, project: after } = await started.settled;
+    setRunning(null);
     loadingToast.current = null;
     // Replaces the loading toast in place, so one toast follows the sync from start to end.
     const show = (options: Parameters<typeof toastManager.add>[0]) => {
       if (toastId) toastManager.update(toastId, options);
       else toastManager.add(options);
     };
-    const apiCalls = outcome.apiCalls;
-    if (outcome.status === "failed")
-      show({
-        type: "error",
-        title: `Could not sync ${started.name}`,
-        description: cadSyncFailureText(
-          outcome.reason ?? "The sync failed.",
-          apiCalls,
-          showApiCalls,
-        ),
-      });
-    else if (outcome.status !== "succeeded") {
+    // Cancelled, or over with no outcome the server kept (`useCadSync`): nothing to say.
+    if (outcome === null || (outcome.status !== "failed" && outcome.status !== "succeeded")) {
       if (toastId) toastManager.close(toastId);
-    } else if (startedVersion === started.before)
-      show({
-        type: "info",
-        title: `${started.name} is already up to date`,
-        ...(apiCalls
-          ? {
-              description: (
-                <CadSyncOutcomeDescription
-                  text={null}
-                  apiCalls={apiCalls}
-                  showApiCalls={showApiCalls}
-                />
-              ),
-            }
-          : {}),
-      });
-    else {
-      // Every chat's saved view of this root moves to the new snapshot (`rebaseCadView`).
-      const text = "Chats showing it now show the new revision.";
-      show({
-        type: "success",
-        title: `${started.name} synced`,
-        description: apiCalls ? (
-          <CadSyncOutcomeDescription text={text} apiCalls={apiCalls} showApiCalls={showApiCalls} />
-        ) : (
-          text
-        ),
-      });
+      return;
     }
-  }, [started, outcome, startedVersion, showApiCalls]);
+    const finish = (sentences: typeof CadSyncSentences | null) => {
+      // A finished sync says only that it worked. One that spent an API key's calls carries the
+      // "API" badge; a browser sync none. An error toast keeps its plain text, which its copy
+      // button copies.
+      const metered = (description: string) =>
+        outcome.apiCalls?.route === "api-key" ? (
+          <span className="flex items-start gap-1.5">
+            <CadSyncApiBadge host={project.onshapeSource?.host} />
+            <span>{description}</span>
+          </span>
+        ) : (
+          description
+        );
+      if (outcome.status === "failed")
+        show({
+          type: "error",
+          title: `Could not sync ${name}`,
+          description: sentences
+            ? sentences.cadSyncFailureText(outcome, "The sync failed.")
+            : (outcome.reason ?? "The sync failed."),
+        });
+      else if (cadRootVersion(after, root) === before)
+        show({
+          type: "info",
+          title: `${name} is already up to date`,
+          ...(outcome.apiCalls?.route === "api-key"
+            ? { description: metered("Nothing changed in Onshape.") }
+            : {}),
+        });
+      else
+        show({
+          type: "success",
+          title: `${name} synced`,
+          description: metered("Sync completed successfully."),
+        });
+    };
+    // The sentences load with the first finished sync, so they stay out of the app's first chunk.
+    import("./CadSyncToast.logic").then(finish, () => finish(null));
+  };
+  const discover = async () => {
+    const started = await cadSync.discover();
+    if (started.kind === "refused") return refused("CAD", started.result);
+    setDiscovering(true);
+    const { outcome, project: after } = await started.settled;
+    setDiscovering(false);
+    if (outcome?.status === "failed")
+      toastManager.add({
+        type: "error",
+        title: "Could not sync CAD",
+        description: outcome.reason ?? "The CAD catalog could not be refreshed.",
+      });
+    if (outcome?.status !== "succeeded") return;
+    // The refreshed catalog now says which kind the linked element is, so the sync can start.
+    const root = cadSyncTarget(after, rootId);
+    if (root) void sync(root, after);
+    else
+      toastManager.add({
+        type: "error",
+        title: "Could not sync CAD",
+        description: unsyncableDescription(after),
+      });
+  };
 
   const plan = cadSyncPlan(project, rootId);
   if (!plan) return null;
@@ -363,19 +282,20 @@ export function CadSyncButton({
   const name = root ? nameOf(root) : "CAD";
   const local = projectSource(project).kind === "local-cad";
   const solidWorks = local && isSolidWorksFile(name);
-  const syncing = cad?.operation?.kind === "sync" || started?.kind === "discover";
+  const syncing = cad?.operation?.kind === "sync" || discovering;
   const blocker = cadSyncBlocker(project, threads);
   const changed = !syncing && sourceStatus === "changed";
   // The accent label marks a sync the panel is asking for: the first one, or a changed file.
   const highlighted = !syncing && (prompted || changed);
   return (
     <>
-      {started?.kind === "sync" && started.toastId ? (
+      {running ? (
         <CadSyncProgressToast
           environmentId={project.environmentId}
-          operationId={started.operationId}
-          toastId={started.toastId}
+          operationId={running.operationId}
+          toastId={running.toastId}
           showApiCalls={showApiCalls}
+          onshapeHost={project.onshapeSource?.host}
         />
       ) : null}
       <Tooltip>
@@ -415,7 +335,7 @@ export function CadSyncButton({
             (changed
               ? `${name} changed on disk since it was imported. Sync to import the new version.`
               : !local
-                ? `Download ${name} from Onshape${root && currentVersion(root) ? " again" : ""}`
+                ? `Download ${name} from Onshape${root && cadRootVersion(project, root) ? " again" : ""}`
                 : solidWorks
                   ? `Convert ${name} with SolidWorks again after saving it`
                   : `Import ${name} again after re-exporting it`)}

@@ -12,10 +12,10 @@ import { createPortal } from "react-dom";
 
 import type { EnvironmentId } from "@cadsense/contracts";
 
-import { MagnifyingGlassIcon as SearchIcon, XIcon } from "~/lib/icons";
-import { cn } from "../../lib/utils";
-import { Button } from "../ui/button";
-import { Kbd } from "../ui/kbd";
+import { MagnifyingGlassIcon as SearchIcon, XIcon } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Kbd } from "@cadsense/ui/kbd";
 import { DiagnosticsSettingsPanel } from "./DiagnosticsSettings";
 import { ConnectionsSettingsPanel } from "./ConnectionsSettings";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
@@ -83,6 +83,92 @@ function SettingsPage({
     case "diagnostics":
       return <DiagnosticsSettingsPanel />;
   }
+}
+
+/**
+ * The row of settings pages. When the modal is narrower than the row (the sidebar embed, a small
+ * window), it scrolls sideways: the open page scrolls into view, and a fade in the card's color
+ * marks each edge that has more pages past it.
+ */
+function SettingsTabRow({ tab }: { tab: SettingsTab }) {
+  const navRef = useRef<HTMLElement>(null);
+  const [more, setMore] = useState({ before: false, after: false });
+
+  const measure = useCallback(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const before = nav.scrollLeft > 1;
+    const after = nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 1;
+    setMore((current) =>
+      current.before === before && current.after === after ? current : { before, after },
+    );
+  }, []);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [measure]);
+
+  // Brings the open page's tab fully into view, moving only this row.
+  useEffect(() => {
+    const nav = navRef.current;
+    const active = nav?.querySelector<HTMLElement>("[aria-current=page]");
+    if (!nav || !active) return;
+    const start = active.offsetLeft - nav.offsetLeft;
+    const end = start + active.offsetWidth;
+    if (start < nav.scrollLeft) nav.scrollLeft = start;
+    else if (end > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = end - nav.clientWidth;
+    measure();
+  }, [tab, measure]);
+
+  const fade = "pointer-events-none absolute top-0 bottom-px w-8 from-card to-transparent";
+  return (
+    <div className="relative">
+      <nav
+        ref={navRef}
+        aria-label="Settings pages"
+        data-settings-tab-row=""
+        onScroll={measure}
+        className="flex gap-1 overflow-x-auto border-b border-border px-[1.125rem] [scrollbar-width:none]"
+      >
+        {SETTINGS_TABS.map(([tabId, label]) => {
+          const isActive = tab === tabId;
+          return (
+            <Link
+              key={tabId}
+              {...settingsLocation(tabId)}
+              replace
+              aria-current={isActive ? "page" : undefined}
+              className={cn(
+                "relative shrink-0 px-2.5 py-2.5 text-sm whitespace-nowrap text-muted-foreground hover:text-foreground",
+                isActive &&
+                  "text-foreground after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-foreground",
+              )}
+            >
+              {label}
+            </Link>
+          );
+        })}
+      </nav>
+      {more.before && (
+        <div
+          aria-hidden
+          data-settings-tab-fade="before"
+          className={cn(fade, "left-0 bg-linear-to-r")}
+        />
+      )}
+      {more.after && (
+        <div
+          aria-hidden
+          data-settings-tab-fade="after"
+          className={cn(fade, "right-0 bg-linear-to-l")}
+        />
+      )}
+    </div>
+  );
 }
 
 /**
@@ -178,29 +264,7 @@ function SettingsModal({
             <XIcon className="size-4" />
           </Button>
         </div>
-        <nav
-          aria-label="Settings pages"
-          className="flex gap-1 overflow-x-auto border-b border-border px-[1.125rem]"
-        >
-          {SETTINGS_TABS.map(([tabId, label]) => {
-            const isActive = tab === tabId;
-            return (
-              <Link
-                key={tabId}
-                {...settingsLocation(tabId)}
-                replace
-                aria-current={isActive ? "page" : undefined}
-                className={cn(
-                  "relative shrink-0 px-2.5 py-2.5 text-sm whitespace-nowrap text-muted-foreground hover:text-foreground",
-                  isActive &&
-                    "text-foreground after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-foreground",
-                )}
-              >
-                {label}
-              </Link>
-            );
-          })}
-        </nav>
+        <SettingsTabRow tab={tab} />
         <SettingsTabLabelProvider label={tabLabel}>
           <div className="flex min-h-0 flex-1 flex-col">{children}</div>
         </SettingsTabLabelProvider>

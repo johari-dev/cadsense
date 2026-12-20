@@ -1,8 +1,8 @@
 import type { CadCommentRenderWork, CadCommentRenderHit } from "@cadsense/contracts";
 import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
-import type { ResolvedCadCamera } from "./CadSceneModel";
-import { CadRendererError } from "./CadRendererError";
-import type { CadAppearance } from "./CadAppearance";
+import type { ResolvedCadCamera } from "@cadsense/cad-viewer/CadSceneModel";
+import { CadRendererError } from "@cadsense/cad-viewer/CadRendererError";
+import type { CadAppearance } from "@cadsense/cad-viewer/CadAppearance";
 
 export interface CadRenderJob {
   readonly jobId: string;

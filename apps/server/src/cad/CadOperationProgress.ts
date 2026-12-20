@@ -1,20 +1,41 @@
 import type {
+  CadOperationApiCalls,
   CadOperationId,
   CadOperationProgress as CadOperationProgressEntry,
   CadSyncStep,
+  OnshapeConnectionId,
   ProjectId,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 /**
+ * The access one operation reaches Onshape by, which `OnshapeConnections.begin` chooses once, as
+ * the operation's outcome records it (`CadOperationApiCalls`: the route, the account, the
+ * connection's name, the fallback), and the connection whose yearly count its calls go on, if
+ * any. `begin` reports it before the access's first request, so a failure is told by the access
+ * that made it. An operation that passed an access over and then chose another reports twice; the
+ * last report is the access it ran on.
+ *
+ * `chosen` is false for an access that failed before it was chosen (its budget spent, Onshape's
+ * wait not over, its connection gone): the report then names its connection and the fallback,
+ * and no route, because nothing ran on it.
+ */
+export interface OnshapeOperationRoute extends Omit<CadOperationApiCalls, "calls" | "usage"> {
+  readonly chosen: boolean;
+  readonly connectionId: OnshapeConnectionId | null;
+}
+
+/**
  * What Onshape code reports while a CAD operation runs. `step` names the current sync step, with
- * the units it has finished when it counts them; `apiCall` records one call Onshape bills.
- * Outside a tracked operation both do nothing, so the same code serves scripts and tests.
+ * the units it has finished when it counts them; `apiCall` records one call the operation made on
+ * its route; `route` records that route, once it is decided, and the live entry shows a chosen
+ * one. Outside a tracked operation all three do nothing, so the same code serves scripts and tests.
  */
 export interface CadProgressReporterShape {
   readonly step: (
@@ -22,16 +43,27 @@ export interface CadProgressReporterShape {
     progress?: { readonly done: number; readonly total?: number },
   ) => Effect.Effect<void>;
   readonly apiCall: Effect.Effect<void>;
+  readonly route: (route: OnshapeOperationRoute) => Effect.Effect<void>;
 }
 export const CadProgressReporter = Context.Reference<CadProgressReporterShape>(
   "@cadsense/server/cad/CadProgressReporter",
-  { defaultValue: () => ({ step: () => Effect.void, apiCall: Effect.void }) },
+  {
+    defaultValue: () => ({
+      step: () => Effect.void,
+      apiCall: Effect.void,
+      route: () => Effect.void,
+    }),
+  },
 );
 
-/** One tracked operation: provide `reporter` to its work, read `apiCalls`, then `end` it. */
+/**
+ * One tracked operation: provide `reporter` to its work, read `apiCalls` and `route`, then `end`
+ * it. `route` is none until the operation's first Onshape read decided it.
+ */
 export interface CadProgressTracking {
   readonly reporter: CadProgressReporterShape;
   readonly apiCalls: Effect.Effect<number>;
+  readonly route: Effect.Effect<Option.Option<OnshapeOperationRoute>>;
   readonly end: Effect.Effect<void>;
 }
 
@@ -59,6 +91,7 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId,
   ) {
     let apiCalls = 0;
+    let route = Option.none<OnshapeOperationRoute>();
     // Updates only a tracked entry, so a report after `end` cannot bring it back.
     const update = (next: (entry: CadOperationProgressEntry) => CadOperationProgressEntry) =>
       SubscriptionRef.update(state, (current) => {
@@ -93,10 +126,20 @@ export const make = Effect.gen(function* () {
         apiCalls++;
         return update((entry) => ({ ...entry, apiCalls }));
       }),
+      route: (decided) =>
+        Effect.suspend(() => {
+          route = Option.some(decided);
+          // An access passed over names no route: the live entry keeps the one chosen, if any.
+          const chosen = decided.chosen ? decided.route : undefined;
+          return chosen === undefined
+            ? Effect.void
+            : update((entry) => ({ ...entry, route: chosen }));
+        }),
     };
     return {
       reporter,
       apiCalls: Effect.sync(() => apiCalls),
+      route: Effect.sync(() => route),
       end: SubscriptionRef.update(state, (current) => {
         if (!current.has(operationId)) return current;
         const next = new Map(current);

@@ -1,7 +1,8 @@
 import Mime from "@effect/platform-node/Mime";
 import {
+  BROWSER_EXTENSION_ID,
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
   AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   EnvironmentHttpApi,
 } from "@cadsense/contracts";
 import { isDevProxiedPath } from "@cadsense/shared/devProxy";
@@ -37,19 +38,19 @@ import {
   validateAttachmentUploadToken,
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
-import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import {
-  annotateEnvironmentRequest,
-  failEnvironmentScopeRequired,
-  failEnvironmentAuthInvalid,
-  failEnvironmentInternal,
-} from "./auth/http.ts";
+import { annotateEnvironmentRequest, authenticateRawRouteWithScope } from "./auth/http.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import { browserApiCorsAllowedHeaders, browserApiCorsAllowedMethods } from "./httpCors.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "::1", "localhost"]);
 const DESKTOP_RENDERER_ORIGINS = ["cadsense://app", "cadsense-dev://app"];
+/**
+ * Who may frame the web app: itself, the Cadsense extension's pages, and cad.onshape.com, because
+ * the extension's sidebar frames the app from inside an Onshape tab and every ancestor must match.
+ * The extension runs only on cad.onshape.com (its manifest), so no other Onshape host may.
+ */
+export const APP_FRAME_ANCESTORS_POLICY = `frame-ancestors 'self' chrome-extension://${BROWSER_EXTENSION_ID} ${ONSHAPE_PUBLIC_STACK_ORIGIN}`;
 const SVG_CONTENT_SECURITY_POLICY = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 /**
  * Inline HTML assets are pages an agent or an upload wrote, served from the server's own origin,
@@ -67,7 +68,7 @@ const HTML_ASSET_PATH_PATTERN = /\.(?:html?|xhtml|xht)$/;
  * are cross-origin requests. Those files share the page's directory token, and the token in the
  * URL is the only credential, so any origin holding the URL may read them. `*` rather than a
  * reflected `null`: browsers refuse `*` on credentialed requests, while `null` plus the
- * `Access-Control-Allow-Credentials` that `browserApiCorsLayer` adds to every response would
+ * `Access-Control-Allow-Credentials` that `browserAccessLayer` adds to every response would
  * accept them from any sandboxed frame. That layer also swaps in the app's own origins when they
  * ask, so the response varies by Origin.
  */
@@ -155,7 +156,7 @@ export const httpCompressionLayer = HttpRouter.middleware(HttpMiddleware.compres
  * server reachable through a forwarded address such as a Tailscale IP. A request with no Host
  * does not come from a browser.
  */
-export function isLoopbackServerHost(hostHeader: string | undefined): boolean {
+export function isRebindSafeHost(hostHeader: string | undefined): boolean {
   if (hostHeader === undefined) return true;
   let hostname: string;
   try {
@@ -174,7 +175,7 @@ export function isLoopbackServerHost(hostHeader: string | undefined): boolean {
 
 /**
  * Rejects requests a DNS-rebinding page could send, on every route, when the server is bound to
- * loopback (see `isLoopbackServerHost`). A server bound to another address is meant to be reached
+ * loopback (see `isRebindSafeHost`). A server bound to another address is meant to be reached
  * by name, so its requests are not checked.
  */
 const loopbackHostGuardLayer = Layer.unwrap(
@@ -184,7 +185,7 @@ const loopbackHostGuardLayer = Layer.unwrap(
     return HttpRouter.middleware(
       (httpEffect) =>
         Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
-          isLoopbackServerHost(request.headers.host)
+          isRebindSafeHost(request.headers.host)
             ? httpEffect
             : Effect.succeed(
                 HttpServerResponse.text(
@@ -202,7 +203,7 @@ const loopbackHostGuardLayer = Layer.unwrap(
  * Which browser contexts may reach the server: the origins CORS allows, and on a loopback server
  * only requests addressed to this computer.
  */
-export const browserApiCorsLayer = Layer.unwrap(
+export const browserAccessLayer = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const devOrigin = config.devUrl?.origin;
@@ -236,25 +237,6 @@ export function resolveDevRedirectUrl(devUrl: URL, requestUrl: URL): string {
   redirectUrl.hash = requestUrl.hash;
   return redirectUrl.toString();
 }
-
-const authenticateRawRouteWithScope = (
-  scope: typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope,
-) =>
-  Effect.gen(function* () {
-    const request = yield* HttpServerRequest.HttpServerRequest;
-    const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const session = yield* serverAuth.authenticateHttpRequest(request).pipe(
-      Effect.catchIf(EnvironmentAuth.isServerAuthCredentialError, (error) =>
-        failEnvironmentAuthInvalid(EnvironmentAuth.serverAuthCredentialReason(error)),
-      ),
-      Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
-        failEnvironmentInternal("internal_error", error),
-      ),
-    );
-    if (!session.scopes.includes(scope)) {
-      return yield* failEnvironmentScopeRequired(scope);
-    }
-  });
 
 export const serverEnvironmentHttpApiLayer = HttpApiBuilder.group(
   EnvironmentHttpApi,
@@ -528,9 +510,9 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const headers: Record<string, string> = {
       "Cache-Control": immutable ? "public, max-age=31536000, immutable" : "no-cache",
     };
-    // Send the same framing policy on app routes, SPA fallbacks and cached responses.
+    // The app's pages say who may frame them: app routes, SPA fallbacks and cached responses.
     if (HTML_ASSET_PATH_PATTERN.test(filePath.toLowerCase())) {
-      headers["Content-Security-Policy"] = "frame-ancestors 'self'";
+      headers["Content-Security-Policy"] = APP_FRAME_ANCESTORS_POLICY;
     }
     const modifiedAt = Option.getOrUndefined(fileInfo.mtime);
     const etag = modifiedAt

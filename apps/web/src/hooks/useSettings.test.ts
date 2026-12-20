@@ -1,12 +1,32 @@
 import {
+  type AuthEnvironmentScope,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentAuthorizationError,
   ProviderDriverKind,
   ProviderInstanceId,
 } from "@cadsense/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@cadsense/contracts/settings";
+import * as Cause from "effect/Cause";
 import { describe, expect, it } from "vite-plus/test";
 
-import { mergeEnvironmentSettings, resolveEnvironmentIdentificationMode } from "./useSettings";
+import {
+  mergeEnvironmentSettings,
+  resolveEnvironmentIdentificationMode,
+  settingsSaveRefusalMessage,
+} from "./useSettings";
+
+describe("settingsSaveRefusalMessage", () => {
+  it("tells the user to use the desktop only for a save that needs environment:admin", () => {
+    const refusal = (requiredScope: AuthEnvironmentScope) => ({
+      cause: Cause.fail(new EnvironmentAuthorizationError({ message: "refused", requiredScope })),
+    });
+    expect(settingsSaveRefusalMessage(refusal("environment:admin"))).toBe(
+      "Do this in Cadsense desktop.",
+    );
+    expect(settingsSaveRefusalMessage(refusal("orchestration:operate"))).toBeNull();
+    expect(settingsSaveRefusalMessage({ cause: Cause.fail(new Error("disk full")) })).toBeNull();
+  });
+});
 
 describe("resolveEnvironmentIdentificationMode", () => {
   it("keeps identification hidden until client settings hydrate", () => {

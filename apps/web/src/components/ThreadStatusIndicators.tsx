@@ -1,7 +1,7 @@
 import { useCallback } from "react";
-import { cn } from "../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import type { ThreadStatusPill } from "./Sidebar.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 const MOTION_CLASS = {
   pulse: "animate-status-pulse",

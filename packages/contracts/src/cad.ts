@@ -117,6 +117,17 @@ export const CadSnapshotPart = Schema.Struct({
   source: CadPartSource,
   geometryRequired: Schema.Boolean,
   metadata: Schema.NullOr(CadPartMetadata),
+  /**
+   * Names for the shape of the part's source that do not depend on how it was tessellated. Two
+   * parts that share one have the same shape, whatever their geometry keys and bytes. A part can
+   * have several, because one shape can be known in more than one way.
+   *
+   * An importer sets them when it can make snapshots of one model in more than one tessellation
+   * (`tessellationProfile`), where bytes never match: Onshape, whose syncs read through a browser
+   * or with an API key. `diffCadManifests` reads them for such a pair only. Absent on other
+   * importers' snapshots and on those made before the field.
+   */
+  shapeKeys: Schema.optionalKey(Schema.Array(CadHash).check(Schema.isMaxLength(8))),
 });
 export type CadSnapshotPart = typeof CadSnapshotPart.Type;
 export const CadSnapshotNode = Schema.Struct({

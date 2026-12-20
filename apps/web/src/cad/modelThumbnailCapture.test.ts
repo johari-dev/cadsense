@@ -22,7 +22,7 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { reactHookHarness as hooks } from "../test/reactHookHarness";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
 import type { CadAssetDeliveryOptions } from "./CadAssetDelivery";
 import type { CadBrowserPoolOptions } from "./CadBrowserWorkers";
 import type { CadRenderJob } from "./CadRendererPool";
@@ -69,11 +69,10 @@ vi.mock("../state/session", async () => {
 vi.mock("../state/use-atom-command", () => ({ useAtomCommand: () => boundary.save }));
 vi.mock("./CadBrowserWorkers", () => ({ createCadBrowserPool: boundary.createPool }));
 vi.mock("./CadAssetDelivery", () => ({ loadCadAssetDelivery: boundary.deliver }));
-vi.mock("./CadAppearance", () => ({
+vi.mock("@cadsense/cad-viewer/CadAppearance", () => ({
   readCadAppearance: () => ({ background: 0x212121, dark: true }),
 }));
-vi.mock("./modelThumbnails", async (original) => ({
-  ...(await original<typeof import("./modelThumbnails")>()),
+vi.mock("@cadsense/cad-viewer/modelThumbnailImage", () => ({
   overviewThumbnail: async () => "data:image/webp;base64,AAAA",
 }));
 

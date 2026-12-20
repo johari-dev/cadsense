@@ -1,4 +1,5 @@
 import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   CommandId,
   type ModelSelection,
   OnshapeConnectionNotFoundError,
@@ -10,7 +11,18 @@ import {
   OnshapeProjectNotFoundError,
   type OnshapeProjectOperation,
   OnshapeProjectOperationError,
+  type OnshapeProjectSetAccessInput,
   type OnshapeProjectSetConnectionInput,
+  type OnshapeSourceCheckInput,
+  type OnshapeSourceCheckResult,
+  isBrowserSessionConnectionId,
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
+  onshapeAccessModeUsesBrowser,
+  OnshapeTabNotDocumentError,
+  type OnshapeTabProjectFindInput,
+  type OnshapeTabProjectFindResult,
+  type OnshapeTabProjectOpenInput,
+  ProjectId,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -24,12 +36,23 @@ import { OnshapeWorkspaceReactor } from "../orchestration/Services/OnshapeWorksp
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ManagedWorkspaceAllocator } from "../workspace/ManagedWorkspaceAllocator.ts";
 import { OnshapeConnections, type OnshapeConnectionsShape } from "./OnshapeConnections.ts";
+import { checkOnshapeSource } from "./OnshapeSourceCheck.ts";
 import * as OnshapeSourceUrl from "./OnshapeSourceUrl.ts";
 
 export interface OnshapeProjectCreateInput extends OnshapeProjectCreateBaseInput {
   readonly defaultModelSelection?: ModelSelection | null;
 }
 
+export interface OnshapeTabProjectOpenOptions extends OnshapeTabProjectOpenInput {
+  readonly defaultModelSelection?: ModelSelection | null;
+}
+
+/**
+ * The server's Onshape projects. It is the one owner of "which project is this Onshape tab":
+ * `findForTab` and `openForTab` take the address of the page that shows the tab and read its
+ * source with the identity that refuses a duplicate (`onshapeProjectSourceIdentity`: host,
+ * document, workspace, version or microversion, tab, and configuration). No client compares ids.
+ */
 export interface OnshapeProjectsShape {
   readonly create: (
     input: OnshapeProjectCreateInput,
@@ -37,6 +60,43 @@ export interface OnshapeProjectsShape {
   readonly setConnection: (
     input: OnshapeProjectSetConnectionInput,
   ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
+  /**
+   * Sets how the project's operations reach Onshape (`OnshapeProjectAccess`). It fails with
+   * `OnshapeConnectionNotFoundError` when a key mode names a connection that is not a saved
+   * API-key connection, and with `OnshapeProjectHostMismatchError` when that connection is for
+   * another Onshape host, or the mode uses the browser and the project is on a host other than
+   * `https://cad.onshape.com`. Contacts no one.
+   */
+  readonly setAccess: (
+    input: OnshapeProjectSetAccessInput,
+  ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
+  /**
+   * The project that reviews the tab's source, whichever connection it was made on, or null.
+   * It never makes one and writes nothing, so a client may ask for every tab it comes to. An
+   * address that names no one Onshape source fails with `OnshapeTabNotDocumentError`.
+   */
+  readonly findForTab: (
+    input: OnshapeTabProjectFindInput,
+  ) => Effect.Effect<OnshapeTabProjectFindResult, OnshapeProjectError>;
+  /**
+   * The tab's project, made when the tab has none: named `title`, on the built-in browser
+   * session connection, with its managed folder ready. Asking again answers with the same
+   * project and changes nothing about it. So do callers that ask at once: one makes the
+   * project and the others get it, with no error. A project another caller is still making may
+   * not have its folder yet.
+   *
+   * Fails like `findForTab`, with `OnshapeConnectionNotFoundError` while no browser has given
+   * the server a relay, and with `OnshapeProjectHostMismatchError` for a tab on an Onshape host
+   * the browser session does not read.
+   */
+  readonly openForTab: (
+    input: OnshapeTabProjectOpenOptions,
+  ) => Effect.Effect<OnshapeProjectMutationResult, OnshapeProjectError>;
+  /**
+   * Whether the project's document changed since `root`'s current snapshot, through a browser
+   * only (`checkOnshapeSource`). Never fails: what it cannot tell is "unknown".
+   */
+  readonly checkSource: (input: OnshapeSourceCheckInput) => Effect.Effect<OnshapeSourceCheckResult>;
 }
 
 export class OnshapeProjects extends Context.Service<OnshapeProjects, OnshapeProjectsShape>()(
@@ -128,7 +188,110 @@ export const make = Effect.gen(function* () {
     return { projectId: input.projectId };
   });
 
-  return OnshapeProjects.of({ create, setConnection });
+  const setAccess: OnshapeProjectsShape["setAccess"] = Effect.fn("OnshapeProjects.setAccess")(
+    function* (input) {
+      const project = yield* snapshots
+        .getProjectShellById(input.projectId)
+        .pipe(Effect.mapError(() => operationError("set-access")));
+      if (Option.isNone(project) || project.value.onshapeSource === undefined) {
+        return yield* new OnshapeProjectNotFoundError({ projectId: input.projectId });
+      }
+      const host = project.value.onshapeSource.host;
+      const { access } = input;
+      // A browser serves `https://cad.onshape.com` only (`allowedOnshapeCall`): elsewhere a
+      // browser mode would pass over a browser that can never serve, on every operation.
+      if (onshapeAccessModeUsesBrowser(access.mode) && host !== ONSHAPE_PUBLIC_STACK_ORIGIN)
+        return yield* new OnshapeProjectHostMismatchError();
+      if ("connectionId" in access) {
+        // The built-in browser session connection is no API key.
+        if (isBrowserSessionConnectionId(access.connectionId))
+          return yield* new OnshapeConnectionNotFoundError({ connectionId: access.connectionId });
+        const connection = yield* findConnection(connections, access.connectionId, "set-access");
+        if (connection.host !== host) return yield* new OnshapeProjectHostMismatchError();
+      }
+      yield* Effect.uninterruptible(
+        orchestration.dispatch({
+          type: "project.onshape.access.set",
+          commandId: yield* nextCommandId("onshape-project-set-access", "set-access"),
+          projectId: input.projectId,
+          access,
+        }),
+      ).pipe(Effect.mapError(() => operationError("set-access")));
+      return { projectId: input.projectId };
+    },
+  );
+
+  const findForTab: OnshapeProjectsShape["findForTab"] = Effect.fn("OnshapeProjects.findForTab")(
+    function* (input) {
+      const source = yield* OnshapeSourceUrl.identify(input.url).pipe(
+        Effect.mapError(() => new OnshapeTabNotDocumentError()),
+      );
+      const found = yield* snapshots
+        .getActiveProjectIdByOnshapeSource(source)
+        .pipe(Effect.mapError(() => operationError("find")));
+      return { projectId: Option.getOrNull(found) };
+    },
+  );
+
+  const openForTab: OnshapeProjectsShape["openForTab"] = Effect.fn("OnshapeProjects.openForTab")(
+    function* (input) {
+      const found = yield* findForTab(input);
+      if (found.projectId !== null) return { projectId: found.projectId };
+      const projectId = yield* crypto.randomUUIDv4.pipe(
+        Effect.map((id) => ProjectId.make(id)),
+        Effect.mapError(() => operationError("create")),
+      );
+      return yield* create({
+        projectId,
+        title: input.title,
+        url: input.url,
+        connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+        defaultModelSelection: input.defaultModelSelection ?? null,
+      }).pipe(
+        // Another caller added the tab's source after the lookup above. The engine takes one
+        // command at a time and refused this one, so that caller's project is the answer.
+        Effect.catchTag("OnshapeProjectConflictError", (conflict) =>
+          findForTab(input).pipe(
+            Effect.flatMap((winner) =>
+              winner.projectId === null
+                ? Effect.fail(conflict)
+                : Effect.succeed({ projectId: winner.projectId }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  const checkSource: OnshapeProjectsShape["checkSource"] = Effect.fn("OnshapeProjects.checkSource")(
+    function* (input) {
+      const project = yield* snapshots
+        .getProjectShellById(input.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      const source = Option.isSome(project) ? project.value.onshapeSource : undefined;
+      if (Option.isNone(project) || source === undefined)
+        return { status: "unknown", reason: "no-snapshot" } as const;
+      // The root the sync of `input.root` would write: one element in one configuration.
+      const current =
+        project.value.cad?.roots.find(
+          (entry) =>
+            entry.elementId === input.root.elementId &&
+            entry.configuration === input.root.configuration,
+        )?.current?.microversionId ?? null;
+      return yield* checkOnshapeSource({ source, root: input.root, current }).pipe(
+        Effect.provideService(OnshapeConnections, connections),
+      );
+    },
+  );
+
+  return OnshapeProjects.of({
+    create,
+    setConnection,
+    setAccess,
+    checkSource,
+    findForTab,
+    openForTab,
+  });
 });
 
 export const layer = Layer.effect(OnshapeProjects, make);

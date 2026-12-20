@@ -81,7 +81,7 @@ describe("ThreadErrorBanner", () => {
     expect(markup).toContain('aria-label="Dismiss error"');
     expect(markup).not.toContain("controlAlignment");
     expect(markup).toContain("flex gap-2 items-start");
-    expect(markup).toContain("min-h-7 pt-1 sm:min-h-6 sm:pt-0.5");
+    expect(markup).toContain("min-h-7 pt-1 dense:min-h-6 dense:pt-0.5");
     expect(markup).toContain("h-lh w-4");
     expect(markup).toContain("h-lh self-start");
   });

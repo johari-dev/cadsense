@@ -29,13 +29,13 @@ import {
   CaretDownIcon as ChevronDown,
   CaretRightIcon as ChevronRight,
   XIcon as X,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { useEffect, useRef, useState } from "react";
 
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { orchestrationEnvironment } from "~/state/orchestration";
-import { ScrollArea } from "~/components/ui/scroll-area";
-import { Button } from "~/components/ui/button";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Button } from "@cadsense/ui/button";
 
 /**
  * In-flight states all present as Working (one steady state, per the

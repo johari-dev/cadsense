@@ -294,7 +294,8 @@ export interface BackendInstanceSpec {
   // (the WSL backend reports its distro IP, the Windows backend reports
   // 127.0.0.1). Splitting this off from configResolve avoids races
   // between "fired onReady" and "currentConfig already advanced".
-  readonly onReady?: (httpBaseUrl: URL) => Effect.Effect<void>;
+  // `bearerToken` is the token that run's server accepts on every call.
+  readonly onReady?: (httpBaseUrl: URL, bearerToken: string) => Effect.Effect<void>;
   readonly onShutdown?: () => Effect.Effect<void>;
   // Fired once when a fatal or bounded preflight failure has exhausted its
   // retries. Returns true when the callback changed configuration and the
@@ -959,7 +960,12 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               return;
             }
 
-            yield* spec.onReady?.(config.value.httpBaseUrl) ?? Effect.void;
+            yield* (
+              spec.onReady?.(
+                config.value.httpBaseUrl,
+                config.value.bootstrap.desktopBootstrapToken,
+              ) ?? Effect.void
+            );
             if (
               config.value.runningDistro !== undefined &&
               config.value.wslRuntimeId !== undefined

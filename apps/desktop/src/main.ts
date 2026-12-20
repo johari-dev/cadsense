@@ -10,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 
@@ -33,6 +34,9 @@ import * as DesktopAssets from "./app/DesktopAssets.ts";
 import * as DesktopBackendConfiguration from "./backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./backend/DesktopLocalEnvironmentAuth.ts";
+import * as DesktopServerRuntimeFile from "./extension/DesktopServerRuntimeFile.ts";
+import * as NativeHostRegistration from "./extension/NativeHostRegistration.ts";
+import * as WindowsRegistry from "./extension/WindowsRegistry.ts";
 import * as DesktopEnvironment from "./app/DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./app/DesktopLifecycle.ts";
 import * as DesktopShutdown from "./app/DesktopShutdown.ts";
@@ -108,6 +112,7 @@ const desktopBackendLayer = DesktopBackendPool.layer.pipe(
   Layer.provideMerge(DesktopWslEnvironment.layer),
   Layer.provideMerge(DesktopWslServerTree.layer),
   Layer.provideMerge(DesktopTelemetryPublisher.layer),
+  Layer.provideMerge(DesktopServerRuntimeFile.layer({ pid: process.pid })),
   Layer.provideMerge(desktopWindowLayer),
 );
 
@@ -122,8 +127,17 @@ const desktopLocalEnvironmentAuthLayer = DesktopLocalEnvironmentAuth.layer.pipe(
   Layer.provideMerge(desktopBackendLayer),
 );
 
+// PATH is read at registration time, after startup has loaded the login shell's PATH into this
+// process. The packaged host runs with this executable, or the AppImage it runs from.
+const nativeHostRegistrationLayer = NativeHostRegistration.layer({
+  searchPath: Effect.sync(() => process.env.PATH ?? ""),
+  executablePath: process.execPath,
+  appImagePath: Option.fromNullishOr(process.env.APPIMAGE?.trim() || undefined),
+}).pipe(Layer.provide(WindowsRegistry.layer));
+
 const desktopApplicationLayer = Layer.mergeAll(
   DesktopLifecycle.layer,
+  nativeHostRegistrationLayer,
   DesktopApplicationMenu.layer,
   DesktopShellEnvironment.layer,
 ).pipe(

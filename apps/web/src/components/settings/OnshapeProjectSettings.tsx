@@ -3,19 +3,73 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@cadsense/client-runtime/state/runtime";
-import { type OnshapeProjectSource, isOnshapeProjectError } from "@cadsense/contracts";
+import {
+  ONSHAPE_PUBLIC_STACK_ORIGIN,
+  OnshapeAccessMode,
+  type OnshapeProjectAccess,
+  type OnshapeProjectSource,
+  isBrowserSessionConnectionId,
+  isOnshapeProjectError,
+  onshapeAccessModeUsesBrowser,
+  onshapeProjectAccess,
+} from "@cadsense/contracts";
+import { PlusIcon } from "@cadsense/ui/icons";
 import { Link } from "@tanstack/react-router";
+import * as Schema from "effect/Schema";
 import { useRef, useState } from "react";
 
 import { onshapeProjectUrl } from "../../lib/onshapeProjects";
 import { onshapeProjectEnvironment } from "../../state/onshapeProjects";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Project } from "../../types";
-import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Button } from "@cadsense/ui/button";
+import { cn } from "@cadsense/ui/cn";
+import { Radio, RadioGroup } from "@cadsense/ui/radio-group";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@cadsense/ui/select";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useOnshapeConnectionsController } from "./useOnshapeConnectionsController";
 
+const isAccessMode = Schema.is(OnshapeAccessMode);
+
+/** The three ways a project's syncs reach Onshape, in the order the settings list them. */
+const MODES = [
+  {
+    mode: "browser-then-key",
+    label: "Browser first, then an API key",
+    hint: "Uses your Onshape tab when one is open, and the key when none is.",
+  },
+  {
+    mode: "browser-only",
+    label: "Browser only",
+    hint: "Never uses an API key. Syncs need this document open in Onshape.",
+  },
+  {
+    mode: "key-only",
+    label: "API key only",
+    hint: "Works with no tab open. Every call counts.",
+  },
+] as const satisfies ReadonlyArray<{
+  readonly mode: OnshapeAccessMode;
+  readonly label: string;
+  readonly hint: string;
+}>;
+
+/** One string per access, to tell a choice from the saved one. */
+const accessKey = (access: OnshapeProjectAccess) =>
+  access.mode === "browser-only" ? access.mode : `${access.mode}:${access.connectionId}`;
+
+/**
+ * A project's Onshape settings: its fixed source, and how its syncs reach Onshape. Picking a mode,
+ * or another key for the selected one, saves it at once with `onshape.projects.setAccess`. A mode
+ * that uses a key is offered only with an API key saved for the project's host, and a mode that
+ * uses the browser only on `https://cad.onshape.com`, as the server refuses the rest. Elsewhere
+ * the saved mode reads as API key only (`onshapeProjectAccess`).
+ *
+ * A project the sidebar made has the built-in browser connection and no mode the user chose
+ * (`accessMode` absent), so it reads as Browser only (`onshapeProjectAccess`) and says so. The
+ * server keeps no other mark of where a project was made: a project the desktop added on the
+ * built-in connection reads the same.
+ */
 export function OnshapeProjectSettings({
   project,
   source,
@@ -26,48 +80,82 @@ export function OnshapeProjectSettings({
   busy?: boolean;
 }) {
   const catalog = useOnshapeConnectionsController(project.environmentId);
-  const setConnection = useAtomCommand(onshapeProjectEnvironment.setConnection, {
+  const setAccess = useAtomCommand(onshapeProjectEnvironment.setAccess, {
     reportFailure: false,
   });
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const saved = onshapeProjectAccess(source);
+  // The choice being saved, or saved and not yet in `source`, with the saved access it replaces.
+  const [choice, setChoice] = useState<{
+    readonly access: OnshapeProjectAccess;
+    readonly from: string;
+  } | null>(null);
   const pendingRef = useRef(false);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const compatible = catalog.connections.filter((connection) => connection.host === source.host);
-  const current = compatible.find((connection) => connection.connectionId === source.connectionId);
-  const selected = compatible.find(
-    (connection) => connection.connectionId === (selectedId ?? source.connectionId),
-  );
-  const unavailable = !catalog.hasListData || catalog.listError !== null;
+  const shown = choice !== null && choice.from === accessKey(saved) ? choice.access : saved;
 
-  const save = async () => {
-    if (busy || !selected || unavailable || pendingRef.current || catalog.pendingKey !== null)
-      return;
+  const unavailable = !catalog.hasListData || catalog.listError !== null;
+  const keys = catalog.connections.filter(
+    (connection) =>
+      connection.host === source.host && !isBrowserSessionConnectionId(connection.connectionId),
+  );
+  const keysKnown = !unavailable;
+  const noKeys = keysKnown && keys.length === 0;
+  const browserReadable = source.host === ONSHAPE_PUBLIC_STACK_ORIGIN;
+  const locked = busy || pending || catalog.pendingKey !== null;
+  // The key a key mode starts with: the one the project names, else the host's first.
+  const startingKey =
+    (shown.mode === "browser-only"
+      ? undefined
+      : keys.find((connection) => connection.connectionId === shown.connectionId)) ?? keys[0];
+  const sidebarMade =
+    source.accessMode === undefined && isBrowserSessionConnectionId(source.connectionId);
+  const keyMissing =
+    keysKnown &&
+    saved.mode !== "browser-only" &&
+    !keys.some((connection) => connection.connectionId === saved.connectionId);
+
+  /** Why a mode cannot be chosen now, shown beside it, or null when it can. */
+  const blocked = (mode: OnshapeAccessMode): { readonly reason: string | null } | null => {
+    if (onshapeAccessModeUsesBrowser(mode) && !browserReadable)
+      return { reason: "Only on cad.onshape.com" };
+    if (mode === "browser-only") return null;
+    if (!keysKnown) return { reason: null };
+    return noKeys ? { reason: "Needs an API key" } : null;
+  };
+
+  const save = async (access: OnshapeProjectAccess) => {
+    if (locked || pendingRef.current || accessKey(access) === accessKey(saved)) return;
     pendingRef.current = true;
     setPending(true);
     setError(null);
+    setChoice({ access, from: accessKey(saved) });
     try {
-      const result = await setConnection({
+      const result = await setAccess({
         environmentId: project.environmentId,
-        input: { projectId: project.id, connectionId: selected.connectionId },
+        input: { projectId: project.id, access },
       });
       if (result._tag === "Failure") {
+        setChoice(null);
         if (!isAtomCommandInterrupted(result)) {
           const cause = squashAtomCommandFailure(result);
           setError(
             isOnshapeProjectError(cause)
               ? cause.message
-              : "Could not change the connection. Try again.",
+              : "Could not change how this project reaches Onshape. Try again.",
           );
         }
-        return;
       }
-      setSelectedId(null);
-      catalog.refresh();
     } finally {
       pendingRef.current = false;
       setPending(false);
     }
+  };
+
+  const chooseMode = (value: unknown) => {
+    if (!isAccessMode(value) || blocked(value) !== null) return;
+    if (value === "browser-only") return void save({ mode: value });
+    if (startingKey) void save({ mode: value, connectionId: startingKey.connectionId });
   };
 
   return (
@@ -82,69 +170,112 @@ export function OnshapeProjectSettings({
         }
       />
       <SettingsRow
-        title="Connection"
-        description="Only connections for this Onshape host are shown. Changing the connection does not contact Onshape."
-        control={
-          <div className="flex w-full flex-wrap items-center gap-2 sm:w-80">
-            <Select
-              value={selected?.connectionId ?? null}
-              onValueChange={(value) => {
-                setSelectedId(value);
-                setError(null);
-              }}
-              disabled={
-                busy ||
-                pending ||
-                unavailable ||
-                catalog.pendingKey !== null ||
-                compatible.length === 0
-              }
-            >
-              <SelectTrigger aria-label="Onshape project connection" className="min-w-0 flex-1">
-                <SelectValue
-                  placeholder={
-                    catalog.isListPending ? "Loading connections…" : "Choose a connection"
-                  }
+        title="How syncs reach Onshape"
+        description="Your browser tab is not counted by Onshape. An API key works without a tab open, and every call counts toward its yearly limit."
+      >
+        <RadioGroup
+          aria-label="How syncs reach Onshape"
+          value={shown.mode}
+          disabled={locked}
+          onValueChange={chooseMode}
+          className="mt-2.5 mb-2 gap-0 overflow-hidden rounded-xl border border-border"
+        >
+          {MODES.map(({ mode, label, hint }) => {
+            const block = blocked(mode);
+            const selected = shown.mode === mode;
+            return (
+              <div
+                key={mode}
+                data-access-mode={mode}
+                className={cn(
+                  "flex items-start gap-3 px-3 py-2.5 [&+&]:border-t [&+&]:border-border",
+                  selected && "bg-accent/55",
+                )}
+              >
+                <label
+                  className={cn(
+                    "flex min-w-0 flex-1 items-start gap-3",
+                    block === null && !locked ? "cursor-pointer" : "opacity-50",
+                  )}
                 >
-                  {selected?.name}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup>
-                {compatible.map((connection) => (
-                  <SelectItem key={connection.connectionId} value={connection.connectionId}>
-                    {connection.name}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+                  <Radio value={mode} disabled={block !== null} className="mt-0.5" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-medium">{label}</span>
+                    <span className="block text-[13px] leading-[1.45] text-muted-foreground">
+                      {hint}
+                    </span>
+                  </span>
+                </label>
+                {block?.reason ? (
+                  <span className="shrink-0 self-center text-xs text-muted-foreground">
+                    {block.reason}
+                  </span>
+                ) : selected && shown.mode !== "browser-only" && keys.length > 0 ? (
+                  <Select
+                    value={shown.connectionId}
+                    disabled={locked}
+                    onValueChange={(value) => {
+                      const picked = keys.find((connection) => connection.connectionId === value);
+                      if (picked)
+                        void save({ mode: shown.mode, connectionId: picked.connectionId });
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label="API key"
+                      className="w-auto min-w-[150px] shrink-0 self-center"
+                    >
+                      <SelectValue placeholder="Choose a key">
+                        {
+                          keys.find((connection) => connection.connectionId === shown.connectionId)
+                            ?.name
+                        }
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {keys.map((connection) => (
+                        <SelectItem key={connection.connectionId} value={connection.connectionId}>
+                          {connection.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                ) : null}
+              </div>
+            );
+          })}
+        </RadioGroup>
+        {noKeys ? (
+          <div className="mb-2 flex flex-wrap items-center gap-3">
             <Button
               size="sm"
-              disabled={
-                busy ||
-                !selected ||
-                selected.connectionId === source.connectionId ||
-                unavailable ||
-                pending ||
-                catalog.pendingKey !== null
-              }
-              onClick={() => void save()}
+              variant="outline"
+              render={<Link {...settingsLocation("connections", project.environmentId)} />}
             >
-              {pending ? "Saving…" : "Save connection"}
+              <PlusIcon aria-hidden />
+              Add an API key
             </Button>
+            <span className="text-xs text-muted-foreground">
+              Opens Connections. Keys are saved per Onshape host.
+            </span>
           </div>
-        }
-      />
-      <div className="space-y-2 px-4 pb-4 text-sm">
+        ) : null}
+        {sidebarMade ? (
+          <p className="mb-2 pt-0.5 text-xs text-muted-foreground">
+            Added from the Onshape sidebar, so it starts as Browser only.
+          </p>
+        ) : null}
+      </SettingsRow>
+      <div className="space-y-2 px-4 pb-1 text-sm">
         {unavailable ? (
           <p role="status" className="text-muted-foreground">
             {catalog.listError
-              ? "Connections could not be loaded. Refresh to try again."
-              : "Loading saved connections…"}
+              ? "Saved API keys could not be loaded. Refresh to try again."
+              : "Loading saved API keys…"}
           </p>
-        ) : !current ? (
+        ) : keyMissing ? (
           <p role="status" className="text-muted-foreground">
-            This project's saved connection is unavailable for its Onshape host. Existing CAD stays
-            available offline. Choose a compatible connection before a future sync.
+            This project's API key is no longer saved for its Onshape host. Existing CAD stays
+            available offline. Choose a key or another mode before the next sync.
           </p>
         ) : null}
         {source.managedWorkspaceReady === false ? (
@@ -158,14 +289,11 @@ export function OnshapeProjectSettings({
           </p>
         ) : null}
         <div className="flex items-center gap-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={pending || catalog.isListPending}
-            onClick={() => catalog.refresh()}
-          >
-            Refresh connections
-          </Button>
+          {catalog.listError ? (
+            <Button variant="ghost" size="sm" onClick={() => catalog.refresh()}>
+              Refresh
+            </Button>
+          ) : null}
           <Link
             {...settingsLocation("connections", project.environmentId)}
             className="text-sm underline underline-offset-4"

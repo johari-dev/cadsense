@@ -116,6 +116,7 @@ interface Props {
   onChange?: (event: { target: { value: string } }) => void;
   placeholder?: string;
   disabled?: boolean;
+  role?: string;
 }
 const find = (tree: ReactNode, predicate: (props: Props) => boolean): Props[] => {
   if (Array.isArray(tree)) return tree.flatMap((child) => find(child, predicate));
@@ -171,12 +172,22 @@ describe("the time a root was synced", () => {
   });
 });
 
+/**
+ * A past Onshape wait (`retryAt`). Ways it could be wrong, written before the code:
+ *
+ * 1. Sync stays disabled until the time passes, though the server no longer refuses a start for
+ *    it: it fails at once, with no call, only while the access it would choose still waits, and
+ *    a project switched to another access (a key instead of the browser) can sync now.
+ * 2. The time disappears, so the user cannot tell when the limited access may be tried again.
+ * 3. The panel retries by itself when the time passes.
+ */
 describe("manual CAD project controls", () => {
-  it("honors the retry deadline without retrying automatically or disabling local settings", async () => {
+  it("shows the retry time without holding a sync back or retrying by itself (1, 2, 3)", async () => {
     hooks.reset();
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-05T00:00:00Z"));
     Object.values(commands).forEach((command) => command.mockReset());
+    commands.start.mockResolvedValue(AsyncResult.success(undefined));
     try {
       const limited: typeof project = {
         ...project,
@@ -192,13 +203,17 @@ describe("manual CAD project controls", () => {
           },
         },
       };
-      expect(button("Refresh CAD catalog", false, limited).disabled).toBe(true);
+      const status = find(render(false, limited), (props) => props.role === "status");
+      expect(JSON.stringify(status.map((props) => props.children))).toContain(
+        "Onshape asked Cadsense to wait",
+      );
       expect(button("Turn off CAD", false, limited).disabled).toBe(false);
-      button("Refresh CAD catalog", false, limited).onClick!();
-      expect(commands.start).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(60_000);
+      // Before the time passes, the user can still ask: the server decides.
       expect(button("Refresh CAD catalog", false, limited).disabled).toBe(false);
-      expect(commands.start).not.toHaveBeenCalled();
+      button("Refresh CAD catalog", false, limited).onClick!();
+      expect(commands.start).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(commands.start).toHaveBeenCalledTimes(1);
     } finally {
       hooks.reset();
       vi.useRealTimers();

@@ -1,9 +1,9 @@
 import { normalizeCustomModelSlug } from "@cadsense/shared/model";
-import { XIcon } from "~/lib/icons";
+import { XIcon } from "@cadsense/ui/icons";
 import { useState } from "react";
 
 import { MAX_CUSTOM_MODEL_COUNT, MAX_CUSTOM_MODEL_LENGTH } from "../../modelSelection";
-import { Button } from "../ui/button";
+import { Button } from "@cadsense/ui/button";
 import {
   Dialog,
   DialogClose,
@@ -13,8 +13,8 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
-} from "../ui/dialog";
-import { Input } from "../ui/input";
+} from "@cadsense/ui/dialog";
+import { Input } from "@cadsense/ui/input";
 
 /** Why a typed name was not added, or `undefined` when it can be. */
 function rejectCustomModel(

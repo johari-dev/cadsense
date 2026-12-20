@@ -76,6 +76,11 @@ export class OnshapeSyncState extends Context.Service<
       key: string,
       use: (entry: OnshapeSyncEntry) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | CadSnapshotStoreError, R>;
+    /**
+     * The snapshot each complete checkpoint names: the last one a route published of a root,
+     * which that route's next sync reuses parts from. A checkpoint that cannot be read names none.
+     */
+    readonly baselines: () => Effect.Effect<readonly CadSnapshotId[], CadSnapshotStoreError>;
   }
 >()("@cadsense/server/onshape/OnshapeSyncState") {}
 
@@ -188,7 +193,28 @@ export const make = Effect.gen(function* () {
         });
       }),
     );
-  return OnshapeSyncState.of({ withEntry });
+  // Without the lock, which a sync holds while it runs: each checkpoint is replaced by a rename,
+  // so a read sees the old one or the new one whole.
+  const baselines = () =>
+    io(async () => {
+      await assertDirectory();
+      const snapshotIds: CadSnapshotId[] = [];
+      for (const name of await NodeFSP.readdir(directory)) {
+        if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+        try {
+          const checkpoint = decode(
+            new TextDecoder("utf-8", { fatal: true }).decode(
+              await readFile(NodePath.join(directory, name), MAX_CHECKPOINT_BYTES),
+            ),
+          );
+          if (checkpoint.phase === "complete") snapshotIds.push(checkpoint.snapshotId);
+        } catch {
+          // Removed since the listing, or unreadable: the sync that owns it starts over anyway.
+        }
+      }
+      return snapshotIds;
+    });
+  return OnshapeSyncState.of({ withEntry, baselines });
 });
 
 export const layer = Layer.effect(OnshapeSyncState, make);

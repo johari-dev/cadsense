@@ -9,6 +9,7 @@ import {
   type OnshapeElementId,
   type OnshapeProjectSource,
   type ProjectId,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -30,11 +31,10 @@ import { cadTransferArtifacts } from "../cad/CadTransferArtifacts.ts";
 import { ServerConfig } from "../config.ts";
 import { normalizeCadGeometry, CadGeometryError } from "../cad/CadGeometry.ts";
 import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
-import { OnshapeConnections } from "./OnshapeConnections.ts";
+import { OnshapeConnections, onshapeAccessOrder } from "./OnshapeConnections.ts";
 import {
   makeBulkAcquisition,
-  ONSHAPE_BULK_TESSELLATION_PROFILE,
+  onshapeBulkTessellationProfile,
   type OnshapeExportError,
 } from "./OnshapeBulkAcquisition.ts";
 import * as OnshapeSyncState from "./OnshapeSyncState.ts";
@@ -51,6 +51,7 @@ import {
   acquireSnapshotMetadata,
   onshapeDefinitionQuery,
   onshapePartStudioRequest,
+  onshapeRevisionRead,
   OnshapeSnapshotAcquisitionError,
 } from "./OnshapeSnapshotMetadata.ts";
 export { OnshapeSnapshotAcquisitionError } from "./OnshapeSnapshotMetadata.ts";
@@ -90,6 +91,12 @@ export class OnshapeSnapshotAcquisition extends Context.Service<
     readonly acquire: (
       input: OnshapeSnapshotAcquisitionInput,
     ) => Effect.Effect<CadSnapshotManifest, AcquisitionError>;
+    /**
+     * Snapshots retention keeps beside a root's current and rollback ones (`pruneCadSnapshots`):
+     * the last each route made of a root. A route's sync of an edit reuses every unchanged part
+     * of its own last snapshot, and only that route's, as the routes tessellate differently.
+     */
+    readonly baselines: () => Effect.Effect<readonly CadSnapshotId[], CadSnapshotStoreError>;
   }
 >()("@cadsense/server/onshape/OnshapeSnapshotAcquisition") {}
 
@@ -127,45 +134,52 @@ export const make = Effect.gen(function* () {
   const config = yield* Effect.serviceOption(ServerConfig);
   const crypto = yield* Crypto.Crypto;
   const acquireBulk = yield* makeBulkAcquisition;
+  const syncState = yield* OnshapeSyncState.OnshapeSyncState;
   const run = Effect.fn("OnshapeSnapshotAcquisition.acquire")(function* (
     input: OnshapeSnapshotAcquisitionInput,
   ) {
-    const { source } = input;
     const progress = yield* CadProgressReporter;
-    const read = Effect.fn(function* (path: string, query = "") {
-      yield* store.checkReserve();
-      return yield* connections.readJson({
-        connectionId: source.connectionId,
-        host: source.host,
-        path,
-        query,
-      });
-    });
     const configuration = input.root.configuration || "default";
     const invalidResponse = () =>
       Effect.fail(new OnshapeSnapshotAcquisitionError({ reason: "invalid-response" }));
-    // A workspace or version assembly definition reports the microversion it evaluated, so
-    // that one read both pins the revision and supplies the definition, even when unchanged.
-    const definition =
-      source.workspaceType !== "m" && input.root.kind === "assembly"
-        ? yield* read(
-            `${ONSHAPE_API_BASE_PATH}/assemblies/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/e/${input.root.elementId}`,
-            onshapeDefinitionQuery("assembly", configuration).toString(),
-          )
-        : undefined;
-    const microversionId =
-      source.workspaceType === "m"
-        ? source.workspaceId
-        : definition !== undefined
-          ? (yield* decodeDefinitionMicroversion(definition).pipe(
-              Effect.catchTag("SchemaError", invalidResponse),
-            )).rootAssembly.documentMicroversion
-          : (yield* read(
-              `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/currentmicroversion`,
-            ).pipe(
-              Effect.flatMap(decodeMicroversion),
-              Effect.catchTag("SchemaError", invalidResponse),
-            )).microversion;
+    const saved = input.source;
+    const pinned = saved.workspaceType === "m";
+    const element = `${input.root.kind === "assembly" ? "assemblies" : "parts"}/d/${saved.documentId}/${saved.workspaceType}/${saved.workspaceId}/e/${input.root.elementId}`;
+    // The sync's first read. A microversion's is its definition. A workspace or version
+    // assembly's is also its definition, which reports the microversion it evaluated, so that one
+    // read both pins the revision and supplies the definition, even when unchanged. A part
+    // studio's is the document's current microversion.
+    const first =
+      pinned || input.root.kind === "assembly"
+        ? {
+            path: `${ONSHAPE_API_BASE_PATH}/${element}`,
+            query: onshapeDefinitionQuery(input.root.kind, configuration).toString(),
+          }
+        : onshapeRevisionRead(saved);
+    if (pinned) yield* progress.step("reading");
+    yield* store.checkReserve();
+    // `begin` chooses the access this sync reads through, among those the project allows. Every
+    // later read goes through the handle it gives, and the fetch profile is that access's.
+    const operation = yield* connections.begin({
+      host: saved.host,
+      order: onshapeAccessOrder(saved),
+      ...first,
+    });
+    const source = saved;
+    const read = Effect.fn(function* (path: string, query = "") {
+      yield* store.checkReserve();
+      return yield* operation.readJson({ path, query });
+    });
+    const definition = !pinned && input.root.kind === "assembly" ? operation.body : undefined;
+    const microversionId = pinned
+      ? source.workspaceId
+      : definition !== undefined
+        ? (yield* decodeDefinitionMicroversion(definition).pipe(
+            Effect.catchTag("SchemaError", invalidResponse),
+          )).rootAssembly.documentMicroversion
+        : (yield* decodeMicroversion(operation.body).pipe(
+            Effect.catchTag("SchemaError", invalidResponse),
+          )).microversion;
     const root: CadSnapshotRoot = {
       host: source.host,
       documentId: source.documentId,
@@ -177,7 +191,7 @@ export const make = Effect.gen(function* () {
       tessellationProfile:
         source.workspaceType === "m"
           ? ONSHAPE_TESSELLATION_PROFILE
-          : ONSHAPE_BULK_TESSELLATION_PROFILE,
+          : onshapeBulkTessellationProfile(operation.fetchProfile),
     };
     const context = {
       root,
@@ -191,13 +205,8 @@ export const make = Effect.gen(function* () {
       ),
       createdAt: DateTime.formatIso(yield* DateTime.now),
     };
-    if (source.workspaceType !== "m") return yield* acquireBulk(context, source, definition);
-    yield* progress.step("reading");
-    const base = `${ONSHAPE_API_BASE_PATH}/${root.kind === "assembly" ? "assemblies" : "parts"}/d/${root.documentId}/m/${microversionId}/e/${root.elementId}`;
-    const response = yield* read(
-      base,
-      onshapeDefinitionQuery(root.kind, root.configuration).toString(),
-    );
+    if (!pinned) return yield* acquireBulk(context, operation, definition);
+    const response = operation.body;
     let draft = yield* root.kind === "assembly"
       ? parseAssemblySnapshotDraft(context, response)
       : parsePartStudioSnapshotDraft(context, response);
@@ -235,9 +244,7 @@ export const make = Effect.gen(function* () {
       request.query.set("rollbackBarIndex", "-1");
       request.query.set("outputSeparateFaceNodes", "false");
       request.query.set("outputFaceAppearances", "true");
-      const downloaded = yield* connections.readBinary({
-        connectionId: source.connectionId,
-        host: source.host,
+      const downloaded = yield* operation.readBinary({
         path: `${request.path}/partid/${encodeURIComponent(part.source.partId)}/gltf`,
         query: request.query.toString(),
         beforeRequest: store.checkReserve(),
@@ -269,6 +276,7 @@ export const make = Effect.gen(function* () {
     return manifest;
   });
   return OnshapeSnapshotAcquisition.of({
+    baselines: syncState.baselines,
     acquire: (input) =>
       Effect.gen(function* () {
         const metrics: OnshapeApiMetrics = { requests: 0 };

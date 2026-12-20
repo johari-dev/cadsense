@@ -14,19 +14,44 @@ export type ServerAuthSessionMethod = typeof ServerAuthSessionMethod.Type;
 
 export const AuthOrchestrationReadScope = "orchestration:read" as const;
 export const AuthOrchestrationOperateScope = "orchestration:operate" as const;
+/**
+ * The acts of the browser extension's native host, which holds the desktop's own token: giving
+ * the server its Onshape relay and taking it back, and issuing and revoking the credentials the
+ * extension's pages use. The credentials those pages get are issued without it.
+ */
+export const AuthExtensionHostScope = "extension:host" as const;
+/**
+ * Acts that reach past the app's projects into the computer, or change what the server runs:
+ * file RPCs in a folder that is no project, registering a folder as a project, browsing folders,
+ * the file manager, process command lines and signals, and the settings that pick provider
+ * binaries, their launch, and where traces go. The desktop's token has it. The browser
+ * extension's pages do not (`RpcAuthorization.ts` on the server).
+ */
+export const AuthEnvironmentAdminScope = "environment:admin" as const;
 export const AuthEnvironmentScope = Schema.Literals([
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
+  AuthExtensionHostScope,
+  AuthEnvironmentAdminScope,
 ]);
 export type AuthEnvironmentScope = typeof AuthEnvironmentScope.Type;
 export const AuthEnvironmentScopes = Schema.Array(AuthEnvironmentScope);
 export type AuthEnvironmentScopes = typeof AuthEnvironmentScopes.Type;
 
+/**
+ * What a client that runs the web app asks for. The browser extension's pages get these and no
+ * more: the app inside its projects.
+ */
 export const AuthStandardClientScopes = [
   AuthOrchestrationReadScope,
   AuthOrchestrationOperateScope,
 ] as const;
-export const AuthAdministrativeScopes = AuthStandardClientScopes;
+/** The desktop's own token: everything. */
+export const AuthAdministrativeScopes = [
+  ...AuthStandardClientScopes,
+  AuthExtensionHostScope,
+  AuthEnvironmentAdminScope,
+] as const;
 
 export const AuthTokenExchangeGrantType =
   "urn:ietf:params:oauth:grant-type:token-exchange" as const;

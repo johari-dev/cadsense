@@ -6,7 +6,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 import {
   BROWSER_VIEWPORT_RESIZE_RAIL_SIZE,

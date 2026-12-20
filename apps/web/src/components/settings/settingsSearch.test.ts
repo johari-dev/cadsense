@@ -63,7 +63,7 @@ describe("searchSettings", () => {
       "project folder",
       "hold to quit",
       "cad storage",
-      "browser",
+      "agent browser",
     ]) {
       expect(searchSettings(query)).toEqual([]);
     }

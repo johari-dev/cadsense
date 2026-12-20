@@ -3,7 +3,7 @@ import { type ProviderDriverKind } from "@cadsense/contracts";
 import { clip } from "@cadsense/shared/String";
 
 import { PROVIDER_ICON_BY_PROVIDER } from "./providerIconUtils";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 export function providerInstanceInitials(label: string): string {
   const words = label.replace(/[_-]+/g, " ").split(/\s+/u).filter(Boolean);

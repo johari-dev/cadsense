@@ -4,7 +4,7 @@ import { createHashHistory, createBrowserHistory } from "@tanstack/react-router"
 
 import "./index.css";
 
-import { isElectron } from "./env";
+import { platform } from "./platform";
 import { getRouter } from "./router";
 import {
   syncDocumentElectronPlatformClasses,
@@ -13,11 +13,11 @@ import {
 import { AppRoot } from "./AppRoot";
 
 // Electron loads the app from a file-backed shell, so hash history avoids path resolution issues.
-const history = isElectron ? createHashHistory() : createBrowserHistory();
+const history = platform.kind === "desktop" ? createHashHistory() : createBrowserHistory();
 
 const router = getRouter(history);
 
-if (isElectron) {
+if (platform.kind === "desktop") {
   syncDocumentElectronPlatformClasses(navigator.platform);
   syncDocumentWindowControlsOverlayClass();
 }

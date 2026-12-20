@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { XIcon } from "~/lib/icons";
-import { cn } from "~/lib/utils";
+import { XIcon } from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
 
-export type StepMarkKind = "done" | "failed" | "waiting" | "pending";
+export type StepMarkKind = "done" | "failed" | "waiting" | "pending" | "action";
 
 /**
  * A setup step's state as a 16px mark: a check that draws itself in once, a cross, a ring
- * with a dot for "waiting on this" that scales in once, and an empty ring for "not yet". Nothing
- * loops; a waiting step stays still.
+ * with a dot for "waiting on this" that scales in once, an empty ring for "not yet", and a
+ * warning-colored ring for "this needs you". Nothing loops; a waiting step stays still.
  */
 export function StepMark({ mark }: { readonly mark: StepMarkKind }) {
   return (
@@ -42,6 +42,11 @@ export function StepMark({ mark }: { readonly mark: StepMarkKind }) {
         >
           <span className="size-1.5 rounded-full bg-foreground" />
         </span>
+      ) : mark === "action" ? (
+        <span
+          className="onboarding-mark-in size-3.5 rounded-full border-[1.5px] border-warning"
+          aria-label="Needs you"
+        />
       ) : (
         <span className="size-3.5 rounded-full border-[1.5px] border-input" aria-hidden />
       )}

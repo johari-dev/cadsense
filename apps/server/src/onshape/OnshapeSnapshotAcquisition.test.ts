@@ -12,12 +12,13 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { CAD_SCENE_LIMITS } from "@cadsense/shared/cadSceneBudget";
 import { CadSnapshotStore, CadSnapshotStoreError } from "../cad/CadSnapshotStore.ts";
-import { OnshapeConnections, type OnshapeReadRequest } from "./OnshapeConnections.ts";
+import type { OnshapeOperation, OnshapeOperationRead } from "./OnshapeAccess.ts";
+import { OnshapeConnections } from "./OnshapeConnections.ts";
 import * as Acquisition from "./OnshapeSnapshotAcquisition.ts";
 import { OnshapeSyncState } from "./OnshapeSyncState.ts";
 
 const source = Schema.decodeUnknownSync(OnshapeProjectSource)({
-  connectionId: "00000000-0000-4000-8000-000000000001",
+  connectionId: "11111111-1111-4111-8111-111111111111",
   host: "https://cad.onshape.com",
   documentId: "111111111111111111111111",
   workspaceType: "m",
@@ -79,7 +80,8 @@ const harness = Effect.fn(function* (options?: {
   assembly?: unknown;
   rejectCachedGeometry?: boolean;
 }) {
-  const requests: OnshapeReadRequest[] = [];
+  /** Each read: `begin`'s first, and then the operation's, through the handle it returned. */
+  const requests: Array<OnshapeOperationRead & { readonly via: "begin" | "operation" }> = [];
   const published: CadSnapshotManifest[] = [];
   const events: string[] = [];
   let reserveChecks = 0;
@@ -100,6 +102,8 @@ const harness = Effect.fn(function* (options?: {
           ).values(),
         ];
       }),
+    // These tests decide reuse by geometry key alone.
+    findShapes: () => Effect.succeed(new Map()),
     checkReserve: () =>
       Effect.gen(function* () {
         assert.isTrue(active);
@@ -151,6 +155,22 @@ const harness = Effect.fn(function* (options?: {
           }),
       ),
   });
+  const readJson = (request: OnshapeOperationRead, via: "begin" | "operation") =>
+    Effect.sync(() => {
+      assert.strictEqual(events.at(-1), "reserve");
+      events.push("json");
+      requests.push({ path: request.path, query: request.query, via });
+      if (request.path.endsWith("currentmicroversion"))
+        return options?.invalidPin
+          ? {}
+          : {
+              microversion: request.path.includes(linked.documentId)
+                ? (options?.linkedPin ?? linked.documentMicroversion)
+                : mid,
+            };
+      if (request.path.includes("/assemblies/")) return options?.assembly;
+      return [{ partId: "part+1", name: "Plate", bodyType: "solid", isHidden: true }];
+    });
   const connections = OnshapeConnections.of({
     list: unused,
     create: unused,
@@ -159,27 +179,18 @@ const harness = Effect.fn(function* (options?: {
     apiUsage: unused,
     remove: unused,
     replaceCredentials: unused,
-    readJson: (request) =>
-      Effect.sync(() => {
-        assert.strictEqual(events.at(-1), "reserve");
-        events.push("json");
-        requests.push(request);
-        if (request.path.endsWith("currentmicroversion"))
-          return options?.invalidPin
-            ? {}
-            : {
-                microversion: request.path.includes(linked.documentId)
-                  ? (options?.linkedPin ?? linked.documentMicroversion)
-                  : mid,
-              };
-        if (request.path.includes("/assemblies/")) return options?.assembly;
-        return [{ partId: "part+1", name: "Plate", bodyType: "solid", isHidden: true }];
-      }),
+    // The sync's first read, and the handle every later read goes through.
+    begin: (request) => Effect.map(readJson(request, "begin"), operation),
+  });
+  const operation = (body: unknown): OnshapeOperation => ({
+    body,
+    fetchProfile: "metered",
+    readJson: (request) => readJson(request, "operation"),
     readBinary: (request) =>
       Effect.gen(function* () {
         if (request.beforeRequest) yield* request.beforeRequest;
         events.push("binary");
-        requests.push(request);
+        requests.push({ path: request.path, query: request.query, via: "operation" });
         // Simulate a redirect: every separately signed hop must check reserve too.
         if (request.beforeRequest) yield* request.beforeRequest;
         if (options?.failBinary) return yield* new OnshapeRateLimitError({});
@@ -189,7 +200,7 @@ const harness = Effect.fn(function* (options?: {
   });
   const service = yield* Acquisition.make.pipe(
     Effect.provideService(CadSnapshotStore, store),
-    Effect.provideService(OnshapeSyncState, { withEntry: unused }),
+    Effect.provideService(OnshapeSyncState, { withEntry: unused, baselines: unused }),
     Effect.provideService(OnshapeConnections, connections),
   );
   return { service, requests, published, events, active: () => active };
@@ -242,6 +253,17 @@ it.layer(NodeServices.layer)("Microversion snapshot acquisition", (it) => {
       assert.lengthOf(h.requests, 3);
       assert.deepEqual(second.assets, first.assets);
       assert.isFalse(h.active());
+    }),
+  );
+  it.effect("reads through the operation its first read began, not by the project's own", () =>
+    Effect.gen(function* () {
+      const h = yield* harness();
+      yield* h.service.acquire(input);
+      assert.deepEqual(
+        h.requests.map((request) => request.via),
+        // The definition names the project's accesses, for the decision. The download follows.
+        ["begin", "operation"],
+      );
     }),
   );
   it.effect("does not resolve an immutable microversion", () =>

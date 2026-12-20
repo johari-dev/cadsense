@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { Atom } from "effect/unstable/reactivity";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { platform } from "~/platform";
 
 const DESKTOP_WSL_STATE_STALE_TIME_MS = 30_000;
 
@@ -28,7 +29,7 @@ class DesktopWslStateLoadError extends Schema.TaggedErrorClass<DesktopWslStateLo
 }
 
 function getDesktopWslStateBridge(): DesktopWslStateBridge | undefined {
-  return typeof window === "undefined" ? undefined : window.desktopBridge;
+  return platform.desktop?.wsl;
 }
 
 export function createDesktopWslStateAtom(getBridge: () => DesktopWslStateBridge | undefined) {

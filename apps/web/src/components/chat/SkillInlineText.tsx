@@ -8,7 +8,7 @@ import {
   COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
   SKILL_CHIP_ICON_SVG,
 } from "../composerInlineChip";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 const SKILL_TOKEN_REGEX = /(^|\s)\/([a-zA-Z][a-zA-Z0-9:_-]*)(?=\s|$)/g;
 

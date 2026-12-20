@@ -69,8 +69,14 @@ vi.mock("../../state/use-atom-command", () => ({
   },
 }));
 
-vi.mock("../../localApi", () => ({
-  ensureLocalApi: () => ({ dialogs: { confirm: testState.confirm } }),
+vi.mock("../../platform", () => ({
+  platform: {
+    dialogs: {
+      get confirm() {
+        return testState.confirm;
+      },
+    },
+  },
 }));
 
 import { onshapeConnectionOperationStore } from "./onshapeConnectionOperationStore";

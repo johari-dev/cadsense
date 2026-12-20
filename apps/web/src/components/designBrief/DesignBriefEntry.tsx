@@ -4,12 +4,12 @@ import { useState } from "react";
 
 import { useActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
-import { FileIcon } from "~/lib/icons";
+import { FileIcon } from "@cadsense/ui/icons";
 import type { Project } from "~/types";
 
 import { SettingsRow, SettingsSection } from "../settings/settingsLayout";
-import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { useDesignBrief } from "./useDesignBrief";
 
 /*

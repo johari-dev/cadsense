@@ -6,7 +6,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
-import { CommandDialog, CommandDialogPopup } from "./ui/command";
+import { CommandDialog, CommandDialogPopup } from "@cadsense/ui/command";
 
 /** Dedicated file tools retain their shortcuts independently of project creation. */
 export function CommandPalette({ children }: { children: ReactNode }) {

@@ -11,7 +11,7 @@ import {
   MemoryIcon as MemoryStickIcon,
   ArrowsClockwiseIcon as RefreshCwIcon,
   ArrowCounterClockwiseIcon as RotateCcwIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import type {
   BackgroundBooleanState,
   ResourceAttributionEntry,
@@ -37,15 +37,15 @@ import {
   useResourceTelemetry,
   useResourceTelemetryHistory,
 } from "../../lib/resourceTelemetryState";
-import { cn } from "../../lib/utils";
-import { ensureLocalApi } from "../../localApi";
+import { cn } from "@cadsense/ui/cn";
+import { platform } from "../../platform";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatRelativeTime } from "../../timestampFormat";
-import { Button } from "../ui/button";
-import { ScrollArea } from "../ui/scroll-area";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { toastManager } from "../ui/toast";
 import {
   resourceHistoryBarHeight,
@@ -866,7 +866,7 @@ export function ResourceTelemetryDiagnostics() {
       if (signal === "SIGKILL") {
         let confirmed = false;
         try {
-          confirmed = await ensureLocalApi().dialogs.confirm({
+          confirmed = await platform.dialogs.confirm({
             title: `Force kill process ${process.identity.pid}?`,
             description: "SIGKILL stops it at once. It can't clean up first.",
             confirmLabel: "Force kill",

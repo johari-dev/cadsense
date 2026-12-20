@@ -10,12 +10,12 @@ import {
   MagnifyingGlassIcon,
   PlusIcon,
   StarIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { Link } from "@tanstack/react-router";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useClientSettings, useUpdateClientSettings } from "~/hooks/useSettings";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import {
   modelPickerJumpCommandForIndex,
   modelPickerJumpIndexFromCommand,
@@ -23,8 +23,8 @@ import {
   shortcutLabelForCommand,
 } from "../../keybindings";
 import { isProviderInstancePickerReady, type ProviderInstanceEntry } from "../../providerInstances";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import {
   getDisplayModelName,

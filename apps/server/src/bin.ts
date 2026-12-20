@@ -9,8 +9,12 @@ import packageJson from "../package.json" with { type: "json" };
 import { sharedServerCommandFlags } from "./cli/config.ts";
 import { isEntrypoint } from "./entrypoint.ts";
 import { cadMcpCommand } from "./cadMcp/CadMcpCommand.ts";
+import * as ServerOnlyEnvironment from "./serverOnlyEnvironment.ts";
 
-const CliRuntimeLayer = Layer.mergeAll(NodeServices.layer, NetService.layer);
+const CliRuntimeLayer = Layer.mergeAll(NodeServices.layer, NetService.layer).pipe(
+  // Built first, so no command can spawn a child before the server-only variables are gone.
+  Layer.provideMerge(ServerOnlyEnvironment.layer),
+);
 
 export const makeCli = () =>
   Command.make("cadsense", { ...sharedServerCommandFlags }).pipe(

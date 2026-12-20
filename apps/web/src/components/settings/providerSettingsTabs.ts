@@ -1,4 +1,4 @@
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 export function providerSettingsTabClassName(selected: boolean): string {
   return cn(

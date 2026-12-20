@@ -3,11 +3,11 @@ import {
   ArrowsInSimpleIcon as Minimize2Icon,
   SidebarIcon as PanelRightCloseIcon,
   SidebarIcon as PanelRightIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { memo } from "react";
 
-import { Button } from "../ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 
 interface PanelLayoutControlsProps {
   rightPanelAvailable: boolean;

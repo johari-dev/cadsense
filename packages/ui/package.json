@@ -1,0 +1,201 @@
+{
+  "name": "@cadsense/ui",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./alert-dialog": {
+      "types": "./src/alert-dialog.tsx",
+      "import": "./src/alert-dialog.tsx"
+    },
+    "./alert": {
+      "types": "./src/alert.tsx",
+      "import": "./src/alert.tsx"
+    },
+    "./autocomplete": {
+      "types": "./src/autocomplete.tsx",
+      "import": "./src/autocomplete.tsx"
+    },
+    "./badge": {
+      "types": "./src/badge.tsx",
+      "import": "./src/badge.tsx"
+    },
+    "./button": {
+      "types": "./src/button.tsx",
+      "import": "./src/button.tsx"
+    },
+    "./card": {
+      "types": "./src/card.tsx",
+      "import": "./src/card.tsx"
+    },
+    "./checkbox": {
+      "types": "./src/checkbox.tsx",
+      "import": "./src/checkbox.tsx"
+    },
+    "./cn": {
+      "types": "./src/cn.ts",
+      "import": "./src/cn.ts"
+    },
+    "./collapsible": {
+      "types": "./src/collapsible.tsx",
+      "import": "./src/collapsible.tsx"
+    },
+    "./combobox": {
+      "types": "./src/combobox.tsx",
+      "import": "./src/combobox.tsx"
+    },
+    "./command": {
+      "types": "./src/command.tsx",
+      "import": "./src/command.tsx"
+    },
+    "./dialog-rows": {
+      "types": "./src/dialog-rows.tsx",
+      "import": "./src/dialog-rows.tsx"
+    },
+    "./dialog-styles": {
+      "types": "./src/dialog-styles.ts",
+      "import": "./src/dialog-styles.ts"
+    },
+    "./dialog": {
+      "types": "./src/dialog.tsx",
+      "import": "./src/dialog.tsx"
+    },
+    "./draft-input": {
+      "types": "./src/draft-input.tsx",
+      "import": "./src/draft-input.tsx"
+    },
+    "./empty": {
+      "types": "./src/empty.tsx",
+      "import": "./src/empty.tsx"
+    },
+    "./field": {
+      "types": "./src/field.tsx",
+      "import": "./src/field.tsx"
+    },
+    "./fieldset": {
+      "types": "./src/fieldset.tsx",
+      "import": "./src/fieldset.tsx"
+    },
+    "./form": {
+      "types": "./src/form.tsx",
+      "import": "./src/form.tsx"
+    },
+    "./group": {
+      "types": "./src/group.tsx",
+      "import": "./src/group.tsx"
+    },
+    "./icons": {
+      "types": "./src/icons.tsx",
+      "import": "./src/icons.tsx"
+    },
+    "./input-group": {
+      "types": "./src/input-group.tsx",
+      "import": "./src/input-group.tsx"
+    },
+    "./input": {
+      "types": "./src/input.tsx",
+      "import": "./src/input.tsx"
+    },
+    "./kbd": {
+      "types": "./src/kbd.tsx",
+      "import": "./src/kbd.tsx"
+    },
+    "./label": {
+      "types": "./src/label.tsx",
+      "import": "./src/label.tsx"
+    },
+    "./menu": {
+      "types": "./src/menu.tsx",
+      "import": "./src/menu.tsx"
+    },
+    "./number-field": {
+      "types": "./src/number-field.tsx",
+      "import": "./src/number-field.tsx"
+    },
+    "./popover": {
+      "types": "./src/popover.tsx",
+      "import": "./src/popover.tsx"
+    },
+    "./radio-group": {
+      "types": "./src/radio-group.tsx",
+      "import": "./src/radio-group.tsx"
+    },
+    "./scroll-area": {
+      "types": "./src/scroll-area.tsx",
+      "import": "./src/scroll-area.tsx"
+    },
+    "./select": {
+      "types": "./src/select.tsx",
+      "import": "./src/select.tsx"
+    },
+    "./separator": {
+      "types": "./src/separator.tsx",
+      "import": "./src/separator.tsx"
+    },
+    "./sheet": {
+      "types": "./src/sheet.tsx",
+      "import": "./src/sheet.tsx"
+    },
+    "./skeleton": {
+      "types": "./src/skeleton.tsx",
+      "import": "./src/skeleton.tsx"
+    },
+    "./spinner": {
+      "types": "./src/spinner.tsx",
+      "import": "./src/spinner.tsx"
+    },
+    "./switch": {
+      "types": "./src/switch.tsx",
+      "import": "./src/switch.tsx"
+    },
+    "./table": {
+      "types": "./src/table.tsx",
+      "import": "./src/table.tsx"
+    },
+    "./tabs": {
+      "types": "./src/tabs.tsx",
+      "import": "./src/tabs.tsx"
+    },
+    "./textarea": {
+      "types": "./src/textarea.tsx",
+      "import": "./src/textarea.tsx"
+    },
+    "./toggle-group": {
+      "types": "./src/toggle-group.tsx",
+      "import": "./src/toggle-group.tsx"
+    },
+    "./toggle": {
+      "types": "./src/toggle.tsx",
+      "import": "./src/toggle.tsx"
+    },
+    "./tooltip": {
+      "types": "./src/tooltip.tsx",
+      "import": "./src/tooltip.tsx"
+    },
+    "./useCommitOnBlur": {
+      "types": "./src/useCommitOnBlur.ts",
+      "import": "./src/useCommitOnBlur.ts"
+    },
+    "./theme.css": "./src/theme.css"
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.4.1",
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@material-symbols/svg-300": "^0.48.3",
+    "@material-symbols/svg-700": "^0.48.3",
+    "class-variance-authority": "^0.7.1",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "tailwind-merge": "^3.4.0"
+  },
+  "devDependencies": {
+    "@types/react": "~19.2.14",
+    "@types/react-dom": "~19.2.3",
+    "tailwindcss": "^4.0.0",
+    "vite-plus": "catalog:"
+  }
+}

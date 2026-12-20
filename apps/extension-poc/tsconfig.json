@@ -1,0 +1,28 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    // The pages bundle the desktop app's 3D renderer, which uses parameter properties, as
+    // apps/web does. Node still rejects such syntax in host/ and scripts/ when it starts them.
+    "erasableSyntaxOnly": false,
+    "types": ["node", "chrome", "vite/client"],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        // Plain scripts, not Effect programs. Severities are deep-merged with tsconfig.base.json.
+        "diagnosticSeverity": {
+          "nodeBuiltinImport": "off",
+          "preferSchemaOverJson": "off",
+          "globalDate": "off",
+          "globalConsole": "off",
+          "globalTimers": "off",
+          "globalFetch": "off",
+          "cryptoRandomUUID": "off"
+        }
+      }
+    ]
+  },
+  "include": ["src", "host", "scripts", "vite.config.ts"]
+}

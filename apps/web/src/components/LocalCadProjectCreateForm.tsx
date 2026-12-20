@@ -5,9 +5,9 @@ import { useEffect, useId, useRef, useState } from "react";
 import { getBrowseParentPath, inferProjectTitleFromPath } from "../lib/projectPaths";
 import { localCadProjectEnvironment } from "../state/localCadProjects";
 import { useAtomCommand } from "../state/use-atom-command";
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
-import { Radio, RadioGroup } from "./ui/radio-group";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { Radio, RadioGroup } from "@cadsense/ui/radio-group";
 
 const fileSize = (bytes: number) =>
   bytes < 1024 ** 2

@@ -112,6 +112,7 @@ const harness = Effect.fn(function* (
         return model;
       }),
     getProjectShellById: unused,
+    getActiveProjectIdByOnshapeSource: unused,
     getSnapshot: unused,
     getShellSnapshot: unused,
     listPendingOnshapeProjects: unused,

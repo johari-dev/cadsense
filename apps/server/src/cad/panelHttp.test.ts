@@ -117,6 +117,7 @@ describe("CAD panel binary route", () => {
     const store = CadSnapshotStore.of({
       checkReserve: unused,
       findGeometry: unused,
+      findShapes: unused,
       putAsset: unused,
       putThumbnail: unused,
       publish: unused,
@@ -226,6 +227,7 @@ describe("CAD panel binary route", () => {
     const sourceStore = CadSnapshotStore.of({
       checkReserve: unused,
       findGeometry: unused,
+      findShapes: unused,
       putAsset: unused,
       putThumbnail: unused,
       publish: unused,
@@ -354,6 +356,7 @@ describe("CAD panel binary route", () => {
     const sourceStore = CadSnapshotStore.of({
       checkReserve: unused,
       findGeometry: unused,
+      findShapes: unused,
       putAsset: unused,
       putThumbnail: unused,
       publish: unused,

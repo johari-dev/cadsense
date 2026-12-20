@@ -1,4 +1,4 @@
-import { CubeIcon as Box } from "~/lib/icons";
+import { CubeIcon as Box } from "@cadsense/ui/icons";
 
 /** Composited trails suggest motion blur without animating a blur filter. */
 export function LoadingMark({ kind }: { kind: "app" | "cad" }) {

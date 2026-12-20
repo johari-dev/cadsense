@@ -29,6 +29,7 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import type { CDPSession, Page } from "playwright-core";
+import { APP_FRAME_ANCESTORS_POLICY } from "../src/http.ts";
 import { isolatedCliEnv, parseE2eArgs, repo, runE2e, waitFor } from "./e2e-harness.ts";
 
 const { values, out } = parseE2eArgs("--out <dir> [--server <bin.mjs>]", {
@@ -214,9 +215,9 @@ await runE2e(out, async (run) => {
 
   const fallback = await rawRequest(port, "/threads/example");
   run.check(
-    "only the app's own origin may frame its HTML, including after revalidation",
+    "only the app and the extension's frames may frame its HTML, including after revalidation",
     [index, fallback, revalidated].every(
-      (response) => response?.headers["content-security-policy"] === "frame-ancestors 'self'",
+      (response) => response?.headers["content-security-policy"] === APP_FRAME_ANCESTORS_POLICY,
     ),
   );
   const refused = await rawRequest(port, "/", { host: "untrusted.example" });

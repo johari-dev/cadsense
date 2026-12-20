@@ -11,9 +11,29 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts"
     },
+    "./onshapeUrls": {
+      "types": "./src/onshapeUrls.ts",
+      "import": "./src/onshapeUrls.ts"
+    },
+    "./onshapeConfiguration": {
+      "types": "./src/onshapeConfiguration.ts",
+      "import": "./src/onshapeConfiguration.ts"
+    },
+    "./sidebarEmbed": {
+      "types": "./src/sidebarEmbed.ts",
+      "import": "./src/sidebarEmbed.ts"
+    },
+    "./desktopUpdate": {
+      "types": "./src/desktopUpdate.ts",
+      "import": "./src/desktopUpdate.ts"
+    },
     "./settings": {
       "types": "./src/settings.ts",
       "import": "./src/settings.ts"
+    },
+    "./browserExtension": {
+      "types": "./src/browserExtension.ts",
+      "import": "./src/browserExtension.ts"
     }
   },
   "scripts": {

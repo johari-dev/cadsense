@@ -9,6 +9,7 @@ import {
   OnshapeConnectionId,
   OnshapeDocumentId,
   OnshapeProjectSource,
+  onshapeProjectAccess,
   OnshapeWorkspaceId,
   ProviderInstanceId,
   ProjectId,
@@ -68,6 +69,7 @@ function makeOrchestrationLayer(
   const connectionDependencies = Layer.mergeAll(
     persistence,
     OnshapeRequestSigner.layer,
+    OnshapeTransport.layerNoBrowserSession,
     Layer.succeed(
       OnshapeTransport.OnshapeTransport,
       OnshapeTransport.OnshapeTransport.of({
@@ -193,6 +195,12 @@ it.effect(
               const restored = (yield* query.getSnapshot()).projects.find(
                 (project) => project.id === projectId,
               );
+              // Its row holds no access mode, as one saved before modes: it tries the browser,
+              // then the key it was saved with.
+              assert.deepStrictEqual(onshapeProjectAccess(restored!.onshapeSource!), {
+                mode: "browser-then-key",
+                connectionId: savedConnectionId,
+              });
               assert.deepStrictEqual(restored?.onshapeSource, {
                 ...source,
                 connectionId: savedConnectionId,
@@ -229,10 +237,12 @@ it.effect(
               const rebound = (yield* query.getSnapshot()).projects.find(
                 (project) => project.id === projectId,
               );
+              // Choosing a key writes the mode it means with it.
               assert.deepStrictEqual(rebound?.onshapeSource, {
                 ...source,
                 connectionId: replacement.connectionId,
                 managedWorkspaceReady: true,
+                accessMode: "browser-then-key",
               });
               assert.strictEqual(connectionState.requests, 2);
             }).pipe(Effect.provide(context));

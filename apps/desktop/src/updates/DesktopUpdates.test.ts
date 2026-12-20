@@ -33,6 +33,11 @@ interface UpdatesHarnessOptions {
   readonly setDisableDifferentialDownload?: Effect.Effect<void>;
   readonly stopBackend?: Effect.Effect<void>;
   readonly env?: Record<string, string | undefined>;
+  /**
+   * The experimental branch's switch that turns updates off (`DesktopUpdates.ExperimentalBuild`). Off by
+   * default, so these tests check what a release does whichever branch they run on.
+   */
+  readonly experimentalBuild?: boolean;
   readonly appVersion?: string;
 }
 
@@ -195,6 +200,9 @@ function makeHarness(options: UpdatesHarnessOptions = {}) {
       : DesktopAppSettings.layer;
 
   const layer = DesktopUpdates.layer.pipe(
+    Layer.provide(
+      Layer.succeed(DesktopUpdates.ExperimentalBuild, options.experimentalBuild ?? false),
+    ),
     Layer.provideMerge(updaterLayer),
     Layer.provideMerge(windowLayer),
     Layer.provideMerge(backendLayer),
@@ -270,6 +278,30 @@ describe("DesktopUpdates", () => {
       unexpectedActionError.message,
       "Desktop update install action failed unexpectedly.",
     );
+  });
+
+  it.effect("an experimental build turns updates off: no startup or manual check", () => {
+    const harness = makeHarness({ experimentalBuild: true });
+
+    return Effect.gen(function* () {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+
+          const state = yield* updates.getState;
+          assert.equal(state.enabled, false);
+          assert.deepEqual(
+            yield* updates.disabledReason,
+            Option.some("Automatic updates are off in this experimental build."),
+          );
+          yield* TestClock.adjust(Duration.millis(15_000));
+          assert.equal(harness.checkCount(), 0);
+          assert.isFalse((yield* updates.check("manual")).checked);
+          assert.equal(harness.checkCount(), 0);
+        }),
+      );
+    }).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
   it.effect("configures the updater and runs startup checks on the test clock", () => {

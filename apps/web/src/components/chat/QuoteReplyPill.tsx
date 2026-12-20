@@ -1,9 +1,9 @@
-import { QuotesIcon } from "~/lib/icons";
+import { QuotesIcon } from "@cadsense/ui/icons";
 import { useEffect, useMemo, useState } from "react";
 import { useComposerHandleContext } from "~/composerHandleContext";
 import { chatMarkdownClipboardPayload } from "~/markdown-clipboard";
-import { Button } from "../ui/button";
-import { Popover, PopoverPopup } from "../ui/popover";
+import { Button } from "@cadsense/ui/button";
+import { Popover, PopoverPopup } from "@cadsense/ui/popover";
 import { toastManager } from "../ui/toast";
 
 /** Rendered markdown of an assistant response; quotable text lies inside one. */

@@ -93,12 +93,19 @@ import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
-import { requiredScopeForRpcMethod } from "./auth/RpcAuthorization.ts";
+import {
+  authorizationError,
+  makeCommandAuthorization,
+  makeWorkspaceRootAccess,
+  requiredScopeForRpcMethod,
+  requiredScopeForSettingsPatch,
+} from "./auth/RpcAuthorization.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import { RATING_REASON_COUNTER } from "./telemetry/AnalyticsEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
+import { OnshapeInitiatingBrowser } from "./onshape/OnshapeBrowserAccess.ts";
 import * as OnshapeConnections from "./onshape/OnshapeConnections.ts";
 import * as OnshapeProjects from "./onshape/OnshapeProjects.ts";
 import { LocalCadProjects } from "./localCad/LocalCadProjects.ts";
@@ -460,11 +467,9 @@ const makeWsRpcLayer = (
       const cadComments = yield* CadComments;
       const cadViewing = yield* CadViewing;
       const featureScriptPreviews = yield* Effect.serviceOption(FeatureScriptPreviews);
-      const authorizationError = (requiredScope: AuthEnvironmentScope) =>
-        new EnvironmentAuthorizationError({
-          message: `The authenticated token is missing required scope: ${requiredScope}.`,
-          requiredScope,
-        });
+      // A file RPC's `cwd` must be a project's folder unless the session may reach any folder.
+      const workspaceRootAccess = yield* makeWorkspaceRootAccess(currentSession);
+      const authorizeCommand = yield* makeCommandAuthorization();
       const authorizeEffect = <A, E, R>(
         requiredScope: AuthEnvironmentScope,
         effect: Effect.Effect<A, E, R>,
@@ -969,10 +974,38 @@ const makeWsRpcLayer = (
             onshapeProjects.setConnection(input),
             { "rpc.aggregate": "onshape-projects" },
           ),
-        [WS_METHODS.localCadFilesList]: (input) =>
-          observeRpcEffect(WS_METHODS.localCadFilesList, localCadProjects.listFiles(input), {
-            "rpc.aggregate": "local-cad",
+        [WS_METHODS.onshapeProjectsSetAccess]: (input) =>
+          observeRpcEffect(WS_METHODS.onshapeProjectsSetAccess, onshapeProjects.setAccess(input), {
+            "rpc.aggregate": "onshape-projects",
           }),
+        [WS_METHODS.onshapeSourceCheck]: (input) =>
+          observeRpcEffect(WS_METHODS.onshapeSourceCheck, onshapeProjects.checkSource(input), {
+            "rpc.aggregate": "onshape-projects",
+          }),
+        [WS_METHODS.onshapeProjectsFindForTab]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.onshapeProjectsFindForTab,
+            onshapeProjects.findForTab(input),
+            {
+              "rpc.aggregate": "onshape-projects",
+            },
+          ),
+        [WS_METHODS.onshapeProjectsOpenForTab]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.onshapeProjectsOpenForTab,
+            onshapeProjects.openForTab(input),
+            {
+              "rpc.aggregate": "onshape-projects",
+            },
+          ),
+        [WS_METHODS.localCadFilesList]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.localCadFilesList,
+            workspaceRootAccess(input.workspaceRoot).pipe(
+              Effect.andThen(localCadProjects.listFiles(input)),
+            ),
+            { "rpc.aggregate": "local-cad" },
+          ),
         [WS_METHODS.localCadProjectsCreate]: (input) =>
           observeRpcEffect(WS_METHODS.localCadProjectsCreate, localCadProjects.create(input), {
             "rpc.aggregate": "local-cad",
@@ -1111,6 +1144,10 @@ const makeWsRpcLayer = (
                       cause,
                     }),
               ),
+              (dispatch) =>
+                authorizeCommand(command, (scope) => currentSession.scopes.includes(scope)).pipe(
+                  Effect.andThen(dispatch),
+                ),
             ),
             { "rpc.aggregate": "orchestration" },
           ),
@@ -1465,9 +1502,12 @@ const makeWsRpcLayer = (
         [WS_METHODS.serverUpdateSettings]: ({ patch }) =>
           observeRpcEffect(
             WS_METHODS.serverUpdateSettings,
-            serverSettings
-              .updateSettings(patch)
-              .pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+            authorizeEffect(
+              requiredScopeForSettingsPatch(patch),
+              serverSettings
+                .updateSettings(patch)
+                .pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+            ),
             {
               "rpc.aggregate": "server",
             },
@@ -1553,6 +1593,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1570,6 +1611,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1585,6 +1627,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1600,6 +1643,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1616,6 +1660,7 @@ const makeWsRpcLayer = (
                     cause,
                   }),
               ),
+              (effect) => workspaceRootAccess(input.cwd).pipe(Effect.andThen(effect)),
             ),
             { "rpc.aggregate": "workspace" },
           ),
@@ -1912,7 +1957,12 @@ export const websocketRpcRouteLayer = Layer.unwrap(
             ),
           ),
         );
-        return yield* rpcWebSocketHttpEffect;
+        // The socket runs as long as this does. An extension credential stays alive while its
+        // socket is open, and revoking it closes the socket. Its requests, and the jobs they
+        // start, run their Onshape work in the browser of the credential's relay, if any.
+        return yield* serverAuth
+          .holdOpen(session)(rpcWebSocketHttpEffect)
+          .pipe(Effect.provideService(OnshapeInitiatingBrowser, session.relayId ?? null));
       }).pipe(
         Effect.catchTags({
           EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,

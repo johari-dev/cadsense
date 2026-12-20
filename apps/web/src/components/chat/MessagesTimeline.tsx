@@ -81,8 +81,8 @@ import {
   WrenchIcon,
   XIcon,
   LightningIcon as ZapIcon,
-} from "~/lib/icons";
-import { Button } from "../ui/button";
+} from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
 import { buildExpandedImagePreview, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import {
@@ -129,7 +129,7 @@ import {
   TIMELINE_MINIMAP_MIN_ITEMS,
   type TimelineLatestTurn,
 } from "./MessagesTimeline.logic";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   extractTrailingElementContexts,
   type ParsedElementContextEntry,
@@ -138,7 +138,7 @@ import {
   extractTrailingPreviewAnnotation,
   type ParsedPreviewAnnotation,
 } from "~/lib/previewAnnotation";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
@@ -2022,7 +2022,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
               aria-expanded={expanded}
               data-scroll-anchor-ignore
               onClick={() => setExpanded((value) => !value)}
-              className="-ml-1.5 h-7 rounded-md px-1.5 text-xs font-medium text-secondary-label hover:bg-muted/55 hover:text-message-foreground sm:text-xs"
+              className="-ml-1.5 h-7 rounded-md px-1.5 text-xs font-medium text-secondary-label hover:bg-muted/55 hover:text-message-foreground dense:text-xs"
             >
               {expanded ? "Show less" : "Show full message"}
             </Button>

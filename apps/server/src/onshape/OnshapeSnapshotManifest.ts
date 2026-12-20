@@ -142,6 +142,32 @@ export const snapshotGeometryKey = (source: CadPartSource) =>
     source.partId,
     source.tessellationProfile,
   ]);
+/**
+ * Names for the shape a part's source has, whatever tessellation a snapshot holds of it
+ * (`CadSnapshotPart.shapeKeys`). Two snapshots of one model made on the two routes
+ * (`OnshapeBulkAcquisition`) have no geometry key and no byte in common, and these say which of
+ * their parts are the same:
+ *
+ * - The source at its document microversion: the geometry key without the tessellation. It is
+ *   exact. For a part in the root's own workspace it changes with every edit of the document,
+ *   and for a part linked at a version it never does.
+ * - With `studioRevision`, for a part in the root's own workspace: its Part Studio at that
+ *   revision (`studioRevisions` in `OnshapeBulkAcquisition`), which changes only when the
+ *   studio's parts can change.
+ */
+export const snapshotShapeKeys = (source: CadPartSource, studioRevision?: string) => {
+  const part = [
+    source.host,
+    source.documentId,
+    source.elementId,
+    source.fullConfiguration || source.configuration || "default",
+    source.partId,
+  ];
+  return [
+    hash(["document", source.documentMicroversion, ...part]),
+    ...(studioRevision === undefined ? [] : [hash(["studio", studioRevision, ...part])]),
+  ];
+};
 const partReferenceKey = (source: CadPartSource) =>
   hash([snapshotPartStudioKey(source), source.partId]);
 

@@ -1,8 +1,8 @@
-import { FileIcon, FolderIcon } from "~/lib/icons";
+import { FileIcon, FolderIcon } from "@cadsense/ui/icons";
 import { memo, useInsertionEffect, useMemo } from "react";
 
 import { ensurePierreIconSprite, resolvePierreIconForEntry } from "../../pierre-icons";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 const ICON_COLORS: Record<string, string> = {
   astro: "#d568ea",

@@ -25,6 +25,7 @@ describe("import transfer preparation scope", () => {
         let pinned = false;
         const store = CadSnapshotStore.of({
           findGeometry: unavailable,
+          findShapes: unavailable,
           checkReserve: unavailable,
           putAsset: unavailable,
           putThumbnail: unavailable,
@@ -111,6 +112,7 @@ describe("import transfer preparation scope", () => {
         let released = false;
         const store = CadSnapshotStore.of({
           findGeometry: unavailable,
+          findShapes: unavailable,
           checkReserve: unavailable,
           putAsset: unavailable,
           putThumbnail: unavailable,

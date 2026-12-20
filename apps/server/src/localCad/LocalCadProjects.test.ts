@@ -98,10 +98,12 @@ const store = Layer.effect(CadSnapshotStore, makeStore).pipe(
 );
 const onshape = Layer.mergeAll(
   Layer.succeed(OnshapeCadRoots, { discover: unused }),
-  Layer.succeed(OnshapeSnapshotAcquisition, { acquire: unused }),
+  Layer.succeed(OnshapeSnapshotAcquisition, {
+    acquire: unused,
+    baselines: () => Effect.succeed([]),
+  }),
   Layer.succeed(OnshapeConnections, {
-    readBinary: unused,
-    readJson: unused,
+    begin: unused,
     list: unused,
     create: unused,
     rename: unused,

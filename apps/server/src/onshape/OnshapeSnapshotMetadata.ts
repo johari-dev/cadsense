@@ -8,12 +8,12 @@ import {
   type CadPartStudioSource,
   type CadSnapshotDraft,
   type CadSnapshotRoot,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as NodeUtil from "node:util";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
 import {
   OnshapeAssemblyPart,
   enrichSnapshotMetadata,
@@ -233,6 +233,21 @@ export const onshapePartStudioRequest = Effect.fn(function* (
     path: `${ONSHAPE_API_BASE_PATH}/parts/d/${part.documentId}/${linked ? "v" : "m"}/${linked ? part.documentVersion : part.documentMicroversion}${scope === "element" ? `/e/${part.elementId}` : ""}`,
     query,
   };
+});
+
+/**
+ * The read that tells a workspace's or version's current revision, the document microversion:
+ * a Part Studio sync's first read, the bulk import's pin, and the sidebar's check before a
+ * message (`OnshapeSourceCheck.ts`). A small answer (`{ microversion }`), and the same revision an
+ * assembly's definition reports as its `documentMicroversion`.
+ */
+export const onshapeRevisionRead = (source: {
+  readonly documentId: string;
+  readonly workspaceType: string;
+  readonly workspaceId: string;
+}) => ({
+  path: `${ONSHAPE_API_BASE_PATH}/documents/d/${source.documentId}/${source.workspaceType}/${source.workspaceId}/currentmicroversion`,
+  query: "",
 });
 
 /** Query for the root definition read, shared by the pinned and bulk acquisition paths. */

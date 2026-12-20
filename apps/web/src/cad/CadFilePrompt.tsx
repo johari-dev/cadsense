@@ -8,15 +8,14 @@ import {
   isSolidWorksFile,
   type LocalCadFileEntry,
 } from "@cadsense/contracts";
-import { CubeIcon } from "~/lib/icons";
+import { CubeIcon } from "@cadsense/ui/icons";
 import { useState } from "react";
 
-import { Button } from "../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../components/ui/menu";
+import { Button } from "@cadsense/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
-import { isElectron } from "../env";
 import { inferProjectTitleFromPath } from "../lib/projectPaths";
-import { readLocalApi } from "../localApi";
+import { platform } from "../platform";
 import { useEnvironments } from "../state/environments";
 import { localCadProjectEnvironment } from "../state/localCadProjects";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -52,7 +51,7 @@ export function CadFilePrompt({ project }: { project: Project }) {
   const backendId = environment ? desktopLocalBackendId(environment.entry.target) : null;
   // A native dialog browses the machine running the app, so it only fits local backends.
   const nativePicker =
-    isElectron &&
+    platform.kind === "desktop" &&
     !!environment &&
     (environment.entry.target._tag === "PrimaryConnectionTarget" || backendId !== null);
   const setFile = useAtomCommand(localCadProjectEnvironment.setFile, { reportFailure: false });
@@ -79,9 +78,8 @@ export function CadFilePrompt({ project }: { project: Project }) {
     }
   };
   const pickNative = async () => {
-    const api = readLocalApi();
-    if (!api || busy) return;
-    const filePath = await api.dialogs.pickFile({
+    if (busy) return;
+    const filePath = await platform.dialogs.pickFile({
       initialPath: project.workspaceRoot,
       ...(backendId ? { targetEnvironmentId: backendId } : {}),
       filters: CAD_FILE_FILTERS,

@@ -20,6 +20,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { randomUUID } from "./utils";
+import { platform } from "../platform";
 
 const CLIENT_ID_STORAGE_KEY = "cadsense.backgroundActivity.clientId";
 const REPORT_INTERVAL_MS = 25_000;
@@ -71,7 +72,7 @@ function getClientId(): string {
 }
 
 function resolveClientKind(): ClientActivityReportInput["clientKind"] {
-  return window.desktopBridge ? "desktop-renderer" : "web";
+  return platform.kind === "desktop" ? "desktop-renderer" : "web";
 }
 
 export function wasRecentlyInteracted(lastInteractionAtMs: number, observedAtMs: number): boolean {

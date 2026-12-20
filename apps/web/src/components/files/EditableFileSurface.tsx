@@ -1,7 +1,7 @@
 import type { EnvironmentId } from "@cadsense/contracts";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { projectEnvironment } from "~/state/projects";
 import { useAtomCommand } from "~/state/use-atom-command";
 

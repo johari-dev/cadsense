@@ -7,6 +7,7 @@ import * as NodeUtil from "node:util";
 import { _electron } from "playwright-core";
 import { extractElectronArchive } from "./ensure-electron-runtime.mjs";
 import { cadSmokeThreads, seedCadSmokeFixture } from "./cad-smoke-fixture.mjs";
+import { runExtensionHostSmoke } from "./extension-host-smoke.mjs";
 
 // oxlint-disable-next-line cadsense/no-global-process-runtime -- Standalone acceptance harness owns its process.
 const hostPlatform = NodeOS.platform();
@@ -22,6 +23,10 @@ const { values } = NodeUtil.parseArgs({
     executable: { type: "string" },
     output: { type: "string" },
     video: { type: "boolean", default: false },
+    // The browser extension host's part registers it with the user's browsers (on Windows in the
+    // registry, on macOS in ~/Library). It puts back what it found, but runs outside CI only
+    // with this flag.
+    "allow-browser-registration": { type: "boolean", default: false },
   },
 });
 if (Boolean(values.artifact) === Boolean(values.executable))
@@ -30,6 +35,12 @@ if (hostPlatform === "darwin" && process.env.GITHUB_ACTIONS !== "true")
   throw new Error(
     "macOS smoke runs require a disposable GitHub runner; do not touch a local app profile",
   );
+const checkExtensionHost =
+  process.env.GITHUB_ACTIONS === "true" || values["allow-browser-registration"];
+if (!checkExtensionHost)
+  console.log(
+    "Skipping the extension host part: it registers the host with this machine's browsers. Run it in CI, or pass --allow-browser-registration.",
+  );
 
 const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cadsense-cad-package-"));
 const output = NodePath.resolve(values.output ?? NodePath.join(directory, "evidence"));
@@ -37,8 +48,11 @@ await NodeFSP.mkdir(output, { recursive: true });
 const baseDir = NodePath.join(directory, "app-state");
 await NodeFSP.mkdir(baseDir);
 let executablePath = values.executable ? NodePath.resolve(values.executable) : null;
+/** The AppImage file, when the artifact is one. The app runs extracted, and registers this. */
+let appImage;
 if (values.artifact) {
   const artifact = NodePath.resolve(values.artifact);
+  if (artifact.endsWith(".AppImage")) appImage = artifact;
   const unpacked = NodePath.join(directory, "package");
   await NodeFSP.mkdir(unpacked);
   if (artifact.endsWith(".AppImage")) {
@@ -74,6 +88,10 @@ const env = {
   LOCALAPPDATA: NodePath.join(directory, "electron-local"),
   XDG_CONFIG_HOME: NodePath.join(directory, "electron-config"),
   CADSENSE_DISABLE_AUTO_UPDATE: "true",
+  // The CAD launches register no extension host. On Windows that writes the user's registry,
+  // which nothing here puts back, and the extension host part then found that registration in
+  // place of its own (`extension-host-smoke.mjs` turns registration on for its launch).
+  CADSENSE_REGISTER_EXTENSION_HOST: "0",
 };
 delete env.VITE_DEV_SERVER_URL;
 delete env.CADSENSE_PORT;
@@ -384,10 +402,25 @@ try {
     "Add project offers CAD file, Onshape document and folder projects, and closes back to chat",
   );
   NodeAssert.deepEqual(errors, [], "Renderer must not raise page errors");
+  await close();
+  if (checkExtensionHost) {
+    // A launch of its own, with the extension companion on, on a new data folder.
+    report.extensionHost = await runExtensionHostSmoke({
+      platform: hostPlatform,
+      executablePath,
+      appImage,
+      env,
+      output,
+    });
+    report.steps.push(
+      "the extension companion wrote server.json and a host manifest, and its launcher, started as a browser starts it, answered with the running server",
+    );
+  } else report.extensionHost = "skipped: outside CI without --allow-browser-registration";
   report.passed = true;
 } catch (error) {
   report.passed = false;
   report.error = String(error);
+  if (error?.extensionHost) report.extensionHost = error.extensionHost;
   const page = application?.windows()[0];
   if (page) {
     report.visibleText = (
