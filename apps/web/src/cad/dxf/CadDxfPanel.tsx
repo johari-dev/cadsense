@@ -1,17 +1,9 @@
 // The right panel's DXF section. Each plate's outline, holes, cutouts, and pockets are read
 // from its mesh and drawn the way the DXF lays them out, coloured by layer. Export DXF downloads the
-// file; Open in Fusion builds the plate there with an empty milling setup. Cadsense makes no
-// toolpaths, so the panel's one line of text tells the user to check the file before cutting.
+// file, or every plate's file in a zip for a group. Cadsense makes no toolpaths, so the panel's one line of text tells the user to check the file before cutting.
 // A group keeps only its plates.
 import type { ProjectId, ScopedThreadRef } from "@cadsense/contracts";
-import {
-  CaretDownIcon,
-  CaretLeftIcon,
-  CaretRightIcon,
-  CheckIcon,
-  WarningIcon,
-  XIcon,
-} from "~/lib/icons";
+import { CaretDownIcon, CaretLeftIcon, CaretRightIcon, WarningIcon } from "~/lib/icons";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
@@ -27,7 +19,6 @@ import {
   useShopRoutes,
 } from "../useCadSnapshotAssets";
 import { download, plateDxf } from "./dxf";
-import { bridgeAddinZip, checkBridge, openPlateInFusion, type BridgeStatus } from "./fusion";
 import { plateGeometry, type PlateGeometry } from "./plateGeometry";
 
 // DXF layer colours as the preview draws them, close to their AutoCAD colour numbers so the
@@ -55,11 +46,6 @@ const isPlate = (state: PlateState | undefined): state is PlateGeometry =>
 
 const fileName = (name: string) => name.replace(/[^\w.-]+/g, "_");
 
-type FusionState =
-  | { readonly status: "sending" }
-  | { readonly status: "sent" }
-  | { readonly status: "failed"; readonly error: string };
-
 export function CadDxfPanel({
   threadRef,
   projectId,
@@ -78,14 +64,6 @@ export function CadDxfPanel({
   const [index, setIndex] = useState(0);
   // Per plate: its geometry, or why there is none. One bad mesh must not hide the other plates.
   const [plates, setPlates] = useState<Record<string, PlateState>>({});
-  // Track sends per part, even when two parts share a mesh.
-  const [fusion, setFusion] = useState<Record<string, FusionState>>({});
-  // Why the last send could not reach Fusion, and what it was sending, for Try again. Null once a
-  // send gets through or the note is dismissed.
-  const [bridge, setBridge] = useState<{
-    readonly status: Exclude<BridgeStatus, "ready">;
-    readonly targets: readonly DrawingSheetEntry[];
-  } | null>(null);
   const [zipping, setZipping] = useState(false);
 
   const candidates = useMemo(
@@ -113,9 +91,6 @@ export function CadDxfPanel({
   const entry = parts[Math.min(index, Math.max(0, parts.length - 1))] ?? null;
   const plate = entry ? plates[entry.sha256] : undefined;
   const ready = isPlate(plate) ? plate : null;
-  const sent = entry ? fusion[entry.geometryKey] : undefined;
-  const sending = Object.values(fusion).some((state) => state.status === "sending");
-
   useEffect(() => {
     if (!entry || !prepare || plates[entry.sha256]) return;
     const sha256 = entry.sha256;
@@ -161,47 +136,6 @@ export function CadDxfPanel({
     }
   };
 
-  // Checks for the add-in first, so a computer without Fusion gets one prompt, not an error per
-  // plate. Then sends plates one at a time, so Fusion builds one document before the next. A part
-  // that is not a plate fails on its own; the rest still go.
-  const sendToFusion = async (targets: readonly DrawingSheetEntry[]) => {
-    const status = await checkBridge();
-    if (status !== "ready") {
-      setBridge({ status, targets });
-      return;
-    }
-    setBridge(null);
-    for (const { part, state } of await readAll(targets)) {
-      if (!isPlate(state)) {
-        setFusion((current) => ({
-          ...current,
-          [part.geometryKey]: { status: "failed", error: "Not a flat plate." },
-        }));
-        continue;
-      }
-      setFusion((current) => ({ ...current, [part.geometryKey]: { status: "sending" } }));
-      const next: FusionState = await openPlateInFusion({
-        name: part.name,
-        plate: state,
-      })
-        .then(() => ({ status: "sent" as const }))
-        .catch((cause: unknown) => ({
-          status: "failed" as const,
-          error: cause instanceof Error ? cause.message : String(cause),
-        }));
-      setFusion((current) => ({ ...current, [part.geometryKey]: next }));
-    }
-  };
-
-  const downloadAddin = async () => {
-    setZipping(true);
-    try {
-      download("CadsenseBridge.zip", await bridgeAddinZip());
-    } finally {
-      setZipping(false);
-    }
-  };
-
   const openDrawing = () =>
     useRightPanelStore.getState().openDrawing(threadRef, {
       snapshotId: dxf.snapshotId,
@@ -209,9 +143,8 @@ export function CadDxfPanel({
       title: dxf.title,
     });
 
-  // One layout for every state, so nothing moves while plates load or Fusion answers: a header,
-  // the preview filling the rest, the plate chips for a group, and the warning. State that needs
-  // words (an error, no Fusion) floats over the preview.
+  // One layout for every state, so nothing moves while plates load: a header, the preview filling
+  // the rest, the plate chips for a group, and the warning.
   const showChips = isGroup || parts.length > 1;
   const loading = !manifest || (isGroup && !routes) || (!!entry && !plate);
   const emptyNote = unavailable ? (
@@ -300,53 +233,11 @@ export function CadDxfPanel({
             Export DXF
           </Button>
         )}
-        {showChips ? (
-          <Menu>
-            <MenuTrigger
-              render={<Button size="sm" variant="outline" disabled={sending || !parts.length} />}
-            >
-              <FusionMark state={sent} />
-              Open in Fusion
-              <CaretDownIcon />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              <MenuItem disabled={!ready} onClick={() => entry && void sendToFusion([entry])}>
-                This plate
-              </MenuItem>
-              <MenuItem onClick={() => void sendToFusion(parts)}>
-                All {parts.length} plates
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        ) : (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!ready || sending}
-            onClick={() => entry && void sendToFusion([entry])}
-          >
-            <FusionMark state={sent} />
-            Open in Fusion
-          </Button>
-        )}
       </div>
 
       <div className="relative min-h-0 flex-1 bg-[var(--cad-viewport-background)]">
         {ready && <PlatePreview plate={ready} />}
         {emptyNote}
-        {bridge ? (
-          <BridgeSetup
-            status={bridge.status}
-            zipping={zipping}
-            onDownload={() => void downloadAddin()}
-            onRetry={() => void sendToFusion(bridge.targets)}
-            onDismiss={() => setBridge(null)}
-          />
-        ) : sent?.status === "failed" ? (
-          <Overlay tone="error" testId="cad-dxf-fusion-error">
-            {sent.error}
-          </Overlay>
-        ) : null}
       </div>
 
       {showChips && (
@@ -357,13 +248,12 @@ export function CadDxfPanel({
               type="button"
               onClick={() => setIndex(i)}
               className={cn(
-                "flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-xs",
+                "flex shrink-0 items-center rounded-md border px-2 py-1 text-xs",
                 i === index
                   ? "border-ring bg-accent"
                   : "border-border text-muted-foreground hover:text-foreground",
               )}
             >
-              <FusionDot state={fusion[part.geometryKey]} />
               {part.qty}× {part.name}
             </button>
           ))}
@@ -390,88 +280,6 @@ const PreviewNote = ({ tone, children }: { tone: "muted" | "error"; children: Re
   >
     {children}
   </div>
-);
-
-/** A note floating at the bottom of the preview, so it covers the plate instead of moving it. */
-const Overlay = ({
-  tone,
-  testId,
-  children,
-}: {
-  tone: "plain" | "error";
-  testId: string;
-  children: ReactNode;
-}) => (
-  <div
-    role={tone === "error" ? "alert" : "status"}
-    data-testid={testId}
-    className={cn(
-      "absolute inset-x-3 bottom-3 flex flex-wrap items-center gap-2 rounded-lg border bg-popover px-3 py-2 text-xs shadow-lg",
-      tone === "error" ? "border-destructive/40 text-destructive" : "border-border",
-    )}
-  >
-    {children}
-  </div>
-);
-
-/** Shown when Open in Fusion finds no add-in to talk to: get it, or try again. */
-const BridgeSetup = ({
-  status,
-  zipping,
-  onDownload,
-  onRetry,
-  onDismiss,
-}: {
-  status: Exclude<BridgeStatus, "ready">;
-  zipping: boolean;
-  onDownload: () => void;
-  onRetry: () => void;
-  onDismiss: () => void;
-}) => (
-  <Overlay tone="plain" testId="cad-dxf-fusion-setup">
-    <span className="min-w-0 flex-1">
-      {status === "outdated" ? "The Fusion add-in is out of date." : "Fusion isn't reachable."}
-    </span>
-    <Button size="xs" variant="outline" disabled={zipping} onClick={onDownload}>
-      Download add-in
-    </Button>
-    <Button size="xs" variant="outline" onClick={onRetry}>
-      Try again
-    </Button>
-    <Button size="icon-xs" variant="ghost" aria-label="Dismiss" onClick={onDismiss}>
-      <XIcon />
-    </Button>
-  </Overlay>
-);
-
-/**
- * The Open in Fusion button's mark for the current plate: a check once Fusion opened it. Always
- * takes its space, so the button keeps its width.
- */
-const FusionMark = ({ state }: { state: FusionState | undefined }) => (
-  <CheckIcon
-    aria-hidden={state?.status !== "sent"}
-    aria-label={state?.status === "sent" ? "Opened in Fusion" : undefined}
-    data-testid={state?.status === "sent" ? "cad-dxf-fusion-opened" : undefined}
-    className={cn("size-3.5", state?.status === "sent" ? "text-success" : "invisible")}
-  />
-);
-
-/** A plate chip's Fusion state: sending, opened, or failed. Takes its space before any send. */
-const FusionDot = ({ state }: { state: FusionState | undefined }) => (
-  <span
-    aria-hidden
-    className={cn(
-      "size-1.5 rounded-full",
-      !state
-        ? "invisible"
-        : state.status === "sending"
-          ? "bg-muted-foreground"
-          : state.status === "failed"
-            ? "bg-destructive"
-            : "bg-success",
-    )}
-  />
 );
 
 /** The plate as the DXF lays it out, each feature in its layer's colour, fitted to the box. */

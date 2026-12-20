@@ -9,27 +9,17 @@
  *      controls, and the warning to check the file. Export DXF must download a file that ezdxf
  *      reads as R12 with no audit errors, with the outline and hole on their layers and the
  *      plate's extents.
- *   2. Presses Open in Fusion with the add-in's address refused, as on a computer without Fusion.
- *      The panel must offer the add-in, not an error, and Download add-in must give a zip of the
- *      CadsenseBridge folder whose API matches the web app's.
- *   3. Answers the add-in's address with an older API: the panel must ask for the new add-in and
- *      send nothing. Then with the current API: Try again must post the plate's geometry with no
- *      toolpath settings, and the button must mark the plate opened.
- *   4. Exports every plate in the assembly as one zip: one DXF per plate, each read cleanly.
- *   5. The preview and the warning must not move between the plate's states, or between a
+ *   2. Exports every plate in the assembly as one zip: one DXF per plate, each read cleanly.
+ *   3. The preview and the warning must not move between the plate's states, or between a
  *      group's plates.
- *   6. The page must log no errors besides the refused requests to the absent add-in.
- *
- * The add-in's address (127.0.0.1:27190) is answered inside the browser, so a Fusion running on
- * this computer is never reached.
+ *   4. The page must log no errors.
  *
  *   node apps/server/scripts/cad-plate-export-e2e.ts --out .cadsense/e2e/cad-plate-export-$(date +%s)
  *
  * Evidence under --out:
  *
  *   NN-*.png       a screenshot after each step
- *   downloads/     every file the panel downloaded: the DXFs, the plates zip, the add-in zip
- *   bridge.json    what the add-in's address received
+ *   downloads/     every file the panel downloaded: the DXFs and the plates zip
  *   dev.log        dev runner, server, and web output
  *   summary.json   the checks, with each DXF's ezdxf report in their details
  *
@@ -39,7 +29,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import type { Page } from "playwright-core";
 import { isolatedCliEnv, parseE2eArgs, repo, runE2e } from "./e2e-harness.ts";
 
 const { out } = parseE2eArgs("--out <dir>", {});
@@ -57,13 +46,6 @@ NodeFS.writeFileSync(
   )
     .replace(/'((?:Main:)?)bolt/g, "'$1axle")
     .replace(/'((?:Main:)?)nut/g, "'$1spacer"),
-);
-
-const BRIDGE_PORT = 27190;
-const webApi = Number(
-  /const BRIDGE_API = (\d+);/.exec(
-    NodeFS.readFileSync(NodePath.join(repo, "apps/web/src/cad/dxf/fusion.ts"), "utf8"),
-  )?.[1],
 );
 
 // Reads DXFs (and zips of them) with ezdxf and prints one JSON report per file. It lives apart
@@ -110,47 +92,9 @@ const readDxf = (path: string): DxfReport[] =>
     ),
   ) as DxfReport[];
 
-const zipEntries = (path: string): Record<string, string> =>
-  JSON.parse(
-    NodeChildProcess.execFileSync(
-      "python3",
-      [
-        "-I",
-        "-c",
-        "import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps({n: z.read(n).decode() for n in z.namelist()}))",
-        path,
-      ],
-      { encoding: "utf8" },
-    ),
-  ) as Record<string, string>;
-
-/**
- * The add-in, answered inside the browser: every request to 127.0.0.1:27190 is routed here, so a
- * real Fusion on this computer is never reached. `api` null refuses the connection, as on a
- * computer without Fusion; otherwise /health answers `api` and each plate posted is recorded.
- */
-const bridge: { api: number | null; posts: unknown[] } = { api: null, posts: [] };
-const BRIDGE_CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
-  "Access-Control-Allow-Private-Network": "true",
-};
-const routeBridge = (page: Page) =>
-  page.route(`http://127.0.0.1:${BRIDGE_PORT}/**`, async (route) => {
-    const request = route.request();
-    if (bridge.api === null) return route.abort("connectionrefused");
-    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: BRIDGE_CORS });
-    if (request.url().endsWith("/health"))
-      return route.fulfill({ headers: BRIDGE_CORS, json: { ok: true, api: bridge.api } });
-    bridge.posts.push(request.postDataJSON());
-    return route.fulfill({ headers: BRIDGE_CORS, json: { created: true } });
-  });
-
 /** Text the panel may show: plate names, its controls, chips, and the one warning. */
 const ALLOWED_TEXT = [
   /^Export DXF$/,
-  /^Open in Fusion$/,
   /^\d+\/\d+$/,
   /^\d+× /,
   /^Check the generated file before running it on any machine\.$/,
@@ -164,13 +108,10 @@ await runE2e(out, async (run) => {
   const page = await (
     await run.launchChromium()
   ).newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
-  await routeBridge(page);
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(`pageerror: ${error.message}`));
   page.on("console", (message) => {
-    // A request to the absent add-in is refused on purpose in step 2.
-    if (message.type() === "error" && !message.location().url.includes(`:${BRIDGE_PORT}`))
-      pageErrors.push(`console.error: ${message.text()}`);
+    if (message.type() === "error") pageErrors.push(`console.error: ${message.text()}`);
   });
   const step = run.screenshotSteps(page);
 
@@ -180,7 +121,6 @@ await runE2e(out, async (run) => {
   const exportPanel = page.getByTestId("cad-dxf-panel");
   const preview = page.getByTestId("cad-dxf-preview");
   const warning = page.getByTestId("cad-dxf-warning");
-  const setup = page.getByTestId("cad-dxf-fusion-setup");
 
   /** Where the preview and the warning sit; any change between steps is a layout shift. */
   const layout = async () => ({
@@ -303,75 +243,6 @@ await runE2e(out, async (run) => {
     return { path, report };
   });
 
-  await step("fusion-missing", async () => {
-    await exportPanel.getByRole("button", { name: "Open in Fusion" }).click();
-    await setup.waitFor({ timeout: 15_000 });
-    await record("fusion-missing");
-    const text = await setup.innerText();
-    run.check(
-      "without Fusion, Open in Fusion offers the add-in, with no error",
-      text.includes("Fusion isn't reachable.") &&
-        (await setup.getByRole("button", { name: "Download add-in" }).isVisible()) &&
-        (await exportPanel.getByRole("alert").count()) === 0,
-      { text },
-    );
-    return { text };
-  });
-
-  await step("addin-downloaded", async () => {
-    const path = await saved(() => setup.getByRole("button", { name: "Download add-in" }).click());
-    const entries = zipEntries(path);
-    const script = entries["CadsenseBridge/CadsenseBridge.py"] ?? "";
-    const addinApi = Number(/^API = (\d+)$/m.exec(script)?.[1]);
-    run.check(
-      "the add-in zip holds the CadsenseBridge folder, at the web app's API",
-      Object.keys(entries)
-        .filter((name) => !name.endsWith("/"))
-        .sort()
-        .join() ===
-        [
-          "CadsenseBridge/CadsenseBridge.manifest",
-          "CadsenseBridge/CadsenseBridge.py",
-          "CadsenseBridge/README.md",
-        ].join() && addinApi === webApi,
-      { path, entries: Object.keys(entries), addinApi, webApi },
-    );
-    return { path };
-  });
-
-  await step("fusion-outdated", async () => {
-    bridge.api = webApi - 1;
-    await setup.getByRole("button", { name: "Try again" }).click();
-    await setup.getByText("out of date").waitFor({ timeout: 15_000 });
-    run.check(
-      "an add-in from another version is asked to update, and gets no plate",
-      bridge.posts.length === 0,
-      { posts: bridge.posts.length },
-    );
-  });
-
-  await step("fusion-opened", async () => {
-    bridge.api = webApi;
-    await setup.getByRole("button", { name: "Try again" }).click();
-    await page.getByTestId("cad-dxf-fusion-opened").waitFor({ timeout: 30_000 });
-    await record("fusion-opened");
-    const posted = bridge.posts[0] as
-      | { api?: number; key?: string; plate?: { outline?: unknown[]; features?: unknown[] } }
-      | undefined;
-    NodeFS.writeFileSync(NodePath.join(out, "bridge.json"), JSON.stringify(bridge.posts, null, 2));
-    run.check(
-      "with the add-in, the plate's geometry goes to Fusion and the button marks it opened",
-      bridge.posts.length === 1 &&
-        posted?.api === webApi &&
-        !("key" in posted) &&
-        (posted.plate?.outline?.length ?? 0) > 2 &&
-        (posted.plate?.features?.length ?? 0) >= 1 &&
-        !("settings" in (posted as object)) &&
-        (await setup.count()) === 0,
-      { keys: Object.keys(posted ?? {}) },
-    );
-  });
-
   await step("group-exported", async (page) => {
     await page.getByRole("button", { name: /^Back to / }).click();
     await showModel();
@@ -408,7 +279,7 @@ await runE2e(out, async (run) => {
   const single = layouts.filter((entry) => !entry.step.startsWith("group"));
   const group = layouts.filter((entry) => entry.step.startsWith("group"));
   run.check(
-    "the preview and the warning do not move when Fusion answers or the plate changes",
+    "the preview and the warning do not move when the plate changes",
     single.every((entry) => same(entry.box, single[0]!.box)) &&
       group.every((entry) => same(entry.box, group[0]!.box)),
     { layouts },
