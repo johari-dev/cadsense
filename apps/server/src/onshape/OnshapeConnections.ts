@@ -62,7 +62,6 @@ import {
   type OnshapeAccessAsk,
   type OnshapeAccessChoice,
   type OnshapeAccessKind,
-  type OnshapeAccessDoubt,
   type OnshapeAccessUnavailable,
   type OnshapeBinaryReadResult,
   type OnshapeOperation,
@@ -91,8 +90,9 @@ type StoredCredentials = typeof StoredCredentials.Type;
 export const API_KEY_ACCESS_KIND = "api-key";
 /**
  * How long a document stays off an access after Onshape refused it that access's account part way
- * through an operation, while the project allows another access instead. Twelve hours, about a
- * working day:
+ * through an operation, while the project allows another access instead. Only for the holder that
+ * was refused (`OnshapeAccess.holder`): the same browser, signed in as the same account. Twelve
+ * hours, about a working day:
  *
  * - What refuses a tab part way (the signed-in user may view a shared document and not export
  *   it, or is another user than the key's owner) does not change by itself in minutes. Each time
@@ -225,10 +225,13 @@ export const onshapeAccessOrder = (
  * - An access that passes those checks can still be refused a later read: a tab's user may view a
  *   shared document and not export it. Such an operation fails, and without more the next one
  *   would pick the tab and fail again, for good. So a read Onshape refuses (401 or 403) part way
- *   is remembered for its document and the access's kind, and `begin` leaves that kind out for it
- *   while the project allows another, for `BROWSER_REFUSAL_MEMORY_MS` or until the set of relays
- *   changes. With nothing after it the access is still tried: its refusal is what the user must
- *   see. Nothing else is remembered. A 404, a 5xx, a timeout and a browser with no tab are no
+ *   is remembered for its document and the access's holder (`OnshapeAccess.holder`: for a
+ *   browser, that browser's relay and the account signed in there), and `begin` passes over an
+ *   access offered to that same holder while the project allows another, for
+ *   `BROWSER_REFUSAL_MEMORY_MS` or until the set of relays changes. It learns the holder from
+ *   the offer, so the browser is still asked who is signed in (one unmetered call), and another
+ *   account, or another browser, is asked again. With nothing after it the access is still
+ *   tried: its refusal is what the user must see. Nothing else is remembered. A 404, a 5xx, a timeout and a browser with no tab are no
  *   refusals of the account: the code cannot tell a 404 from a failed network call once it is an
  *   `OnshapeNetworkError`, callers carry on after one (the BOM read), and a key gets the same 404
  *   for a part that is gone.
@@ -366,15 +369,17 @@ export const make = Effect.gen(function* () {
    */
   const blockedUntilMs = new Map<string, number>();
   /**
-   * Documents Onshape refused an access part way through an operation, by access kind and
-   * document id: until when that is remembered, the browser session's change count it was learned
-   * under, and the account it was refused.
+   * Documents Onshape refused an access part way through an operation, by access kind, holder
+   * (`OnshapeAccess.holder`: for a browser its relay and account) and document id: until when
+   * that is remembered, the browser session's change count it was learned under, and the account
+   * it was refused.
    */
   const refusals = new Map<
     string,
     { readonly untilMs: number; readonly changes: number; readonly account: OnshapeAccount | null }
   >();
-  const refusalKey = (kind: string, documentId: string) => `${kind}\0${documentId}`;
+  const refusalKey = (access: Pick<OnshapeAccess, "kind" | "holder">, documentId: string) =>
+    JSON.stringify([access.kind, access.holder, documentId]);
 
   const cleanupRetryKey = (row: CredentialBlobRow) =>
     `${row.connectionId}:${row.credentialRevision}`;
@@ -706,15 +711,15 @@ export const make = Effect.gen(function* () {
       account: access.account,
     };
     for (const documentId of documentsOf(path, query))
-      refusals.set(refusalKey(access.kind, documentId), refusal);
+      refusals.set(refusalKey(access, documentId), refusal);
   });
 
   /**
-   * Whether Onshape refused an access of `kind` one of a read's documents, and that still counts:
+   * Whether Onshape refused `access`'s holder one of a read's documents, and that still counts:
    * the refusal, with the account it was refused, or none.
    */
   const refusedBefore = Effect.fn("OnshapeConnections.refusedBefore")(function* (
-    kind: string,
+    access: OnshapeAccess,
     path: string,
     query: string,
   ) {
@@ -722,7 +727,7 @@ export const make = Effect.gen(function* () {
     const changes = yield* browserSession.changes;
     let found: Option.Option<{ readonly account: OnshapeAccount | null }> = Option.none();
     for (const documentId of documentsOf(path, query)) {
-      const key = refusalKey(kind, documentId);
+      const key = refusalKey(access, documentId);
       const refusal = refusals.get(key);
       if (refusal === undefined) continue;
       if (refusal.untilMs > nowMs && refusal.changes === changes) found = Option.some(refusal);
@@ -822,6 +827,7 @@ export const make = Effect.gen(function* () {
   ): OnshapeAccess => ({
     kind: API_KEY_ACCESS_KIND,
     account: null,
+    holder: JSON.stringify([meter?.connectionId ?? null]),
     meter,
     fetchProfile: "metered",
     send: (outgoing) =>
@@ -1165,19 +1171,13 @@ export const make = Effect.gen(function* () {
                 : { account }),
             };
         };
-        // Onshape refused this kind the document part way through an earlier operation.
-        const before = yield* refusedBefore(choice.kind, input.path, input.query);
-        if (Option.isSome(before) && decideAccess("refused-before", hasNext) === "next") {
-          passOver("refused-before", before.value.account);
-          continue;
-        }
         // What an access is asked counts for the operation only if it then runs on it.
         let asked = 0;
         const attempt = yield* Effect.gen(function* (): Effect.fn.Return<
           | { readonly step: "served"; readonly access: OnshapeAccess; readonly body: unknown }
           | {
               readonly step: "next";
-              readonly doubt: OnshapeAccessDoubt;
+              readonly reason: OnshapeAccessUnavailable;
               readonly account: OnshapeAccount | null;
             }
           | {
@@ -1195,10 +1195,17 @@ export const make = Effect.gen(function* () {
             return { step: "fail", error: opened.failure, chosen: false, meter: null };
           const offer = opened.success;
           const meter = offer.access?.meter ?? null;
+          // Onshape refused the access's holder (this browser, as this account) the document
+          // part way through an earlier operation. Another holder is asked again.
+          if (offer.access !== null) {
+            const before = yield* refusedBefore(offer.access, input.path, input.query);
+            if (Option.isSome(before) && decideAccess("refused-before", hasNext) === "next")
+              return { step: "next", reason: "refused-before", account: before.value.account };
+          }
           if (offer.doubt !== null) {
             const step = decideAccess(offer.doubt.reason, hasNext);
             if (step === "next")
-              return { step, doubt: offer.doubt, account: offer.access?.account ?? null };
+              return { step, reason: offer.doubt.reason, account: offer.access?.account ?? null };
             if (step === "fail" || offer.access === null)
               return { step: "fail", error: offer.doubt.error, chosen: false, meter };
           }
@@ -1228,9 +1235,9 @@ export const make = Effect.gen(function* () {
           );
           if (Result.isSuccess(answer))
             return { step: "served", access, body: answer.success.body };
-          const doubt = { reason: doubtOf(answer.failure), error: answer.failure };
-          return decideAccess(doubt.reason, hasNext) === "next"
-            ? { step: "next", doubt, account: access.account }
+          const reason = doubtOf(answer.failure);
+          return decideAccess(reason, hasNext) === "next"
+            ? { step: "next", reason, account: access.account }
             : { step: "fail", error: answer.failure, chosen: true, meter };
         }).pipe(
           Effect.provideService(CadProgressReporter, {
@@ -1242,7 +1249,7 @@ export const make = Effect.gen(function* () {
           Effect.provideService(RemembersRefusals, false),
         );
         if (attempt.step === "next") {
-          passOver(attempt.doubt.reason, attempt.account);
+          passOver(attempt.reason, attempt.account);
           continue;
         }
         // The calls of the access the operation ran on, or failed on, are the operation's.

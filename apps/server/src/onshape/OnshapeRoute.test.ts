@@ -78,6 +78,13 @@
  * 47. A tab that says it is signed in and not as whom is bound to no account, so a sign-in as
  *     someone else part way is never noticed.
  *
+ * And an operation started from an extension page (`OnshapeInitiatingBrowser`), with two
+ * browser profiles or two people: it runs in the most recent browser as that account, whichever
+ * page started it; B's refusal sends it on to A's browser; a starting browser that is signed out,
+ * has no tab or has gone sends it to another browser instead of where the mode says; a sync
+ * forked from the request loses the starting browser. And a refusal remembered for A keeps B,
+ * or B's browser, off the document, or is forgotten while A is still signed in.
+ *
  * And the project's choice (`OnshapeProjectSource.accessMode`):
  *
  * 34. A "key only" project reads through a browser that could serve it.
@@ -127,10 +134,12 @@ import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Result from "effect/Result";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient } from "effect/unstable/http";
 
@@ -138,6 +147,7 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { CadProgressReporter, type OnshapeOperationRoute } from "../cad/CadOperationProgress.ts";
 import * as ServerConfig from "../config.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { OnshapeInitiatingBrowser } from "./OnshapeBrowserAccess.ts";
 import { onshapeBulkTessellationProfile } from "./OnshapeBulkAcquisition.ts";
 import * as OnshapeCadRoots from "./OnshapeCadRoots.ts";
 import * as OnshapeConnections from "./OnshapeConnections.ts";
@@ -265,7 +275,7 @@ const offer = (relay: { readonly socketPath: string; readonly secret: string }) 
   );
 
 it.layer(NodeServices.layer)("an API-key project", (it) => {
-  it.effect("runs through a tab that can read the document: unsigned and unmetered (1, 2)", () => {
+  it.effect("runs through a tab that can read the document: unsigned and unmetered", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -302,7 +312,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("fetches with the browser's profile on the tab, and the key's on the key (3)", () => {
+  it.effect("fetches with the browser's profile on the tab, and the key's on the key", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections, session } = yield* services;
@@ -335,7 +345,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
   }> = [
     { name: "no relay", browser: null, reason: "no-browser" },
     {
-      name: "a tab signed out of a private document (401)",
+      name: "a tab signed out of a private document",
       browser: { status: tab({ session: 204, document: 401 }) },
       reason: "signed-out",
     },
@@ -345,17 +355,17 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
       reason: "signed-out",
     },
     {
-      name: "a tab whose session Onshape refuses for this document (401)",
+      name: "a tab whose session Onshape refuses for this document",
       browser: { status: tab({ session: 200, document: 401 }) },
       reason: "refused",
     },
     {
-      name: "another Onshape user's tab, forbidden this document (403)",
+      name: "another Onshape user's tab, forbidden this document",
       browser: { status: tab({ session: 200, document: 403 }) },
       reason: "refused",
     },
     {
-      name: "another Onshape user's tab, shown no such document (404)",
+      name: "another Onshape user's tab, shown no such document",
       browser: { status: tab({ session: 200, document: 404 }) },
       reason: "failed",
     },
@@ -372,7 +382,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
     },
   ];
   for (const { name, browser, reason } of cannot)
-    it.effect(`runs on its key, signed and counted, with ${name} (4, 6)`, () => {
+    it.effect(`runs on its key, signed and counted, with ${name}`, () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
         const { connections, session } = yield* services;
@@ -413,60 +423,39 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
       }).pipe(Effect.provide(harness.layer));
     });
 
-  it.effect("goes to the next browser when the most recent has no Onshape tab (9)", () => {
+  it.effect("fails when its browser goes mid-operation, and decides again next time", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
-      const withTab = yield* fakeRelay(signedIn, { name: "with-tab" });
-      const withoutTab = yield* fakeRelay(200, { name: "without-tab", noTab: () => true });
+      const relay = yield* fakeRelay(signedIn);
       const saved = yield* connections.create(key);
-      yield* offer(withTab);
-      yield* offer(withoutTab);
-
-      const started = yield* connections.begin(firstRead(saved.connectionId));
-
+      yield* offer(relay);
+      const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
       assert.equal(started.fetchProfile, THROUGH_TAB);
-      assert.deepEqual(started.body, { via: "with-tab" });
+
+      yield* relay.close;
+      const json = yield* started.readJson(documentRead).pipe(Effect.asVoid, Effect.flip);
+      const binary = yield* started.readBinary(documentRead).pipe(Effect.flip);
+
+      // The failure says the browser went away. Nothing went to Onshape with the key.
+      for (const failure of [json, binary])
+        assert.deepEqual(
+          failure._tag === "OnshapeBrowserUnavailableError" && failure.reason,
+          "gone",
+        );
       assert.lengthOf(harness.direct, 1);
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+
+      const next = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+      assert.equal(next.fetchProfile, ON_KEY);
+      assert.deepEqual(
+        harness.reported.routes.map(({ route }) => route),
+        ["browser-session", "api-key"],
+      );
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect(
-    "fails when its browser goes mid-operation, and decides again next time (10, 11)",
-    () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const { connections } = yield* services;
-        const relay = yield* fakeRelay(signedIn);
-        const saved = yield* connections.create(key);
-        yield* offer(relay);
-        const started = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
-        assert.equal(started.fetchProfile, THROUGH_TAB);
-
-        yield* relay.close;
-        const json = yield* started.readJson(documentRead).pipe(Effect.asVoid, Effect.flip);
-        const binary = yield* started.readBinary(documentRead).pipe(Effect.flip);
-
-        // The failure says the browser went away. Nothing went to Onshape with the key.
-        for (const failure of [json, binary])
-          assert.deepEqual(
-            failure._tag === "OnshapeBrowserUnavailableError" && failure.reason,
-            "gone",
-          );
-        assert.lengthOf(harness.direct, 1);
-        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
-
-        const next = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
-        assert.equal(next.fetchProfile, ON_KEY);
-        assert.deepEqual(
-          harness.reported.routes.map(({ route }) => route),
-          ["browser-session", "api-key"],
-        );
-      }).pipe(Effect.provide(harness.layer));
-    },
-  );
-
-  it.effect("on an enterprise Onshape host never goes to a relay (13)", () => {
+  it.effect("on an enterprise Onshape host never goes to a relay", () => {
     const harness = makeHarness();
     const enterprise = "https://acme.onshape.com";
     return Effect.gen(function* () {
@@ -486,7 +475,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("on an enterprise Onshape host is key only, with no browser to pass over (13)", () => {
+  it.effect("on an enterprise Onshape host is key only, with no browser to pass over", () => {
     const harness = makeHarness();
     const enterprise = OnshapeConnectionHost.make("https://acme.onshape.com");
     return Effect.gen(function* () {
@@ -528,7 +517,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("has its catalog read by the route that was decided (16)", () => {
+  it.effect("has its catalog read by the route that was decided", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -572,7 +561,7 @@ it.layer(NodeServices.layer)("an API-key project", (it) => {
 it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
   const builtIn = firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
 
-  it.effect("with no browser, spends nothing on the one saved key and says what to do (7)", () => {
+  it.effect("with no browser, spends nothing on the one saved key and says what to do", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -592,7 +581,7 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("reads through a signed-out tab that can list the document, as before (8)", () => {
+  it.effect("reads through a signed-out tab that can list the document, as before", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -610,7 +599,7 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("with a signed-out tab and no saved key, keeps the advice to sign in (8)", () => {
+  it.effect("with a signed-out tab and no saved key, keeps the advice to sign in", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -621,7 +610,7 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("with a browser that has no Onshape tab and no saved key, says to open one (8)", () => {
+  it.effect("with a browser that has no Onshape tab and no saved key, says to open one", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -632,7 +621,7 @@ it.layer(NodeServices.layer)("a project made in the sidebar", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("with a signed-out tab and one saved key, reads through the tab (7)", () => {
+  it.effect("with a signed-out tab and one saved key, reads through the tab", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -686,13 +675,13 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
       browserOnly: "OnshapeBrowserUnavailableError",
     },
     {
-      name: "Onshape refused the signed-in tab this document (403)",
+      name: "Onshape refused the signed-in tab this document",
       browser: { status: tab({ session: 200, document: 403 }) },
       thenKey: { reason: "refused" },
       browserOnly: "OnshapeBrowserRefusedError",
     },
     {
-      name: "Onshape limited the tab (429)",
+      name: "Onshape limited the tab",
       browser: { status: tab({ session: 200, document: 429 }) },
       thenKey: { fails: "OnshapeRateLimitError" },
       browserOnly: "OnshapeRateLimitError",
@@ -712,7 +701,7 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
   });
 
   for (const { name, browser, thenKey, browserOnly } of rows) {
-    it.effect(`browser then key, ${name} (36)`, () => {
+    it.effect(`browser then key, ${name}`, () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
         const { connections } = yield* services;
@@ -740,7 +729,7 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
       }).pipe(Effect.provide(harness.layer));
     });
 
-    it.effect(`browser only, ${name} (37)`, () => {
+    it.effect(`browser only, ${name}`, () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
         const { connections } = yield* services;
@@ -759,7 +748,7 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
     });
   }
 
-  it.effect("browser only, the sign-in check timed out (37)", () => {
+  it.effect("browser only, the sign-in check timed out", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -784,7 +773,7 @@ it.layer(NodeServices.layer)("each reason the browser cannot serve, in each mode
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("a key that fails after the browser was passed over is the key's failure (38)", () => {
+  it.effect("a key that fails after the browser was passed over is the key's failure", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -819,7 +808,7 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
     }),
   });
 
-  it.effect("does not start an operation on a key whose limit is spent (39)", () => {
+  it.effect("does not start an operation on a key whose limit is spent", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -855,7 +844,7 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("stops an operation at the limit, before the call past it (40)", () => {
+  it.effect("stops an operation at the limit, before the call past it", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -871,7 +860,7 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("lets operations at once spend no more than the limit together (41)", () => {
+  it.effect("lets operations at once spend no more than the limit together", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -899,7 +888,7 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("gives back a call Onshape does not bill (42)", () => {
+  it.effect("gives back a call Onshape does not bill", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -918,7 +907,7 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("leaves the browser route open, and without a browser says what to do (43)", () => {
+  it.effect("leaves the browser route open, and without a browser says what to do", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections, session } = yield* services;
@@ -947,30 +936,27 @@ it.layer(NodeServices.layer)("a key's yearly limit", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect(
-    "counts the key's calls on the key, and the tab's never, across a fallback (44)",
-    () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const { connections } = yield* services;
-        // Signed in, and refused this document: the operation goes on to the key.
-        const relay = yield* fakeRelay(tab({ session: 200, document: 403 }));
-        const saved = yield* connections.create(key);
-        yield* offer(relay);
+  it.effect("counts the key's calls on the key, and the tab's never, across a fallback", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      // Signed in, and refused this document: the operation goes on to the key.
+      const relay = yield* fakeRelay(tab({ session: 200, document: 403 }));
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
 
-        const operation = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
-        yield* harness.tracked(operation.readJson(documentRead));
+      const operation = yield* harness.tracked(connections.begin(firstRead(saved.connectionId)));
+      yield* harness.tracked(operation.readJson(documentRead));
 
-        assert.equal(operation.fetchProfile, ON_KEY);
-        // The verification, the first read and one more, all on the key.
-        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 3);
-        // The tab's sign-in check counts on the browser's own row, and not for the operation.
-        assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 1);
-        assert.equal(harness.reported.apiCalls, 2);
-        assert.lengthOf(relay.calls, 2);
-      }).pipe(Effect.provide(harness.layer));
-    },
-  );
+      assert.equal(operation.fetchProfile, ON_KEY);
+      // The verification, the first read and one more, all on the key.
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 3);
+      // The tab's sign-in check counts on the browser's own row, and not for the operation.
+      assert.equal((yield* connections.apiUsage(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)).used, 1);
+      assert.equal(harness.reported.apiCalls, 2);
+      assert.lengthOf(relay.calls, 2);
+    }).pipe(Effect.provide(harness.layer));
+  });
 });
 
 it.layer(NodeServices.layer)("a key that fails before it is chosen", (it) => {
@@ -982,34 +968,31 @@ it.layer(NodeServices.layer)("a key that fails before it is chosen", (it) => {
       body: (call) => (call.url === SESSIONINFO_URL ? ADA : { via: "relay" }),
     });
 
-  it.effect(
-    "its budget spent: the outcome names the key, and why the browser was passed (45)",
-    () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const { connections } = yield* services;
-        const saved = yield* connections.create(key);
-        yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 1 });
-        yield* offer(yield* refusing());
+  it.effect("its budget spent: the outcome names the key, and why the browser was passed", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      yield* connections.setApiLimit({ connectionId: saved.connectionId, limit: 1 });
+      yield* offer(yield* refusing());
 
-        const failure = yield* harness
-          .tracked(connections.begin(firstRead(saved.connectionId)))
-          .pipe(Effect.flip);
+      const failure = yield* harness
+        .tracked(connections.begin(firstRead(saved.connectionId)))
+        .pipe(Effect.flip);
 
-        assert.equal(failure._tag, "OnshapeApiBudgetError");
-        // Not the browser: the key, not chosen, and the browser passed over with its account.
-        assert.deepEqual(harness.reported.routes.at(-1), {
-          chosen: false,
-          connectionId: saved.connectionId,
-          connectionName: key.name,
-          fallback: { from: "browser-session", reason: "refused", account: ADA },
-        });
-        assert.lengthOf(harness.direct, 1);
-      }).pipe(Effect.provide(harness.layer));
-    },
-  );
+      assert.equal(failure._tag, "OnshapeApiBudgetError");
+      // Not the browser: the key, not chosen, and the browser passed over with its account.
+      assert.deepEqual(harness.reported.routes.at(-1), {
+        chosen: false,
+        connectionId: saved.connectionId,
+        connectionName: key.name,
+        fallback: { from: "browser-session", reason: "refused", account: ADA },
+      });
+      assert.lengthOf(harness.direct, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
 
-  it.effect("in its wait, with no browser: the outcome names the key, not chosen (45)", () => {
+  it.effect("in its wait, with no browser: the outcome names the key, not chosen", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1034,7 +1017,7 @@ it.layer(NodeServices.layer)("a key that fails before it is chosen", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("removed: the outcome still says why the browser was passed over (45)", () => {
+  it.effect("removed: the outcome still says why the browser was passed over", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1062,7 +1045,7 @@ it.layer(NodeServices.layer)("the project's choice of access", (it) => {
     order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode, host: HOST }),
   });
 
-  it.effect("key only: never asks a browser that could serve it (34)", () => {
+  it.effect("key only: never asks a browser that could serve it", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1078,7 +1061,7 @@ it.layer(NodeServices.layer)("the project's choice of access", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("browser then key: falls back to the key it names, and no other (35)", () => {
+  it.effect("browser then key: falls back to the key it names, and no other", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1123,7 +1106,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       return failure._tag;
     });
 
-  it.effect("fails once through the tab, then runs on the key, counted (17)", () => {
+  it.effect("fails once through the tab, then runs on the key, counted", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1137,8 +1120,12 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
 
       assert.equal(started.fetchProfile, ON_KEY);
       assert.deepEqual(started.body, { via: "api-key" });
-      // The tab is not asked again, and the key's read is signed and counted.
-      assert.lengthOf(relay.calls, tabCalls);
+      // The tab is asked who it is, as the refusal is for that account, and nothing about the
+      // document. The key's read is signed and counted.
+      assert.deepEqual(
+        relay.calls.slice(tabCalls).map((call) => call.url),
+        [SESSIONINFO_URL],
+      );
       assert.match(harness.direct.at(-1)!.authorization ?? "", /^On access:HmacSHA256:/);
       assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 2);
       // The fallback is recorded, never silent.
@@ -1154,7 +1141,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("remembers a 401 as it does a 403 (17)", () => {
+  it.effect("remembers a 401 as it does a 403", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1170,7 +1157,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     ["Onshape answers 500", 500, "OnshapeNetworkError"],
     ["one part answers 404", 404, "OnshapeNetworkError"],
   ] as const)
-    it.effect(`stays on the tab when ${name}, which is no refusal (18)`, () => {
+    it.effect(`stays on the tab when ${name}, which is no refusal`, () => {
       const harness = makeHarness();
       return Effect.gen(function* () {
         const { connections } = yield* services;
@@ -1183,7 +1170,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
       }).pipe(Effect.provide(harness.layer));
     });
 
-  it.effect("stays on the tab when the browser lost its Onshape tab part way (18)", () => {
+  it.effect("stays on the tab when the browser lost its Onshape tab part way", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1201,7 +1188,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is still tried through the tab when there is no key to use instead (19)", () => {
+  it.effect("is still tried through the tab when there is no key to use instead", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const relay = yield* fakeRelay(noGeometry(() => 403));
@@ -1216,7 +1203,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is tried through the tab again once the time has passed (20)", () => {
+  it.effect("is tried through the tab again once the time has passed", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1233,7 +1220,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is tried through the tab again once a browser registers (20)", () => {
+  it.effect("is tried through the tab again once a browser registers", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1249,7 +1236,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("leaves another document on the tab (21)", () => {
+  it.effect("leaves another document on the tab", () => {
     const harness = makeHarness();
     const other = "9".repeat(24);
     return Effect.gen(function* () {
@@ -1266,7 +1253,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is remembered when the part that was refused is a linked document's (22)", () => {
+  it.effect("is remembered when the part that was refused is a linked document's", () => {
     const harness = makeHarness();
     const linked = "8".repeat(24);
     return Effect.gen(function* () {
@@ -1282,7 +1269,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is not remembered for a refusal of its first read (23)", () => {
+  it.effect("is not remembered for a refusal of its first read", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1300,7 +1287,7 @@ it.layer(NodeServices.layer)("a document the tab is refused part way through", (
 });
 
 it.layer(NodeServices.layer)("a tab that does not answer the sign-in check", (it) => {
-  it.effect("is given 5 seconds, and then the operation runs on the key (27)", () => {
+  it.effect("is given 5 seconds, and then the operation runs on the key", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1331,7 +1318,7 @@ it.layer(NodeServices.layer)("a tab that does not answer the sign-in check", (it
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("is waited for while it is only slow (28)", () => {
+  it.effect("is waited for while it is only slow", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1358,44 +1345,41 @@ it.layer(NodeServices.layer)("a tab that does not answer the sign-in check", (it
 it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
   // The fake relay answers every call with `Retry-After: 7`.
 
-  it.effect(
-    "through the tab fails with the time to wait, spends no key, and waits it out (24, 26)",
-    () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const { connections } = yield* services;
-        let document = 429;
-        const relay = yield* fakeRelay((call) => (call.url === SESSIONINFO_URL ? 200 : document));
-        const saved = yield* connections.create(key);
-        yield* offer(relay);
+  it.effect("through the tab fails with the time to wait, spends no key, and waits it out", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      let document = 429;
+      const relay = yield* fakeRelay((call) => (call.url === SESSIONINFO_URL ? 200 : document));
+      const saved = yield* connections.create(key);
+      yield* offer(relay);
 
-        // The tab's first read is limited: the operation fails, and says how long to wait.
-        const first = yield* harness
-          .tracked(connections.begin(firstRead(saved.connectionId)))
-          .pipe(Effect.flip);
-        assert.deepEqual(
-          first._tag === "OnshapeRateLimitError" && [first.retryAfterSeconds, first.route],
-          [7, "browser-session"],
-        );
-        assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
-        assert.lengthOf(relay.calls, 2);
+      // The tab's first read is limited: the operation fails, and says how long to wait.
+      const first = yield* harness
+        .tracked(connections.begin(firstRead(saved.connectionId)))
+        .pipe(Effect.flip);
+      assert.deepEqual(
+        first._tag === "OnshapeRateLimitError" && [first.retryAfterSeconds, first.route],
+        [7, "browser-session"],
+      );
+      assert.equal((yield* connections.apiUsage(saved.connectionId)).used, 1);
+      assert.lengthOf(relay.calls, 2);
 
-        // Until the tab's Retry-After has passed it is not asked at all, and no key is spent.
-        document = 200;
-        yield* TestClock.adjust("2 seconds");
-        const second = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
-        assert.equal(second._tag === "OnshapeRateLimitError" && second.retryAfterSeconds, 5);
-        assert.lengthOf(relay.calls, 2);
-        assert.lengthOf(harness.direct, 1);
+      // Until the tab's Retry-After has passed it is not asked at all, and no key is spent.
+      document = 200;
+      yield* TestClock.adjust("2 seconds");
+      const second = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+      assert.equal(second._tag === "OnshapeRateLimitError" && second.retryAfterSeconds, 5);
+      assert.lengthOf(relay.calls, 2);
+      assert.lengthOf(harness.direct, 1);
 
-        yield* TestClock.adjust("5 seconds");
-        const third = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(third.fetchProfile, THROUGH_TAB);
-      }).pipe(Effect.provide(harness.layer));
-    },
-  );
+      yield* TestClock.adjust("5 seconds");
+      const third = yield* connections.begin(firstRead(saved.connectionId));
+      assert.equal(third.fetchProfile, THROUGH_TAB);
+    }).pipe(Effect.provide(harness.layer));
+  });
 
-  it.effect("through the tab, with no key to use, says so with the time to wait (24)", () => {
+  it.effect("through the tab, with no key to use, says so with the time to wait", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1410,59 +1394,88 @@ it.layer(NodeServices.layer)("a route Onshape limits", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect(
-    "on the key leaves the tab free, and the key alone until its time is up (25, 26)",
-    () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const { connections, session } = yield* services;
-        const relay = yield* fakeRelay(signedIn);
-        const saved = yield* connections.create(key);
+  it.effect("on the key leaves the tab free, and the key alone until its time is up", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections, session } = yield* services;
+      const relay = yield* fakeRelay(signedIn);
+      const saved = yield* connections.create(key);
 
-        // No browser yet: the operation runs on the key, which Onshape limits for 30 seconds.
-        harness.state.directStatus = 429;
-        harness.state.directRetryAfter = "30";
-        const limited = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
-        assert.equal(limited._tag, "OnshapeRateLimitError");
-        const keyCalls = harness.direct.length;
+      // No browser yet: the operation runs on the key, which Onshape limits for 30 seconds.
+      harness.state.directStatus = 429;
+      harness.state.directRetryAfter = "30";
+      const limited = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+      assert.equal(limited._tag, "OnshapeRateLimitError");
+      const keyCalls = harness.direct.length;
 
-        // A browser arrives. Its tab is under no limit.
-        harness.state.directStatus = 200;
-        yield* offer(relay);
-        const throughTab = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(throughTab.fetchProfile, THROUGH_TAB);
-        assert.deepEqual(throughTab.body, { via: "relay" });
+      // A browser arrives. Its tab is under no limit.
+      harness.state.directStatus = 200;
+      yield* offer(relay);
+      const throughTab = yield* connections.begin(firstRead(saved.connectionId));
+      assert.equal(throughTab.fetchProfile, THROUGH_TAB);
+      assert.deepEqual(throughTab.body, { via: "relay" });
 
-        // The key itself is still left alone: a read on it fails without a call.
-        yield* session.remove(relay.socketPath);
-        const still = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
-        assert.equal(still._tag, "OnshapeRateLimitError");
-        assert.lengthOf(harness.direct, keyCalls);
+      // The key itself is still left alone: a read on it fails without a call.
+      yield* session.remove(relay.socketPath);
+      const still = yield* connections.begin(firstRead(saved.connectionId)).pipe(Effect.flip);
+      assert.equal(still._tag, "OnshapeRateLimitError");
+      assert.lengthOf(harness.direct, keyCalls);
 
-        yield* TestClock.adjust("30 seconds");
-        const after = yield* connections.begin(firstRead(saved.connectionId));
-        assert.equal(after.fetchProfile, ON_KEY);
-      }).pipe(Effect.provide(harness.layer));
-    },
-  );
+      yield* TestClock.adjust("30 seconds");
+      const after = yield* connections.begin(firstRead(saved.connectionId));
+      assert.equal(after.fetchProfile, ON_KEY);
+    }).pipe(Effect.provide(harness.layer));
+  });
 });
 
 it.layer(NodeServices.layer)("an operation through the browser", (it) => {
   const ADA = { id: "ada-onshape-id", name: "Ada Lovelace", email: "ada@example.com" };
-  /** A browser's tab signed in as `user()`, which answers `sessioninfo` as Onshape does. */
-  const browser = (user: () => typeof ADA | null, options?: Parameters<typeof fakeRelay>[1]) =>
-    fakeRelay((call) => (call.url === SESSIONINFO_URL && user() === null ? 204 : 200), {
-      ...options,
+  const GRACE = { id: "grace-onshape-id", name: "Grace Hopper", email: "grace@example.com" };
+  type Account = typeof ADA;
+  /**
+   * A browser's tab signed in as `user()`, which answers `sessioninfo` as Onshape does. Onshape
+   * lets it read the document while `reads(user)`, and its geometry while `geometry(user)`, and
+   * otherwise answers 401 signed out and 403 signed in.
+   */
+  const browser = (
+    user: () => Account | null,
+    options: Parameters<typeof relayAt>[1] & {
+      readonly reads?: (user: Account | null) => boolean;
+      readonly geometry?: (user: Account | null) => boolean;
+    } = {},
+  ) => {
+    const { reads, geometry, ...relay } = options;
+    const allowed = (call: FakeRelayCall) =>
+      (reads?.(user()) ?? true) && (!call.url.includes("/gltf") || (geometry?.(user()) ?? true));
+    const status = (call: FakeRelayCall) => {
+      if (call.url === SESSIONINFO_URL) return user() === null ? 204 : 200;
+      if (allowed(call)) return 200;
+      return user() === null ? 401 : 403;
+    };
+    return relayAt(status, {
+      ...relay,
       user: () => user()?.id ?? null,
       body: (call) =>
-        call.url === SESSIONINFO_URL ? (user() ?? {}) : { via: options?.name ?? "relay" },
+        call.url === SESSIONINFO_URL ? (user() ?? {}) : { via: options.name ?? "relay" },
     });
+  };
+  /** Runs `effect` as a request from the page whose host owns `relay`, or from the desktop. */
+  const from =
+    (relay: { readonly id: string } | null) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, OnshapeInitiatingBrowser, relay?.id ?? null);
+  const inMode = (accessMode: OnshapeAccessMode, connectionId: OnshapeConnectionId) => ({
+    ...firstRead(connectionId),
+    order: OnshapeConnections.onshapeAccessOrder({ connectionId, accessMode, host: HOST }),
+  });
+  const builtIn = firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID);
+  const onlyAda = (user: Account | null) => user?.id === ADA.id;
   const geometryRead = {
     path: `/api/v17/partstudios/d/${DOCUMENT_ID}/m/${"e".repeat(24)}/e/${"f".repeat(24)}/gltf`,
     query: "",
   };
 
-  it.effect("runs in one browser only, and records the account it ran as (29, 32)", () => {
+  it.effect("runs in one browser only, and records the account it ran as", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1501,7 +1514,7 @@ it.layer(NodeServices.layer)("an operation through the browser", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("fails when its browser goes, and never goes on in another or on the key (30)", () => {
+  it.effect("fails when its browser goes, and never goes on in another or on the key", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1527,7 +1540,7 @@ it.layer(NodeServices.layer)("an operation through the browser", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("fails when its browser signs in as someone else, and makes no call (31)", () => {
+  it.effect("fails when its browser signs in as someone else, and makes no call", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1551,66 +1564,193 @@ it.layer(NodeServices.layer)("an operation through the browser", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("asks an older browser when the newest does not answer in time (46)", () => {
+  for (const last of ["ada", "grace"] as const)
+    it.effect(`started from a page, runs in that page's browser, ${last} registered last`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        const ada = yield* browser(() => ADA, { name: "ada" });
+        const grace = yield* browser(() => GRACE, { name: "grace" });
+        for (const relay of last === "ada" ? [grace, ada] : [ada, grace]) yield* offer(relay);
+
+        const byAda = yield* harness.tracked(from(ada)(connections.begin(builtIn)));
+        const byGrace = yield* harness.tracked(from(grace)(connections.begin(builtIn)));
+
+        assert.deepEqual(byAda.body, { via: "ada" });
+        assert.deepEqual(byGrace.body, { via: "grace" });
+        assert.deepEqual(
+          harness.reported.routes.map((route) => route.account),
+          [ADA, GRACE],
+        );
+        // Each browser was asked who it is and the first read, for its own operation only.
+        assert.lengthOf(ada.calls, 2);
+        assert.lengthOf(grace.calls, 2);
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+  it.effect("started from a page, is refused what only another browser's account can read", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      const ada = yield* browser(() => ADA, { name: "ada", reads: onlyAda });
+      const grace = yield* browser(() => GRACE, { name: "grace", reads: onlyAda });
+      yield* offer(grace);
+      yield* offer(ada);
+
+      const browserOnly = yield* from(grace)(
+        connections.begin(inMode("browser-only", saved.connectionId)),
+      ).pipe(Effect.flip);
+      const thenKey = yield* harness.tracked(
+        from(grace)(connections.begin(inMode("browser-then-key", saved.connectionId))),
+      );
+
+      assert.equal(browserOnly._tag, "OnshapeBrowserRefusedError");
+      assert.deepEqual(
+        browserOnly._tag === "OnshapeBrowserRefusedError" && browserOnly.account,
+        GRACE,
+      );
+      assert.equal(thenKey.fetchProfile, ON_KEY);
+      assert.deepEqual(harness.reported.routes.at(-1)?.fallback, {
+        from: "browser-session",
+        reason: "refused",
+        account: GRACE,
+      });
+      // Ada's browser was never asked, not even who it is.
+      assert.lengthOf(ada.calls, 0);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  const startingStates = [
+    {
+      name: "signed out",
+      user: null,
+      noTab: false,
+      gone: false,
+      reason: "signed-out",
+      // Used with nothing after it: its refusal is what tells the user to sign in.
+      browserOnly: "OnshapeBrowserRefusedError",
+    },
+    {
+      name: "without a tab",
+      user: GRACE,
+      noTab: true,
+      gone: false,
+      reason: "no-tab",
+      browserOnly: "OnshapeResponseError",
+    },
+    {
+      name: "gone",
+      user: GRACE,
+      noTab: false,
+      gone: true,
+      reason: "gone",
+      browserOnly: "OnshapeBrowserUnavailableError",
+    },
+  ] as const;
+  for (const starting of startingStates)
+    it.effect(`started from a page whose browser is ${starting.name}, follows the mode`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        const saved = yield* connections.create(key);
+        const ada = yield* browser(() => ADA, { name: "ada", reads: onlyAda });
+        const started = yield* browser(() => starting.user, {
+          name: "started",
+          reads: onlyAda,
+          noTab: () => starting.noTab,
+        });
+        yield* offer(started);
+        yield* offer(ada);
+        if (starting.gone) yield* started.close;
+
+        const browserOnly = yield* from(started)(
+          connections.begin(inMode("browser-only", saved.connectionId)),
+        ).pipe(Effect.flip);
+        const thenKey = yield* harness.tracked(
+          from(started)(connections.begin(inMode("browser-then-key", saved.connectionId))),
+        );
+
+        assert.equal(browserOnly._tag, starting.browserOnly);
+        assert.equal(thenKey.fetchProfile, ON_KEY);
+        assert.equal(harness.reported.routes.at(-1)?.fallback?.reason, starting.reason);
+        assert.lengthOf(ada.calls, 0);
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+  it.effect("started from a page, keeps its browser in a job forked from the request", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const grace = yield* browser(() => GRACE, { name: "grace" });
+      const ada = yield* browser(() => ADA, { name: "ada" });
+      yield* offer(grace);
+      yield* offer(ada);
+      // As `CadUserOperations.start` runs a sync: in a scope that outlives the request.
+      const jobs = yield* Scope.make();
+
+      const job = yield* from(grace)(Effect.forkIn(connections.begin(builtIn), jobs));
+      const operation = yield* Fiber.join(job);
+      yield* Scope.close(jobs, Exit.void);
+
+      assert.deepEqual(operation.body, { via: "grace" });
+      assert.lengthOf(ada.calls, 0);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("started from the desktop, takes the most recent browser that is signed in", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
       const asked = yield* Deferred.make<void>();
       const answer = Promise.withResolvers<void>();
       const older = yield* browser(() => ADA, { name: "older" });
+      const signedOut = yield* browser(() => null, { name: "signed-out" });
+      const failing = yield* fakeRelay(500, { name: "failing" });
+      const noTab = yield* browser(() => ADA, { name: "no-tab", noTab: () => true });
       const slow = yield* browser(() => ADA, {
         name: "slow",
         slow: { asked, answer: answer.promise },
       });
-      yield* offer(older);
-      yield* offer(slow);
+      for (const relay of [older, signedOut, failing, noTab, slow]) yield* offer(relay);
 
       const pending = yield* harness
-        .tracked(connections.begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)))
+        .tracked(from(null)(connections.begin(builtIn)))
         .pipe(Effect.forkChild);
       yield* Deferred.await(asked);
       yield* TestClock.adjust("5 seconds");
       const operation = yield* Fiber.join(pending);
 
+      // Past one too slow, one with no tab, one that fails and one signed out.
       assert.deepEqual(operation.body, { via: "older" });
       assert.deepEqual(harness.reported.routes.at(-1)?.account, ADA);
+      for (const passed of [signedOut, failing])
+        assert.deepEqual(
+          passed.calls.map((call) => call.url),
+          [SESSIONINFO_URL],
+        );
       answer.resolve();
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("asks an older browser when the newest answers with an error (46)", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const { connections } = yield* services;
-      const older = yield* browser(() => ADA, { name: "older" });
-      const failing = yield* fakeRelay(500, { name: "failing" });
-      yield* offer(older);
-      yield* offer(failing);
+  it.effect(
+    "started from the desktop with no browser signed in, fails with the newest's doubt",
+    () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const { connections } = yield* services;
+        yield* offer(yield* fakeRelay(200, { name: "no-tab", noTab: () => true }));
+        yield* offer(yield* fakeRelay(500, { name: "failing" }));
 
-      const operation = yield* connections.begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID));
+        const failure = yield* from(null)(connections.begin(builtIn)).pipe(Effect.flip);
 
-      assert.deepEqual(operation.body, { via: "older" });
-      assert.lengthOf(failing.calls, 1);
-    }).pipe(Effect.provide(harness.layer));
-  });
+        // The newest browser's error, not the older one's missing tab.
+        assert.equal(failure._tag, "OnshapeNetworkError");
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 
-  it.effect("fails with the first browser's doubt when no browser is signed in (46)", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const { connections } = yield* services;
-      yield* offer(yield* fakeRelay(200, { name: "no-tab", noTab: () => true }));
-      yield* offer(yield* fakeRelay(500, { name: "failing" }));
-
-      const failure = yield* connections
-        .begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
-        .pipe(Effect.flip);
-
-      // The newest browser's error, not the older one's missing tab.
-      assert.equal(failure._tag, "OnshapeNetworkError");
-    }).pipe(Effect.provide(harness.layer));
-  });
-
-  it.effect("does not take a sign-in that names no account for one (47)", () => {
+  it.effect("does not take a sign-in that names no account for one", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
@@ -1618,9 +1758,7 @@ it.layer(NodeServices.layer)("an operation through the browser", (it) => {
       const nameless = yield* relayAt(signedIn, { name: "nameless" });
       yield* offer(nameless);
 
-      const failure = yield* connections
-        .begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID))
-        .pipe(Effect.flip);
+      const failure = yield* from(nameless)(connections.begin(builtIn)).pipe(Effect.flip);
 
       assert.equal(failure._tag, "OnshapeNetworkError");
       // Only the sign-in check reached the tab.
@@ -1631,26 +1769,60 @@ it.layer(NodeServices.layer)("an operation through the browser", (it) => {
     }).pipe(Effect.provide(harness.layer));
   });
 
-  it.effect("chooses a signed-in browser over a signed-out one (33)", () => {
+  it.effect("remembers a refusal for the account refused, not the next one", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections } = yield* services;
-      const signedIn = yield* browser(() => ADA, { name: "signed-in" });
-      const signedOut = yield* browser(() => null, { name: "signed-out" });
-      yield* offer(signedIn);
-      yield* offer(signedOut);
+      const saved = yield* connections.create(key);
+      // Ada may read the geometry and Grace may not: Grace is refused part way.
+      let user: Account = GRACE;
+      const relay = yield* browser(() => user, { geometry: onlyAda });
+      yield* offer(relay);
+      const started = yield* from(relay)(connections.begin(firstRead(saved.connectionId)));
+      assert.equal(started.fetchProfile, THROUGH_TAB);
+      const failure = yield* started.readBinary(geometryRead).pipe(Effect.flip);
+      assert.equal(failure._tag, "OnshapeBrowserRefusedError");
 
-      const operation = yield* harness.tracked(
-        connections.begin(firstRead(BROWSER_SESSION_ONSHAPE_CONNECTION_ID)),
+      // Still Grace: the key, and the tab is asked who it is and nothing about the document.
+      const calls = relay.calls.length;
+      const again = yield* harness.tracked(
+        from(relay)(connections.begin(firstRead(saved.connectionId))),
       );
-
-      assert.deepEqual(operation.body, { via: "signed-in" });
-      // The signed-out browser was asked who it is, and nothing else.
+      assert.equal(again.fetchProfile, ON_KEY);
+      assert.deepEqual(harness.reported.routes.at(-1)?.fallback, {
+        from: "browser-session",
+        reason: "refused-before",
+        account: GRACE,
+      });
       assert.deepEqual(
-        signedOut.calls.map((call) => call.url),
+        relay.calls.slice(calls).map((call) => call.url),
         [SESSIONINFO_URL],
       );
-      assert.deepEqual(harness.reported.routes.at(-1)?.account, ADA);
+
+      // The browser signs in as Ada, who may: through the tab at once.
+      user = ADA;
+      const asAda = yield* from(relay)(connections.begin(firstRead(saved.connectionId)));
+      assert.equal(asAda.fetchProfile, THROUGH_TAB);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.effect("keeps another browser's account on the tab after one is refused", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { connections } = yield* services;
+      const saved = yield* connections.create(key);
+      const ada = yield* browser(() => ADA, { name: "ada", geometry: onlyAda });
+      const grace = yield* browser(() => GRACE, { name: "grace", geometry: onlyAda });
+      yield* offer(ada);
+      yield* offer(grace);
+      const refused = yield* from(grace)(connections.begin(firstRead(saved.connectionId)));
+      yield* refused.readBinary(geometryRead).pipe(Effect.flip);
+
+      const byAda = yield* from(ada)(connections.begin(firstRead(saved.connectionId)));
+      const byGrace = yield* from(grace)(connections.begin(firstRead(saved.connectionId)));
+
+      assert.deepEqual(byAda.body, { via: "ada" });
+      assert.equal(byGrace.fetchProfile, ON_KEY);
     }).pipe(Effect.provide(harness.layer));
   });
 });
@@ -1662,7 +1834,7 @@ it.layer(NodeServices.layer)("the built-in connection, as relays come and go", (
     ),
   );
 
-  it.effect("is listed exactly while the server holds a relay (12)", () => {
+  it.effect("is listed exactly while the server holds a relay", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const { connections, session } = yield* services;
@@ -1688,7 +1860,7 @@ it.layer(NodeServices.layer)("the built-in connection, as relays come and go", (
 });
 
 it.layer(NodeServices.layer)("a relay's secret", (it) => {
-  it.effect("reaches no log line and no error (15)", () => {
+  it.effect("reaches no log line and no error", () => {
     const harness = makeHarness();
     const secret = "the-secret-of-a-second-relay";
     return Effect.gen(function* () {
