@@ -4,11 +4,11 @@ import {
   getProjectFaviconCacheKey,
   isProjectFaviconFallbackUrl,
 } from "@cadsense/shared/projectFavicon";
-import { FolderIcon } from "~/lib/icons";
+import { FolderIcon } from "@cadsense/ui/icons";
 import type { ComponentType } from "react";
 import { useState } from "react";
 import { useAssetUrlState } from "../assets/assetUrls";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 const loadedProjectFaviconSrcs = new Map<string, string>();
 

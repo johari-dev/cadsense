@@ -5,7 +5,7 @@ import {
 } from "@cadsense/contracts";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 const count = new Intl.NumberFormat();
 const calls = (value: number) => `${count.format(value)} API ${value === 1 ? "call" : "calls"}`;

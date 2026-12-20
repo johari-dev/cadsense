@@ -6,10 +6,10 @@ import {
 } from "@cadsense/contracts";
 import * as Schema from "effect/Schema";
 import { createCadBrowserPool } from "./CadBrowserWorkers";
-import { CadRendererError } from "./CadRendererError";
+import { CadRendererError } from "@cadsense/cad-viewer/CadRendererError";
 import { cadDiagnostics } from "./CadDiagnostics";
 import { isCadMemoryConstrained } from "./CadMemoryPolicy";
-import { readCadAppearance } from "./CadAppearance";
+import { readCadAppearance } from "@cadsense/cad-viewer/CadAppearance";
 const decodePayload = Schema.decodeUnknownSync(CadRenderPayload);
 
 /** The host outlives routed threads. Only two jobs may load manifests or render at once. */

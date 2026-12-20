@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/unstable/reactivity/AsyncResult";
 import { Atom } from "effect/unstable/reactivity";
+import { platform } from "../platform";
 
 type DesktopUpdateBridge = Pick<DesktopBridge, "getUpdateState" | "onUpdateState">;
 
@@ -24,7 +25,7 @@ export class DesktopUpdateStateReadError extends Schema.TaggedErrorClass<Desktop
 }
 
 function getDesktopUpdateBridge(): DesktopUpdateBridge | undefined {
-  return typeof window === "undefined" ? undefined : window.desktopBridge;
+  return platform.desktop?.updates;
 }
 
 export function createDesktopUpdateStateAtom(getBridge: () => DesktopUpdateBridge | undefined) {

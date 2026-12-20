@@ -1,4 +1,6 @@
 import {
+  isBrowserSessionConnectionId,
+  type OnshapeConnectionId,
   MAX_ONSHAPE_ACCESS_KEY_ID_LENGTH,
   MAX_ONSHAPE_CONNECTION_HOST_LENGTH,
   MAX_ONSHAPE_CONNECTION_NAME_LENGTH,
@@ -7,6 +9,45 @@ import {
 import * as Predicate from "effect/Predicate";
 
 export const DEFAULT_ONSHAPE_HOST = "cad.onshape.com";
+
+/** The changes Settings can make to one connection. Each one names its editor or pending key. */
+export type OnshapeConnectionAction = "rename" | "limit" | "replace" | "remove";
+const SAVED_CONNECTION_ACTIONS: readonly OnshapeConnectionAction[] = [
+  "rename",
+  "limit",
+  "replace",
+  "remove",
+];
+
+/** The one line that stands in for the actions of the built-in browser session connection. */
+export const BROWSER_SESSION_CONNECTION_NOTE =
+  "Uses your Onshape sign-in through the browser extension.";
+
+/**
+ * What a connection's row offers. A saved API-key connection offers every action and no note.
+ * The built-in browser session connection offers none, because the server refuses each one with
+ * `OnshapeBuiltInConnectionError`, and shows `note` in their place. The project connection picker
+ * shows the same `note` under a selected built-in connection.
+ */
+export function onshapeConnectionRow(connectionId: OnshapeConnectionId): {
+  readonly actions: readonly OnshapeConnectionAction[];
+  readonly note: string | null;
+} {
+  return isBrowserSessionConnectionId(connectionId)
+    ? { actions: [], note: BROWSER_SESSION_CONNECTION_NOTE }
+    : { actions: SAVED_CONNECTION_ACTIONS, note: null };
+}
+
+/**
+ * What a project says when the connection it names is not in the list for its host. The built-in
+ * connection is absent whenever the server has no browser extension relay, so the project then
+ * needs the extension or a saved connection.
+ */
+export function missingOnshapeProjectConnectionMessage(connectionId: OnshapeConnectionId): string {
+  return isBrowserSessionConnectionId(connectionId)
+    ? "This project uses your Onshape sign-in through the browser extension. Existing CAD stays available offline. Open the project from the extension to sync, or choose a saved connection."
+    : "This project's saved connection is unavailable for its Onshape host. Existing CAD stays available offline. Choose a compatible connection before a future sync.";
+}
 
 function comparableOnshapeHost(value: string): string {
   const trimmed = value.trim();
@@ -162,6 +203,9 @@ export function safeOnshapeConnectionErrorMessage(error: unknown): string {
   }
   if (Predicate.isTagged(error, "OnshapeConnectionConflictError")) {
     return "A connection with that name already exists. Choose a different name.";
+  }
+  if (Predicate.isTagged(error, "OnshapeBuiltInConnectionError")) {
+    return "The browser session connection is built in. It cannot be changed or removed.";
   }
   if (Predicate.isTagged(error, "OnshapeConnectionPersistenceError")) {
     return "cadsense could not save this connection change. Try again.";

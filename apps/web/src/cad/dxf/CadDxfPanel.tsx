@@ -3,12 +3,12 @@
 // file, or every plate's file in a zip for a group. The warning lists known geometry omissions.
 // A group keeps only its plates.
 import type { ProjectId, ScopedThreadRef } from "@cadsense/contracts";
-import { CaretDownIcon, CaretLeftIcon, CaretRightIcon, WarningIcon } from "~/lib/icons";
+import { CaretDownIcon, CaretLeftIcon, CaretRightIcon, WarningIcon } from "@cadsense/ui/icons";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button } from "../../components/ui/button";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { Button } from "@cadsense/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
 import { toastManager } from "../../components/ui/toast";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore, type RightPanelDrawing } from "../../rightPanelStore";
 import type { Vec2 } from "../drawing/analysis";
 import { resolveDrawingSheets, type DrawingSheetEntry } from "../drawing/drawingModel";

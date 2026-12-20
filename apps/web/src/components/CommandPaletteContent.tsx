@@ -1,8 +1,8 @@
-import { ArrowDownIcon, ArrowUpIcon } from "~/lib/icons";
+import { ArrowDownIcon, ArrowUpIcon } from "@cadsense/ui/icons";
 import type { ComponentProps, ReactNode } from "react";
 
-import { Command, CommandFooter, CommandInput, CommandPanel } from "./ui/command";
-import { Kbd, KbdGroup } from "./ui/kbd";
+import { Command, CommandFooter, CommandInput, CommandPanel } from "@cadsense/ui/command";
+import { Kbd, KbdGroup } from "@cadsense/ui/kbd";
 
 type CommandPaletteContentProps = Omit<ComponentProps<typeof Command>, "children"> & {
   readonly children: ReactNode;

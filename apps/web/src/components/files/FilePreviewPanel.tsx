@@ -12,7 +12,7 @@ import {
   GlobeIcon as Globe2,
   CircleNotchIcon as LoaderCircle,
   XIcon as X,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import * as Schema from "effect/Schema";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -21,13 +21,13 @@ import { useAssetUrlState } from "~/assets/assetUrls";
 import { OpenInExplorerButton } from "~/components/chat/OpenInExplorerButton";
 import { getLocalStorageItem, setLocalStorageItem, useLocalStorage } from "~/hooks/useLocalStorage";
 import { useWorkspaceMutationRefresh } from "~/hooks/useWorkspaceMutationRefresh";
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { isPreviewSupportedInRuntime } from "~/previewStateStore";
 import { resolvePathLinkTarget } from "~/path-links";
-import { Button } from "~/components/ui/button";
-import { ScrollArea } from "~/components/ui/scroll-area";
-import { Toggle } from "~/components/ui/toggle";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { ScrollArea } from "@cadsense/ui/scroll-area";
+import { Toggle } from "@cadsense/ui/toggle";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { assetEnvironment } from "~/state/assets";
 import { useEnvironmentHttpBaseUrl } from "~/state/environments";

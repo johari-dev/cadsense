@@ -1,11 +1,21 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { HostProcessPlatform } from "@cadsense/shared/hostProcess";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient } from "effect/unstable/http";
 
+import * as ServerConfig from "../config.ts";
 import * as OnshapeTransport from "./OnshapeTransport.ts";
 
 const request: OnshapeTransport.OnshapeTransportRequest = {
@@ -470,5 +480,225 @@ describe("bounded Onshape JSON transport", () => {
         assert.equal(calls, 1);
       }).pipe(Effect.provide(layer(fetch)));
     }),
+  );
+});
+
+/**
+ * The browser session transport against a fake extension host: a relay on a real local socket that,
+ * like `apps/extension-poc/host/relay.ts`, answers only requests that carry its secret.
+ *
+ * Ways this can fail:
+ * - The transport sends a call without the secret, or with another relay's, and the host refuses
+ *   every call, so the browser session never works.
+ * - The secret travels on the first call only, or only on GETs.
+ * - The transport falls back to a direct fetch, which leaves the browser session.
+ * - A server started without a relay in its bootstrap still gets a browser session transport.
+ * - "No Onshape tab" comes back as a plain failure, so the user is told to check their network.
+ * - One call's missing tab fails the next call, which a tab did answer.
+ */
+describe("browser session relay transport", () => {
+  const SECRET = "relay-secret-for-this-test";
+  /**
+   * A relay on a local socket that records each call it accepts and answers `status` with a JSON
+   * body. A call without `SECRET` is refused as the host refuses it, and recorded in `refused`
+   * instead. With `slow`, it answers only after `slow.answer` resolves, and completes `slow.asked`
+   * when a call arrives, as a tab that takes its time does. While `noTab()` is true, it answers
+   * as a host with no Onshape tab open.
+   */
+  const relay = (
+    status: number,
+    options?: {
+      readonly slow?: { readonly asked: Deferred.Deferred<void>; readonly answer: Promise<void> };
+      readonly noTab?: () => boolean;
+    },
+  ) =>
+    Effect.acquireRelease(
+      Effect.flatMap(HostProcessPlatform, (platform) =>
+        Effect.promise(async () => {
+          const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "cadsense-relay-"));
+          const socketPath =
+            platform === "win32"
+              ? `\\\\.\\pipe\\${NodePath.basename(directory)}`
+              : NodePath.join(directory, "relay.sock");
+          const calls: Array<{
+            method: string;
+            url: string;
+            headers: NodeHttp.IncomingHttpHeaders;
+          }> = [];
+          const refused: Array<string | string[] | undefined> = [];
+          const server = NodeHttp.createServer((incoming, outgoing) => {
+            const secret = incoming.headers["x-cadsense-relay-secret"];
+            if (secret !== SECRET) {
+              refused.push(secret);
+              return outgoing.writeHead(502, { "x-cadsense-relay": "unauthorized" }).end();
+            }
+            calls.push({
+              method: incoming.method ?? "",
+              url: new URL(incoming.url ?? "", "http://relay").searchParams.get("url") ?? "",
+              headers: incoming.headers,
+            });
+            if (options?.noTab?.())
+              return outgoing.writeHead(503, { "x-cadsense-relay": "no-tab" }).end();
+            const slow = options?.slow;
+            if (slow) Deferred.doneUnsafe(slow.asked, Effect.void);
+            void (slow?.answer ?? Promise.resolve()).then(() => {
+              outgoing.writeHead(status, {
+                "content-type": "application/json",
+                "retry-after": "7",
+              });
+              outgoing.end(JSON.stringify({ via: "relay" }));
+            });
+          });
+          await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+          return { socketPath, calls, refused, server, directory };
+        }),
+      ),
+      ({ server, directory }) =>
+        Effect.promise(
+          () =>
+            new Promise<void>((resolve) =>
+              server.close(() => {
+                NodeFS.rmSync(directory, { recursive: true, force: true });
+                resolve();
+              }),
+            ),
+        ),
+    );
+  /** The transport of a server whose bootstrap envelope named `onshapeSessionRelay`, or none. */
+  const browserSessionLayer = (onshapeSessionRelay?: { socket: string; secret: string }) =>
+    OnshapeTransport.layerBrowserSessionFromConfig.pipe(
+      Layer.provide(
+        // A direct fetch here would mean the request escaped the relay.
+        layer(() => Promise.reject(new Error("the browser session transport fetched directly"))),
+      ),
+      Layer.provide(
+        Layer.effect(
+          ServerConfig.ServerConfig,
+          Effect.map(ServerConfig.ServerConfig, (config) =>
+            ServerConfig.make({ ...config, onshapeSessionRelay }),
+          ),
+        ).pipe(
+          Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "cadsense-relay-test-" })),
+          Layer.provide(NodeServices.layer),
+        ),
+      ),
+    );
+  const transport = Effect.map(OnshapeTransport.OnshapeBrowserSessionTransport, Option.getOrThrow);
+
+  it.effect("sends each call to the relay socket with its secret and no signature headers", () =>
+    Effect.gen(function* () {
+      const { socketPath, calls, refused } = yield* relay(200);
+      const { read, exported } = yield* Effect.gen(function* () {
+        const relayed = yield* transport;
+        return {
+          read: yield* relayed.execute({
+            ...request,
+            headers: { ...request.headers, Authorization: "On key:HmacSHA256:signature" },
+          }),
+          exported: yield* relayed.execute({ ...request, method: "POST", body: "{}" }),
+        };
+      }).pipe(Effect.provide(browserSessionLayer({ socket: socketPath, secret: SECRET })));
+
+      assert.deepEqual(read.body, { via: "relay" });
+      assert.equal(read.status, 200);
+      assert.equal(exported.status, 200);
+      assert.deepEqual(refused, []);
+      assert.lengthOf(calls, 2);
+      assert.equal(calls[0]!.method, "GET");
+      assert.equal(calls[0]!.url, request.url);
+      assert.equal(calls[0]!.headers.accept, "application/json");
+      assert.isUndefined(calls[0]!.headers.authorization);
+      assert.equal(calls[1]!.method, "POST");
+    }),
+  );
+
+  it.effect("gets no answer from a relay whose secret it does not have", () =>
+    Effect.gen(function* () {
+      const { socketPath, calls, refused } = yield* relay(200);
+      const failure = yield* transport.pipe(
+        Effect.flatMap((relayed) => relayed.execute(request)),
+        Effect.provide(browserSessionLayer({ socket: socketPath, secret: "another" })),
+      );
+
+      // The fake host refused it before any tab: a 502 the caller turns into a failed read.
+      assert.equal(failure.status, 502);
+      assert.deepEqual(refused, ["another"]);
+      assert.lengthOf(calls, 0);
+    }),
+  );
+
+  it.effect("fails a call with no Onshape tab as no-browser-tab, and only that call", () =>
+    Effect.gen(function* () {
+      let noTab = true;
+      const { socketPath } = yield* relay(200, { noTab: () => noTab });
+      yield* Effect.gen(function* () {
+        const relayed = yield* transport;
+        const failure = yield* relayed.execute(request).pipe(Effect.flip);
+        assert.equal(failure.reason, "no-browser-tab");
+        // The user opened a tab.
+        noTab = false;
+        assert.equal((yield* relayed.execute(request)).status, 200);
+      }).pipe(Effect.provide(browserSessionLayer({ socket: socketPath, secret: SECRET })));
+    }),
+  );
+
+  it.effect("passes on the tab's status and Retry-After", () =>
+    Effect.gen(function* () {
+      const { socketPath } = yield* relay(429);
+      const response = yield* transport.pipe(
+        Effect.flatMap((relayed) => relayed.execute(request)),
+        Effect.provide(browserSessionLayer({ socket: socketPath, secret: SECRET })),
+      );
+
+      assert.equal(response.status, 429);
+      assert.equal(response.retryAfter, "7");
+    }),
+  );
+
+  it.effect("waits past the direct deadline for a slow tab's sign-in refusal", () =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      const { socketPath } = yield* relay(401, { slow: { asked, answer: answer.promise } });
+      yield* Effect.gen(function* () {
+        const pending = yield* (yield* transport)
+          .execute(request)
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(asked);
+        // A host log showed a busy tab answering 401 after 17 seconds.
+        yield* TestClock.adjust("17 seconds");
+        answer.resolve();
+        const result = yield* Fiber.join(pending);
+        assert.isTrue(result._tag === "Success" && result.success.status === 401);
+      }).pipe(Effect.provide(browserSessionLayer({ socket: socketPath, secret: SECRET })));
+    }),
+  );
+
+  it.effect("times out a tab that has not answered after a minute", () =>
+    Effect.gen(function* () {
+      const asked = yield* Deferred.make<void>();
+      const answer = Promise.withResolvers<void>();
+      const { socketPath } = yield* relay(200, { slow: { asked, answer: answer.promise } });
+      yield* Effect.gen(function* () {
+        const pending = yield* (yield* transport)
+          .execute(request)
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(asked);
+        yield* TestClock.adjust("59 seconds");
+        assert.isUndefined(pending.pollUnsafe());
+        yield* TestClock.adjust("1 second");
+        assert.equal((yield* Fiber.join(pending)).reason, "timeout");
+      }).pipe(
+        Effect.provide(browserSessionLayer({ socket: socketPath, secret: SECRET })),
+        // Lets the relay's server close.
+        Effect.ensuring(Effect.sync(() => answer.resolve())),
+      );
+    }),
+  );
+
+  it.effect("has no browser session transport when the bootstrap named no relay", () =>
+    Effect.gen(function* () {
+      assert.isTrue(Option.isNone(yield* OnshapeTransport.OnshapeBrowserSessionTransport));
+    }).pipe(Effect.provide(browserSessionLayer())),
   );
 });

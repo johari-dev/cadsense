@@ -2,6 +2,18 @@ import * as Schema from "effect/Schema";
 
 import { PortSchema, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
+/**
+ * The browser session relay a server sends its Onshape calls to. The browser extension's host
+ * listens on `socket` (a Unix socket, or a named pipe on Windows) and answers only requests that
+ * carry `secret`. It comes in the bootstrap envelope, not the environment, because any process of
+ * the same user can read another's starting environment.
+ */
+export const OnshapeSessionRelayBootstrap = Schema.Struct({
+  socket: TrimmedNonEmptyString,
+  secret: TrimmedNonEmptyString,
+});
+export type OnshapeSessionRelayBootstrap = typeof OnshapeSessionRelayBootstrap.Type;
+
 export const DesktopBackendBootstrap = Schema.Struct({
   port: PortSchema,
   // Omitted when the desktop launches the backend inside WSL, since the
@@ -15,6 +27,8 @@ export const DesktopBackendBootstrap = Schema.Struct({
   desktopTelemetryFd: Schema.optionalKey(PositiveInt),
   desktopTelemetryControlFd: Schema.optionalKey(PositiveInt),
   resourceMonitorPath: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Only the browser extension's host sets it. Without it the server has no browser session. */
+  onshapeSessionRelay: Schema.optionalKey(OnshapeSessionRelayBootstrap),
 });
 
 export type DesktopBackendBootstrap = typeof DesktopBackendBootstrap.Type;

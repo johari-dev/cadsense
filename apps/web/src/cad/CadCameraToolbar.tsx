@@ -6,11 +6,11 @@ import {
   CursorClickIcon,
   SquareHalfIcon,
   ZoomScanIcon,
-} from "~/lib/icons";
-import { cn } from "~/lib/utils";
-import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
-import type { CadSceneRenderer } from "./CadSceneRenderer";
+} from "@cadsense/ui/icons";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import type { CadSceneRenderer } from "@cadsense/cad-viewer/CadSceneRenderer";
 import { CadViewCube } from "./CadViewCube";
 
 /** One 32px toolbar button with a 16px icon. Pressed (an applied section, exploded) is
@@ -88,6 +88,7 @@ export function CadCameraToolbar({
   return (
     // Equal space on either side centers the toolbar until the cube needs more room.
     // Keep both in the same row so the cube also clears a wider toolbar with Reset or Local.
+    // Under 480px (as in the browser sidebar) the cube stacks its home button above it.
     <div className="@container/cad-overlay pointer-events-none absolute inset-x-2 bottom-4 z-30 flex items-end gap-2 before:flex-1">
       <div className="order-last flex flex-1 justify-end">
         <div className="me-2">

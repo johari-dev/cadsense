@@ -1,7 +1,7 @@
 import { type PointerEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
-import { SidebarIcon as PanelRightIcon, XIcon } from "~/lib/icons";
-import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { SidebarIcon as PanelRightIcon, XIcon } from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import {
   clampPreviewMiniPlayerPosition,
   clampPreviewMiniPlayerSize,

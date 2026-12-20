@@ -6,8 +6,8 @@ import {
 import { useId, useRef, useState } from "react";
 
 import { useOnshapeConnectionsController } from "./settings/useOnshapeConnectionsController";
-import { Button } from "./ui/button";
-import { Input } from "./ui/input";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
 
 export function OnshapeProjectCreateForm(props: {
   environmentId: EnvironmentId;

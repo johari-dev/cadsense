@@ -9,6 +9,7 @@ import {
   type OnshapeElementId,
   type OnshapeProjectSource,
   type ProjectId,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
@@ -30,11 +31,10 @@ import { cadTransferArtifacts } from "../cad/CadTransferArtifacts.ts";
 import { ServerConfig } from "../config.ts";
 import { normalizeCadGeometry, CadGeometryError } from "../cad/CadGeometry.ts";
 import { applyOnshapeOpacity } from "./OnshapeGeometryAppearance.ts";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
 import { OnshapeConnections } from "./OnshapeConnections.ts";
 import {
   makeBulkAcquisition,
-  ONSHAPE_BULK_TESSELLATION_PROFILE,
+  onshapeBulkTessellationProfile,
   type OnshapeExportError,
 } from "./OnshapeBulkAcquisition.ts";
 import * as OnshapeSyncState from "./OnshapeSyncState.ts";
@@ -177,7 +177,7 @@ export const make = Effect.gen(function* () {
       tessellationProfile:
         source.workspaceType === "m"
           ? ONSHAPE_TESSELLATION_PROFILE
-          : ONSHAPE_BULK_TESSELLATION_PROFILE,
+          : onshapeBulkTessellationProfile(source.connectionId),
     };
     const context = {
       root,

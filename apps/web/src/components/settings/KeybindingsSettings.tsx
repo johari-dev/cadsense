@@ -8,7 +8,7 @@ import {
   MagnifyingGlassIcon as SearchIcon,
   WarningIcon as TriangleAlertIcon,
   XIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -32,9 +32,9 @@ import {
   squashAtomCommandFailure,
 } from "@cadsense/client-runtime/state/runtime";
 
-import { isElectron } from "../../env";
+import { platform } from "../../platform";
 import { formatShortcutLabel } from "../../keybindings";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import {
   primaryServerKeybindingsAtom,
   primaryServerKeybindingsConfigPathAtom,
@@ -42,14 +42,14 @@ import {
 } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import { usePrimaryEnvironment } from "../../state/environments";
-import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Kbd, KbdGroup } from "../ui/kbd";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
-import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
-import { Toggle } from "../ui/toggle";
+import { Badge } from "@cadsense/ui/badge";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { Kbd, KbdGroup } from "@cadsense/ui/kbd";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@cadsense/ui/menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@cadsense/ui/popover";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@cadsense/ui/select";
+import { Toggle } from "@cadsense/ui/toggle";
 import { toastManager } from "../ui/toast";
 import {
   buildKeybindingRows,
@@ -69,7 +69,7 @@ import {
 } from "./KeybindingsSettings.logic";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 function KeybindingPill({ value }: { value: string }) {
@@ -664,7 +664,7 @@ function WhenExpressionBuilder({
             aria-invalid={Boolean(parseError)}
             aria-label="When expression"
             className={cn(
-              "h-7 rounded-md font-mono text-[12px] leading-7 sm:h-7 sm:leading-7",
+              "h-7 rounded-md font-mono text-[12px] leading-7 dense:h-7 dense:leading-7",
               unknownIdentifiers.length > 0 && "pr-9",
               parseError && "border-destructive/70 focus-visible:border-destructive",
             )}
@@ -937,7 +937,7 @@ function KeybindingRowMenu({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="size-7 text-muted-foreground hover:text-foreground sm:size-7"
+            className="size-7 text-muted-foreground hover:text-foreground dense:size-7"
             disabled={isSaving}
             aria-label={`Actions for ${commandLabel(row.command)}`}
           />
@@ -1508,27 +1508,29 @@ export function KeybindingsSettingsPanel() {
               />
               <TooltipPopup side="top">Add keybinding</TooltipPopup>
             </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-micro"
-                    variant="ghost-muted"
-                    disabled={!keybindingsConfigPath}
-                    onClick={openKeybindingsFile}
-                    aria-label="Show keybindings.json in Explorer"
-                  >
-                    <FileJsonIcon className="size-3" />
-                  </Button>
-                }
-              />
-              <TooltipPopup side="top">Show keybindings.json in Explorer</TooltipPopup>
-            </Tooltip>
+            {platform.shell.canOpenPaths ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-micro"
+                      variant="ghost-muted"
+                      disabled={!keybindingsConfigPath}
+                      onClick={openKeybindingsFile}
+                      aria-label="Show keybindings.json in Explorer"
+                    >
+                      <FileJsonIcon className="size-3" />
+                    </Button>
+                  }
+                />
+                <TooltipPopup side="top">Show keybindings.json in Explorer</TooltipPopup>
+              </Tooltip>
+            ) : null}
           </div>
         }
       >
-        {!isElectron ? <BrowserKeybindingNotice /> : null}
+        {platform.kind !== "desktop" ? <BrowserKeybindingNotice /> : null}
 
         <KeybindingsList {...listProps} />
       </SettingsSection>

@@ -1,9 +1,9 @@
 import { RuntimeMode } from "@cadsense/contracts";
 import { memo } from "react";
-import { DotsThreeIcon as EllipsisIcon } from "~/lib/icons";
-import { Button } from "../ui/button";
+import { DotsThreeIcon as EllipsisIcon } from "@cadsense/ui/icons";
+import { Button } from "@cadsense/ui/button";
 import { useClientSettings } from "../../hooks/useSettings";
-import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
+import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "@cadsense/ui/menu";
 
 export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
   runtimeMode: RuntimeMode;

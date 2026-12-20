@@ -1,5 +1,5 @@
 import { type ResolvedKeybindingsConfig } from "@cadsense/contracts";
-import { CaretRightIcon as ChevronRightIcon } from "~/lib/icons";
+import { CaretRightIcon as ChevronRightIcon } from "@cadsense/ui/icons";
 import { shortcutLabelForCommand } from "../keybindings";
 import {
   type CommandPaletteActionItem,
@@ -13,8 +13,8 @@ import {
   CommandItem,
   CommandList,
   CommandShortcut,
-} from "./ui/command";
-import { cn } from "~/lib/utils";
+} from "@cadsense/ui/command";
+import { cn } from "@cadsense/ui/cn";
 
 function foldAsciiCase(value: string): string {
   return value.replace(/[A-Z]/g, (character) => character.toLowerCase());
@@ -130,7 +130,7 @@ function DisabledCommandPaletteResultRow(props: {
   item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
 }) {
   return (
-    <div className="flex min-h-8 select-none items-center gap-2 rounded-sm px-2 py-1.5 text-base opacity-64 sm:min-h-7 sm:text-sm">
+    <div className="flex min-h-8 select-none items-center gap-2 rounded-sm px-2 py-1.5 text-base opacity-64 dense:min-h-7 dense:text-sm">
       {props.item.icon}
       {props.item.description || props.item.threadContentMatch ? (
         <span className="flex min-w-0 flex-1 flex-col">

@@ -4,7 +4,7 @@ import { parseScopedThreadKey } from "@cadsense/client-runtime/environment";
 import { FILL_PREVIEW_VIEWPORT } from "@cadsense/contracts";
 import { useEffect, useMemo } from "react";
 
-import { isElectron } from "~/env";
+import { platform } from "~/platform";
 import { useActivePreviewSessions } from "~/previewStateStore";
 
 import { readPreviewAnnotationTheme } from "./annotationTheme";
@@ -37,7 +37,7 @@ export function ElectronBrowserHost() {
   );
 
   useEffect(() => {
-    const preview = window.desktopBridge?.preview;
+    const preview = platform.desktop?.preview;
     if (!preview) return;
 
     let lastSerializedTheme = "";
@@ -70,14 +70,14 @@ export function ElectronBrowserHost() {
   }, []);
 
   useEffect(() => {
-    const preview = window.desktopBridge?.preview;
+    const preview = platform.desktop?.preview;
     if (!preview) return;
     return preview.onPointerEvent((event) => {
       useBrowserPointerStore.getState().apply(event);
     });
   }, []);
 
-  if (!isElectron) return null;
+  if (platform.kind !== "desktop") return null;
   return (
     <div className="contents" data-electron-browser-host>
       {sessions.map(({ threadRef, snapshot, runtimeTabId, pictureInPicture, zoomFactor }) => {

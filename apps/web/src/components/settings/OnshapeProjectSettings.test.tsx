@@ -1,4 +1,5 @@
 import {
+  BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
   EnvironmentId,
   OnshapeConnectionId,
   OnshapeProjectHostMismatchError,
@@ -174,5 +175,35 @@ describe("Onshape project connection recovery", () => {
     state.catalog.mockReturnValue({ ...catalog, connections: [incompatible] });
     saveButton()?.onClick?.();
     expect(state.command).not.toHaveBeenCalled();
+  });
+  it("labels the built-in browser session connection and still lets the project leave it", () => {
+    const browserSession = {
+      connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID,
+      name: "Browser session",
+      host: source.host,
+    };
+    state.catalog.mockReturnValue({ ...catalog, connections: [browserSession, replacement] });
+    const builtInSource = { ...source, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID };
+    const note = (tree: ReactNode) =>
+      findAll(
+        tree,
+        (props) => props.children === "Uses your Onshape sign-in through the browser extension.",
+      );
+    hooks.beginRender();
+    const tree = OnshapeProjectSettings({
+      project: { ...project, onshapeSource: builtInSource },
+      source: builtInSource,
+    });
+    expect(note(tree)).toHaveLength(1);
+    expect(findAll(tree, (props) => props.role === "status")).toHaveLength(0);
+    // An API-key connection gets no note.
+    expect(note(render({ ...source, connectionId: replacement.connectionId }))).toHaveLength(0);
+  });
+  it("explains a browser session project opened where the extension is absent", () => {
+    state.catalog.mockReturnValue({ ...catalog, connections: [replacement] });
+    const tree = render({ ...source, connectionId: BROWSER_SESSION_ONSHAPE_CONNECTION_ID });
+    expect(findAll(tree, (props) => props.role === "status")[0]?.children).toContain(
+      "Open the project from the extension to sync",
+    );
   });
 });

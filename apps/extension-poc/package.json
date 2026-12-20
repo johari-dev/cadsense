@@ -1,0 +1,26 @@
+{
+  "name": "@cadsense/extension-poc",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PROTOTYPE: a browser extension that shows the Cadsense desktop app in the browser, on the real server.",
+  "type": "module",
+  "scripts": {
+    "build": "vp build && vp build --config vite.content.config.ts",
+    "e2e": "node scripts/e2e-desktop.ts",
+    "install-host": "node scripts/install-host.ts",
+    "test": "vp test run",
+    "typecheck": "tsgo --noEmit"
+  },
+  "dependencies": {
+    "@cadsense/contracts": "workspace:*",
+    "@cadsense/shared": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.4",
+    "@types/node": "catalog:",
+    "playwright-core": "1.60.0",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

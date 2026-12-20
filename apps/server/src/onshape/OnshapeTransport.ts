@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -6,6 +7,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/unstable/http";
 import { MAX_ASSEMBLY_EXPORT_BYTES } from "../cad/CadGeometry.ts";
+import { ServerConfig } from "../config.ts";
+import { relayFetch } from "./OnshapeSessionRelay.ts";
 
 export interface OnshapeTransportRequest<E = never, R = never> {
   readonly method: "GET" | "POST";
@@ -40,6 +43,20 @@ export const OnshapeRequestMetrics = Context.Reference<OnshapeApiMetrics | undef
   "@cadsense/server/onshape/OnshapeRequestMetrics",
   { defaultValue: () => undefined },
 );
+/**
+ * How long `layer` waits for a GET that is not a binary download. A direct call to Onshape gets 15
+ * seconds. `layerBrowserSessionFromConfig` raises it for calls it relays to a browser tab.
+ */
+const ReadDeadline = Context.Reference<Duration.Input>(
+  "@cadsense/server/onshape/OnshapeTransport/ReadDeadline",
+  { defaultValue: () => "15 seconds" },
+);
+/**
+ * The read deadline of a relayed call. The answer crosses the relay socket, the extension's host
+ * and a page fetch in a tab that may be busy rendering CAD, and one such 401 took 17 seconds. A
+ * minute is about three times that, and still under the two minutes an export submission gets.
+ */
+const RELAYED_READ_DEADLINE: Duration.Input = "60 seconds";
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const responseContentType = (header: string | undefined): string | null => {
   const mediaType = header?.split(";")[0]?.trim().toLowerCase();
@@ -50,10 +67,13 @@ const responseContentType = (header: string | undefined): string | null => {
     : null;
 };
 
-/** Deliberately contains no underlying exception or request data. */
+/**
+ * Deliberately contains no underlying exception or request data. `no-browser-tab` comes only from
+ * the browser session transport, when the browser has no Onshape tab to make the call.
+ */
 export class OnshapeTransportFailure extends Schema.TaggedErrorClass<OnshapeTransportFailure>()(
   "OnshapeTransportFailure",
-  { reason: Schema.optionalKey(Schema.Literals(["too-large", "timeout"])) },
+  { reason: Schema.optionalKey(Schema.Literals(["too-large", "timeout", "no-browser-tab"])) },
 ) {}
 const isTransportFailure = Schema.is(OnshapeTransportFailure);
 
@@ -75,6 +95,7 @@ export const layer = Layer.effect(
       function* <E = never, R = never>(request: OnshapeTransportRequest<E, R>) {
         let guardFailure: Option.Option<E> = Option.none();
         const metrics = yield* OnshapeRequestMetrics;
+        const readDeadline = yield* ReadDeadline;
         return yield* HttpClientRequest.make(request.method)(request.url).pipe(
           (req) =>
             request.body === undefined
@@ -169,7 +190,7 @@ export const layer = Layer.effect(
               ? "3 minutes"
               : request.method === "POST"
                 ? "2 minutes"
-                : "15 seconds",
+                : readDeadline,
           ),
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
           Effect.mapError((error) =>
@@ -185,5 +206,55 @@ export const layer = Layer.effect(
       },
     );
     return OnshapeTransport.of({ execute });
+  }),
+);
+
+/**
+ * The transport through a browser's signed-in Onshape session, when this server has a relay to
+ * one. `OnshapeConnections` sends only its built-in browser session connection through it. Every
+ * API-key connection uses `OnshapeTransport`, whether or not a relay exists.
+ */
+export const OnshapeBrowserSessionTransport = Context.Reference<
+  Option.Option<OnshapeTransport["Service"]>
+>("@cadsense/server/onshape/OnshapeBrowserSessionTransport", {
+  defaultValue: () => Option.none(),
+});
+
+/**
+ * The browser session transport of this process: the same limits and metrics as `layer`, with each
+ * request relayed, with its secret, to the relay `ServerConfig.onshapeSessionRelay` names, and
+ * given the longer `RELAYED_READ_DEADLINE`. The browser extension's host puts the relay in the
+ * bootstrap envelope. Without it there is no browser session transport.
+ *
+ * A call the relay had no Onshape tab for fails with reason `no-browser-tab`.
+ */
+export const layerBrowserSessionFromConfig = Layer.effect(
+  OnshapeBrowserSessionTransport,
+  Effect.gen(function* () {
+    const { onshapeSessionRelay: relay } = yield* ServerConfig;
+    if (relay === undefined) return Option.none();
+    const direct = yield* OnshapeTransport;
+    return Option.some(
+      OnshapeTransport.of({
+        execute: (request) =>
+          Effect.suspend(() => {
+            // Per call, so one call's missing tab never fails another.
+            let noTab = false;
+            return direct.execute(request).pipe(
+              Effect.provideService(
+                FetchHttpClient.Fetch,
+                relayFetch(relay, () => {
+                  noTab = true;
+                }),
+              ),
+              Effect.provideService(ReadDeadline, RELAYED_READ_DEADLINE),
+              Effect.filterOrFail(
+                () => !noTab,
+                () => new OnshapeTransportFailure({ reason: "no-browser-tab" }),
+              ),
+            );
+          }),
+      }),
+    );
   }),
 );

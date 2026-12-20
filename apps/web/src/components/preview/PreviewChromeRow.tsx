@@ -6,7 +6,7 @@ import {
   CursorClickIcon as MousePointerClick,
   PictureInPictureIcon as PictureInPicture2,
   ArrowClockwiseIcon as RotateCw,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -16,10 +16,10 @@ import {
   useState,
 } from "react";
 
-import { Button } from "~/components/ui/button";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { cn } from "~/lib/utils";
+import { Button } from "@cadsense/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@cadsense/ui/input-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
 
 interface Props {
   url: string;

@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { Button } from "~/components/ui/button";
+import { Button } from "@cadsense/ui/button";
 
 import { describePreviewError } from "./errorCodeMessages";
 

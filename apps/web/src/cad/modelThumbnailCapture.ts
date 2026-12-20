@@ -16,11 +16,12 @@ import { cadPanelEnvironment } from "../state/cadPanel";
 import { cadThumbnailEnvironment } from "../state/cadThumbnails";
 import { usePreparedConnection } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
-import { readCadAppearance } from "./CadAppearance";
+import { readCadAppearance } from "@cadsense/cad-viewer/CadAppearance";
 import { loadCadAssetDelivery } from "./CadAssetDelivery";
 import { createCadBrowserPool } from "./CadBrowserWorkers";
 import { isCadMemoryConstrained } from "./CadMemoryPolicy";
-import { overviewThumbnail, saveThumbnailOnce, useModelThumbnail } from "./modelThumbnails";
+import { overviewThumbnail } from "@cadsense/cad-viewer/modelThumbnailImage";
+import { saveThumbnailOnce, useModelThumbnail } from "./modelThumbnails";
 
 const decodeManifest = Schema.decodeUnknownSync(CadSnapshotManifest);
 /** Side of the square overview a background capture renders, in pixels, before it is cropped. */

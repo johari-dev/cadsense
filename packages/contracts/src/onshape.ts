@@ -7,6 +7,7 @@ import {
   ProjectId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { ONSHAPE_WORKSPACE_TYPES } from "./onshapeUrls.ts";
 
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -32,6 +33,28 @@ export const OnshapeConnectionId = TrimmedNonEmptyString.check(
 ).pipe(Schema.brand("OnshapeConnectionId"));
 export type OnshapeConnectionId = typeof OnshapeConnectionId.Type;
 
+/**
+ * The built-in connection of a server that reads Onshape through a browser tab's signed-in session
+ * (the browser extension starts its server this way). It has no API key: the tab's cookies
+ * authenticate each call. The server creates it at startup, so a client finds it by this id.
+ * It exists only while the server has a browser session relay, and it is never a saved connection:
+ * renaming it, changing its limit or keys, or removing it fails with
+ * `OnshapeBuiltInConnectionError`.
+ */
+export const BROWSER_SESSION_ONSHAPE_CONNECTION_ID = OnshapeConnectionId.make(
+  // Fixed, and unlike any id a test fixture uses, so no fixture connection is the built-in one.
+  "b5e55100-b5e5-4b5e-8b5e-b5e551000001",
+);
+
+/**
+ * Whether a connection reads Onshape through a browser tab's signed-in session, not an API key.
+ * Only the server's built-in connection does. The connection decides this, never the process: an
+ * API-key connection in the browser extension's server still signs its calls and goes straight to
+ * Onshape. The server picks the transport with this, and Settings hides the changes that fail.
+ */
+export const isBrowserSessionConnectionId = (connectionId: OnshapeConnectionId): boolean =>
+  connectionId === BROWSER_SESSION_ONSHAPE_CONNECTION_ID;
+
 export const OnshapeDocumentId = TrimmedNonEmptyString.check(
   Schema.isPattern(ONSHAPE_ENTITY_ID_PATTERN),
 ).pipe(Schema.brand("OnshapeDocumentId"));
@@ -47,7 +70,7 @@ export const OnshapeElementId = TrimmedNonEmptyString.check(
 ).pipe(Schema.brand("OnshapeElementId"));
 export type OnshapeElementId = typeof OnshapeElementId.Type;
 
-export const OnshapeWorkspaceType = Schema.Literals(["w", "v", "m"]);
+export const OnshapeWorkspaceType = Schema.Literals(ONSHAPE_WORKSPACE_TYPES);
 export type OnshapeWorkspaceType = typeof OnshapeWorkspaceType.Type;
 
 export const OnshapeConnectionName = TrimmedNonEmptyString.check(
@@ -65,34 +88,6 @@ export const OnshapeConnectionHost = TrimmedNonEmptyString.check(
   Schema.isMaxLength(MAX_ONSHAPE_CONNECTION_HOST_LENGTH),
 );
 export type OnshapeConnectionHost = typeof OnshapeConnectionHost.Type;
-
-export const ONSHAPE_PUBLIC_STACK_ORIGIN = "https://cad.onshape.com";
-
-/**
- * Hostnames that serve the public stack under another name: the marketing
- * site (whose /documents paths 404, but users paste them), the sign-in and
- * API hosts, and regional hosts such as cad-euw1. Enterprise domains like
- * 1678.onshape.com reach the same servers but keep their own origin, because
- * the domain selects the company.
- */
-const ONSHAPE_PUBLIC_STACK_ALIAS = /^(?:www\.|oauth\.|api\.|cad-[a-z]+\d+\.)?onshape\.com$/;
-
-/**
- * The origin of the Onshape stack a link or host is on, in the form saved
- * connections store, or null when it is not https on onshape.com. Compare it
- * with a connection's host to tell whether the connection can open the link.
- */
-export function onshapeStackOrigin(url: URL): string | null {
-  const hostname = url.hostname;
-  if (
-    url.protocol !== "https:" ||
-    url.port !== "" ||
-    (hostname !== "onshape.com" && !hostname.endsWith(".onshape.com"))
-  ) {
-    return null;
-  }
-  return ONSHAPE_PUBLIC_STACK_ALIAS.test(hostname) ? ONSHAPE_PUBLIC_STACK_ORIGIN : url.origin;
-}
 
 /** Non-secret Onshape document binding and managed-workspace state for a project. */
 export const OnshapeProjectSource = Schema.Struct({
@@ -316,12 +311,18 @@ export class OnshapeVerificationThrottledError extends Schema.TaggedErrorClass<O
 
 export class OnshapeResponseError extends Schema.TaggedErrorClass<OnshapeResponseError>()(
   "OnshapeResponseError",
-  { reason: Schema.Literals(["too-large", "timeout"]) },
+  /** `no-browser-tab`: a browser session call found no Onshape tab in the browser to make it. */
+  { reason: Schema.Literals(["too-large", "timeout", "no-browser-tab"]) },
 ) {
   override get message(): string {
-    return this.reason === "too-large"
-      ? "The Onshape response exceeds the supported download size."
-      : "The Onshape request timed out.";
+    switch (this.reason) {
+      case "too-large":
+        return "The Onshape response exceeds the supported download size.";
+      case "timeout":
+        return "The Onshape request timed out.";
+      case "no-browser-tab":
+        return "Open the document in Onshape in this browser, then try again.";
+    }
   }
 }
 
@@ -363,6 +364,15 @@ export class OnshapeConnectionConflictError extends Schema.TaggedErrorClass<Onsh
   }
 }
 
+export class OnshapeBuiltInConnectionError extends Schema.TaggedErrorClass<OnshapeBuiltInConnectionError>()(
+  "OnshapeBuiltInConnectionError",
+  {},
+) {
+  override get message(): string {
+    return "The browser session connection is built in. It cannot be changed or removed.";
+  }
+}
+
 export const OnshapeConnectionPersistenceOperation = Schema.Literals([
   "list",
   "create",
@@ -399,6 +409,7 @@ export const OnshapeConnectionError = Schema.Union([
   OnshapeInvalidHostError,
   OnshapeConnectionNotFoundError,
   OnshapeConnectionConflictError,
+  OnshapeBuiltInConnectionError,
   OnshapeConnectionPersistenceError,
 ]);
 export type OnshapeConnectionError = typeof OnshapeConnectionError.Type;

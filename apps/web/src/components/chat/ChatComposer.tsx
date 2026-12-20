@@ -12,6 +12,7 @@ import type {
   ThreadId,
   TurnId,
 } from "@cadsense/contracts";
+import { isSidebarEmbed } from "../../embed/embedMode";
 import {
   ProviderDriverKind,
   ProviderInstanceId,
@@ -129,8 +130,9 @@ import {
   type ExpandedImagePreview,
 } from "./ExpandedImagePreview";
 import { basenameOfPath } from "../../pierre-icons";
-import { cn, randomUUID } from "~/lib/utils";
-import { Separator } from "../ui/separator";
+import { cn } from "@cadsense/ui/cn";
+import { randomUUID } from "~/lib/utils";
+import { Separator } from "@cadsense/ui/separator";
 import {
   getComposerPromptLengthValidationMessage,
   getComposerSubmissionValidationMessage,
@@ -258,9 +260,9 @@ function ComposerCommandMenuLayer(props: { anchor: HTMLElement | null; children:
     document.body,
   );
 }
-import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectValue } from "../ui/select";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Button } from "@cadsense/ui/button";
+import { Select, SelectItem, SelectPopup, SelectValue } from "@cadsense/ui/select";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { toastManager } from "../ui/toast";
 import {
   WarningCircleIcon as CircleAlertIcon,
@@ -274,7 +276,7 @@ import {
   ArrowCounterClockwiseIcon as RotateCcwIcon,
   SparkleIcon as SparklesIcon,
   XIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { proposedPlanTitle } from "../../proposedPlan";
 import {
   applyProviderInstanceSettings,
@@ -1074,7 +1076,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [tasksDrawerThreadId, setTasksDrawerThreadId] = useState<ThreadId | null>(null);
   const [dismissedTasksTurnId, setDismissedTasksTurnId] = useState<TurnId | null>(null);
   const isMobileViewport = useMediaQuery("max-sm");
-  const isComposerCollapsedMobile = isMobileViewport && !isComposerFocused;
+  // A phone collapses the idle composer to one line, to leave room above its keyboard, puts a
+  // new line on Enter, and drops focus after a send to put that keyboard away. The sidebar embed
+  // is as narrow but sits on a desktop with a real keyboard, so it does none of these.
+  const isPhone = isMobileViewport && !isSidebarEmbed;
+  const isComposerCollapsedMobile = isPhone && !isComposerFocused;
 
   // ------------------------------------------------------------------
   // Refs
@@ -1807,7 +1813,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
 
   const blurMobileComposerAfterSend = useCallback(() => {
-    if (!isMobileViewport) return;
+    if (!isPhone) return;
     if (composerBlurFrameRef.current !== null) {
       window.cancelAnimationFrame(composerBlurFrameRef.current);
       composerBlurFrameRef.current = null;
@@ -1817,10 +1823,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeElement.blur();
     }
     setIsComposerFocused(false);
-  }, [isMobileViewport]);
+  }, [isPhone]);
 
   const shouldBlurMobileComposerOnSubmit = useCallback(() => {
-    if (!isMobileViewport) return false;
+    if (!isPhone) return false;
     if (
       isSendBusy ||
       isSendDisabled ||
@@ -1841,7 +1847,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerSendState.hasSendableContent,
     environmentUnavailable,
     isConnecting,
-    isMobileViewport,
+    isPhone,
     isSendBusy,
     isSendDisabled,
     noProviderAvailable,
@@ -2000,7 +2006,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const submissionIntent =
       key === "Enter"
         ? composerSubmissionIntentForEnter({
-            isMobileViewport,
+            isMobileViewport: isPhone,
             shiftKey: event.shiftKey,
             modifierKey: event.metaKey || event.ctrlKey,
             isDraftThread: routeKind === "draft",
@@ -2308,7 +2314,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     void onImplementPlanInNewThread();
   }, [onImplementPlanInNewThread]);
   const scheduleComposerCollapseCheck = useCallback(() => {
-    if (!isMobileViewport) {
+    if (!isPhone) {
       return;
     }
     if (mobileComposerExpandInFlightRef.current) {
@@ -2337,7 +2343,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       setIsComposerFocused(false);
     });
-  }, [isMobileViewport]);
+  }, [isPhone]);
 
   useEffect(() => {
     return () => {
@@ -3184,7 +3190,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       projectSelectionRequired
                     }
                     hasSendableContent={composerSendState.hasSendableContent}
-                    preserveComposerFocusOnPointerDown={isMobileViewport}
+                    preserveComposerFocusOnPointerDown={isPhone}
                     onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
                     onInterrupt={handleInterruptPrimaryAction}
                     onImplementPlanInNewThread={handleImplementPlanInNewThreadPrimaryAction}

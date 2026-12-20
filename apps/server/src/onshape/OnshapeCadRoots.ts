@@ -4,6 +4,7 @@ import {
   type OnshapeConnectionError,
   type OnshapeProjectSource,
   OnshapeWorkspaceId,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -11,7 +12,6 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import { OnshapeConnections } from "./OnshapeConnections.ts";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
 
 const MicroversionResponse = Schema.Struct({ microversion: OnshapeWorkspaceId });
 const ElementsResponse = Schema.Array(

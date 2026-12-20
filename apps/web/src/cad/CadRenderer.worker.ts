@@ -3,7 +3,7 @@ import {
   createCadSceneRenderer,
   CadRendererError,
   type CadSceneRenderer,
-} from "./CadSceneRenderer";
+} from "@cadsense/cad-viewer/CadSceneRenderer";
 import { CadWorkerInput, type CadWorkerOutput } from "./CadWorkerProtocol";
 
 const decode = Schema.decodeUnknownSync(CadWorkerInput);

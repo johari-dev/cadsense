@@ -9,9 +9,16 @@ import {
 } from "@cadsense/contracts";
 import { useState, type ReactNode } from "react";
 
-import { ArrowLeftIcon, ArrowSquareOutIcon, EyeIcon, EyeSlashIcon, FileIcon } from "~/lib/icons";
+import {
+  ArrowLeftIcon,
+  ArrowSquareOutIcon,
+  EyeIcon,
+  EyeSlashIcon,
+  FileIcon,
+} from "@cadsense/ui/icons";
+import { BROWSER_EXTENSION_OFFERED, openBrowserExtensionInstallPage } from "../../browserExtension";
 import { newProjectId } from "../../lib/utils";
-import { readLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { resolveDefaultProviderModelSelection } from "../../providerInstances";
 import { useEnvironments } from "../../state/environments";
 import { localCadProjectEnvironment } from "../../state/localCadProjects";
@@ -22,9 +29,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { nativeCadFilePicker } from "../AddProjectDialog";
 import { LocalCadProjectCreateForm } from "../LocalCadProjectCreateForm";
 import { safeOnshapeConnectionErrorMessage } from "../settings/OnshapeConnectionsSettings.logic";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { toastManager } from "../ui/toast";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { Toggle, ToggleGroup } from "@cadsense/ui/toggle-group";
 
 // Onshape's API keys page, relative to a stack origin (cad.onshape.com or an
 // Enterprise domain).
@@ -41,7 +49,8 @@ const createFailure = (result: Parameters<typeof squashAtomCommandFailure>[0]) =
  * An Onshape link needs an API key once per Onshape stack; when this environment has no
  * connection on the link's stack (cad.onshape.com, or an Enterprise domain like
  * 1678.onshape.com), Continue opens the key step, and connecting creates the project in the same
- * click. A created project ends the step: onboarding moves on to its import, so the form stays
+ * click. The key step also offers the browser extension, which reads Onshape with the user's own
+ * sign-in and needs no key. A created project ends the step: onboarding moves on to its import, so the form stays
  * busy instead of resetting.
  */
 export function AddCadStep({
@@ -164,17 +173,33 @@ export function AddCadStep({
             Onshape account you use there.
           </p>
         ) : null}
+        {BROWSER_EXTENSION_OFFERED ? (
+          <Button
+            size="compact"
+            variant="ghost-muted"
+            className="-ml-2 mt-1"
+            onClick={openBrowserExtensionInstallPage}
+          >
+            <ArrowSquareOutIcon aria-hidden />
+            Use your Onshape sign-in through the browser extension
+          </Button>
+        ) : null}
         <ol className="mt-3 space-y-2.5 text-sm">
           <KeyStep n={1}>
             <span className="flex-1">Open Onshape's API keys page and sign in.</span>
             <Button
               size="sm"
               variant="outline"
-              onClick={() =>
-                void readLocalApi()?.shell.openExternal(
-                  `${linkStack ?? ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_KEYS_PATH}`,
-                )
-              }
+              onClick={() => {
+                const url = `${linkStack ?? ONSHAPE_PUBLIC_STACK_ORIGIN}${ONSHAPE_API_KEYS_PATH}`;
+                void platform.shell.openExternal(url).catch(() => {
+                  toastManager.add({
+                    type: "error",
+                    title: "Could not open Onshape",
+                    description: url,
+                  });
+                });
+              }}
             >
               <ArrowSquareOutIcon className="size-3.5" aria-hidden />
               Open Onshape

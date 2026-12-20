@@ -8,12 +8,12 @@ import {
   type CadPartStudioSource,
   type CadSnapshotDraft,
   type CadSnapshotRoot,
+  ONSHAPE_API_BASE_PATH,
 } from "@cadsense/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as NodeUtil from "node:util";
-import { ONSHAPE_API_BASE_PATH } from "./OnshapeApiPolicy.ts";
 import {
   OnshapeAssemblyPart,
   enrichSnapshotMetadata,

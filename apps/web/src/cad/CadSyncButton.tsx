@@ -15,13 +15,13 @@ import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useRef, useState } from "react";
-import { ArrowsClockwiseIcon } from "~/lib/icons";
+import { ArrowsClockwiseIcon } from "@cadsense/ui/icons";
 
-import { Button } from "../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import { toastManager } from "../components/ui/toast";
 import { useClientSettings } from "../hooks/useSettings";
 import { cadProgressEnvironment } from "../state/cadProgress";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { useThreadShells } from "../state/entities";
 import { localCadProjectEnvironment } from "../state/localCadProjects";
 import { onshapeProjectEnvironment } from "../state/onshapeProjects";

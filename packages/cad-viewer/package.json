@@ -1,0 +1,49 @@
+{
+  "name": "@cadsense/cad-viewer",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./CadSceneRenderer": {
+      "types": "./src/CadSceneRenderer.ts",
+      "import": "./src/CadSceneRenderer.ts"
+    },
+    "./CadSceneModel": {
+      "types": "./src/CadSceneModel.ts",
+      "import": "./src/CadSceneModel.ts"
+    },
+    "./CadCommentGeometry": {
+      "types": "./src/CadCommentGeometry.ts",
+      "import": "./src/CadCommentGeometry.ts"
+    },
+    "./CadAppearance": {
+      "types": "./src/CadAppearance.ts",
+      "import": "./src/CadAppearance.ts"
+    },
+    "./CadRendererError": {
+      "types": "./src/CadRendererError.ts",
+      "import": "./src/CadRendererError.ts"
+    },
+    "./cadCommentFocus": {
+      "types": "./src/cadCommentFocus.ts",
+      "import": "./src/cadCommentFocus.ts"
+    },
+    "./modelThumbnailImage": {
+      "types": "./src/modelThumbnailImage.ts",
+      "import": "./src/modelThumbnailImage.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsgo --noEmit",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@cadsense/contracts": "workspace:*",
+    "@cadsense/shared": "workspace:*",
+    "effect": "catalog:",
+    "three": "0.185.1"
+  },
+  "devDependencies": {
+    "@types/three": "0.185.4",
+    "vite-plus": "catalog:"
+  }
+}

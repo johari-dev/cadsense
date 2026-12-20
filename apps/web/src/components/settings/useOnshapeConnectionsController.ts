@@ -6,7 +6,7 @@ import {
 import { EnvironmentId, type OnshapeConnectionSummary } from "@cadsense/contracts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { ensureLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { onshapeConnectionEnvironment } from "../../state/onshapeConnections";
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -224,7 +224,7 @@ export function useOnshapeConnectionsController(environmentId: EnvironmentId) {
       "cadsense could not remove this connection. Try again.",
       async () => {
         try {
-          const confirmed = await ensureLocalApi().dialogs.confirm({
+          const confirmed = await platform.dialogs.confirm({
             title: `Remove ${connection.name}?`,
             rows: [
               { label: "Saved credentials", status: { label: "Deleted", tone: "destructive" } },

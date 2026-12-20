@@ -13,14 +13,14 @@ import {
   MagnifyingGlassIcon,
   PartDrawingIcon,
   PlateExportIcon,
-} from "~/lib/icons";
+} from "@cadsense/ui/icons";
 import { ScrollArea as ScrollAreaPrimitive } from "@base-ui/react/scroll-area";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { cn } from "~/lib/utils";
-import { Button } from "../components/ui/button";
-import { Input } from "../components/ui/input";
-import { ScrollBar } from "../components/ui/scroll-area";
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../components/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
+import { ScrollBar } from "@cadsense/ui/scroll-area";
+import { Tooltip, TooltipTrigger, TooltipPopup } from "@cadsense/ui/tooltip";
 import {
   CAD_HIERARCHY_DETAIL_ROW_HEIGHT,
   CAD_HIERARCHY_ROW_HEIGHT,
@@ -215,7 +215,7 @@ export function CadHierarchyTree({
           aria-label="Search CAD components"
           placeholder="Search parts"
           size="sm"
-          className="text-[13px] sm:text-[13px] [&_input]:ps-8"
+          className="text-[13px] dense:text-[13px] [&_input]:ps-8"
           value={search}
           disabled={disabled}
           onChange={(event) => {

@@ -18,8 +18,8 @@ describe("ComposerPendingApprovalActions", () => {
     expect(markup).toContain("Always allow this session");
     expect(markup).not.toContain(">Always allow<");
     expect(markup).toContain("h-5");
-    expect(markup).toContain("sm:text-[11px]");
-    expect(markup).not.toContain("sm:h-6");
+    expect(markup).toContain("dense:text-[11px]");
+    expect(markup).not.toContain("dense:h-6");
   });
 
   it("shows only the approval choices advertised by an MCP server", () => {

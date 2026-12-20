@@ -1,4 +1,4 @@
-import { cn } from "~/lib/utils";
+import { cn } from "@cadsense/ui/cn";
 
 /** Browser-window thumbnail glyph for preview recommendation cards. */
 export function BrowserMockup({ className }: { className?: string }) {

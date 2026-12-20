@@ -1,5 +1,5 @@
 import { clip } from "@cadsense/shared/String";
-import { CursorClickIcon as MousePointerClick, XIcon as X } from "~/lib/icons";
+import { CursorClickIcon as MousePointerClick, XIcon as X } from "@cadsense/ui/icons";
 
 import {
   COMPOSER_INLINE_CHIP_CLASS_NAME,
@@ -7,8 +7,8 @@ import {
   COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
   COMPOSER_INLINE_CHIP_LABEL_CLASS_NAME,
 } from "../composerInlineChip";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import { cn } from "~/lib/utils";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
+import { cn } from "@cadsense/ui/cn";
 import {
   type ElementContextDraft,
   formatElementContextLabel,

@@ -21,15 +21,18 @@ import {
 } from "@cadsense/contracts";
 import { createModelSelection } from "@cadsense/shared/model";
 import { useCanGoBack, useNavigate } from "@tanstack/react-router";
-import { FolderOpenIcon, GearSixIcon as SettingsIcon, TrashIcon as Trash2Icon } from "~/lib/icons";
+import {
+  FolderOpenIcon,
+  GearSixIcon as SettingsIcon,
+  TrashIcon as Trash2Icon,
+} from "@cadsense/ui/icons";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { isCadProjectRunActive } from "../../cad/CadProjectState";
-import { isElectron } from "../../env";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { releaseProjectDraftUploads } from "../../lib/composerDraftUploads";
-import { readLocalApi } from "../../localApi";
+import { platform } from "../../platform";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
   applyProviderInstanceSettings,
@@ -46,8 +49,8 @@ import type { Project } from "../../types";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { DesignBriefSettings } from "../designBrief/DesignBriefEntry";
 import { TraitsPicker } from "../chat/TraitsPicker";
-import { Button } from "../ui/button";
-import { Input } from "../ui/input";
+import { Button } from "@cadsense/ui/button";
+import { Input } from "@cadsense/ui/input";
 import { SidebarInset } from "../ui/sidebar";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
@@ -123,7 +126,7 @@ export function ProjectSettingsPage({ projectKey: selectedProjectKey }: { projec
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden bg-background text-foreground isolate">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <WorkspacePageHeader electron={isElectron}>
+        <WorkspacePageHeader electron={platform.kind === "desktop"}>
           <WorkspaceBreadcrumb ariaLabel="Project settings breadcrumb">
             <WorkspaceBreadcrumbItem>Projects</WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />
@@ -220,13 +223,11 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
       if (result?._tag === "Failure") reportFailure("Failed to remove project", result);
       return;
     }
-    const api = readLocalApi();
-    if (!api) return;
     const projectThreads = threads.filter(
       (thread) => thread.environmentId === project.environmentId && thread.projectId === project.id,
     );
     const confirmed = await settlePromise(() =>
-      api.dialogs.confirm(
+      platform.dialogs.confirm(
         projectRemovalConfirmation({
           title: project.title,
           location: project.workspaceRoot,
@@ -309,10 +310,12 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
                 title="Folder"
                 description={project.workspaceRoot}
                 control={
-                  <Button variant="outline" type="button" onClick={() => void showInExplorer()}>
-                    <FolderOpenIcon />
-                    Open in Explorer
-                  </Button>
+                  platform.shell.canOpenPaths ? (
+                    <Button variant="outline" type="button" onClick={() => void showInExplorer()}>
+                      <FolderOpenIcon />
+                      Open in Explorer
+                    </Button>
+                  ) : undefined
                 }
               />
             )}

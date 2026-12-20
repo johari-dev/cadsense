@@ -1,8 +1,7 @@
-import { WarningIcon as TriangleAlertIcon } from "~/lib/icons";
+import { WarningIcon as TriangleAlertIcon } from "@cadsense/ui/icons";
 import { useCallback, useState } from "react";
-import { isElectron } from "../../env";
-import { cn } from "../../lib/utils";
-import { ensureLocalApi } from "../../localApi";
+import { cn } from "@cadsense/ui/cn";
+import { platform } from "../../platform";
 import { useDesktopUpdateState } from "../../state/desktopUpdate";
 import { readRunningDesktopChatCount } from "../../state/runningChats";
 import { stackedThreadToast, toastManager } from "../ui/toast";
@@ -18,10 +17,10 @@ import {
   shouldToastDesktopUpdateActionResult,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
-import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
-import { Separator } from "../ui/separator";
+import { Alert, AlertDescription, AlertTitle } from "@cadsense/ui/alert";
+import { Separator } from "@cadsense/ui/separator";
 import { SidebarMenuItem } from "../ui/sidebar";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "@cadsense/ui/tooltip";
 import { DesktopUpdateStatusIcon } from "./DesktopUpdateStatusIcon";
 
 function keyReleaseNoteItems(items: ReadonlyArray<string>) {
@@ -86,7 +85,7 @@ function SidebarUpdateReleaseNotesTooltip({
 }
 
 export function SidebarUpdateArchitectureWarning() {
-  return isElectron ? <SidebarUpdateArchitectureWarningContent /> : null;
+  return platform.kind === "desktop" ? <SidebarUpdateArchitectureWarningContent /> : null;
 }
 
 function SidebarUpdateArchitectureWarningContent() {
@@ -110,7 +109,7 @@ function SidebarUpdateArchitectureWarningContent() {
  * install it. Hidden when there is nothing to act on; Settings holds the manual update check.
  */
 export function SidebarUpdatePill() {
-  return isElectron ? <SidebarUpdateControl /> : null;
+  return platform.kind === "desktop" ? <SidebarUpdateControl /> : null;
 }
 
 function SidebarUpdateControl() {
@@ -128,7 +127,7 @@ function SidebarUpdateControl() {
   const isInteractionDisabled = isDesktopUpdateButtonDisabled(state) || isActionPending;
 
   const handleAction = useCallback(async () => {
-    const bridge = window.desktopBridge;
+    const bridge = platform.desktop?.updates;
     if (!bridge || !state || action === "none") return;
     if (isInteractionDisabled) return;
 
@@ -139,7 +138,7 @@ function SidebarUpdateControl() {
         .downloadUpdate()
         .then((result) => {
           if (result.completed) {
-            showDesktopUpdateDownloadedToast(bridge, result.state);
+            showDesktopUpdateDownloadedToast(platform.shell, result.state);
           }
           if (!shouldToastDesktopUpdateActionResult(result)) return;
           const actionError = getDesktopUpdateActionError(result);
@@ -168,7 +167,7 @@ function SidebarUpdateControl() {
     if (action === "install") {
       let confirmed = false;
       try {
-        confirmed = await ensureLocalApi().dialogs.confirm(
+        confirmed = await platform.dialogs.confirm(
           getDesktopUpdateInstallConfirmation(state, readRunningDesktopChatCount()),
         );
       } catch (error) {

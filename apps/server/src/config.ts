@@ -6,6 +6,7 @@
  *
  * @module ServerConfig
  */
+import type { OnshapeSessionRelayBootstrap } from "@cadsense/contracts";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -74,6 +75,8 @@ export class ServerConfig extends Context.Service<
     readonly desktopTelemetryFd?: number | undefined;
     readonly desktopTelemetryControlFd?: number | undefined;
     readonly resourceMonitorPath?: string | undefined;
+    /** The browser extension host's relay, from the bootstrap envelope. See `OnshapeTransport`. */
+    readonly onshapeSessionRelay?: OnshapeSessionRelayBootstrap | undefined;
     readonly autoBootstrapProjectFromCwd: boolean;
     readonly logWebSocketEvents: boolean;
   }

@@ -1,0 +1,191 @@
+/**
+ * PROTOTYPE. The desktop app in a browser tab: the desktop's own web app, served by the real
+ * Cadsense server that the extension's native host starts. This page asks the background for the
+ * server, then frames the app with the server's token in the URL fragment, where the app's
+ * `desktopAuth.ts` takes it. Until the server answers it shows the desktop's loading mark. With
+ * no server it shows a card that says why: Cadsense desktop is not installed, or it did not start.
+ *
+ * It is also the Onshape sidebar's page (`?embed=sidebar`), framed by `content.ts`. The app runs
+ * in the server's origin and has no extension APIs, so this page carries its messages:
+ *
+ * - From the Onshape page to the app: the tab the page shows now (`cadsenseTab`).
+ * - From the app to the Onshape page: the sidebar has drawn, or asks to be closed
+ *   (`cadsensePanel`).
+ * - From the app to the background: open the app in a full tab (`cadsenseOpenTab`). The new tab
+ *   is this page again, at `?path=<the app's route>`, so the token is passed again.
+ *
+ * `@cadsense/contracts/sidebarEmbed` holds these messages and the addresses.
+ */
+import type { SidebarEmbedMessage } from "@cadsense/contracts";
+import { ONSHAPE_PUBLIC_STACK_ORIGIN } from "@cadsense/contracts/onshapeUrls";
+import { decodeSidebarEmbedMessage, embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
+import desktopLoadingMarkCss from "../../web/public/loading-logo.css?raw";
+
+import type { OpenTabRequest } from "./background.ts";
+import type { BackendAnswer } from "./protocol.ts";
+
+/** The desktop app's color tokens, from `packages/ui/src/theme.css` (see `vite.config.ts`). */
+declare const __CADSENSE_THEME_TOKENS__: string;
+
+/** Where to get Cadsense desktop: the marketing site's download page. */
+const DESKTOP_DOWNLOAD_URL = "https://cadsense.johari-dev.com/download";
+
+const style = document.createElement("style");
+style.textContent = `${desktopLoadingMarkCss}
+:root{${__CADSENSE_THEME_TOKENS__}}
+html,body{margin:0;height:100%;background:var(--app-theme-canvas);color:var(--app-theme-text-muted);font:13px Inter,system-ui,sans-serif}
+#status{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px}
+/* The size and place of the app's own loading mark, which shows next. */
+#status .loading-mark{width:64px;height:64px}
+#status .card{max-width:360px;padding:20px 24px;border:1px solid var(--app-theme-border);border-radius:12px;background:var(--app-theme-surface-raised);display:flex;flex-direction:column;gap:8px}
+#status .card h1{margin:0;font-size:15px;font-weight:600;color:var(--app-theme-text)}
+#status .card p{margin:0;line-height:1.5;overflow-wrap:anywhere}
+#status .card a{color:var(--app-theme-accent-text)}
+#status .card .actions{display:flex;gap:8px;justify-content:center;margin-top:4px}
+#status .card button{font:inherit;font-size:12.5px;padding:5px 12px;border-radius:8px;border:1px solid var(--app-theme-border);background:transparent;color:var(--app-theme-text);cursor:pointer}
+#status .card button:focus-visible{outline:2px solid var(--app-theme-focus);outline-offset:2px}
+#app{position:fixed;inset:0;width:100%;height:100%;border:0}
+/* Laid out but invisible while it loads, so the app measures its real width on first render. */
+#app[data-loading]{visibility:hidden}`;
+document.head.append(style);
+
+const status = document.getElementById("status")!;
+const app = document.getElementById("app") as HTMLIFrameElement;
+
+/** The desktop's loading mark: the logo spinning on a spring, with two blurred trails. */
+function loadingMark() {
+  const mark = document.createElement("span");
+  mark.className = "loading-mark";
+  mark.setAttribute("role", "img");
+  mark.setAttribute("aria-label", "Starting Cadsense");
+  for (const trail of [
+    "loading-logo loading-motion-trail loading-motion-trail--far",
+    "loading-logo loading-motion-trail",
+    "loading-logo",
+  ]) {
+    const logo = document.createElement("img");
+    logo.className = trail;
+    logo.src = "/icons/app-icon.png";
+    logo.alt = "";
+    mark.append(logo);
+  }
+  return mark;
+}
+
+/**
+ * A plain card in place of the loading mark: a title, one line, a link if there is one, and the
+ * actions: Try again reloads this page; Close, in the Onshape sidebar only, closes the sidebar so
+ * the card never traps the page.
+ */
+function card(
+  title: string,
+  line: string,
+  link?: { readonly text: string; readonly href: string },
+) {
+  const box = document.createElement("div");
+  box.className = "card";
+  const heading = document.createElement("h1");
+  heading.textContent = title;
+  const text = document.createElement("p");
+  text.textContent = line;
+  box.append(heading, text);
+  if (link) {
+    const anchor = document.createElement("a");
+    anchor.textContent = link.text;
+    anchor.href = link.href;
+    anchor.target = "_blank";
+    anchor.rel = "noreferrer";
+    box.append(anchor);
+  }
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  const retry = document.createElement("button");
+  retry.type = "button";
+  retry.textContent = "Try again";
+  retry.addEventListener("click", () => location.reload());
+  actions.append(retry);
+  if (window.parent !== window) {
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "Close";
+    close.addEventListener("click", () => toPage({ cadsensePanel: "close" }));
+    actions.append(close);
+  }
+  box.append(actions);
+  return box;
+}
+
+/** The card for each reason the background gives for having no server. */
+function failureCard(failure: Extract<BackendAnswer, { ok: false }>) {
+  if (failure.reason === "not_installed")
+    return card(
+      "Cadsense desktop isn't installed",
+      "This extension shows the Cadsense desktop app. Install it, then reload this page.",
+      { text: "Get Cadsense desktop", href: DESKTOP_DOWNLOAD_URL },
+    );
+  if (failure.reason === "server_failed")
+    return card(
+      "Cadsense desktop is installed, but its server did not start",
+      `The reason is in host.log, in the extension's data folder. ${failure.message}`,
+    );
+  return card(
+    "Cadsense desktop stopped before it answered",
+    `The reason is in host.log, in the extension's data folder. ${failure.message}`,
+  );
+}
+
+/** To the Onshape page this sidebar sits in, if it sits in one. */
+const toPage = (message: Extract<SidebarEmbedMessage, { cadsensePanel: unknown }>) => {
+  if (window.parent !== window) window.parent.postMessage(message, ONSHAPE_PUBLIC_STACK_ORIGIN);
+};
+
+status.replaceChildren(loadingMark());
+const answer = (await chrome.runtime.sendMessage({ type: "open_backend" })) as BackendAnswer;
+if (answer.ok) {
+  const server = new URL(answer.httpUrl);
+  // This page's own query goes on to the app: `?embed=sidebar` asks for its one-column sidebar
+  // layout, and `&onshape=<url>&title=<name>` binds that to an Onshape tab's document. `path` is
+  // this page's own: the route to open the app at.
+  app.src = embeddedAppUrl({ server: server.href, search: location.search, token: answer.token });
+  let loaded = false;
+  app.addEventListener("load", () => {
+    loaded = true;
+    status.hidden = true;
+    delete app.dataset.loading;
+    document.body.dataset.backend = "ready";
+    // The Onshape page shows its own loading mark until the sidebar has drawn, which the app
+    // reports. This is for an app that never does: the frame shows anyway, with what it has.
+    setTimeout(() => toPage({ cadsensePanel: "ready" }), 10_000);
+  });
+
+  window.addEventListener("message", (event: MessageEvent<unknown>) => {
+    const message = decodeSidebarEmbedMessage(event.data);
+    if (message === null) return;
+    // From the app in the frame, and only from the server this page loaded it from.
+    if (event.source === app.contentWindow && event.origin === server.origin) {
+      if ("cadsensePanel" in message) toPage(message);
+      if ("cadsenseOpenTab" in message)
+        void chrome.runtime.sendMessage({
+          type: "open_desktop_tab",
+          path: message.cadsenseOpenTab,
+        } satisfies OpenTabRequest);
+      return;
+    }
+    // From the Onshape page this sidebar sits in. Any script in that page can send this, so it
+    // carries nothing but an Onshape tab's address and name, which the page decides anyway.
+    if (
+      "cadsenseTab" in message &&
+      loaded &&
+      window.parent !== window &&
+      event.source === window.parent &&
+      event.origin === ONSHAPE_PUBLIC_STACK_ORIGIN
+    )
+      app.contentWindow?.postMessage(message, server.origin);
+  });
+} else {
+  status.replaceChildren(failureCard(answer));
+  document.body.dataset.backend = "error";
+  // The Onshape page keeps the frame hidden until the sidebar says it has drawn: the card has.
+  toPage({ cadsensePanel: "ready" });
+  document.body.dataset.backendReason = answer.reason;
+}

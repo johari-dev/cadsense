@@ -8,16 +8,16 @@ import {
   type ProjectId,
   type ScopedThreadRef,
 } from "@cadsense/contracts";
-import { CaretLeftIcon, CaretRightIcon, PlateExportIcon, PrinterIcon } from "~/lib/icons";
+import { CaretLeftIcon, CaretRightIcon, PlateExportIcon, PrinterIcon } from "@cadsense/ui/icons";
 import * as Schema from "effect/Schema";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { Button } from "../../components/ui/button";
+import { Button } from "@cadsense/ui/button";
 import {
   useClientSettings,
   useClientSettingsHydrated,
   useUpdateClientSettings,
 } from "../../hooks/useSettings";
-import { cn } from "../../lib/utils";
+import { cn } from "@cadsense/ui/cn";
 import { useRightPanelStore, type RightPanelDrawing } from "../../rightPanelStore";
 import {
   MAX_PREPARED_TRIANGLES,

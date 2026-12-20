@@ -5,7 +5,7 @@ import {
   assetResponseHeaders,
   downloadContentDisposition,
   isLoopbackHostname,
-  isLoopbackServerHost,
+  isRebindSafeHost,
   resolveDevRedirectUrl,
 } from "./http.ts";
 
@@ -36,13 +36,13 @@ describe("http dev routing", () => {
 describe("loopback server Host check", () => {
   it("answers requests addressed to this computer by a loopback name", () => {
     for (const host of ["127.0.0.1:3774", "localhost:3774", "LOCALHOST", "[::1]:3774"])
-      expect(isLoopbackServerHost(host)).toBe(true);
+      expect(isRebindSafeHost(host)).toBe(true);
   });
 
   it("answers requests addressed by IP, such as a forwarded Tailscale address", () => {
-    expect(isLoopbackServerHost("100.64.0.1:5733")).toBe(true);
-    expect(isLoopbackServerHost("[fd7a:115c:a1e0::1]:5733")).toBe(true);
-    expect(isLoopbackServerHost(undefined)).toBe(true);
+    expect(isRebindSafeHost("100.64.0.1:5733")).toBe(true);
+    expect(isRebindSafeHost("[fd7a:115c:a1e0::1]:5733")).toBe(true);
+    expect(isRebindSafeHost(undefined)).toBe(true);
   });
 
   it("refuses DNS names, which a rebinding page controls", () => {
@@ -54,7 +54,7 @@ describe("loopback server Host check", () => {
       "",
       "a b",
     ])
-      expect(isLoopbackServerHost(host)).toBe(false);
+      expect(isRebindSafeHost(host)).toBe(false);
   });
 });
 
