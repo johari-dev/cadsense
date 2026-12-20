@@ -2,8 +2,10 @@
  * PROTOTYPE. End-to-end run of the desktop app in a browser tab, with no fakes: Chromium loads the
  * built extension, its toolbar page (`desktop.html`) asks the native host for the real Cadsense
  * server, and frames the desktop's own web app from it. The run then uses that app as a person
- * would: it adds a CAD file as a model through the setup screen, sends a prompt, and waits for
- * the server's agent to answer. Run `pnpm build` here and `pnpm --filter @cadsense/web build`
+ * would: its setup screen refuses to scan a folder on this computer (only the desktop's token may),
+ * so the run adds the CAD file as the desktop app does, through the setup screen in a plain tab on
+ * the server's address with the server's token. The page then opens the model, sends a prompt,
+ * and waits for the server's agent to answer. Run `pnpm build` here and `pnpm --filter @cadsense/web build`
  * first.
  *
  *   node scripts/e2e-desktop.ts [--out <dir>] [--file <cad file>] [--prompt <text>]
@@ -30,6 +32,7 @@
  *   missing-host.png   the page in a browser with no native host registered
  *   server-failed.png  the page when the host starts and its server does not
  *   started.png    the app as it first appears
+ *   page-folder-refused.png  the page's setup after it tried to scan a folder on this computer
  *   model.png      after the model is added
  *   answer.png     after the agent answered
  *   sidebar-*.png  the same thread in the sidebar layout: its chat, its settings, its chat at
@@ -86,6 +89,7 @@ import {
   OnshapeSessionRelayStatus,
 } from "@cadsense/contracts/browserExtension";
 import { onshapeSourceKey } from "@cadsense/contracts/onshapeUrls";
+import { embeddedAppUrl } from "@cadsense/contracts/sidebarEmbed";
 import * as Schema from "effect/Schema";
 import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 
@@ -829,16 +833,45 @@ try {
     (logged.match(/onshape call \S+: /g) ?? []).length === mayPass.length &&
     mayPass.every((call) => backgroundRequests.includes(`${call.method} ${call.url}`));
 
-  // Add the CAD file as a model through the setup screen, as a person would.
+  // The page's setup screen cannot add a file on this computer: browsing a folder that is no
+  // project's needs the desktop's token, which the page's credential is not.
   await frame.getByText("File on this computer").click();
   await frame.getByPlaceholder("~/cad/my-robot").fill(modelDir);
   await frame.getByRole("button", { name: "Scan" }).click();
-  await frame.getByText(NodePath.basename(modelFile)).first().click();
-  await frame.getByRole("button", { name: "Continue" }).click();
-  // The server imports the file, then setup offers to open the model.
-  await frame
-    .getByRole("button", { name: `Open ${NodePath.basename(modelDir)}` })
-    .click({ timeout: 300_000 });
+  const folderRefusal = frame.getByText(
+    `'${modelDir}' is no project's folder. Only Cadsense desktop may reach it.`,
+  );
+  await folderRefusal.waitFor({ timeout: 30_000 }).catch(() => undefined);
+  await page.screenshot({ path: NodePath.join(out, "page-folder-refused.png") });
+  checks["the page's setup refuses a folder that is no project's"] =
+    (await folderRefusal.count()) > 0;
+
+  // So the model is added as the desktop app adds it: its setup screen in a plain tab on the
+  // server's own address, with the server's token. The host's lock holds both.
+  const hostServer = (
+    JSON.parse(NodeFS.readFileSync(NodePath.join(home, "app", "extension-host.lock"), "utf8")) as {
+      readonly server?: { readonly httpUrl: string; readonly token: string };
+    }
+  ).server;
+  if (!hostServer) throw new Error("The host's lock names no server.");
+  const desktopTab = await context.newPage();
+  await desktopTab.goto(
+    embeddedAppUrl({ server: hostServer.httpUrl, search: "", token: hostServer.token }),
+  );
+  await desktopTab.getByText("File on this computer").click({ timeout: 120_000 });
+  await desktopTab.getByPlaceholder("~/cad/my-robot").fill(modelDir);
+  await desktopTab.getByRole("button", { name: "Scan" }).click();
+  await desktopTab.getByText(NodePath.basename(modelFile)).first().click();
+  await desktopTab.getByRole("button", { name: "Continue" }).click();
+  // The page sees the model on the same server, and once the server has imported the file its
+  // setup offers to open it. If the import ended before the page saw it, the page opens a draft
+  // on it by itself.
+  const composerSurface = frame.locator('[data-chat-composer-surface="true"]');
+  const openModel = frame.getByRole("button", { name: `Open ${NodePath.basename(modelDir)}` });
+  await openModel.or(composerSurface).first().waitFor({ timeout: 300_000 });
+  await desktopTab.close();
+  await page.bringToFront();
+  if (await openModel.isVisible()) await openModel.click();
   await frame.waitForSelector('[data-chat-composer-surface="true"]', { timeout: 60_000 });
   checks["a CAD file becomes a model"] = true;
   await page.screenshot({ path: NodePath.join(out, "model.png") });
