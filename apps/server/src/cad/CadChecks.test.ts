@@ -24,6 +24,7 @@ import {
   type CadCheckRuns,
   type CadTriangleMesh,
 } from "./CadChecks.ts";
+import { ringSector } from "./CadDrivetrain.testFixtures.ts";
 import { initialCadView } from "./CadViewState.ts";
 
 const id = (value: number) => value.toString(16).padStart(64, "0");
@@ -1599,6 +1600,7 @@ describe("draftCadComments", () => {
   const gear = part(3, '40t Pocketed Steel Spur Gear (20 DP, 1/2" Hex Bore) <1>');
   const plateA = part(4, "Part 17 <2>");
   const plateB = part(5, "Part 20 <3>");
+  const PINION_NAME = '34t 20dp Aluminum 3/8" Hex Bore Gear (217-3211) <1>';
   const drivetrain = (
     kind: Extract<CadCheckFinding, { check: "drivetrain" }>["kind"],
     problem: boolean,
@@ -1865,6 +1867,86 @@ describe("draftCadComments", () => {
     assert.deepEqual(
       merged[0]!.placements?.map((placement) => placement.occurrenceId),
       [shaftA.occurrenceId, shaftB.occurrenceId],
+    );
+  });
+
+  it("drafts one finding repeated across subassembly instances once, for every instance", () => {
+    // Each PTO column's pinion meshes with its own quarter of a split ring: the same problem in
+    // two places, which separate drafts would word identically.
+    const pinions = [part(201, PINION_NAME), part(202, PINION_NAME)];
+    const rings = [
+      part(203, "DR-03 Ring Pulley Quadrant (192T + 196T int) 4 <4>"),
+      part(204, "DR-03 Ring Pulley Quadrant (192T + 196T int) 1 <1>"),
+    ];
+    const belts = [
+      part(205, "Kicker Belt R K0-K1 36T HTD5 9mm <1>"),
+      part(206, "Kicker Belt L K0-K1 36T HTD5 9mm <4>"),
+      part(207, "Kicker Belt R PTO-K0 31T HTD5 9mm <1>"),
+    ];
+    const collisions = pinions.map((pinion, i) =>
+      drivetrain("collision", true, [pinion, rings[i]!]),
+    );
+    const loops = belts.map((belt) => drivetrain("loop", true, [belt]));
+    const loopComment = (teeth: number) => ({
+      title: `${teeth}T belt has no pulleys`,
+      body: `The ${teeth}T belt has no pulleys. Add a pulley at each end.`,
+    });
+    const placementOf = (pinion: ReturnType<typeof part>, ring: ReturnType<typeof part>) => ({
+      occurrenceId: pinion.occurrenceId,
+      point: [0, 0, 0] as const,
+      normal: [1, 0, 0] as const,
+      isolate: [pinion.occurrenceId, ring.occurrenceId],
+      expected: `where ${pinion.name} meets ${ring.name}`,
+    });
+    const found = draftCadComments(
+      [...collisions, ...loops],
+      snapshotId,
+      new Map([
+        [collisions[0]!, placementOf(pinions[0]!, rings[0]!)],
+        [collisions[1]!, placementOf(pinions[1]!, rings[1]!)],
+      ]),
+      new Map([
+        [loops[0]!, loopComment(36)],
+        [loops[1]!, loopComment(36)],
+        [loops[2]!, loopComment(31)],
+      ]),
+    );
+    assert.deepEqual(
+      found.map((draft) => [draft.title, draft.body]),
+      [
+        [
+          "36T belt has no pulleys",
+          "In 2 places, the 36T belt has no pulleys. Add a pulley at each end.",
+        ],
+        ["31T belt has no pulleys", "The 31T belt has no pulleys. Add a pulley at each end."],
+        [
+          "34T gear runs into 192T pulley",
+          "In 2 places, the 34T gear runs into the 192T pulley, so it can't turn as drawn. Move the 34T gear or the 192T pulley, or cut clearance, then check the gap through a full turn.",
+        ],
+      ],
+    );
+    const gears = found[2]!;
+    assert.deepEqual(
+      gears.targets.map((target) => target.label),
+      // Different ring quarters keep the names that tell them apart.
+      [
+        "34T gear (1 of 2)",
+        "DR-03 Ring Pulley Quadrant (192T + 196T int) 4",
+        "34T gear (2 of 2)",
+        "DR-03 Ring Pulley Quadrant (192T + 196T int) 1",
+      ],
+    );
+    assert.deepEqual(
+      gears.placements?.map((placement) => placement.occurrenceId),
+      [pinions[0]!.occurrenceId, pinions[1]!.occurrenceId],
+    );
+    // The merged draft has its own key, the same on every call for this snapshot.
+    const again = draftCadComments([...collisions].toReversed(), snapshotId);
+    assert.equal(again.length, 1);
+    assert.equal(again[0]!.publicationKey, gears.publicationKey);
+    assert.notInclude(
+      draftCadComments([collisions[0]!], snapshotId).map((draft) => draft.publicationKey),
+      gears.publicationKey,
     );
   });
 
@@ -2202,6 +2284,69 @@ describe("check-placed points", () => {
       assert.equal(expected("   "), "where 40t Spur Gear (20 DP) meets unnamed part");
       // The published marker reason holds 1000 characters, with this text inside it.
       assert.isAtMost(expected(`${"x".repeat(4000)} <1>`)!.length, 300);
+    }),
+  );
+  it.effect("reads a pinion inside a ring gear's internal teeth as a mesh, not a collision", () =>
+    Effect.gen(function* () {
+      // 34T 20 DP pinion at the exact 4.05 in centers inside a 196T internal ring (tips at 4.85 in).
+      const run = (offset: number) => {
+        const snapshot = manifest(
+          [
+            {
+              number: 1,
+              part: 10,
+              name: "DR-03 Ring Pulley Quadrant (192T + 196T int) 1 <1>",
+            },
+            {
+              number: 2,
+              part: 11,
+              name: '34t 20dp Aluminum 3/8" Hex Bore Gear (217-3211) <1>',
+              transform: translate((4.05 + offset) * INCH, 0, 0),
+            },
+          ],
+          [10, 11],
+        );
+        const assets = [
+          meshGlb([ringSector(4.85 * INCH, 5 * INCH, 0.5 * INCH)]),
+          solidCylinder(0.9 * INCH, 0.5 * INCH, 64),
+        ];
+        const bounds = new Map(
+          [10, 11].map((part, i) => [id(part), readCadGeometryBounds(assets[i]!)]),
+        );
+        const meshes = new Map(
+          [10, 11].map((part, i) => [id(part), readCadTriangleMesh(assets[i]!)]),
+        );
+        return Effect.map(loadCadSolidKernel, (kernel) =>
+          runCadChecks(snapshot, bounds, checks, undefined, { meshes, kernel }),
+        );
+      };
+      const meshed = yield* run(0);
+      assert.equal(meshed.summary.meshUnknown, 0);
+      const kinds = meshed.findings.map((finding) =>
+        finding.check === "drivetrain"
+          ? `${finding.kind}${finding.problem ? "!" : ""}`
+          : finding.check,
+      );
+      assert.include(kinds, "gear-mesh");
+      assert.notInclude(kinds, "collision!");
+      const readings = (result: ReturnType<typeof runCadChecks>) =>
+        result.findings.flatMap((finding) =>
+          finding.check === "mesh-interference" ? [finding.reading] : [],
+        );
+      const [reading] = readings(meshed);
+      assert.isDefined(reading, "tessellated teeth still overlap");
+      assert.match(reading!, /mesh/);
+      assert.notMatch(reading!, /runs into/);
+      assert.deepEqual(draftCadComments(meshed.findings, CadSnapshotId.make(snapshotId)), []);
+
+      // Pushed 0.2 in past its teeth, it is a collision again, drafted as one.
+      const pushed = yield* run(0.2);
+      assert.isTrue(
+        pushed.findings.some(
+          (finding) => finding.check === "drivetrain" && finding.kind === "collision",
+        ),
+      );
+      assert.match(readings(pushed)[0]!, /runs into/);
     }),
   );
   it.effect("offers no placement when the parts do not overlap", () =>

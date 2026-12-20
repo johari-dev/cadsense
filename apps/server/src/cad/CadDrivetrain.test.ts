@@ -3,6 +3,7 @@ import type { CadTriangleMesh, PartOccurrence } from "./CadChecks.ts";
 import {
   beltEndPlacement,
   cadDrivetrainRole,
+  cadInternalTeeth,
   fitCadAxis,
   fullName,
   partLabel,
@@ -19,6 +20,7 @@ import {
   box,
   cylinder,
   merge,
+  ringSector,
   scene,
   toMesh,
 } from "./CadDrivetrain.testFixtures.ts";
@@ -457,6 +459,142 @@ describe("rotating collisions", () => {
     );
     const frame = s.add('Tube 1"x1"x11" <1>', tube(), along("z", [1.2, 0, 0]));
     expect(s.collisions([[gear, frame]], true)).toEqual([]);
+  });
+});
+
+// A 34T 20 DP pinion inside a 196T internal ring, like a disc transfer's PTO pinions. The ring's
+// tooth tips sit at (196 - 2) / 40 = 4.85 in; the pinion's own tips at (34 + 2) / 40 = 0.9 in. At
+// the exact (196 - 34) / 40 = 4.05 in centers, the ring's tips reach 0.8 in from the pinion's axis.
+describe("internal gears", () => {
+  const RING = "DR-03 Ring Pulley Quadrant (192T + 196T int) 1 <1>";
+  const PINION = '34t 20dp Aluminum 3/8" Hex Bore Gear (217-3211) <1>';
+  const ring = (from?: number, to?: number) =>
+    ringSector(4.85 * INCH, 5 * INCH, 0.5 * INCH, from, to);
+  /** A pinion `offset` inches farther out than the exact center distance (negative is shallower). */
+  const meshScene = (offset = 0) => {
+    const s = scene();
+    const ringId = s.add(RING, ring(), along("z", [0, 0, 0]));
+    const pinion = s.add(PINION, gear(34), along("z", [4.05 + offset, 0, 0]));
+    return { s, ringId, pinion };
+  };
+
+  it("reads internal teeth only from a count marked int or internal", () => {
+    expect(cadInternalTeeth(RING)).toBe(196);
+    expect(cadInternalTeeth("84T Internal Ring Gear <1>")).toBe(84);
+    expect(cadInternalTeeth("60 tooth internal gear")).toBe(60);
+    expect(cadInternalTeeth("24T Intake Pulley <1>")).toBeNull();
+    expect(cadInternalTeeth("192T Ring Pulley <1>")).toBeNull();
+    expect(cadInternalTeeth(PINION)).toBeNull();
+  });
+
+  it("reads a pinion at the right spacing as a mesh, not a collision", () => {
+    const { s, ringId, pinion } = meshScene();
+    const [finding] = ofKind(s.analyze(), "gear-mesh");
+    expect(finding?.problem).toBe(false);
+    expect(finding?.occurrences.map((part) => part.occurrenceId)).toEqual([pinion, ringId]);
+    expect(finding?.summary).toContain("4.050 in");
+    expect(s.collisions([[ringId, pinion]])).toEqual([]);
+  });
+
+  it("reads every piece of a split ring the pinion reaches as one mesh", () => {
+    // Pieces meet 3 degrees off the line of centers: the second piece's nearest tooth is 0.833 in
+    // from the pinion's axis, inside its 0.9 in tips.
+    const seam = (3 * Math.PI) / 180;
+    const s = scene();
+    const near = s.add(RING, ring(-Math.PI / 2 + seam, seam), along("z", [0, 0, 0]));
+    const far = s.add(
+      "DR-03 Ring Pulley Quadrant (192T + 196T int) 2 <2>",
+      ring(seam, Math.PI / 2 + seam),
+      along("z", [0, 0, 0]),
+    );
+    const pinion = s.add(PINION, gear(34), along("z", [4.05, 0, 0]));
+    const meshes = ofKind(s.analyze(), "gear-mesh");
+    expect(meshes).toHaveLength(1);
+    expect(meshes[0]?.problem).toBe(false);
+    expect(meshes[0]?.occurrences.map((part) => part.occurrenceId)).toEqual([pinion, near, far]);
+    expect(
+      s.collisions([
+        [near, pinion],
+        [far, pinion],
+      ]),
+    ).toEqual([]);
+  });
+
+  it("reports a pinion set too deep or too shallow, with the direction and numbers", () => {
+    const deep = meshScene(0.02);
+    const [tooDeep] = ofKind(deep.s.analyze(), "gear-mesh");
+    expect(tooDeep?.problem).toBe(true);
+    expect(tooDeep?.summary).toContain("0.020 in too deep");
+    expect(tooDeep?.comment?.title).toBe("34T gear sits too deep in the 196T internal gear");
+    expect(tooDeep?.comment?.body).toContain("4.050 in");
+    // The spacing problem covers the overlap; it is not a collision too.
+    expect(deep.s.collisions([[deep.ringId, deep.pinion]])).toEqual([]);
+
+    const shallow = meshScene(-0.02);
+    const [tooShallow] = ofKind(shallow.s.analyze(), "gear-mesh");
+    expect(tooShallow?.problem).toBe(true);
+    expect(tooShallow?.summary).toContain("0.020 in too shallow");
+    expect(tooShallow?.comment?.title).toBe("34T gear sits too shallow in the 196T internal gear");
+  });
+
+  it("keeps a pinion pushed well past the ring's teeth a collision", () => {
+    // 0.2 in deep: the ring reaches 0.6 in from the pinion's axis, past its 0.7875 in roots.
+    const { s, ringId, pinion } = meshScene(0.2);
+    expect(ofKind(s.analyze(), "gear-mesh")).toEqual([]);
+    const [finding] = s.collisions([[pinion, ringId]]);
+    expect(finding?.kind).toBe("collision");
+    expect(finding?.occurrences[0]?.occurrenceId).toBe(pinion);
+  });
+
+  it("still reports a meshing pinion running into a part that is not a gear", () => {
+    const { s, ringId, pinion } = meshScene();
+    const plate = s.add(
+      "DR-07 Sump + Kicker Ramp <1>",
+      box([3.5 * INCH, -2 * INCH, 0.2 * INCH], [4.5 * INCH, 2 * INCH, 0.5 * INCH]),
+      along("z", [0, 0, 0]),
+    );
+    const found = s.collisions([
+      [ringId, pinion],
+      [plate, pinion],
+    ]);
+    expect(found.map((finding) => finding.occurrences.map((part) => part.occurrenceId))).toEqual([
+      [pinion, plate],
+    ]);
+  });
+
+  it("reports a gear running into a ring whose name gives no internal teeth", () => {
+    const s = scene();
+    const ringId = s.add("192T Ring Pulley <1>", ring(), along("z", [0, 0, 0]));
+    const pinion = s.add(PINION, gear(34), along("z", [4.05, 0, 0]));
+    expect(s.collisions([[ringId, pinion]]).map((finding) => finding.kind)).toEqual(["collision"]);
+  });
+});
+
+describe("gear pairs that overlap", () => {
+  const gearNamed = (teeth: number, dp: number | null) =>
+    `${teeth}t Steel Spur Gear (${dp ? `${dp} DP, ` : ""}1/2" Hex Bore) <1>`;
+  const overlapping = (a: string, b: string, distance: number) => {
+    const s = scene();
+    const first = s.add(a, gear(40), along("y", [0, 0, 0]));
+    const second = s.add(b, gear(40), along("y", [distance, 0, 0]));
+    return s.collisions([[first, second]]);
+  };
+
+  it("reports two gears that overlap without meshing", () => {
+    // Different pitches never mesh.
+    expect(overlapping(gearNamed(40, 20), gearNamed(40, 32), 2).map((f) => f.kind)).toEqual([
+      "collision",
+    ]);
+    // Same pitch, but 1.4 in apart where 2 in meshes: 30% too close to be a mesh.
+    expect(overlapping(gearNamed(40, 20), gearNamed(40, 20), 1.4).map((f) => f.kind)).toEqual([
+      "collision",
+    ]);
+  });
+
+  it("leaves a meshing pair to the mesh check, and a pair without a pitch unjudged", () => {
+    // 2% close is a spacing problem, which the mesh check reports.
+    expect(overlapping(gearNamed(40, 20), gearNamed(40, 20), 1.96)).toEqual([]);
+    expect(overlapping(gearNamed(40, null), gearNamed(40, null), 1.4)).toEqual([]);
   });
 });
 
