@@ -1,6 +1,8 @@
 import {
+  DEFAULT_CLAUDE_REASONING_EFFORT,
   type ModelCapabilities,
   type ModelSelection,
+  PREFERRED_DEFAULT_CLAUDE_MODELS,
   ProviderDriverKind,
   type ServerProviderModel,
 } from "@cadsense/contracts";
@@ -38,6 +40,58 @@ export interface ClaudeModelCatalog {
   readonly models: ReadonlyArray<ClaudeCatalogModel>;
 }
 
+/** `capabilities` with `DEFAULT_CLAUDE_REASONING_EFFORT` as the effort default, if the model offers it. */
+function withDefaultReasoningEffort(
+  capabilities: ModelCapabilities | null,
+): ModelCapabilities | null {
+  if (!capabilities?.optionDescriptors) return capabilities;
+  return {
+    ...capabilities,
+    optionDescriptors: capabilities.optionDescriptors.map((descriptor) =>
+      descriptor.id === "effort" &&
+      descriptor.type === "select" &&
+      descriptor.options.some((option) => option.id === DEFAULT_CLAUDE_REASONING_EFFORT)
+        ? {
+            ...descriptor,
+            options: descriptor.options.map(({ isDefault: _isDefault, ...option }) =>
+              option.id === DEFAULT_CLAUDE_REASONING_EFFORT
+                ? { ...option, isDefault: true }
+                : option,
+            ),
+          }
+        : descriptor,
+    ),
+  };
+}
+
+/**
+ * Cadsense owns the Claude default instead of inheriting the manifest's: the
+ * first `PREFERRED_DEFAULT_CLAUDE_MODELS` slug in the catalog becomes the only
+ * default and starts at Medium effort. Without one, the manifest default stands.
+ */
+function applyPreferredClaudeDefaultModel(
+  models: ReadonlyArray<ClaudeCatalogModel>,
+): ReadonlyArray<ClaudeCatalogModel> {
+  const preferredSlug = PREFERRED_DEFAULT_CLAUDE_MODELS.find((slug) =>
+    models.some((entry) => entry.model.slug === slug),
+  );
+  if (!preferredSlug) return models;
+  return models.map((entry) => {
+    const { isDefault: _isDefault, ...model } = entry.model;
+    return {
+      ...entry,
+      model:
+        model.slug === preferredSlug
+          ? {
+              ...model,
+              isDefault: true,
+              capabilities: withDefaultReasoningEffort(model.capabilities),
+            }
+          : model,
+    };
+  });
+}
+
 function tryResolveClaudeModelCatalog(manifest: ModelManifestData): ClaudeModelCatalog | null {
   const resolved = resolveProviderCatalog(manifest, CLAUDE);
   if (!resolved) return null;
@@ -55,7 +109,7 @@ function tryResolveClaudeModelCatalog(manifest: ModelManifestData): ClaudeModelC
   }
 
   return {
-    models,
+    models: applyPreferredClaudeDefaultModel(models),
   };
 }
 

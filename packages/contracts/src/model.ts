@@ -141,6 +141,18 @@ export const PREFERRED_DEFAULT_CODEX_MODELS: ReadonlyArray<string> = [
   "gpt-5.6-sol",
   "gpt-5.6-terra",
 ];
+
+/**
+ * Claude default-model preference, most preferred first. The Claude catalog
+ * marks the first of these it contains as default, whatever the model manifest
+ * (bundled or live) says; when none are present, the manifest's default wins.
+ * That default model starts at `DEFAULT_CLAUDE_REASONING_EFFORT`.
+ */
+export const PREFERRED_DEFAULT_CLAUDE_MODELS: ReadonlyArray<string> = [
+  "claude-sonnet-5-5",
+  "claude-sonnet-5",
+];
+export const DEFAULT_CLAUDE_REASONING_EFFORT = "medium";
 export const DEFAULT_TEXT_GENERATION_MODEL = "gpt-5.6-luna";
 export const DEFAULT_TEXT_GENERATION_REASONING_EFFORT = "low";
 
