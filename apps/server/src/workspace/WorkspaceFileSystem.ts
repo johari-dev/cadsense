@@ -115,8 +115,9 @@ export class WorkspaceFileSystem extends Context.Service<
      * Write a file relative to the workspace root.
      *
      * Creates parent directories as needed and rejects paths that escape the
-     * workspace root. With `createOnly`, an existing file is left untouched and the
-     * result says `created: false`; the existence check and the write are one step.
+     * workspace root, through `..`, an absolute path, or a symlink. With
+     * `createOnly`, an existing file is left untouched and the result says
+     * `created: false`; the existence check and the write are one step.
      */
     readonly writeFile: (
       input: ProjectWriteFileInput,
@@ -267,6 +268,52 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+    // A symlink in the path must not lead the write out of the root. The real path of the
+    // deepest part of the target that exists must be inside the root's; what is created below it
+    // is new folders and the file. A link that points nowhere counts as out.
+    const operationError =
+      (operation: "realpath-workspace-root" | "realpath-target") => (cause: unknown) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: target.absolutePath,
+          operationPath: target.absolutePath,
+          operation,
+          cause,
+        });
+    const realWorkspaceRoot = yield* Effect.tryPromise({
+      try: () => NodeFSP.realpath(input.cwd),
+      catch: operationError("realpath-workspace-root"),
+    });
+    const realExisting = yield* Effect.tryPromise({
+      try: async () => {
+        for (let current = target.absolutePath; ; current = path.dirname(current)) {
+          const real = await NodeFSP.realpath(current).catch((cause: unknown) => {
+            if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return null;
+            throw cause;
+          });
+          if (real !== null) return real;
+          const link = await NodeFSP.lstat(current).catch(() => null);
+          if (link?.isSymbolicLink() || path.dirname(current) === current) return null;
+        }
+      },
+      catch: operationError("realpath-target"),
+    });
+    const relativeRealPath =
+      realExisting === null ? null : path.relative(realWorkspaceRoot, realExisting);
+    if (
+      relativeRealPath === null ||
+      relativeRealPath.startsWith(`..${path.sep}`) ||
+      relativeRealPath === ".." ||
+      path.isAbsolute(relativeRealPath)
+    ) {
+      return yield* new WorkspaceFilePathEscapeError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+        resolvedWorkspaceRoot: realWorkspaceRoot,
+        resolvedPath: realExisting ?? target.absolutePath,
+      });
+    }
 
     yield* fileSystem.makeDirectory(path.dirname(target.absolutePath), { recursive: true }).pipe(
       Effect.mapError(
