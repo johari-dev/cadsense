@@ -1043,7 +1043,18 @@ export const make = Effect.gen(function* () {
         titles,
         proposedKeys,
       );
-      return { result: { results: delivered, catalogVersion: latest.length } };
+      // Totals agents report to the user, so they never add up per-item results across calls.
+      // Replays, reuses, and proposals create no comment; rejected and uncommitted items are absent.
+      const created = new Set(comments.map((c) => c.id));
+      return {
+        result: {
+          results: delivered,
+          catalogVersion: latest.length,
+          publishedThisCall: latest.filter((c) => created.has(c.id)).length,
+          publishedThisTurn: latest.filter((c) => c.turnId === turnId).length,
+          openComments: latest.filter((c) => c.state === "open").length,
+        },
+      };
     });
     /** Appends the chat activity for this call. Display only, so failures never fail the tool. */
     const recordPublication = (
