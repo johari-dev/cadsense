@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
-import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import { ProjectId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
@@ -106,6 +106,18 @@ export type FontFamilyPreference = typeof FontFamilyPreference.Type;
 export const DEFAULT_BROWSER_VIEWPORT: PreviewViewportSetting = FILL_PREVIEW_VIEWPORT;
 export const DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW = true;
 
+/**
+ * The first-sync hint on the CAD panel's Sync button. Onboarding arms it with the Onshape project
+ * it imports, and the Sync button keeps its accent "Sync" label on that project until the student
+ * presses Sync once. Then it is "done" for good, so a later onboarding never arms it again. Null
+ * for installs that never went through onboarding with it.
+ */
+export const CadSyncHint = Schema.Union([
+  Schema.Struct({ projectId: ProjectId }),
+  Schema.Literal("done"),
+]);
+export type CadSyncHint = typeof CadSyncHint.Type;
+
 export const ClientSettingsSchema = Schema.Struct({
   browserDefaultViewport: PreviewViewportSetting.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BROWSER_VIEWPORT)),
@@ -125,6 +137,7 @@ export const ClientSettingsSchema = Schema.Struct({
   browserAutoShowFloatingPreview: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW)),
   ),
+  cadSyncHint: Schema.NullOr(CadSyncHint).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   // Require holding the quit shortcut (Cmd/Ctrl+Q) before the desktop app
   // quits; a quick tap only shows a hint.
   confirmQuit: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
@@ -646,6 +659,7 @@ export const ClientSettingsPatch = Schema.Struct({
   browserDefaultZoomFactor: Schema.optionalKey(PreviewZoomFactor),
   browserDefaultAppearance: Schema.optionalKey(PreviewAppearancePreference),
   browserAutoShowFloatingPreview: Schema.optionalKey(Schema.Boolean),
+  cadSyncHint: Schema.optionalKey(Schema.NullOr(CadSyncHint)),
   confirmQuit: Schema.optionalKey(Schema.Boolean),
   confirmThreadDelete: Schema.optionalKey(Schema.Boolean),
   drawingMaxTapDepth: Schema.optionalKey(DrawingMaxTapDepth),

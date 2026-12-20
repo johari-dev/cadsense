@@ -19,7 +19,11 @@ import { ArrowsClockwiseIcon } from "~/lib/icons";
 
 import { Button } from "../components/ui/button";
 import { toastManager } from "../components/ui/toast";
-import { useClientSettings } from "../hooks/useSettings";
+import {
+  useClientSettings,
+  useClientSettingsHydrated,
+  useUpdateClientSettings,
+} from "../hooks/useSettings";
 import { cadProgressEnvironment } from "../state/cadProgress";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useThreadShells } from "../state/entities";
@@ -182,7 +186,9 @@ function useLocalSourceStatus(
  * Onshape project that was never refreshed, the click refreshes the catalog and then syncs the
  * linked element. Renders nothing
  * without a root to sync. While `prompted`, the panel's empty state tells the user to press Sync,
- * so the button shows its label in the accent color until the first download.
+ * so the button shows its label in the accent color until the first download. The Onshape project
+ * onboarding imported keeps that accent label after its import too (`cadSyncHint`), until the
+ * student presses Sync once, so they learn how to bring in later Onshape edits.
  */
 export function CadSyncButton({
   project,
@@ -200,6 +206,9 @@ export function CadSyncButton({
   });
   const threads = useThreadShells();
   const showApiCalls = useClientSettings((settings) => settings.showOnshapeSyncApiCalls);
+  const syncHint = useClientSettings((settings) => settings.cadSyncHint);
+  const settingsHydrated = useClientSettingsHydrated();
+  const updateClientSettings = useUpdateClientSettings();
   const sourceStatus = useLocalSourceStatus(project, rootId);
   // The operation this button started, until the server records its outcome.
   const [started, setStarted] = useState<
@@ -367,7 +376,14 @@ export function CadSyncButton({
   const blocker = cadSyncBlocker(project, threads);
   const changed = !syncing && sourceStatus === "changed";
   // The accent label marks a sync the panel is asking for: the first one, or a changed file.
-  const highlighted = !syncing && (prompted || changed);
+  // The first-sync hint: onboarding's Onshape project, until the student presses Sync once.
+  const hinted = !local && typeof syncHint === "object" && syncHint?.projectId === project.id;
+  const highlighted = !syncing && (prompted || changed || hinted);
+  const press = () => {
+    // Any press by hand ends the hint for good. Unhydrated settings would overwrite saved ones.
+    if (settingsHydrated && syncHint !== "done") updateClientSettings({ cadSyncHint: "done" });
+    void (root ? sync(root) : discover());
+  };
   return (
     <>
       {started?.kind === "sync" && started.toastId ? (
@@ -394,7 +410,7 @@ export function CadSyncButton({
             }
             aria-label={syncing || highlighted ? undefined : "Sync"}
             disabled={disabled || blocker !== null}
-            onClick={() => void (root ? sync(root) : discover())}
+            onClick={press}
           >
             <ArrowsClockwiseIcon />
             {syncing
@@ -405,7 +421,7 @@ export function CadSyncButton({
                 : "Syncing…"
               : changed
                 ? "Sync changes"
-                : prompted
+                : prompted || hinted
                   ? "Sync"
                   : null}
           </Button>
@@ -414,11 +430,13 @@ export function CadSyncButton({
           {blocker ??
             (changed
               ? `${name} changed on disk since it was imported. Sync to import the new version.`
-              : !local
-                ? `Download ${name} from Onshape${root && currentVersion(root) ? " again" : ""}`
-                : solidWorks
-                  ? `Convert ${name} with SolidWorks again after saving it`
-                  : `Import ${name} again after re-exporting it`)}
+              : hinted
+                ? "After you change this design in Onshape, press Sync to review the new version."
+                : !local
+                  ? `Download ${name} from Onshape${root && currentVersion(root) ? " again" : ""}`
+                  : solidWorks
+                    ? `Convert ${name} with SolidWorks again after saving it`
+                    : `Import ${name} again after re-exporting it`)}
         </TooltipPopup>
       </Tooltip>
     </>

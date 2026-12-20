@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ClientSettingsSchema, type ClientSettings } from "@cadsense/contracts";
+import { ClientSettingsSchema, ProjectId, type ClientSettings } from "@cadsense/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -17,6 +17,7 @@ const clientSettings: ClientSettings = {
   browserDefaultZoomFactor: 1.25,
   browserDefaultAppearance: "dark",
   browserAutoShowFloatingPreview: false,
+  cadSyncHint: { projectId: ProjectId.make("project-1") },
   confirmQuit: true,
   confirmThreadDelete: false,
   dismissedProviderUpdateNotificationKeys: [],

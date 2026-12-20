@@ -8,6 +8,11 @@ import { ProviderSignIn, useProviderSetup } from "../ProviderSignIn";
 import { cn } from "~/lib/utils";
 import { singleCadModelName } from "../../cad/cadModelName";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import {
+  useClientSettings,
+  useClientSettingsHydrated,
+  useUpdateClientSettings,
+} from "../../hooks/useSettings";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -40,11 +45,13 @@ const CLAUDE = REVIEWERS[1];
  * `project` is the CAD project onboarding added, or null before there is one. The home route keeps this
  * screen up through the first import, so the project opens with its model ready. Every step reads
  * from live server state (provider snapshots, the project's CAD state), so a reload or a second
- * window shows the same step.
+ * window shows the same step. An Onshape project added here arms the Sync button's first-sync hint
+ * (`cadSyncHint`), so the student learns that Sync brings in later Onshape edits.
  */
 export function Onboarding({ project }: { readonly project: Project | null }) {
   const environmentId = usePrimaryEnvironmentId();
   const [view, setView] = useState<"setup" | "results">("setup");
+  useArmCadSyncHint(project);
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none bg-background text-foreground">
@@ -65,6 +72,21 @@ export function Onboarding({ project }: { readonly project: Project | null }) {
       </div>
     </SidebarInset>
   );
+}
+
+/**
+ * Points the Sync button's hint at `project` when it is an Onshape project and the hint was never
+ * armed or used on this client. Waits for saved client settings, so it never overwrites them.
+ */
+function useArmCadSyncHint(project: Project | null) {
+  const hydrated = useClientSettingsHydrated();
+  const hint = useClientSettings((settings) => settings.cadSyncHint);
+  const updateClientSettings = useUpdateClientSettings();
+  const projectId = project?.onshapeSource ? project.id : null;
+  useEffect(() => {
+    if (hydrated && hint === null && projectId !== null)
+      updateClientSettings({ cadSyncHint: { projectId } });
+  }, [hydrated, hint, projectId, updateClientSettings]);
 }
 
 function SetupChecklist({
