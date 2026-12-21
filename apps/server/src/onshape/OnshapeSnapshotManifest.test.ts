@@ -19,6 +19,7 @@ import {
   snapshotRootId,
 } from "./OnshapeSnapshotManifest.ts";
 import { isUnresolvedCadNode } from "@cadsense/shared/cadScene";
+import deletedPart from "./testFixtures/deleted-part-assembly.json" with { type: "json" };
 
 const doc = "111111111111111111111111";
 const isCompleteManifest = Schema.is(CadSnapshotManifest);
@@ -400,6 +401,20 @@ describe("an assembly instance Cadsense cannot resolve", () => {
         assert.strictEqual(complete.nodes.filter(isUnresolvedCadNode).length, 1);
       }),
     );
+  it.effect("imports Onshape's own response for a part deleted from its Part Studio", () =>
+    Effect.gen(function* () {
+      // The instance, its occurrence row and a `parts[]` row all stay, each with an empty part ID.
+      const draft = yield* parseAssemblySnapshotDraft(context, deletedPart);
+      assert.deepStrictEqual(
+        draft.nodes.filter(isUnresolvedCadNode).map((node) => node.name),
+        ["Part 2 <1>"],
+      );
+      assert.deepStrictEqual(
+        draft.nodes.filter((node) => node.sourcePartKey !== null).map((node) => node.name),
+        ["Part 1 <1>"],
+      );
+    }),
+  );
   it.effect("still rejects a response that is wrong beyond one instance", () =>
     Effect.gen(function* () {
       const unclaimed = assembly();

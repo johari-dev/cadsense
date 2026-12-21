@@ -1,0 +1,84 @@
+{
+  "rootAssembly": {
+    "occurrences": [
+      {
+        "fixed": false,
+        "mateStatuses": null,
+        "transform": [
+          1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0
+        ],
+        "hidden": false,
+        "path": ["instance-1"]
+      },
+      {
+        "fixed": false,
+        "mateStatuses": null,
+        "transform": [
+          1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0
+        ],
+        "hidden": false,
+        "path": ["instance-2"]
+      }
+    ],
+    "parametricInstances": [],
+    "isRigid": false,
+    "patterns": [],
+    "instances": [
+      {
+        "isStandardContent": false,
+        "name": "Part 1 <1>",
+        "suppressed": false,
+        "id": "instance-1",
+        "type": "Part",
+        "partId": "JHD",
+        "fullConfiguration": "default",
+        "configuration": "default",
+        "elementId": "dddddddddddddddddddddddd",
+        "documentMicroversion": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "documentId": "111111111111111111111111"
+      },
+      {
+        "isStandardContent": false,
+        "name": "Part 2 <1>",
+        "suppressed": false,
+        "id": "instance-2",
+        "type": "Part",
+        "partId": "",
+        "fullConfiguration": "default",
+        "configuration": "default",
+        "elementId": "dddddddddddddddddddddddd",
+        "documentMicroversion": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "documentId": "111111111111111111111111"
+      }
+    ],
+    "fullConfiguration": "default",
+    "configuration": "default",
+    "elementId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+    "documentMicroversion": "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "documentId": "111111111111111111111111"
+  },
+  "subAssemblies": [],
+  "parts": [
+    {
+      "isStandardContent": false,
+      "bodyType": "solid",
+      "partId": "",
+      "fullConfiguration": "default",
+      "configuration": "default",
+      "elementId": "dddddddddddddddddddddddd",
+      "documentMicroversion": "aaaaaaaaaaaaaaaaaaaaaaaa",
+      "documentId": "111111111111111111111111"
+    },
+    {
+      "isStandardContent": false,
+      "bodyType": "solid",
+      "partId": "JHD",
+      "fullConfiguration": "default",
+      "configuration": "default",
+      "elementId": "dddddddddddddddddddddddd",
+      "documentMicroversion": "aaaaaaaaaaaaaaaaaaaaaaaa",
+      "documentId": "111111111111111111111111"
+    }
+  ],
+  "partStudioFeatures": []
+}
