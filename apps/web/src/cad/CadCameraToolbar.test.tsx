@@ -13,6 +13,10 @@ vi.mock("react/compiler-runtime", async () => {
   const { reactHookHarness } = await import("../test/reactHookHarness");
   return { c: reactHookHarness.useMemoCache };
 });
+vi.mock("../hooks/useSettings", () => ({
+  useClientSettings: (select: (settings: { cadSnapshots: boolean }) => unknown) =>
+    select({ cadSnapshots: false }),
+}));
 afterEach(() => hooks.reset());
 
 type Control = {
