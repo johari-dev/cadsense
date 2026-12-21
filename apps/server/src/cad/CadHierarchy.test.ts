@@ -168,4 +168,25 @@ describe("cad_hierarchy paging", () => {
       assert.isNull(whole[0]!.nextCursor);
     }),
   );
+
+  // The agent must not read an instance the import skipped as a part missing from the design.
+  it.effect("says an instance Cadsense could not resolve was not read from Onshape", () =>
+    Effect.gen(function* () {
+      const imported = manifest(["Plate <1>", "Chassis Rail Left <1>"]);
+      const snapshot = {
+        ...imported,
+        nodes: imported.nodes.map((node) =>
+          node.id === id(3)
+            ? { ...node, kind: "unsupported" as const, sourcePartKey: null, defaultVisible: false }
+            : node,
+        ),
+      };
+      const [page] = yield* readAllPages(snapshot, {});
+      const [plate, skipped] = page!.entries;
+      assert.isUndefined(plate!.note);
+      assert.equal(skipped!.kind, "unsupported");
+      assert.isFalse(skipped!.visible);
+      assert.include(skipped!.note, "could not read this instance from Onshape");
+    }),
+  );
 });

@@ -97,3 +97,34 @@ it.each(["Highlight", "Ghost"])(
     expect(control("Leaf")["aria-pressed"]).toBe(true);
   },
 );
+
+it("says which row is an instance the import could not resolve", () => {
+  const skipped = {
+    ...manifest,
+    nodes: manifest.nodes.map((node) =>
+      node.name === "Leaf"
+        ? { ...node, kind: "unsupported" as const, defaultVisible: false }
+        : node,
+    ),
+  };
+  hooks.beginRender();
+  const tree = CadHierarchyTree({
+    manifest: skipped,
+    view: {
+      rootId: skipped.rootId,
+      snapshotId: skipped.snapshotId,
+      revision: 0,
+      camera: { kind: "preset", preset: "isometric", fit: [] },
+      visibility: {},
+      isolatedOccurrenceIds: [],
+      explosion: 0,
+      highlightedOccurrenceIds: [],
+      ghost: null,
+    },
+    disabled: false,
+    onChange: () => {},
+  });
+  const details = (text: string) =>
+    visitElements(tree, (element) => element.props.children === text) !== null;
+  expect(details("Not read from Onshape")).toBe(true);
+});

@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  CadSnapshotManifest,
   CadUserOperationError,
   LocalCadError,
   OnshapeElementId,
@@ -80,6 +81,89 @@ const onshapeProjectWithRoot: OrchestrationProjectShell = {
     },
   },
 };
+const hash = (n: number) => n.toString(16).padStart(64, "0");
+const decodeManifest = Schema.decodeUnknownSync(CadSnapshotManifest);
+/** An imported assembly with one part, and an unresolved instance for each name. */
+const manifestSkipping = (names: ReadonlyArray<string>) =>
+  decodeManifest({
+    schemaVersion: 1,
+    snapshotId: "00000000-0000-4000-8000-000000000001",
+    rootId: hash(1),
+    projectId,
+    createdAt: "2026-09-05T00:00:00Z",
+    root: {
+      host: source.host,
+      documentId: source.documentId,
+      elementId: ONSHAPE_ROOT,
+      kind: "assembly",
+      originalRevision: { kind: "m", id: source.workspaceId },
+      microversionId: source.workspaceId,
+      configuration: "default",
+      tessellationProfile: "test",
+    },
+    nodes: [
+      { id: hash(2), parentId: null, kind: "assembly", sourcePartKey: null, defaultVisible: true },
+      {
+        id: hash(3),
+        parentId: hash(2),
+        kind: "part",
+        sourcePartKey: hash(9),
+        defaultVisible: true,
+      },
+      ...names.map((name, i) => ({
+        id: hash(10 + i),
+        parentId: hash(2),
+        name,
+        kind: "unsupported",
+        sourcePartKey: null,
+        defaultVisible: false,
+      })),
+    ].map((node, i) => ({
+      name: "Node",
+      occurrencePath: i === 0 ? [] : [`${i}`],
+      instanceId: null,
+      suppressed: false,
+      transform: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      ...node,
+    })),
+    parts: [
+      {
+        geometryKey: hash(9),
+        source: {
+          host: source.host,
+          documentId: source.documentId,
+          documentMicroversion: source.workspaceId,
+          documentVersion: null,
+          elementId: "d".repeat(24),
+          configuration: "default",
+          fullConfiguration: "default",
+          partId: "JHD",
+          tessellationProfile: "test",
+        },
+        geometryRequired: true,
+        metadata: {
+          name: "Plate",
+          bodyType: "solid",
+          isHidden: null,
+          isMesh: null,
+          partIdentity: null,
+          configurationId: null,
+          appearance: null,
+          material: null,
+        },
+      },
+    ],
+    dependencies: [],
+    assets: [
+      {
+        geometryKey: hash(9),
+        sha256: hash(8),
+        byteLength: 64,
+        format: "glb",
+        relativePath: `${hash(8)}.glb`,
+      },
+    ],
+  });
 const harness = Effect.fn(function* (options?: {
   busy?: boolean;
   diskFull?: boolean;
@@ -87,14 +171,14 @@ const harness = Effect.fn(function* (options?: {
   rateLimit?: boolean;
   /** Use a local CAD project whose import fails with this error. */
   localImportFails?: LocalCadImportError;
-  /** The Onshape download fails with this error. */
-  onshapeImportFails?: OnshapeSnapshotManifestError;
+  /** What the Onshape download gives: a manifest, or the error it fails with. */
+  onshapeImport?: Effect.Effect<CadSnapshotManifest, OnshapeSnapshotManifestError>;
 }) {
   const calls = yield* Ref.make<string[]>([]);
   const counted = yield* Ref.make<DailyCounter[]>([]);
   const shownProject = options?.localImportFails
     ? localProject
-    : options?.onshapeImportFails
+    : options?.onshapeImport
       ? onshapeProjectWithRoot
       : project;
   const commands = yield* Ref.make<OrchestrationCommand[]>([]);
@@ -185,8 +269,7 @@ const harness = Effect.fn(function* (options?: {
         ),
     }),
     Layer.succeed(OnshapeSnapshotAcquisition, {
-      acquire: () =>
-        options?.onshapeImportFails ? Effect.fail(options.onshapeImportFails) : unused(),
+      acquire: () => options?.onshapeImport ?? unused(),
     }),
     Layer.succeed(OnshapeConnections, {
       readBinary: unused,
@@ -284,10 +367,11 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
       ]);
     }),
   );
-  it.effect("an Onshape import that cannot resolve an instance names it and says what to do", () =>
+  // The parser fails this way only when nothing it could resolve has geometry.
+  it.effect("an Onshape import with nothing resolved names an instance and says what to do", () =>
     Effect.gen(function* () {
       const failedWith = Effect.fn(function* (error: OnshapeSnapshotManifestError) {
-        const h = yield* harness({ onshapeImportFails: error });
+        const h = yield* harness({ onshapeImport: Effect.fail(error) });
         yield* h.service.start({
           projectId,
           kind: "sync",
@@ -318,6 +402,43 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
         new OnshapeSnapshotManifestError({ reason: "invalid-topology" }),
       );
       assert.equal(unnamed, "CAD operation failed.");
+    }),
+  );
+  it.effect("an Onshape sync that skipped instances succeeds and names them", () =>
+    Effect.gen(function* () {
+      const syncedWith = Effect.fn(function* (skipped: ReadonlyArray<string>) {
+        const h = yield* harness({ onshapeImport: Effect.succeed(manifestSkipping(skipped)) });
+        yield* h.service.start({
+          projectId,
+          kind: "sync",
+          root: { elementId: ONSHAPE_ROOT, kind: "assembly", configuration: "" },
+        });
+        const outcome = yield* Deferred.await(h.settled);
+        assert.equal(outcome.type, "project.cad.operation.complete");
+        return "reason" in outcome ? outcome.reason : undefined;
+      });
+      assert.isUndefined(yield* syncedWith([]));
+      assert.equal(
+        yield* syncedWith(["Chassis Rail Left <1>"]),
+        'Imported without "Chassis Rail Left <1>", which Cadsense could not resolve. Check it in Onshape and delete or replace it if it is broken.',
+      );
+      // A broken instance in a sub-assembly used twice is one name, not two.
+      assert.equal(
+        yield* syncedWith(["Rail <1>", "Rail <1>", "Gusset <2>"]),
+        'Imported without "Rail <1>" and "Gusset <2>", which Cadsense could not resolve. Check them in Onshape and delete or replace any that are broken.',
+      );
+      assert.equal(
+        yield* syncedWith(["A", "B", "C", "D", "E"]),
+        'Imported without "A", "B", "C" and 2 more, which Cadsense could not resolve. Check them in Onshape and delete or replace any that are broken.',
+      );
+      // Names near Onshape's own limit must not push the instruction out of the outcome schema.
+      for (const count of [1, 5]) {
+        const long = yield* syncedWith(
+          Array.from({ length: count }, (_, i) => `${i}`.repeat(4096)),
+        );
+        assert.isAtMost(long?.length ?? 0, 256);
+        assert.match(long ?? "", /delete or replace (it if it is|any that are) broken\.$/);
+      }
     }),
   );
   it.effect("discovering the file list isn't counted as an import, even when it fails", () =>

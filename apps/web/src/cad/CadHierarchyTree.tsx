@@ -1,5 +1,9 @@
 import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
-import { indexCadSnapshot, revealCadOccurrences } from "@cadsense/shared/cadScene";
+import {
+  indexCadSnapshot,
+  isUnresolvedCadNode,
+  revealCadOccurrences,
+} from "@cadsense/shared/cadScene";
 import {
   CaretDownIcon as ChevronDown,
   CaretRightIcon as ChevronRight,
@@ -169,9 +173,12 @@ export function CadHierarchyTree({
       hiddenDepth = !query && collapsed.has(row.id) ? row.depth : Number.POSITIVE_INFINITY;
       const node = index.nodes.get(row.id)!;
       const label = partLabel(node.name);
-      const detail = node.suppressed
-        ? ["Suppressed", label.detail].filter(Boolean).join(" · ")
-        : label.detail;
+      const status = node.suppressed
+        ? "Suppressed"
+        : isUnresolvedCadNode(node)
+          ? "Not read from Onshape"
+          : null;
+      const detail = status ? [status, label.detail].filter(Boolean).join(" · ") : label.detail;
       return [{ ...row, ...counts.get(row.id)!, ...label, detail }];
     });
     const offsets = [0];

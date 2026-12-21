@@ -1094,6 +1094,8 @@ const CadOperationCompleteCommand = Schema.Struct({
   projectId: ProjectId,
   operationId: CadOperationId,
   result: CadOperationResult,
+  // A warning about a sync that succeeded, such as instances it imported without.
+  reason: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   apiCalls: Schema.optionalKey(CadOperationApiCalls),
 });
 const CadOperationEndCommand = Schema.Struct({

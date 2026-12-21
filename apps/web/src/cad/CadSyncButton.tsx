@@ -335,33 +335,28 @@ export function CadSyncButton({
       });
     else if (outcome.status !== "succeeded") {
       if (toastId) toastManager.close(toastId);
-    } else if (startedVersion === started.before)
+    } else {
+      const unchanged = startedVersion === started.before;
+      // A succeeded sync's reason is a warning, such as instances it imported without. Otherwise
+      // every chat's saved view of this root moves to the new snapshot (`rebaseCadView`).
+      const text =
+        outcome.reason ?? (unchanged ? null : "Chats showing it now show the new revision.");
       show({
-        type: "info",
-        title: `${started.name} is already up to date`,
+        type: outcome.reason ? "warning" : unchanged ? "info" : "success",
+        title: unchanged ? `${started.name} is already up to date` : `${started.name} synced`,
         ...(apiCalls
           ? {
               description: (
                 <CadSyncOutcomeDescription
-                  text={null}
+                  text={text}
                   apiCalls={apiCalls}
                   showApiCalls={showApiCalls}
                 />
               ),
             }
-          : {}),
-      });
-    else {
-      // Every chat's saved view of this root moves to the new snapshot (`rebaseCadView`).
-      const text = "Chats showing it now show the new revision.";
-      show({
-        type: "success",
-        title: `${started.name} synced`,
-        description: apiCalls ? (
-          <CadSyncOutcomeDescription text={text} apiCalls={apiCalls} showApiCalls={showApiCalls} />
-        ) : (
-          text
-        ),
+          : text === null
+            ? {}
+            : { description: text }),
       });
     }
   }, [started, outcome, startedVersion, showApiCalls]);

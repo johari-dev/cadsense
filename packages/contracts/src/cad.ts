@@ -125,6 +125,8 @@ export const CadSnapshotNode = Schema.Struct({
   occurrencePath: Schema.Array(Text.check(Schema.isNonEmpty())).check(Schema.isMaxLength(128)),
   instanceId: Schema.NullOr(Text),
   name: Text,
+  // "unsupported" and not suppressed: an assembly instance the import could not resolve, with no
+  // geometry. See `isUnresolvedCadNode` in @cadsense/shared/cadScene.
   kind: Schema.Literals(["assembly", "part-studio", "part", "unsupported"]),
   suppressed: Schema.Boolean,
   defaultVisible: Schema.Boolean,

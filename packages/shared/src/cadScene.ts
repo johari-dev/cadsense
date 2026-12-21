@@ -1,4 +1,12 @@
-import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
+import type { CadSnapshotManifest, CadSnapshotNode, CadViewState } from "@cadsense/contracts";
+
+/**
+ * An assembly instance Onshape listed that the import could not resolve, such as one whose part
+ * was deleted from its Part Studio. It stays in the tree, hidden and without geometry or children.
+ * A suppressed instance is never one: it is in the model on purpose.
+ */
+export const isUnresolvedCadNode = (node: CadSnapshotNode) =>
+  node.kind === "unsupported" && !node.suppressed;
 
 /** Shared hierarchy and visibility semantics for server commands and local renderers. */
 export const indexCadSnapshot = (snapshot: CadSnapshotManifest) => {

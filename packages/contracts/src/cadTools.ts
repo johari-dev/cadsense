@@ -35,6 +35,8 @@ export const CadHierarchyEntry = Schema.Struct({
   // Parts only, when Onshape supplied them. Mass is per occurrence, not rolled up.
   material: Schema.optionalKey(Schema.String),
   massKg: Schema.optionalKey(Schema.Number),
+  // Only on an instance the import could not resolve, which has no geometry.
+  note: Schema.optionalKey(Schema.String),
 });
 export type CadHierarchyEntry = typeof CadHierarchyEntry.Type;
 /** One page of one parent's children. Every entry shares `parentOccurrenceId`; null is the top level. */

@@ -11,6 +11,7 @@ import {
   type CadUserStartInput,
   type ProjectId,
 } from "@cadsense/contracts";
+import { isUnresolvedCadNode } from "@cadsense/shared/cadScene";
 import { clip, truncate } from "@cadsense/shared/String";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -87,6 +88,31 @@ const hasSnapshot = (project: {
 const MAX_OUTCOME_REASON_LENGTH = 256;
 /** Longest instance name quoted in a reason, which leaves room for the instruction after it. */
 const MAX_INSTANCE_NAME_LENGTH = 60;
+/** Longest name when a warning quotes three. Three, and a count up to 100,000, fit in 248 characters. */
+const MAX_LISTED_NAME_LENGTH = 32;
+/**
+ * The warning on a sync that imported without instances it could not resolve: up to three of
+ * their names, and a count of the rest. Null when it skipped none.
+ */
+const skippedReason = (manifest: CadSnapshotManifest): string | null => {
+  const names = [...new Set(manifest.nodes.filter(isUnresolvedCadNode).map((node) => node.name))];
+  if (names.length === 0) return null;
+  const one = names.length === 1;
+  const quoted = names
+    .slice(0, 3)
+    .map((name) => `"${truncate(name, one ? MAX_INSTANCE_NAME_LENGTH : MAX_LISTED_NAME_LENGTH)}"`);
+  const listed =
+    names.length > 3
+      ? `${quoted.join(", ")} and ${names.length - 3} more`
+      : quoted.length > 1
+        ? `${quoted.slice(0, -1).join(", ")} and ${quoted.at(-1)}`
+        : quoted[0];
+  return `Imported without ${listed}, which Cadsense could not resolve. ${
+    one
+      ? "Check it in Onshape and delete or replace it if it is broken."
+      : "Check them in Onshape and delete or replace any that are broken."
+  }`;
+};
 /**
  * The outcome reason for a failed operation. `hasCad` says whether the project has CAD from an
  * earlier import, which a failure leaves in place; a first import has none to mention.
@@ -431,6 +457,7 @@ export const make = Effect.gen(function* () {
                     .pipe(Effect.option)
                 : Option.none();
             const refreshedAt = DateTime.formatIso(yield* DateTime.now);
+            const reason = skippedReason(manifest);
             yield* engine.dispatch({
               type: "project.cad.operation.complete",
               commandId: commandId(operationId, "complete"),
@@ -451,6 +478,7 @@ export const make = Effect.gen(function* () {
                 },
                 ...(Option.isSome(catalog) ? { catalog: { ...catalog.value, refreshedAt } } : {}),
               },
+              ...(reason === null ? {} : { reason }),
               ...(yield* apiCalls),
             });
           }

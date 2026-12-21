@@ -331,6 +331,29 @@ describe("private CAD semantic state", () => {
     assert.deepEqual(state.camera, { kind: "preset", preset: "isometric", fit: [] });
     assert.equal(state.snapshotId, next.snapshotId);
   });
+
+  it("drops references to an instance the new snapshot could not resolve", () => {
+    // The occurrence keeps its ID but has no geometry, so isolating it would hide everything.
+    const next = {
+      ...snapshot,
+      snapshotId: CadSnapshotId.make("00000000-0000-4000-8000-000000000002"),
+      nodes: snapshot.nodes.map((node) =>
+        node.id === id(3)
+          ? { ...node, kind: "unsupported" as const, defaultVisible: false, sourcePartKey: null }
+          : node,
+      ),
+    };
+    const state = rebaseCadView(
+      {
+        ...initialCadView(snapshot),
+        isolatedOccurrenceIds: [id(3)],
+        camera: { kind: "preset", preset: "front", fit: [id(3)] },
+      },
+      next,
+    );
+    assert.deepEqual(state.isolatedOccurrenceIds, []);
+    assert.deepEqual(state.camera, { kind: "preset", preset: "isometric", fit: [] });
+  });
 });
 
 it.effect(

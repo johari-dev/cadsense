@@ -69,7 +69,8 @@ export const decideCadState = Effect.fn("decideCadState")(function* (
     status:
       command.type === "project.cad.operation.complete" ? ("succeeded" as const) : command.status,
     completedAt: now,
-    reason: command.type === "project.cad.operation.complete" ? null : command.reason,
+    reason:
+      command.type === "project.cad.operation.complete" ? (command.reason ?? null) : command.reason,
     ...(command.type === "project.cad.operation.end" && command.retryAt
       ? { retryAt: command.retryAt }
       : {}),
