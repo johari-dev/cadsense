@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CadUserOperationError,
   LocalCadError,
+  OnshapeElementId,
   OnshapeProjectSource,
   OnshapeRateLimitError,
   ProjectId,
@@ -22,6 +23,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { OnshapeCadRoots } from "../onshape/OnshapeCadRoots.ts";
 import { OnshapeSnapshotAcquisition } from "../onshape/OnshapeSnapshotAcquisition.ts";
+import { OnshapeSnapshotManifestError } from "../onshape/OnshapeSnapshotManifest.ts";
 import { OnshapeConnections } from "../onshape/OnshapeConnections.ts";
 import * as CadOperationProgress from "./CadOperationProgress.ts";
 import { CadSnapshotStore, CadSnapshotStoreError } from "./CadSnapshotStore.ts";
@@ -61,6 +63,23 @@ const localSync = {
   kind: "sync",
   root: { elementId: localCadElementId(LOCAL_FILE), kind: "assembly", configuration: "" },
 } as const;
+const ONSHAPE_ROOT = OnshapeElementId.make("c".repeat(24));
+/** An Onshape project whose catalog lists an assembly, which `sync` requires of its root. */
+const onshapeProjectWithRoot: OrchestrationProjectShell = {
+  ...project,
+  cad: {
+    enabled: true,
+    roots: [],
+    operation: null,
+    lastOutcome: null,
+    catalog: {
+      refreshedAt: project.updatedAt,
+      microversionId: source.workspaceId,
+      roots: [{ elementId: ONSHAPE_ROOT, kind: "assembly", name: "Chassis" }],
+      sourceElement: null,
+    },
+  },
+};
 const harness = Effect.fn(function* (options?: {
   busy?: boolean;
   diskFull?: boolean;
@@ -68,10 +87,16 @@ const harness = Effect.fn(function* (options?: {
   rateLimit?: boolean;
   /** Use a local CAD project whose import fails with this error. */
   localImportFails?: LocalCadImportError;
+  /** The Onshape download fails with this error. */
+  onshapeImportFails?: OnshapeSnapshotManifestError;
 }) {
   const calls = yield* Ref.make<string[]>([]);
   const counted = yield* Ref.make<DailyCounter[]>([]);
-  const shownProject = options?.localImportFails ? localProject : project;
+  const shownProject = options?.localImportFails
+    ? localProject
+    : options?.onshapeImportFails
+      ? onshapeProjectWithRoot
+      : project;
   const commands = yield* Ref.make<OrchestrationCommand[]>([]);
   const settled = yield* Deferred.make<OrchestrationCommand>();
   const quiescing = yield* Deferred.make<void>();
@@ -159,7 +184,10 @@ const harness = Effect.fn(function* (options?: {
           Effect.as({ microversionId: source.workspaceId, roots: [], sourceElement: null }),
         ),
     }),
-    Layer.succeed(OnshapeSnapshotAcquisition, { acquire: unused }),
+    Layer.succeed(OnshapeSnapshotAcquisition, {
+      acquire: () =>
+        options?.onshapeImportFails ? Effect.fail(options.onshapeImportFails) : unused(),
+    }),
     Layer.succeed(OnshapeConnections, {
       readBinary: unused,
       readJson: unused,
@@ -254,6 +282,42 @@ it.layer(NodeServices.layer)("User-only CAD operations", (it) => {
         "cad_imports_failed",
         "cad_import_errors_solidworks",
       ]);
+    }),
+  );
+  it.effect("an Onshape import that cannot resolve an instance names it and says what to do", () =>
+    Effect.gen(function* () {
+      const failedWith = Effect.fn(function* (error: OnshapeSnapshotManifestError) {
+        const h = yield* harness({ onshapeImportFails: error });
+        yield* h.service.start({
+          projectId,
+          kind: "sync",
+          root: { elementId: ONSHAPE_ROOT, kind: "assembly", configuration: "" },
+        });
+        const outcome = yield* Deferred.await(h.settled);
+        assert.equal("status" in outcome && outcome.status, "failed");
+        return "reason" in outcome ? (outcome.reason ?? "") : "";
+      });
+      const named = yield* failedWith(
+        new OnshapeSnapshotManifestError({
+          reason: "missing-reference",
+          instance: "Chassis Rail Left <1>",
+        }),
+      );
+      assert.include(named, '"Chassis Rail Left <1>"');
+      assert.include(named, "delete or replace it if it is broken, then Sync.");
+      // A name near Onshape's own limit must not push the instruction out of the outcome schema.
+      const long = yield* failedWith(
+        new OnshapeSnapshotManifestError({
+          reason: "missing-reference",
+          instance: "x".repeat(4096),
+        }),
+      );
+      assert.isAtMost(long.length, 256);
+      assert.include(long, "delete or replace it if it is broken, then Sync.");
+      const unnamed = yield* failedWith(
+        new OnshapeSnapshotManifestError({ reason: "invalid-topology" }),
+      );
+      assert.equal(unnamed, "CAD operation failed.");
     }),
   );
   it.effect("discovering the file list isn't counted as an import, even when it fails", () =>
