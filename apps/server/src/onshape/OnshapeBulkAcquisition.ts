@@ -64,6 +64,7 @@ export class OnshapeExportError extends Schema.TaggedErrorClass<OnshapeExportErr
 ) {}
 const invalid = () => new OnshapeExportError({ reason: "invalid-response" });
 const isGeometryError = Schema.is(CadGeometryError);
+const isExportError = Schema.is(OnshapeExportError);
 const geometryFailure = (error: unknown) =>
   isGeometryError(error)
     ? error
@@ -332,6 +333,16 @@ export const makeBulkAcquisition = Effect.gen(function* () {
       Effect.gen(function* () {
         let checkpoint = yield* entry.read();
         let initialStatus: typeof Translation.Type | undefined;
+        // The root definition at this revision, which the BOM metadata read matches parts against.
+        let rootDefinition = definition;
+        // Composite part assets downloaded while Onshape exported, keyed by geometry key.
+        const prefetched = new Map<string, CadGeometryAsset>();
+        const readMetadata = (draft: CadSnapshotDraft) =>
+          acquireSnapshotMetadata(
+            draft,
+            (path, query = "") => read({ path, query }),
+            rootDefinition,
+          );
         // The last published snapshot of this root. A changed revision may reuse its geometry
         // and metadata, so it stays on disk until a newer checkpoint replaces it.
         const last = checkpoint?.phase === "complete" ? checkpoint : null;
@@ -374,12 +385,10 @@ export const makeBulkAcquisition = Effect.gen(function* () {
         });
         if (checkpoint === null) {
           yield* progress.step("reading");
-          const response =
-            definition ??
-            (yield* read({
-              path: `${ONSHAPE_API_BASE_PATH}/${root.kind === "assembly" ? "assemblies" : "parts"}/d/${root.documentId}/m/${root.microversionId}/e/${root.elementId}`,
-              query: onshapeDefinitionQuery(root.kind, root.configuration).toString(),
-            }));
+          const response = (rootDefinition ??= yield* read({
+            path: `${ONSHAPE_API_BASE_PATH}/${root.kind === "assembly" ? "assemblies" : "parts"}/d/${root.documentId}/m/${root.microversionId}/e/${root.elementId}`,
+            query: onshapeDefinitionQuery(root.kind, root.configuration).toString(),
+          }));
           let draft = yield* root.kind === "assembly"
             ? parseAssemblySnapshotDraft(context, response)
             : parsePartStudioSnapshotDraft(context, response);
@@ -395,6 +404,15 @@ export const makeBulkAcquisition = Effect.gen(function* () {
               .map((asset) => [asset.geometryKey, asset]),
           );
           let carried = new Map<string, { asset: CadGeometryAsset; metadata: PartMetadata }>();
+          // An export costs a submission, a status poll, the download, and for a workspace a
+          // revision check, plus fallbacks. Fetch missing sources directly when that costs no more.
+          const exportCosts = (parts: readonly DraftPart[]) =>
+            sourceGeometryBatches(
+              draft,
+              parts.filter((part) => part.geometryRequired && !reusable.has(part.geometryKey)),
+            ).length > (root.originalRevision.kind === "w" ? 4 : 3);
+          // Set when the export is submitted before the BOM metadata read; see the exporting phase.
+          let metadataPending = false;
           if (root.kind === "assembly") {
             // Workspace keys change with every edit, so unchanged studios are found by their
             // revisions instead. Read them when a workspace part needs geometry, or to keep this
@@ -426,32 +444,33 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             // Metadata lives with each part's source: a studio revision changes with part
             // properties too, and linked versions never change. Read the BOM only when some
             // part's source changed.
-            draft =
-              required.length > 0 && required.every((part) => carried.has(part.geometryKey))
-                ? {
-                    ...draft,
-                    parts: draft.parts.map((part) => {
-                      const metadata = carried.get(part.geometryKey)?.metadata;
-                      return metadata ? { ...part, metadata } : part;
-                    }),
-                  }
-                : yield* acquireSnapshotMetadata(
-                    draft,
-                    (path, query = "") => read({ path, query }),
-                    response,
-                  );
+            if (required.length > 0 && required.every((part) => carried.has(part.geometryKey)))
+              draft = {
+                ...draft,
+                parts: draft.parts.map((part) => {
+                  const metadata = carried.get(part.geometryKey)?.metadata;
+                  return metadata ? { ...part, metadata } : part;
+                }),
+              };
+            // Metadata decides whether a carried asset still looks the same, and so whether to
+            // export, unless every carried asset is already stored under its key, as on a first
+            // sync. When it cannot change a decision to export, submit first and read the BOM,
+            // which can take seconds, while Onshape exports.
+            else if (
+              [...carried.keys()].every((key) => reusable.has(key)) &&
+              exportCosts(draft.parts)
+            )
+              metadataPending = true;
+            else draft = yield* readMetadata(draft);
             const parts = new Map(draft.parts.map((part) => [part.geometryKey, part]));
             for (const [key, { asset, metadata }] of carried)
               if (!reusable.has(key) && sameLook(metadata, parts.get(key)?.metadata))
                 reusable.set(key, asset);
           }
-          const missing = draft.parts.filter(
-            (part) => part.geometryRequired && !reusable.has(part.geometryKey),
-          );
-          const batches = sourceGeometryBatches(draft, missing);
-          // An export costs a submission, a status poll, the download, and for a workspace a
-          // revision check, plus fallbacks. Fetch missing sources directly when that costs no more.
-          if (batches.length <= (root.originalRevision.kind === "w" ? 4 : 3)) {
+          if (!exportCosts(draft.parts)) {
+            const missing = draft.parts.filter(
+              (part) => part.geometryRequired && !reusable.has(part.geometryKey),
+            );
             const assets: CadGeometryAsset[] = [];
             for (const part of draft.parts) {
               const asset = reusable.get(part.geometryKey);
@@ -462,7 +481,7 @@ export const makeBulkAcquisition = Effect.gen(function* () {
               });
               assets.push(asset);
             }
-            for (const batch of batches) {
+            for (const batch of sourceGeometryBatches(draft, missing)) {
               yield* progress.step("downloading", { done: assets.length, total: required.length });
               const geometry = yield* fetchSourceGeometry(source, draft, batch);
               for (const part of batch) {
@@ -477,6 +496,14 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             return yield* complete(draft, assets);
           }
           yield* progress.step("exporting");
+          const exporting = (translationId: string) => ({
+            phase: "exporting" as const,
+            revisionKey,
+            draft,
+            translationId,
+            ...(studios === undefined ? {} : { studios }),
+            ...(metadataPending ? { metadataPending: true as const } : {}),
+          });
           const translation = yield* read({
             method: "POST",
             query: "",
@@ -495,75 +522,104 @@ export const makeBulkAcquisition = Effect.gen(function* () {
           }).pipe(
             Effect.flatMap(decodeTranslation),
             Effect.mapError((error) => (error._tag === "SchemaError" ? invalid() : error)),
-            Effect.tap((translation) =>
-              entry.write({
-                phase: "exporting",
-                revisionKey,
-                draft,
-                translationId: translation.id,
-                ...(studios === undefined ? {} : { studios }),
-              }),
-            ),
+            Effect.tap((translation) => entry.write(exporting(translation.id))),
             // Finish the bounded submission and save its job ID even if the caller cancels.
             Effect.uninterruptible,
           );
-          checkpoint = {
-            phase: "exporting",
-            revisionKey,
-            draft,
-            translationId: translation.id,
-            ...(studios === undefined ? {} : { studios }),
-          };
+          checkpoint = exporting(translation.id);
           initialStatus = translation;
         }
         if (checkpoint.phase === "exporting") {
           // A resumed export reports here; a new one already did before submitting it.
           yield* progress.step("exporting");
-          let exported: { readonly externalId: string; readonly documentId: string } | null = null;
-          let status = initialStatus;
-          for (let attempt = 0; attempt < ONSHAPE_TRANSLATION_MAX_POLLS; attempt++) {
-            if (status === undefined || status.requestState === "ACTIVE") {
-              // Check a resumed job immediately; give a new translation time to finish before polling.
-              if (status !== undefined || attempt > 0)
-                yield* Effect.sleep(`${Math.min(20 * 2 ** attempt, 30)} seconds`);
-              status = yield* read({
-                path: `${ONSHAPE_API_BASE_PATH}/translations/${checkpoint.translationId}`,
-                query: "",
-              }).pipe(
-                Effect.flatMap(decodeTranslation),
-                Effect.mapError((error) => (error._tag === "SchemaError" ? invalid() : error)),
-              );
+          const job = checkpoint;
+          /** Polls the job until its archive is ready, and returns the archive's ID. */
+          const awaitExport = Effect.gen(function* () {
+            let status = initialStatus;
+            for (let attempt = 0; attempt < ONSHAPE_TRANSLATION_MAX_POLLS; attempt++) {
+              if (status === undefined || status.requestState === "ACTIVE") {
+                // Check a resumed job immediately; give a new translation time to finish before polling.
+                if (status !== undefined || attempt > 0)
+                  yield* Effect.sleep(`${Math.min(20 * 2 ** attempt, 30)} seconds`);
+                status = yield* read({
+                  path: `${ONSHAPE_API_BASE_PATH}/translations/${job.translationId}`,
+                  query: "",
+                }).pipe(
+                  Effect.flatMap(decodeTranslation),
+                  Effect.mapError((error) => (error._tag === "SchemaError" ? invalid() : error)),
+                );
+              }
+              if (status.id !== job.translationId) return yield* invalid();
+              if (status.requestState === "FAILED" || status.requestState === "CANCELLED")
+                return yield* new OnshapeExportError({ reason: "translation-failed" });
+              if (status.requestState === "DONE") {
+                if (
+                  status.resultExternalDataIds?.length !== 1 ||
+                  (status.resultDocumentId && status.resultDocumentId !== root.documentId)
+                )
+                  return yield* invalid();
+                // Async export only accepts w/v. A workspace must still match the immutable
+                // definition. Workspace BOM and definition reads cannot replace this: a workspace
+                // BOM reports no microversion, and a definition costs the same single request.
+                if (
+                  root.originalRevision.kind === "w" &&
+                  (yield* pin()).microversion !== root.microversionId
+                )
+                  return yield* new OnshapeExportError({ reason: "revision-changed" });
+                return status.resultExternalDataIds[0]!;
+              }
             }
-            if (status.id !== checkpoint.translationId) return yield* invalid();
-            if (status.requestState === "FAILED" || status.requestState === "CANCELLED") {
-              yield* abandonExport();
-              return yield* new OnshapeExportError({ reason: "translation-failed" });
-            }
-            if (status.requestState === "DONE") {
-              if (
-                status.resultExternalDataIds?.length !== 1 ||
-                (status.resultDocumentId && status.resultDocumentId !== root.documentId)
-              )
-                return yield* invalid();
-              exported = {
-                externalId: status.resultExternalDataIds[0]!,
-                documentId: root.documentId,
-              };
-              break;
-            }
-          }
-          if (exported === null)
             return yield* new OnshapeExportError({ reason: "translation-pending" });
-          // Async export only accepts w/v. A workspace must still match the immutable definition.
-          // Workspace BOM and definition reads cannot replace this: a workspace BOM reports no
-          // microversion, and a definition costs the same single request.
-          if (
-            root.originalRevision.kind === "w" &&
-            (yield* pin()).microversion !== root.microversionId
-          ) {
-            yield* abandonExport();
-            return yield* new OnshapeExportError({ reason: "revision-changed" });
-          }
+          });
+          /**
+           * Work that needs only the draft, done while Onshape exports: the BOM metadata when the
+           * job was submitted before it, then source geometry for composite parts, which never
+           * come from the archive. One request at a time, so at most two run with the poll.
+           * The download waits for this, as the saved draft must carry the metadata.
+           */
+          const prepare = Effect.gen(function* () {
+            let draft = job.draft;
+            if (job.metadataPending) {
+              draft = yield* readMetadata(draft);
+              const { metadataPending: _, ...rest } = job;
+              yield* entry.write({ ...rest, draft });
+            }
+            const composites = draft.parts.filter(
+              (part) =>
+                part.geometryRequired &&
+                part.metadata?.bodyType === "composite" &&
+                !reusable.has(part.geometryKey),
+            );
+            const stored = new Set(
+              (yield* store.findGeometry(composites.map((part) => part.geometryKey)))
+                .filter((asset) => asset.complexity !== undefined)
+                .map((asset) => asset.geometryKey),
+            );
+            for (const batch of sourceGeometryBatches(
+              draft,
+              composites.filter((part) => !stored.has(part.geometryKey)),
+            )) {
+              const fetched = yield* fetchSourceGeometry(source, draft, batch);
+              for (const part of batch)
+                prefetched.set(
+                  part.geometryKey,
+                  yield* storeAsset(part, fetched.get(part.geometryKey)!),
+                );
+            }
+            return draft;
+          });
+          const [externalId, draft] = yield* Effect.all([awaitExport, prepare], {
+            concurrency: 2,
+          }).pipe(
+            // Effect.all fails only after `prepare` has stopped, so its checkpoint write cannot
+            // land after this one.
+            Effect.tapError((error) =>
+              isExportError(error) &&
+              (error.reason === "translation-failed" || error.reason === "revision-changed")
+                ? abandonExport()
+                : Effect.void,
+            ),
+          );
           yield* progress.step("downloading", { done: 0 });
           // Report each further MiB, not each chunk.
           let reportedBytes = 0;
@@ -571,7 +627,7 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             bulkExport: true,
             connectionId: source.connectionId,
             host: root.host,
-            path: `${ONSHAPE_API_BASE_PATH}/documents/d/${exported.documentId}/externaldata/${exported.externalId}`,
+            path: `${ONSHAPE_API_BASE_PATH}/documents/d/${root.documentId}/externaldata/${externalId}`,
             query: "",
             beforeRequest: store.checkReserve(),
             beforeChunk: (bytes) =>
@@ -586,12 +642,7 @@ export const makeBulkAcquisition = Effect.gen(function* () {
                 ),
               ),
           });
-          checkpoint = yield* entry.saveDownload(
-            checkpoint.draft,
-            revisionKey,
-            downloaded.bytes,
-            studios,
-          );
+          checkpoint = yield* entry.saveDownload(draft, revisionKey, downloaded.bytes, studios);
         }
         const bytes = yield* entry.readDownload(checkpoint);
         const geometry = yield* Effect.try({
@@ -620,6 +671,7 @@ export const makeBulkAcquisition = Effect.gen(function* () {
             .filter((asset) => asset.complexity !== undefined)
             .map((asset) => [asset.geometryKey, asset] as const),
           ...reusable,
+          ...prefetched,
         ]);
         const required = draft.parts.filter((part) => part.geometryRequired).length;
         const assets: CadGeometryAsset[] = [];
@@ -647,14 +699,30 @@ export const makeBulkAcquisition = Effect.gen(function* () {
           if (reused) yield* add(reused);
           else missing.push(part);
         }
-        // Bulk exports can omit bodies. Fetch only absent source geometry, one batch in memory
-        // at a time, pinned to its inspected revision; never publish an incomplete scene.
-        for (const batch of sourceGeometryBatches(draft, missing)) {
-          yield* progress.step("building", { done: assets.length, total: required });
-          const fetched = yield* fetchSourceGeometry(source, draft, batch);
-          for (const part of batch)
-            yield* add(yield* storeAsset(part, fetched.get(part.geometryKey)!));
-        }
+        // Bulk exports can omit bodies. Fetch only absent source geometry, pinned to its
+        // inspected revision; never publish an incomplete scene. Which bodies are absent is known
+        // only from the archive. Two studios at a time, as one large studio can take most of a
+        // minute, and two batches bound memory. A studio's own batches go in turn: Onshape
+        // tessellates the studio for the first, and answers the rest in about a second.
+        // `complete` restores part order.
+        yield* Effect.forEach(
+          Map.groupBy(sourceGeometryBatches(draft, missing), (batch) =>
+            snapshotPartStudioKey(batch[0]!.source),
+          ).values(),
+          (batches) =>
+            Effect.forEach(
+              batches,
+              (batch) =>
+                Effect.gen(function* () {
+                  yield* progress.step("building", { done: assets.length, total: required });
+                  const fetched = yield* fetchSourceGeometry(source, draft, batch);
+                  for (const part of batch)
+                    yield* add(yield* storeAsset(part, fetched.get(part.geometryKey)!));
+                }),
+              { discard: true },
+            ),
+          { concurrency: 2, discard: true },
+        );
         return yield* complete(draft, assets);
       }),
     );

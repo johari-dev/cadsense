@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   OnshapeAnnualQuotaExceededError,
+  OnshapeApiBudgetError,
   OnshapeInsufficientPermissionsError,
   OnshapeInvalidCredentialsError,
   OnshapeNetworkError,
@@ -28,6 +29,8 @@ import {
 } from "./OnshapeConnections.ts";
 import * as Acquisition from "./OnshapeSnapshotAcquisition.ts";
 import * as SyncState from "./OnshapeSyncState.ts";
+import { CadProgressReporter } from "../cad/CadOperationProgress.ts";
+import { CAD_SYNC_STEPS } from "@cadsense/contracts";
 import {
   bulkFixture,
   bulkInput,
@@ -36,6 +39,7 @@ import {
 } from "./testFixtures/bulkExport.ts";
 import { threeMfArchive, threeMfXml } from "./testFixtures/threeMf.ts";
 
+const decodeBudgetError = Schema.decodeUnknownSync(OnshapeApiBudgetError);
 const decodeMaterials = Schema.decodeUnknownSync(
   Schema.fromJsonString(
     Schema.Struct({
@@ -104,10 +108,45 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       activeSubmission: false,
       omitBody: false,
       omitTwoBodies: false,
+      /** Leaves this many leading parts out of the archive. */
+      omitParts: 0,
       batchFailure: undefined as OnshapeResponseError | undefined,
       batchMissingPart: false,
       failElements: false,
+      failTranslation: false,
+      failPartGltf: false,
+      /** Holds the BOM response open until released, as a slow Onshape BOM does. */
+      bomGate: undefined as Deferred.Deferred<void> | undefined,
+      /** Holds every glTF response open until released. */
+      gltfGate: undefined as Deferred.Deferred<void> | undefined,
     };
+    const bomStarted = yield* Deferred.make<void>();
+    const gltfRead = yield* Deferred.make<void>();
+    // Onshape requests in flight now and at most, to bound the overlap.
+    const flight = { now: 0, max: 0 };
+    // Source glTF requests in flight per Part Studio, and whether one studio ever had two.
+    const studioFlight = { now: new Map<string, number>(), overlapped: false };
+    const inStudio = <A, E, R>(path: string, effect: Effect.Effect<A, E, R>) => {
+      const studio = path.endsWith("/gltf") ? /\/e\/([^/]+)/.exec(path)![1]! : undefined;
+      if (studio === undefined) return effect;
+      return Effect.sync(() => {
+        const count = (studioFlight.now.get(studio) ?? 0) + 1;
+        studioFlight.now.set(studio, count);
+        if (count > 1) studioFlight.overlapped = true;
+      }).pipe(
+        Effect.andThen(effect),
+        Effect.ensuring(
+          Effect.sync(() => studioFlight.now.set(studio, studioFlight.now.get(studio)! - 1)),
+        ),
+      );
+    };
+    const inFlight = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.sync(() => {
+        flight.now++;
+        flight.max = Math.max(flight.max, flight.now);
+      }).pipe(Effect.andThen(effect), Effect.ensuring(Effect.sync(() => flight.now--)));
+    // Every sync step reported, in order, across all attempts.
+    const steps: string[] = [];
     // Root-document elements and their revisions, as the elements list reports them.
     const elements = [
       { id: bulkInput.root.elementId, elementType: "ASSEMBLY", microversionId: "a".repeat(24) },
@@ -136,95 +175,111 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       remove: unused,
       replaceCredentials: unused,
       readJson: (request: OnshapeJsonRequest) =>
-        Effect.gen(function* () {
-          requests.push(request);
-          if (request.path.endsWith("currentmicroversion"))
-            return {
-              microversion:
-                exported && options.changedDuringExport
-                  ? "999999999999999999999999"
-                  : fixture.definition.rootAssembly.documentMicroversion,
-            };
-          if (request.method === "POST") {
-            exported = true;
-            return options.activeSubmission
-              ? { ...translationDone, requestState: "ACTIVE" }
-              : translationDone;
-          }
-          if (request.path.includes("/translations/")) {
-            yield* Deferred.succeed(statusRead, undefined);
-            return options.activeTranslation
-              ? { ...translationDone, requestState: "ACTIVE" }
-              : translationDone;
-          }
-          if (request.path.endsWith("/bom")) {
-            if (bulkMetadata.failure) return yield* bulkMetadata.failure;
-            const response = assemblyMetadata();
-            bulkMetadata.change(response);
-            return response;
-          }
-          if (request.path.endsWith("/elements")) {
-            if (options.failElements) return yield* new OnshapeRateLimitError({});
-            return elements;
-          }
-          if (request.path.includes("/assemblies/")) return fixture.definition;
-          if (request.path.includes("/parts/")) {
-            const elementId = /\/e\/([^/]+)/.exec(request.path)?.[1];
-            // Studio metadata describes one revision of the document.
-            const revision = /\/m\/([^/]+)/.exec(request.path)?.[1];
-            return metadata.filter(
-              (part) =>
-                (!elementId || part.elementId === elementId) &&
-                (!revision || part.microversionId === revision),
-            );
-          }
-          return yield* Effect.die("Unexpected API request");
-        }),
+        inFlight(
+          Effect.gen(function* () {
+            requests.push(request);
+            if (request.path.endsWith("currentmicroversion"))
+              return {
+                microversion:
+                  exported && options.changedDuringExport
+                    ? "999999999999999999999999"
+                    : fixture.definition.rootAssembly.documentMicroversion,
+              };
+            if (request.method === "POST") {
+              exported = true;
+              return options.activeSubmission
+                ? { ...translationDone, requestState: "ACTIVE" }
+                : translationDone;
+            }
+            if (request.path.includes("/translations/")) {
+              yield* Deferred.succeed(statusRead, undefined);
+              if (options.failTranslation) return { ...translationDone, requestState: "FAILED" };
+              return options.activeTranslation
+                ? { ...translationDone, requestState: "ACTIVE" }
+                : translationDone;
+            }
+            if (request.path.endsWith("/bom")) {
+              yield* Deferred.succeed(bomStarted, undefined);
+              if (options.bomGate) yield* Deferred.await(options.bomGate);
+              if (bulkMetadata.failure) return yield* bulkMetadata.failure;
+              const response = assemblyMetadata();
+              bulkMetadata.change(response);
+              return response;
+            }
+            if (request.path.endsWith("/elements")) {
+              if (options.failElements) return yield* new OnshapeRateLimitError({});
+              return elements;
+            }
+            if (request.path.includes("/assemblies/")) return fixture.definition;
+            if (request.path.includes("/parts/")) {
+              const elementId = /\/e\/([^/]+)/.exec(request.path)?.[1];
+              // Studio metadata describes one revision of the document.
+              const revision = /\/m\/([^/]+)/.exec(request.path)?.[1];
+              return metadata.filter(
+                (part) =>
+                  (!elementId || part.elementId === elementId) &&
+                  (!revision || part.microversionId === revision),
+              );
+            }
+            return yield* Effect.die("Unexpected API request");
+          }),
+        ),
       readBinary: (request) =>
-        Effect.gen(function* () {
-          if (request.beforeRequest) yield* request.beforeRequest;
-          requests.push(request);
-          if (options.failDownload) return yield* new OnshapeRateLimitError({});
-          if (request.beforeChunk) yield* request.beforeChunk(fixture.bytes.length);
-          if (request.path.endsWith("/gltf")) {
-            const batch = request.path.includes("/partstudios/");
-            if (batch && options.batchFailure) return yield* options.batchFailure;
-            const partId = batch
-              ? fixture.definition.parts[0]!.partId
-              : decodeURIComponent(request.path.split("/partid/")[1]!.split("/gltf")[0]!);
-            const requested = new Set(new URLSearchParams(request.query).getAll("partId"));
-            // A source export holds only the parts at the requested revision.
-            const atRevision = (part: (typeof fixture.definition.parts)[number]) =>
-              request.path.includes(`/m/${part.documentMicroversion}/`) ||
-              (part.documentVersion !== undefined &&
-                request.path.includes(`/v/${part.documentVersion}/`));
-            const nodes = fixture.definition.parts.flatMap((part, i) =>
-              atRevision(part) &&
-              (batch && !options.batchMissingPart
-                ? requested.has(part.partId)
-                : part.partId === partId)
-                ? [i]
-                : [],
-            );
-            const bytes = yield* normalizeCadGeometry(
-              new TextEncoder().encode(
-                encodeFixture({
-                  ...fixture.gltf,
-                  nodes: fixture.gltf.nodes.slice(0, count),
-                  scenes: [{ nodes }],
-                }),
-              ),
-            ).pipe(Effect.orDie);
-            return { bytes, contentType: "model/gltf-binary" };
-          }
-          const xml = threeMfXml(count, options.omitBody || options.omitTwoBodies);
-          const bytes = threeMfArchive(
-            options.omitTwoBodies
-              ? xml.replace('<item objectid="3" transform="1 0 0 0 1 0 0 0 1 0.01 0 0"/>', "")
-              : xml,
-          );
-          return { bytes, contentType: "model/3mf" };
-        }),
+        inStudio(
+          request.path,
+          inFlight(
+            Effect.gen(function* () {
+              if (request.beforeRequest) yield* request.beforeRequest;
+              requests.push(request);
+              if (options.failDownload) return yield* new OnshapeRateLimitError({});
+              if (request.beforeChunk) yield* request.beforeChunk(fixture.bytes.length);
+              if (request.path.endsWith("/gltf")) {
+                yield* Deferred.succeed(gltfRead, undefined);
+                if (options.gltfGate) yield* Deferred.await(options.gltfGate);
+                if (options.failPartGltf && request.path.includes("/partid/"))
+                  return yield* new OnshapeRateLimitError({});
+                const batch = request.path.includes("/partstudios/");
+                if (batch && options.batchFailure) return yield* options.batchFailure;
+                const partId = batch
+                  ? fixture.definition.parts[0]!.partId
+                  : decodeURIComponent(request.path.split("/partid/")[1]!.split("/gltf")[0]!);
+                const requested = new Set(new URLSearchParams(request.query).getAll("partId"));
+                // A source export holds only the parts at the requested revision.
+                const atRevision = (part: (typeof fixture.definition.parts)[number]) =>
+                  request.path.includes(`/m/${part.documentMicroversion}/`) ||
+                  (part.documentVersion !== undefined &&
+                    request.path.includes(`/v/${part.documentVersion}/`));
+                const nodes = fixture.definition.parts.flatMap((part, i) =>
+                  atRevision(part) &&
+                  (batch && !options.batchMissingPart
+                    ? requested.has(part.partId)
+                    : part.partId === partId)
+                    ? [i]
+                    : [],
+                );
+                const bytes = yield* normalizeCadGeometry(
+                  new TextEncoder().encode(
+                    encodeFixture({
+                      ...fixture.gltf,
+                      nodes: fixture.gltf.nodes.slice(0, count),
+                      scenes: [{ nodes }],
+                    }),
+                  ),
+                ).pipe(Effect.orDie);
+                return { bytes, contentType: "model/gltf-binary" };
+              }
+              let xml = threeMfXml(count, options.omitBody || options.omitTwoBodies);
+              for (let i = 0; i < options.omitParts; i++)
+                xml = xml.replace(new RegExp(`<item objectid="${i + 2}" [^>]*/>`), "");
+              const bytes = threeMfArchive(
+                options.omitTwoBodies
+                  ? xml.replace('<item objectid="3" transform="1 0 0 0 1 0 0 0 1 0.01 0 0"/>', "")
+                  : xml,
+              );
+              return { bytes, contentType: "model/3mf" };
+            }),
+          ),
+        ),
     });
     // Rebuild both services for every attempt to test actual on-disk recovery, not an in-memory memo.
     const acquire = (input: Acquisition.OnshapeSnapshotAcquisitionInput = bulkInput) =>
@@ -244,6 +299,10 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
           }),
         );
         return yield* acquisition.acquire(input).pipe(
+          Effect.provideService(CadProgressReporter, {
+            step: (step) => Effect.sync(() => steps.push(step)),
+            apiCall: Effect.void,
+          }),
           Effect.provideService(Clock.Clock, {
             ...clock,
             sleep: (duration) =>
@@ -262,6 +321,11 @@ const makeHarness = (count: number, studioOf: StudioOf) =>
       options,
       statusRead,
       pollScheduled,
+      bomStarted,
+      gltfRead,
+      flight,
+      studioFlight,
+      steps,
     };
   });
 const harness = <A, E, R>(
@@ -868,7 +932,9 @@ describe("bulk snapshot acquisition", () => {
           const error = yield* h.acquire().pipe(Effect.flip);
           assert.equal(error._tag, "OnshapeExportError");
           assert.equal("reason" in error ? error.reason : null, "revision-changed");
-          assert.lengthOf(h.requests, 4);
+          // Definition, submission, and revision check. This fixture finishes the export at
+          // once, so the revision check fails before the BOM read, which runs alongside, starts.
+          assert.lengthOf(h.requests, 3);
         }),
       5,
       ownStudios,
@@ -1127,6 +1193,247 @@ describe("bulk snapshot acquisition", () => {
             h.requests.filter((r) => r.path.includes("/translations/")),
             1,
           );
+        }),
+      5,
+      ownStudios,
+    ),
+  );
+});
+
+/*
+ * A first export overlaps its slow reads. Ways the overlap could go wrong, each tested below:
+ * - The export finishes before the BOM: the download must wait, and the snapshot must still
+ *   carry the BOM metadata.
+ * - The BOM read fails hard, or the API budget runs out, while the export runs: the saved job
+ *   must resume on the next sync without another submission, and read the metadata again.
+ * - The sync is cancelled mid-overlap: same as above.
+ * - The revision changes, or the export fails, while the BOM is still loading: the sync must
+ *   stop without waiting for the BOM and drop the job, so a late metadata write cannot bring
+ *   it back.
+ * - A composite part's source glTF, fetched while the export runs, fails: the job is kept.
+ * - Source geometry the archive lacks downloads two studios at a time, never more, and one
+ *   studio's batches in turn: Onshape answers a studio's later batches fast once it has
+ *   tessellated the studio for the first.
+ * - The overlap must not add requests, run more than two at once, or move a step backwards.
+ */
+describe("overlapped first export", () => {
+  const countOf = (h: Harness, match: (r: Harness["requests"][number]) => boolean) =>
+    h.requests.filter(match).length;
+  const isPost = (r: { readonly method?: string }) => r.method === "POST";
+  const isBom = (r: { readonly path: string }) => r.path.endsWith("/bom");
+  const isDownload = (r: { readonly path: string }) => r.path.includes("/externaldata/");
+  const makeComposite = (h: Harness) => {
+    h.definition.parts[1]!.bodyType = "composite";
+    h.metadata[1]!.bodyType = "composite";
+  };
+
+  it.effect("submits the export before the BOM and publishes the BOM metadata", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          h.options.activeSubmission = true;
+          const gate = yield* Deferred.make<void>();
+          h.options.bomGate = gate;
+          const fiber = yield* h.acquire().pipe(Effect.forkChild);
+          yield* Deferred.await(h.bomStarted);
+          yield* Deferred.await(h.pollScheduled);
+          assert.equal(countOf(h, isPost), 1);
+          // The export is done while the BOM is still loading.
+          yield* TestClock.adjust("20 seconds");
+          yield* Deferred.await(h.statusRead);
+          assert.equal(countOf(h, isDownload), 0);
+          yield* Deferred.succeed(gate, undefined);
+          const manifest = yield* Fiber.join(fiber);
+          assert.equal(manifest.parts[0]!.metadata?.name, h.metadata[0]!.name);
+          assert.lengthOf(manifest.assets, 5);
+          // The same six requests as one after another: definition, BOM, submit, poll, revision
+          // check, download.
+          assert.lengthOf(h.requests, 6);
+          assert.isAtMost(h.flight.max, 2);
+          const order = h.steps.map((step) => CAD_SYNC_STEPS.indexOf(step as never));
+          assert.deepEqual(
+            order,
+            order.toSorted((a, b) => a - b),
+          );
+          assert.deepEqual(
+            [...new Set(h.steps)],
+            ["reading", "exporting", "downloading", "building", "saving"],
+          );
+        }),
+      5,
+      ownStudios,
+    ),
+  );
+
+  for (const failure of [
+    new OnshapeRateLimitError({}),
+    decodeBudgetError({
+      _tag: "OnshapeApiBudgetError",
+      connectionId: bulkInput.source.connectionId,
+      connectionName: "Team",
+      year: 2026,
+      used: 2500,
+      limit: 2500,
+    }),
+  ])
+    it.effect(`resumes the submitted export after the BOM fails with ${failure._tag}`, () =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            h.options.activeSubmission = true;
+            h.bulkMetadata.failure = failure;
+            assert.equal((yield* h.acquire().pipe(Effect.flip))._tag, failure._tag);
+            assert.equal(countOf(h, isPost), 1);
+            h.bulkMetadata.failure = undefined;
+            const manifest = yield* h.acquire();
+            assert.equal(countOf(h, isPost), 1);
+            assert.equal(countOf(h, isBom), 2);
+            assert.equal(manifest.parts[0]!.metadata?.name, h.metadata[0]!.name);
+          }),
+        5,
+        ownStudios,
+      ),
+    );
+
+  it.effect("resumes the submitted export after a cancel mid-overlap", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          h.options.activeSubmission = true;
+          h.options.bomGate = yield* Deferred.make<void>();
+          const fiber = yield* h.acquire().pipe(Effect.forkChild);
+          yield* Deferred.await(h.bomStarted);
+          yield* Fiber.interrupt(fiber);
+          h.options.bomGate = undefined;
+          const manifest = yield* h.acquire();
+          assert.equal(countOf(h, isPost), 1);
+          assert.equal(manifest.parts[0]!.metadata?.name, h.metadata[0]!.name);
+        }),
+      5,
+      ownStudios,
+    ),
+  );
+
+  for (const fault of ["revision-changed", "translation-failed"] as const)
+    it.effect(`stops without the BOM and drops the job after ${fault}`, () =>
+      harness(
+        (h) =>
+          Effect.gen(function* () {
+            h.options.activeSubmission = true;
+            h.options.bomGate = yield* Deferred.make<void>();
+            if (fault === "revision-changed") h.options.changedDuringExport = true;
+            else h.options.failTranslation = true;
+            const fiber = yield* h.acquire().pipe(Effect.flip, Effect.forkChild);
+            yield* Deferred.await(h.bomStarted);
+            yield* Deferred.await(h.pollScheduled);
+            yield* TestClock.adjust("20 seconds");
+            // The BOM never answers; the sync ends anyway.
+            const error = yield* Fiber.join(fiber);
+            assert.equal("reason" in error ? error.reason : null, fault);
+            assert.equal(countOf(h, isDownload), 0);
+            h.options.bomGate = undefined;
+            h.options.activeSubmission = false;
+            h.options.changedDuringExport = false;
+            h.options.failTranslation = false;
+            yield* h.acquire();
+            assert.equal(countOf(h, isPost), 2);
+          }),
+        5,
+        ownStudios,
+      ),
+    );
+
+  it.effect("downloads composite source geometry while the export runs", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          makeComposite(h);
+          h.options.activeSubmission = true;
+          const fiber = yield* h.acquire().pipe(Effect.forkChild);
+          yield* Deferred.await(h.gltfRead);
+          assert.equal(
+            countOf(h, (r) => r.path.includes("/translations/")),
+            0,
+          );
+          yield* TestClock.adjust("20 seconds");
+          const manifest = yield* Fiber.join(fiber);
+          assert.lengthOf(manifest.assets, 5);
+          assert.equal(
+            countOf(h, (r) => r.path.endsWith("/gltf")),
+            1,
+          );
+          assert.isAtMost(h.flight.max, 2);
+        }),
+      5,
+      ownStudios,
+    ),
+  );
+
+  it.effect("downloads geometry the archive lacks two studios at a time", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          h.options.omitTwoBodies = true;
+          const gate = yield* Deferred.make<void>();
+          h.options.gltfGate = gate;
+          const fiber = yield* h.acquire().pipe(Effect.forkChild);
+          yield* Deferred.await(h.gltfRead);
+          // Let the second fetch start while the first is held open.
+          while (h.flight.now < 2) yield* Effect.yieldNow;
+          assert.equal(
+            countOf(h, (r) => r.path.endsWith("/gltf")),
+            2,
+          );
+          yield* Deferred.succeed(gate, undefined);
+          const manifest = yield* Fiber.join(fiber);
+          assert.lengthOf(manifest.assets, 6);
+          assert.equal(h.flight.max, 2);
+          assert.equal(countOf(h, isPost), 1);
+        }),
+      6,
+      ownStudios,
+    ),
+  );
+
+  it.effect("downloads one studio's batches in turn while another studio runs alongside", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          // 130 parts in one studio, then ten single-part studios; the archive lacks 131.
+          h.options.omitParts = 131;
+          const gate = yield* Deferred.make<void>();
+          h.options.gltfGate = gate;
+          const fiber = yield* h.acquire().pipe(Effect.forkChild);
+          yield* Deferred.await(h.gltfRead);
+          while (h.flight.now < 2) yield* Effect.yieldNow;
+          yield* Deferred.succeed(gate, undefined);
+          const manifest = yield* Fiber.join(fiber);
+          assert.lengthOf(manifest.assets, 140);
+          assert.isFalse(h.studioFlight.overlapped);
+          assert.equal(h.flight.max, 2);
+          // Three batches for the large studio and one part fetch for the other.
+          assert.equal(
+            countOf(h, (r) => r.path.endsWith("/gltf")),
+            4,
+          );
+        }),
+      140,
+      (i) => Math.max(0, i - 129),
+    ),
+  );
+
+  it.effect("keeps the job when a composite download fails during the export", () =>
+    harness(
+      (h) =>
+        Effect.gen(function* () {
+          makeComposite(h);
+          h.options.activeSubmission = true;
+          h.options.failPartGltf = true;
+          assert.equal((yield* h.acquire().pipe(Effect.flip))._tag, "OnshapeRateLimitError");
+          h.options.failPartGltf = false;
+          const manifest = yield* h.acquire();
+          assert.lengthOf(manifest.assets, 5);
+          assert.equal(countOf(h, isPost), 1);
         }),
       5,
       ownStudios,

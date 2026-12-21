@@ -24,6 +24,8 @@ export const OnshapeSyncCheckpoint = Schema.Union([
     draft: CadSnapshotDraft,
     translationId: Id,
     studios,
+    // The export was submitted before the BOM read, so `draft` has no part metadata yet.
+    metadataPending: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({
     phase: Schema.Literal("downloaded"),
