@@ -98,7 +98,7 @@ it.each(["Highlight", "Ghost"])(
   },
 );
 
-it("says which row is an instance the import could not resolve", () => {
+it("labels an instance the import could not resolve, and offers no view actions on it", () => {
   const skipped = {
     ...manifest,
     nodes: manifest.nodes.map((node) =>
@@ -127,4 +127,11 @@ it("says which row is an instance the import could not resolve", () => {
   const details = (text: string) =>
     visitElements(tree, (element) => element.props.children === text) !== null;
   expect(details("Not read from Onshape")).toBe(true);
+  // It has no geometry, so isolating it would empty the view.
+  for (const action of ["Highlight", "Ghost", "Isolate", "Show"])
+    expect(
+      visitElements(tree, (element) => element.props["aria-label"] === `${action} Leaf`)?.props
+        .disabled,
+      action,
+    ).toBe(true);
 });
