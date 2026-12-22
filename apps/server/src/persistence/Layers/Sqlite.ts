@@ -43,6 +43,11 @@ const setup = Layer.effectDiscard(
     yield* sql`PRAGMA busy_timeout = 5000;`;
     yield* sql`PRAGMA foreign_keys = ON;`;
     yield* sql`PRAGMA journal_mode = WAL;`;
+    // Commits run on the server's only thread, up to 60 a second per streaming reply, and SQLite's
+    // default (FULL) waits for the disk on each one. NORMAL syncs at WAL checkpoints instead. A
+    // power cut or OS crash can lose the latest commits but cannot corrupt the store, and a crash
+    // of this process loses nothing.
+    yield* sql`PRAGMA synchronous = NORMAL;`;
     yield* runMigrations();
   }),
 );
