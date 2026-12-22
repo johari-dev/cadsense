@@ -9,13 +9,15 @@ import type * as NodeStream from "node:stream";
  * arrives in between without a response, so a client without a timeout waits forever, and the
  * desktop app's startup probe waits out its full timeout.
  *
- * Each event is held until its handler is attached, then passed to that handler in arrival order.
- * Clients that gave up while waiting are skipped. Call this after attaching any listener that does
- * not respond, since the next listener for an event is taken to be the app's handler.
+ * Requests are held until the "request" handler is attached and upgrades until the "upgrade" one
+ * is, then each kind is passed on in arrival order. Clients that gave up while waiting are dropped.
+ * Call this after attaching any listener that does not respond, since the next listener for an
+ * event is taken to be the app's handler.
  */
 export function holdRequestsUntilServed<T extends NodeHttp.Server>(server: T): T {
   holdUntilHandled(server, "request", ([, response]) => response.destroyed);
-  holdUntilHandled(server, "upgrade", ([, socket]) => socket.destroyed);
+  // A client that hung up while held can leave its socket ended but not destroyed.
+  holdUntilHandled(server, "upgrade", ([, socket]) => !socket.readable || !socket.writable);
   return server;
 }
 
@@ -37,7 +39,9 @@ function holdUntilHandled<Event extends keyof HeldEvents>(
     server.off(event, hold);
     // "newListener" fires before the handler is attached, so let the caller finish attaching.
     setImmediate(() => {
-      for (const args of held) if (!isGone(args)) handler.apply(server, args);
+      for (const args of held)
+        if (isGone(args)) args[0].socket.destroy();
+        else handler.apply(server, args);
     });
   };
   server.on(event, hold);

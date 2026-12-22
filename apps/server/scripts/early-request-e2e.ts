@@ -14,7 +14,7 @@
  *
  * Checks:
  *   - requests landed before the server logged "Listening on", so the gap was really exercised
- *   - every accepted request was answered with 200, and every accepted upgrade got a response
+ *   - every accepted request was answered with 200, and every accepted upgrade with 101
  *   - no desktop probe timed out
  *
  * Evidence under --out: summary.json (per run: each kind's accepted and answered counts, the
@@ -116,14 +116,19 @@ await runE2e(out, async (run) => {
     const child = NodeChildProcess.spawn(
       process.execPath,
       [serverBin, "--port", String(port), "--base-dir", NodePath.join(dir, "base")],
-      { env: isolatedCliEnv(dir), stdio: ["ignore", "pipe", "pipe"] },
+      {
+        env: { ...isolatedCliEnv(dir), CADSENSE_LOG_LEVEL: "Info" },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
     );
     const exit = new Promise<void>((resolve) => child.once("exit", () => resolve()));
     run.defer(() => child.kill("SIGKILL"));
     let listeningAt: number | undefined;
+    let output = "";
     const capture = (chunk: Buffer) => {
+      output += chunk.toString("utf8");
       NodeFS.appendFileSync(logPath, chunk);
-      if (chunk.includes("Listening on")) listeningAt ??= performance.now();
+      if (output.includes("Listening on")) listeningAt ??= performance.now();
     };
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
@@ -187,8 +192,8 @@ await runE2e(out, async (run) => {
       requests,
     );
     run.check(
-      `run ${index}: every accepted upgrade was answered`,
-      upgrades.statuses.none === undefined,
+      `run ${index}: every accepted upgrade was answered with 101`,
+      upgrades.statuses["101"] === upgrades.accepted,
       upgrades,
     );
     run.check(`run ${index}: no desktop readiness probe timed out`, probeTimeouts === 0, {
