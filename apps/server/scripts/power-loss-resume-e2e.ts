@@ -19,6 +19,7 @@
  *
  * Checks:
  *   - every ordinary write that reported success is stored
+ *   - the database keeps answering after a query or transaction is cancelled at any point
  *   - the store is back at full durability after streamed text
  *   - event sequences the client saw are not reused for different events
  *   - the client's lost cursor gets a fresh snapshot, not an empty or partial replay
@@ -39,6 +40,7 @@ import {
   ThreadId,
 } from "@cadsense/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
@@ -65,6 +67,8 @@ const LOST_UPDATES = 20;
 const CONCURRENT_WRITES = 200;
 /** Few enough that the ordinary writer yields between getting the connection and using it. */
 const OPERATIONS_BEFORE_YIELD = 7;
+/** More operations than one statement or empty transaction takes, so every yield point is hit. */
+const CANCEL_WITHIN_OPERATIONS = 300;
 const createdAt = "2026-12-01T12:00:00.000Z";
 const threadId = ThreadId.make("power-loss-thread");
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
@@ -131,15 +135,17 @@ const openStore = (dbPath: string) => {
         const sql = yield* SqlClient.SqlClient;
         const insert = (writer: string) => sql`INSERT INTO power_loss_writes VALUES (${writer})`;
         yield* sql`CREATE TABLE power_loss_writes (writer TEXT NOT NULL)`;
-        const rollBack = sql.withTransaction(
-          insert("rolled back").pipe(
-            Effect.andThen(Effect.sleep(1)),
-            Effect.andThen(Effect.fail("undo")),
-          ),
-        );
+        const rollBack = sql
+          .withTransaction(
+            insert("rolled back").pipe(
+              Effect.andThen(Effect.sleep(1)),
+              Effect.andThen(Effect.fail("undo" as const)),
+            ),
+          )
+          .pipe(Effect.catch((error) => (error === "undo" ? Effect.void : Effect.fail(error))));
         yield* Effect.all(
           [
-            Effect.repeat(Effect.ignore(rollBack), { times: CONCURRENT_WRITES }),
+            Effect.repeat(rollBack, { times: CONCURRENT_WRITES }),
             Effect.repeat(insert("ordinary"), { times: CONCURRENT_WRITES - 1 }).pipe(
               Effect.provideService(Scheduler.MaxOpsBeforeYield, OPERATIONS_BEFORE_YIELD),
             ),
@@ -150,7 +156,36 @@ const openStore = (dbPath: string) => {
         return { succeeded: CONCURRENT_WRITES, stored: rows.map(({ writer }) => writer) };
       }),
     );
-  return { runtime, dispatch, stream, resume, synchronous, writeBesideRollbacks };
+  /**
+   * Cancels a statement and a transaction at each point where they can yield, and returns the
+   * first yield budget after which the database stopped answering, if any.
+   */
+  const cancelEverywhere = () =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (let operations = 3; operations <= CANCEL_WITHIN_OPERATIONS; operations++)
+          for (const work of [sql`SELECT 1`, sql.withTransaction(sql`SELECT 1`)]) {
+            const fiber = yield* work.pipe(
+              Effect.provideService(Scheduler.MaxOpsBeforeYield, operations),
+              Effect.forkChild({ startImmediately: true }),
+            );
+            yield* Fiber.interrupt(fiber);
+            const answer = yield* sql`SELECT 1`.pipe(Effect.timeoutOption("2 seconds"));
+            if (Option.isNone(answer)) return operations;
+          }
+        return undefined;
+      }),
+    );
+  return {
+    runtime,
+    dispatch,
+    stream,
+    resume,
+    synchronous,
+    writeBesideRollbacks,
+    cancelEverywhere,
+  };
 };
 
 await runE2e(out, async (run) => {
@@ -220,4 +255,10 @@ await runE2e(out, async (run) => {
     survived !== "snapshot" && survived.join() === appended.join(),
     { survivingCursor, replayed: survived === "snapshot" ? survived : survived.length },
   );
+
+  // Last, since a database that stops answering would hang everything after it.
+  const stuckAfter = await after.cancelEverywhere();
+  run.check("the database keeps answering after cancelled work", stuckAfter === undefined, {
+    stuckAfter,
+  });
 });
