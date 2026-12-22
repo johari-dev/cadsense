@@ -19,7 +19,13 @@ of views. Smaller models skip them and write generic advice, so `CadDrivetrain.t
    Parts about as long as they are wide (pulley endcaps, motors) have no clear answer, so
    `alignToCarrier` snaps them to a shaft or roller that runs through their middle.
 3. **Relations.** Coaxial parts form rotating groups. Gears in different groups with parallel axes
-   and faces in line are checked against `(T1 + T2) / (2 DP)`. A loop wraps the wheels inside its
+   and faces in line are checked against `(T1 + T2) / (2 DP)`. A compound gear
+   (`Double Gear, 20DP, 27T, 50T`) keeps every tooth count, and each pair uses the count whose
+   distance is nearest the measured one. A pair at the wrong spacing, or whose faces miss, is two
+   separate stages when either gear meshes correctly with another gear and the pair's faces share
+   less than half the narrower gear, like a swerve module's steering 50T beside its drive idler
+   50T. That finding is a fact that carries no power. Any other failed pair is a problem. A loop
+   wraps the wheels inside its
    plane, and its length is checked against the two-wheel belt formula. Bearings on a group
    support it.
 4. **Internal gears.** A part whose name gives internal teeth (`DR-03 Ring Pulley Quadrant (192T +
@@ -67,6 +73,11 @@ for problems but never for `loop-length`, whose fix depends on parts it cannot s
 - Parts without vendor names (custom gears named `Part 12`) are invisible to it.
 - Axes come from tessellated meshes, so center distances carry about 0.002 in of noise. Pairs up
   to 0.004 in too close or 0.006 in too far are reported as meshing.
+- A compound gear's fit spans all its stages, so a pair with one is read as two separate stages
+  whenever either gear meshes correctly with another gear, even with faces in line. A gear set
+  wrong against a compound gear that already meshes is not reported. A pair set aside as separate
+  stages still counts as meshing for the collision check, so an overlap between those two gears is
+  not reported either.
 - Belt length uses pitch radius `T * p / 2π` for both belts and chains, which is close for chain
   sprockets above about 15 teeth. [`cad_drive_options`](CadDriveOptions.md) sizes belts and chains
   with the same `loopLengthNeededMm` and `loopLengthFits`, so a drive it suggests passes this check.
@@ -100,6 +111,16 @@ for problems but never for `loop-length`, whose fix depends on parts it cannot s
 - A disc and a rod with similar spreads get the wrong axis, and nothing snaps it back.
 - A profile-shifted pinion is checked at its tooth count instead of its center-distance count.
 - Mirrored or distant gears on parallel axes are reported as a failed mesh.
+- A compound gear (`Double Gear, 20DP, 27T, 50T`) is checked at its first tooth count when its
+  second count is the one that meshes, its first-count mesh stops reading correctly once the second
+  count is known, its stages are paired with each other, or a profile-shifted pinion's
+  center-distance count is read as a second stage.
+- Gears on separate stages that sit near mesh distance, like a swerve module's steering 50T beside
+  the drive idler 50T and the 17T, are reported as a failed mesh although each of those gears
+  meshes with its real partner. The answer must not depend on which pair the loop reaches first,
+  a gear must not count as meshing through a pair that was itself set aside, a set-aside pair must
+  not carry power, two gears set wrong where neither meshes with anything else must stay a
+  problem, and an idler set wrong against its second partner in the same plane must stay a problem.
 - A belt that wraps two pulleys is reported bare because an end test uses the wrong extent.
 - A motor with an unrecognized output, or a trace that ends at an unrecognized part, is reported as a problem.
 - Two motors on one gearbox are reported twice.
