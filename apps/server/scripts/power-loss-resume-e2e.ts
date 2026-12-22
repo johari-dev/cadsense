@@ -1,0 +1,182 @@
+// @effect-diagnostics nodeBuiltinImport:off
+/**
+ * End-to-end check of what a power cut may take from the store, and that a client which saw the
+ * lost text recovers. Drives the real orchestration engine on a file-backed database.
+ *
+ *   node apps/server/scripts/power-loss-resume-e2e.ts --out .cadsense/e2e/power-loss-$(date +%s)
+ *
+ * Streamed assistant text commits without waiting for the disk; everything else waits. So a power
+ * cut can only take streamed text saved since the last other commit. The script reproduces that:
+ *
+ *   1. starts a turn, then copies the database files: what the disk holds
+ *   2. streams LOST_UPDATES more pieces of text, which a client receives (its cursor moves on)
+ *   3. opens a server on the copy, as after the power cut, and appends enough new events for the
+ *      server's sequence to pass the client's cursor
+ *   4. resumes the client through `readThreadResumeEvents`, the function the RPC handler calls
+ *
+ * Checks:
+ *   - the store is back at full durability after streamed text
+ *   - event sequences the client saw are not reused for different events
+ *   - the client's lost cursor gets a fresh snapshot, not an empty or partial replay
+ *   - a cursor that survived still replays exactly the events after it
+ *
+ * Evidence under --out: summary.json, before.sqlite (never cut) and after.sqlite (cut).
+ */
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  CommandId,
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  MessageId,
+  type OrchestrationCommand,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@cadsense/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as ManagedRuntime from "effect/ManagedRuntime";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+
+import { ServerConfig } from "../src/config.ts";
+import { OrchestrationEngineLive } from "../src/orchestration/Layers/OrchestrationEngine.ts";
+import { OrchestrationProjectionPipelineLive } from "../src/orchestration/Layers/ProjectionPipeline.ts";
+import { OrchestrationProjectionSnapshotQueryLive } from "../src/orchestration/Layers/ProjectionSnapshotQuery.ts";
+import { OrchestrationEngineService } from "../src/orchestration/Services/OrchestrationEngine.ts";
+import * as ThreadBackgroundLiveness from "../src/orchestration/ThreadBackgroundLiveness.ts";
+import * as ThreadPlanProgress from "../src/orchestration/ThreadPlanProgress.ts";
+import { OrchestrationCommandReceiptRepositoryLive } from "../src/persistence/Layers/OrchestrationCommandReceipts.ts";
+import { OrchestrationEventStoreLive } from "../src/persistence/Layers/OrchestrationEventStore.ts";
+import { makeSqlitePersistenceLive } from "../src/persistence/Layers/Sqlite.ts";
+import { OrchestrationEventStore } from "../src/persistence/Services/OrchestrationEventStore.ts";
+import { readThreadResumeEvents } from "../src/ws.ts";
+import { parseE2eArgs, repo, runE2e } from "./e2e-harness.ts";
+
+const { out } = parseE2eArgs("--out <dir>", {});
+const LOST_UPDATES = 20;
+const createdAt = "2026-12-01T12:00:00.000Z";
+const threadId = ThreadId.make("power-loss-thread");
+const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+
+/** The engine, its event store and its SQL client on the database at `dbPath`. */
+const openStore = (dbPath: string) => {
+  const runtime = ManagedRuntime.make(
+    OrchestrationEngineLive.pipe(
+      Layer.provide(OrchestrationProjectionSnapshotQueryLive),
+      Layer.provide(OrchestrationProjectionPipelineLive),
+      Layer.provide(ThreadBackgroundLiveness.layer),
+      Layer.provide(ThreadPlanProgress.layer),
+      Layer.provideMerge(OrchestrationEventStoreLive),
+      Layer.provide(OrchestrationCommandReceiptRepositoryLive),
+      Layer.provideMerge(makeSqlitePersistenceLive(dbPath)),
+      Layer.provideMerge(ServerConfig.layerTest(repo, { prefix: "power-loss-" })),
+      Layer.provideMerge(NodeServices.layer),
+    ),
+  );
+  const dispatch = (command: OrchestrationCommand) =>
+    runtime.runPromise(
+      Effect.flatMap(OrchestrationEngineService, (engine) => engine.dispatch(command)),
+    );
+  /** Saves one streamed piece of text, and returns its event's sequence. */
+  const stream = async (commandId: string) =>
+    (
+      await dispatch({
+        type: "thread.message.assistant.delta",
+        commandId: CommandId.make(commandId),
+        threadId,
+        messageId: MessageId.make("reply"),
+        delta: `${commandId} `,
+        createdAt,
+      })
+    ).sequence;
+  /** What a client resuming at `afterSequence` gets: "snapshot", or the replayed sequences. */
+  const resume = (afterSequence: number) =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const eventStore = yield* OrchestrationEventStore;
+        const headSequence = yield* engine.latestSequence;
+        const replay = yield* readThreadResumeEvents(eventStore, {
+          threadId,
+          afterSequence,
+          headSequence,
+        });
+        if (Option.isNone(replay)) return "snapshot" as const;
+        return (yield* Stream.runCollect(replay.value)).map((event) => event.sequence);
+      }),
+    );
+  const synchronous = () =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ readonly synchronous: number }>`PRAGMA synchronous`;
+        return rows[0]?.synchronous;
+      }),
+    );
+  return { runtime, dispatch, stream, resume, synchronous };
+};
+
+await runE2e(out, async (run) => {
+  const beforePath = NodePath.join(out, "before.sqlite");
+  const afterPath = NodePath.join(out, "after.sqlite");
+  const before = openStore(beforePath);
+  run.defer(() => before.runtime.dispose());
+  await before.dispatch({
+    type: "project.create",
+    commandId: CommandId.make("project"),
+    projectId: ProjectId.make("power-loss-project"),
+    title: "Power loss",
+    workspaceRoot: NodePath.join(out, "workspace"),
+    defaultModelSelection: modelSelection,
+    createdAt,
+  });
+  await before.dispatch({
+    type: "thread.create",
+    commandId: CommandId.make("thread"),
+    threadId,
+    projectId: ProjectId.make("power-loss-project"),
+    title: "Power loss",
+    modelSelection,
+    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    runtimeMode: "approval-required",
+    createdAt,
+  });
+  const survivingCursor = await before.stream("kept");
+
+  // What the disk holds at the power cut: the database and its WAL, as of now.
+  for (const suffix of ["", "-wal"]) NodeFS.copyFileSync(beforePath + suffix, afterPath + suffix);
+
+  let lostCursor = survivingCursor;
+  for (let index = 0; index < LOST_UPDATES; index++)
+    lostCursor = await before.stream(`lost-${index}`);
+  const synchronous = await before.synchronous();
+  // 2 is FULL.
+  run.check("the store is back at full durability after streamed text", synchronous === 2, {
+    synchronous,
+  });
+
+  const after = openStore(afterPath);
+  run.defer(() => after.runtime.dispose());
+  const appended: number[] = [];
+  for (let index = 0; index < LOST_UPDATES * 2; index++)
+    appended.push(await after.stream(`new-${index}`));
+  run.check(
+    "sequences the client saw are not reused for different events",
+    appended.every((sequence) => sequence > lostCursor),
+    { lostCursor, firstNewSequence: appended[0] },
+  );
+  const lost = await after.resume(lostCursor);
+  run.check("a client whose cursor was lost gets a fresh snapshot", lost === "snapshot", {
+    lostCursor,
+    got: lost,
+  });
+  const survived = await after.resume(survivingCursor);
+  run.check(
+    "a client whose cursor survived replays every event after it",
+    survived !== "snapshot" && survived.join() === appended.join(),
+    { survivingCursor, replayed: survived === "snapshot" ? survived : survived.length },
+  );
+});

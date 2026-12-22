@@ -1,0 +1,38 @@
+import * as Effect from "effect/Effect";
+import * as Scope from "effect/Scope";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import type { Connection } from "effect/unstable/sql/SqlConnection";
+
+/**
+ * Like `sql.withTransaction`, but the commit does not wait for the disk (`synchronous = NORMAL`
+ * instead of SQLite's default FULL). The wait takes milliseconds and blocks the server's only
+ * thread, so use this for frequent writes that are fine to lose.
+ *
+ * A crash of this process loses nothing. A power cut or OS crash can lose these commits, back to
+ * the last ordinary one, but cannot corrupt the store: every ordinary commit syncs the whole WAL,
+ * including the unsynced commits before it. Never use this for a write that something outside the
+ * database relies on, such as a request about to be sent or a file about to be deleted.
+ *
+ * SQLite only changes the setting between transactions. It is set and restored while this
+ * transaction holds the connection, so no other write commits under it.
+ */
+export const makeWithUnsyncedTransaction = (sql: SqlClient.SqlClient) => {
+  const run = (connection: Connection, statement: string) =>
+    Effect.asVoid(connection.executeUnprepared(statement, [], undefined));
+  const syncAgain = (connection: Connection) =>
+    Effect.orDie(run(connection, "PRAGMA synchronous = FULL"));
+  return SqlClient.makeWithTransaction({
+    transactionService: sql.transactionService,
+    spanAttributes: [["db.system.name", "sqlite"]],
+    acquireConnection: Effect.flatMap(Scope.make(), (scope) =>
+      Effect.map(Scope.provide(sql.reserve, scope), (connection) => [scope, connection] as const),
+    ),
+    begin: (connection) =>
+      Effect.andThen(run(connection, "PRAGMA synchronous = NORMAL"), run(connection, "BEGIN")),
+    commit: (connection) => Effect.ensuring(run(connection, "COMMIT"), syncAgain(connection)),
+    rollback: (connection) => Effect.ensuring(run(connection, "ROLLBACK"), syncAgain(connection)),
+    savepoint: (connection, id) => run(connection, `SAVEPOINT effect_sql_${id}`),
+    rollbackSavepoint: (connection, id) =>
+      run(connection, `ROLLBACK TO SAVEPOINT effect_sql_${id}`),
+  });
+};

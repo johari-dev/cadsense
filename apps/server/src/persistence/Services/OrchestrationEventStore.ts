@@ -80,6 +80,14 @@ export interface OrchestrationEventStoreShape {
   readonly readAll: () => Stream.Stream<OrchestrationEvent, OrchestrationEventStoreError>;
 
   /**
+   * Check whether an event with this sequence is stored.
+   *
+   * A sequence is never given to a second event, so a client's cursor that is
+   * missing here names an event a power cut took back.
+   */
+  readonly hasSequence: (sequence: number) => Effect.Effect<boolean, OrchestrationEventStoreError>;
+
+  /**
    * Check whether an aggregate has an event of the given type after a sequence.
    *
    * Used during replay to tell whether a later event supersedes the one being

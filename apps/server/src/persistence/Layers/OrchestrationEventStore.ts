@@ -81,6 +81,11 @@ const AggregateRangeRequestSchema = Schema.Struct({
 });
 const DEFAULT_READ_FROM_SEQUENCE_LIMIT = 1_000;
 const READ_PAGE_SIZE = 500;
+/**
+ * Sequences skipped each time the store opens. Far more than streamed text can append in the
+ * seconds a power cut can take back, and small enough for billions of starts.
+ */
+const SEQUENCES_SKIPPED_ON_OPEN = 1_000_000;
 
 function inferActorKind(
   event: Omit<OrchestrationEvent, "sequence">,
@@ -113,6 +118,14 @@ function toPersistenceSqlOrDecodeError(sqlOperation: string, decodeOperation: st
 
 const makeEventStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+
+  // A power cut can take back events that clients already saw (see UnsyncedTransaction.ts). Never
+  // giving their sequences to other events is what lets `hasSequence` recognize a lost cursor.
+  yield* sql`
+    UPDATE sqlite_sequence
+    SET seq = seq + ${SEQUENCES_SKIPPED_ON_OPEN}
+    WHERE name = 'orchestration_events'
+  `;
 
   const appendEventRow = SqlSchema.findOne({
     Request: AppendEventRequestSchema,
@@ -374,6 +387,24 @@ const makeEventStore = Effect.gen(function* () {
       `,
   });
 
+  const findSequence = SqlSchema.findOneOption({
+    Request: Schema.Struct({ sequence: NonNegativeInt }),
+    Result: Schema.Struct({ sequence: NonNegativeInt }),
+    execute: (request) =>
+      sql`SELECT sequence FROM orchestration_events WHERE sequence = ${request.sequence}`,
+  });
+
+  const hasSequence: OrchestrationEventStoreShape["hasSequence"] = (sequence) =>
+    findSequence({ sequence }).pipe(
+      Effect.map(Option.isSome),
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "OrchestrationEventStore.hasSequence:query",
+          "OrchestrationEventStore.hasSequence:decodeRow",
+        ),
+      ),
+    );
+
   const hasEventAfter: OrchestrationEventStoreShape["hasEventAfter"] = (input) =>
     findEventAfter(input).pipe(
       Effect.map(Option.isSome),
@@ -391,6 +422,7 @@ const makeEventStore = Effect.gen(function* () {
     readAggregateRange,
     countAggregateRange,
     readAll: () => readFromSequence(0, Number.MAX_SAFE_INTEGER),
+    hasSequence,
     hasEventAfter,
   } satisfies OrchestrationEventStoreShape;
 });
