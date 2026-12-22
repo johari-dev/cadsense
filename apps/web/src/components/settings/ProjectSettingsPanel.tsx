@@ -30,7 +30,10 @@ import { isElectron } from "../../env";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { releaseProjectDraftUploads } from "../../lib/composerDraftUploads";
 import { readLocalApi } from "../../localApi";
-import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import {
+  getCustomModelOptionsByInstance,
+  resolveAppModelSelectionForInstance,
+} from "../../modelSelection";
 import {
   applyProviderInstanceSettings,
   deriveProviderInstanceEntries,
@@ -190,7 +193,19 @@ export function ProjectSettingsPanel({ project }: { project: Project }) {
   );
 
   const storedSelection = project.defaultModelSelection;
-  const resolvedSelection = resolveDefaultProviderModelSelection(serverProviders, storedSelection);
+  const defaultSelection = resolveDefaultProviderModelSelection(serverProviders, storedSelection);
+  // The stored model can be an alias ("sonnet") or one this CLI cannot run. Show what a new thread
+  // would start with, which the composer resolves the same way.
+  const resolvedSelection = defaultSelection && {
+    ...defaultSelection,
+    model:
+      resolveAppModelSelectionForInstance(
+        defaultSelection.instanceId,
+        settings,
+        serverProviders,
+        defaultSelection.model,
+      ) ?? defaultSelection.model,
+  };
   const resolvedInstanceId = resolvedSelection?.instanceId ?? null;
   const resolvedModel = resolvedSelection?.model ?? null;
   const instanceEntries = useMemo(

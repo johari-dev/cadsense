@@ -5,6 +5,7 @@ import Migration0056 from "./Migrations/056_MessageRatings.ts";
 import Migration0057 from "./Migrations/057_LocalCadProjectSources.ts";
 import Migration0058 from "./Migrations/058_OnshapeApiUsage.ts";
 import Migration0059 from "./Migrations/059_ProjectionThreadActivitiesKindIndex.ts";
+import Migration0060 from "./Migrations/060_DefaultClaudeProjectsToSonnet.ts";
 /**
  * MigrationsLive - Migration runner with inline loader
  *
@@ -119,6 +120,7 @@ export const migrationEntries = [
   [57, "LocalCadProjectSources", Migration0057],
   [58, "OnshapeApiUsage", Migration0058],
   [59, "ProjectionThreadActivitiesKindIndex", Migration0059],
+  [60, "DefaultClaudeProjectsToSonnet", Migration0060],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

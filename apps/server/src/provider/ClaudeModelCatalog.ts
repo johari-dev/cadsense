@@ -38,6 +38,50 @@ export interface ClaudeModelCatalog {
   readonly models: ReadonlyArray<ClaudeCatalogModel>;
 }
 
+// Cadsense's default Claude model is the newest Sonnet, whatever default the manifest names.
+const isSonnet = (model: ServerProviderModel) => model.slug.includes("sonnet");
+const SONNET_DEFAULT_EFFORT = "medium";
+
+/** `model` starting at Medium effort, if it offers that. */
+function withSonnetDefaultEffort(model: ServerProviderModel): ServerProviderModel {
+  if (!model.capabilities?.optionDescriptors) return model;
+  return {
+    ...model,
+    capabilities: {
+      ...model.capabilities,
+      optionDescriptors: model.capabilities.optionDescriptors.map((descriptor) =>
+        descriptor.id === "effort" &&
+        descriptor.type === "select" &&
+        descriptor.options.some((option) => option.id === SONNET_DEFAULT_EFFORT)
+          ? {
+              ...descriptor,
+              options: descriptor.options.map(({ isDefault: _isDefault, ...option }) =>
+                option.id === SONNET_DEFAULT_EFFORT ? { ...option, isDefault: true } : option,
+              ),
+            }
+          : descriptor,
+      ),
+    },
+  };
+}
+
+/**
+ * Marks the first Sonnet as the only default. The manifest lists each family newest first, so a
+ * new Sonnet becomes the default with no edit here. Call it on the models the installed CLI or
+ * gateway can run: a default marked earlier can be filtered out, and the web then falls back to the
+ * first model listed. Without a Sonnet, the manifest's default stands.
+ */
+export function markDefaultClaudeModel(
+  models: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<ServerProviderModel> {
+  const newestSonnet = models.find(isSonnet);
+  if (!newestSonnet) return models;
+  return models.map((model) => {
+    const { isDefault: _isDefault, ...rest } = model;
+    return model === newestSonnet ? { ...rest, isDefault: true } : rest;
+  });
+}
+
 function tryResolveClaudeModelCatalog(manifest: ModelManifestData): ClaudeModelCatalog | null {
   const resolved = resolveProviderCatalog(manifest, CLAUDE);
   if (!resolved) return null;
@@ -48,7 +92,7 @@ function tryResolveClaudeModelCatalog(manifest: ModelManifestData): ClaudeModelC
     const adapter = decodeClaudeModelAdapter(entry.adapter ?? {});
     if (Option.isNone(profile) || Option.isNone(adapter)) return null;
     models.push({
-      model: entry.model,
+      model: isSonnet(entry.model) ? withSonnetDefaultEffort(entry.model) : entry.model,
       runtime: profile.value.claudeCode ?? {},
       compatibility: adapter.value.claudeCode ?? {},
     });
