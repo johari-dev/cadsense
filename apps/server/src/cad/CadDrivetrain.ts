@@ -73,10 +73,12 @@ export const cadDrivetrainRole = (rawName: string): CadDrivetrainRole | null => 
       : null;
   }
   if (/\b(gear|pinion)\b/i.test(name) && !/gearbox/i.test(name)) {
-    // Every tooth count but a profile shift's center-distance count.
-    const [teeth, ...compoundTeeth] = [
-      ...name.matchAll(/(\d{1,3})\s*(?:t|tooth|teeth)\b(?!\s*center\s*distance)/gi),
-    ].map((match) => Number(match[1]));
+    // Every distinct tooth count but a profile shift's center-distance count.
+    const [teeth, ...compoundTeeth] = new Set(
+      [...name.matchAll(/(\d{1,3})\s*(?:t|tooth|teeth)\b(?!\s*center\s*distance)/gi)].map((match) =>
+        Number(match[1]),
+      ),
+    );
     const dp = /(\d+)\s*dp\b/i.exec(name);
     const shifted = /(\d+)\s*t\s*center\s*distance/i.exec(name);
     return teeth
@@ -340,14 +342,15 @@ const visible = (name: string) =>
     .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
     .trim();
 /**
- * A part as a draft names it for the student: "40T gear" or "84T belt" for a part with teeth,
+ * A part as a draft names it for the student: "40T gear", "27T/50T gear" or "84T belt" for a part with teeth,
  * otherwise its name without the instance tag, trailing specs in parentheses, or underscores
  * ("13 in. Hex Shaft"). At most 120 characters, so a long name cannot crowd out the next step.
  */
 export const partLabel = (name: string): string => {
   const role = cadDrivetrainRole(name);
-  if (role?.kind === "gear" || role?.kind === "pulley" || role?.kind === "sprocket")
-    return `${role.teeth}T ${role.kind}`;
+  if (role?.kind === "gear")
+    return `${[role.teeth, ...role.compoundTeeth].map((teeth) => `${teeth}T`).join("/")} gear`;
+  if (role?.kind === "pulley" || role?.kind === "sprocket") return `${role.teeth}T ${role.kind}`;
   if (role?.kind === "loop" && role.wraps === "pulley") return `${role.teeth}T belt`;
   const plain = visible(name).replaceAll("_", " ").trim();
   const short = plain.replace(/\s*\([^()]*\)$/, "") || plain;

@@ -179,9 +179,8 @@ describe("gear meshes", () => {
   const SEVENTEEN = "Gear, 17T, 20DP, .375Hex <1>";
   const swerveModule = (order: "steering first" | "steering last", parts = [0, 1, 2, 3]) => {
     const s = scene();
-    const ids = new Map<string, string>();
     const add = (name: string, radius: number, length: number, at: [number, number, number]) =>
-      ids.set(name, s.add(name, cylinder(radius * INCH, length * INCH), along("z", at)));
+      s.add(name, cylinder(radius * INCH, length * INCH), along("z", at));
     const steering = () => add(STEERING, 1.3, 0.498, [0.4314, -2.2545, 0.044]);
     if (order === "steering first") steering();
     const others = [
@@ -191,7 +190,7 @@ describe("gear meshes", () => {
     ];
     for (const index of parts) if (index < 3) others[index]!();
     if (order === "steering last" && parts.includes(3)) steering();
-    return { s, ids, meshes: () => ofKind(s.analyze(), "gear-mesh") };
+    return { s, meshes: () => ofKind(s.analyze(), "gear-mesh") };
   };
   const between = (findings: CadDrivetrainFinding[], a: string, b: string) =>
     findings.find((finding) =>
@@ -723,6 +722,8 @@ describe("draft wording", () => {
   it("names parts the way a student would", () => {
     expect(partLabel('40t Pocketed Steel Spur Gear (20 DP, 1/2" Hex Bore) <1>')).toBe("40T gear");
     expect(partLabel("7T Vortex Shaft (20DP Gear - 7T) <1>")).toBe("7T gear");
+    // A draft's title names the stage that failed, so its body must not name only the other one.
+    expect(partLabel("Double Gear, 20DP, 27T, 50T <1>")).toBe("27T/50T gear");
     expect(partLabel("84T 5M 9mm Wide Belt <1>")).toBe("84T belt");
     expect(partLabel("HTD 24 Tooth Pulley <2>")).toBe("24T pulley");
     expect(partLabel('1/2" Rounded Hex (11.5" L, 13.75mm OD) <1>')).toBe('1/2" Rounded Hex');
