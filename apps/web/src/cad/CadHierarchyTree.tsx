@@ -1,5 +1,9 @@
 import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
-import { indexCadSnapshot, revealCadOccurrences } from "@cadsense/shared/cadScene";
+import {
+  indexCadSnapshot,
+  isUnresolvedCadNode,
+  revealCadOccurrences,
+} from "@cadsense/shared/cadScene";
 import {
   CaretDownIcon as ChevronDown,
   CaretRightIcon as ChevronRight,
@@ -169,9 +173,12 @@ export function CadHierarchyTree({
       hiddenDepth = !query && collapsed.has(row.id) ? row.depth : Number.POSITIVE_INFINITY;
       const node = index.nodes.get(row.id)!;
       const label = partLabel(node.name);
-      const detail = node.suppressed
-        ? ["Suppressed", label.detail].filter(Boolean).join(" · ")
-        : label.detail;
+      const status = node.suppressed
+        ? "Suppressed"
+        : isUnresolvedCadNode(node)
+          ? "Not read from Onshape"
+          : null;
+      const detail = status ? [status, label.detail].filter(Boolean).join(" · ") : label.detail;
       return [{ ...row, ...counts.get(row.id)!, ...label, detail }];
     });
     const offsets = [0];
@@ -240,6 +247,7 @@ export function CadHierarchyTree({
             {rows.slice(start, end).map((row, offset) => {
               const node = index.nodes.get(row.id)!;
               const branch = (index.children.get(row.id)?.length ?? 0) > 0;
+              const noGeometry = node.suppressed || isUnresolvedCadNode(node);
               const expanded = !!search.trim() || !collapsed.has(row.id);
               const shown = row.shown === row.total;
               const hidden = row.shown === 0;
@@ -343,7 +351,7 @@ export function CadHierarchyTree({
                             aria-label={`Highlight ${node.name}`}
                             aria-pressed={highlighted.has(row.id)}
                             className={rowAction}
-                            disabled={disabled || node.suppressed}
+                            disabled={disabled || noGeometry}
                             onClick={() =>
                               onChange({
                                 ...view,
@@ -366,7 +374,7 @@ export function CadHierarchyTree({
                             aria-label={`Ghost ${node.name}`}
                             aria-pressed={ghosted.has(row.id)}
                             className={rowAction}
-                            disabled={disabled || node.suppressed}
+                            disabled={disabled || noGeometry}
                             onClick={() =>
                               onChange({
                                 ...view,
@@ -390,7 +398,7 @@ export function CadHierarchyTree({
                             size="icon-xs"
                             aria-label={`Isolate ${node.name}`}
                             className={rowAction}
-                            disabled={disabled || node.suppressed}
+                            disabled={disabled || noGeometry}
                             onClick={() =>
                               onChange({
                                 ...view,
@@ -414,7 +422,7 @@ export function CadHierarchyTree({
                     role="checkbox"
                     aria-label={`Show ${node.name}`}
                     aria-checked={shown ? true : hidden ? false : "mixed"}
-                    disabled={disabled || node.suppressed}
+                    disabled={disabled || noGeometry}
                     className={cn(
                       "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default",
                       hidden ? "text-foreground/85" : "text-muted-foreground/70",

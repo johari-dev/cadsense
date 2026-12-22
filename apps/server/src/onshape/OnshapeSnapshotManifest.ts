@@ -30,18 +30,20 @@ const Reference = {
   configuration: Schema.optionalKey(Text),
   fullConfiguration: Schema.optionalKey(Text),
 };
+// An instance's source fields are not checked here. A broken instance may carry anything in them,
+// and `parseAssemblySnapshotDraft` decodes each instance's source to decide whether it resolves.
 const Instance = Schema.Struct({
   id: Id,
   name: Text,
   type: Schema.Literals(["Assembly", "Part", "Feature", "Unknown"]),
   suppressed: Schema.Boolean,
-  documentId: Schema.optionalKey(OnshapeDocumentId),
-  documentMicroversion: Schema.optionalKey(OnshapeWorkspaceId),
-  documentVersion: Schema.optionalKey(Schema.NullOr(OnshapeWorkspaceId)),
-  elementId: Schema.optionalKey(OnshapeElementId),
-  configuration: Schema.optionalKey(Text),
-  fullConfiguration: Schema.optionalKey(Text),
-  partId: Schema.optionalKey(Text),
+  documentId: Schema.optionalKey(Schema.Unknown),
+  documentMicroversion: Schema.optionalKey(Schema.Unknown),
+  documentVersion: Schema.optionalKey(Schema.Unknown),
+  elementId: Schema.optionalKey(Schema.Unknown),
+  configuration: Schema.optionalKey(Schema.Unknown),
+  fullConfiguration: Schema.optionalKey(Schema.Unknown),
+  partId: Schema.optionalKey(Schema.Unknown),
 });
 const Assembly = Schema.Struct({
   ...Reference,
@@ -192,7 +194,15 @@ function validAffine(transform: readonly number[]) {
   return Number.isFinite(determinant) && Math.abs(determinant) > 1e-12;
 }
 
-/** Converts evaluated definitions to root-qualified occurrences; matrices are already absolute. */
+/**
+ * Converts evaluated definitions to root-qualified occurrences; matrices are already absolute.
+ *
+ * An unsuppressed instance that cannot be resolved (no occurrence row, a part source that is
+ * missing or not in `parts[]`, an unknown type, or a sub-assembly with no definition) does not fail
+ * the import. It becomes a hidden "unsupported" node with no geometry and no children; see
+ * `isUnresolvedCadNode`. Occurrence rows below a skipped sub-assembly belong to it. The import
+ * still fails, naming one, when nothing left needs geometry.
+ */
 export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft")(function* (
   input: CadSnapshotContext,
   response: unknown,
@@ -248,6 +258,9 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
   const nodes: CadSnapshotNode[] = [rootNode(context)];
   const parts = new Map<string, CadSnapshotPart>();
   const visited = new Set<string>();
+  // Skipped sub-assemblies, whose children's occurrence rows have no node to claim them.
+  const skippedAssemblies = new Set<string>();
+  let skipped: string | null = null;
   const stack = [
     {
       assembly: definition.rootAssembly as typeof Assembly.Type,
@@ -263,29 +276,28 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
     for (const instance of frame.assembly.instances) {
       const path = [...frame.path, instance.id];
       if (path.length > 128 || nodes.length >= 100_000) return yield* invalid("invalid-topology");
-      const pathKey = snapshotNodeId(context.rootId, path);
-      const occurrence = occurrences.get(pathKey);
-      const suppressed = frame.suppressed || instance.suppressed;
-      if (!suppressed && !occurrence) return yield* invalid("missing-reference", instance.name);
-      if (occurrence) visited.add(pathKey);
       const id = snapshotNodeId(context.rootId, path);
-      const visible = !suppressed && frame.visible && !(occurrence?.hidden ?? false);
+      const occurrence = occurrences.get(id);
+      const suppressed = frame.suppressed || instance.suppressed;
+      if (occurrence) visited.add(id);
+      // Whether the instance resolved. A suppressed one keeps its node whether or not it did.
+      let resolved = suppressed || occurrence !== undefined;
       let sourcePartKey: string | null = null;
+      let child: { assembly: typeof Assembly.Type; key: string } | null = null;
       if (instance.type === "Part") {
         const sourceOption = yield* decodeSource({
           ...normalizedReference(context.root.host, instance),
           partId: instance.partId,
           tessellationProfile: context.root.tessellationProfile,
         }).pipe(Effect.option);
-        if (sourceOption._tag === "None") {
-          if (!suppressed) return yield* invalid("missing-reference", instance.name);
-        } else {
+        if (sourceOption._tag === "None") resolved &&= suppressed;
+        else if (!suppressed && !declaredParts.has(partReferenceKey(sourceOption.value)))
+          resolved = false;
+        if (resolved && sourceOption._tag === "Some") {
           const source = sourceOption.value;
           const { partId: _partId, tessellationProfile: _profile, ...studio } = source;
           dependencies.set(snapshotPartStudioKey(studio), studio);
           sourcePartKey = snapshotGeometryKey(source);
-          if (!suppressed && !declaredParts.has(partReferenceKey(source)))
-            return yield* invalid("missing-reference", instance.name);
           const previous = parts.get(sourcePartKey);
           parts.set(sourcePartKey, {
             geometryKey: sourcePartKey,
@@ -294,8 +306,18 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
             metadata: null,
           });
         }
-      } else if (instance.type !== "Assembly" && !suppressed) {
-        return yield* invalid("missing-reference", instance.name);
+      } else if (instance.type === "Assembly") {
+        const ref = yield* decodeStudio(normalizedReference(context.root.host, instance)).pipe(
+          Effect.option,
+        );
+        const key = ref._tag === "Some" ? snapshotPartStudioKey(ref.value) : null;
+        const assembly = key === null ? undefined : assemblies.get(key);
+        if (assembly && key !== null) child = { assembly, key };
+        else if (!suppressed) resolved = false;
+      } else if (!suppressed) resolved = false;
+      if (!resolved) {
+        skipped ??= instance.name;
+        if (instance.type === "Assembly") skippedAssemblies.add(id);
       }
       nodes.push({
         id,
@@ -303,40 +325,40 @@ export const parseAssemblySnapshotDraft = Effect.fn("parseAssemblySnapshotDraft"
         occurrencePath: path,
         instanceId: instance.id,
         name: instance.name,
-        kind:
-          instance.type === "Assembly"
+        kind: !resolved
+          ? "unsupported"
+          : instance.type === "Assembly"
             ? "assembly"
             : instance.type === "Part"
               ? "part"
               : "unsupported",
         suppressed,
-        defaultVisible: visible,
+        defaultVisible: resolved && !suppressed && frame.visible && !(occurrence?.hidden ?? false),
         transform: occurrence?.transform ?? IDENTITY,
         sourcePartKey,
       });
-      if (instance.type === "Assembly") {
-        const ref = yield* decodeStudio(normalizedReference(context.root.host, instance)).pipe(
-          Effect.option,
-        );
-        const key = ref._tag === "Some" ? snapshotPartStudioKey(ref.value) : null;
-        const child = key === null ? undefined : assemblies.get(key);
-        if (!child || key === null) {
-          if (!suppressed) return yield* invalid("missing-reference", instance.name);
-          continue;
-        }
-        if (frame.ancestors.has(key)) return yield* invalid("invalid-topology");
-        stack.push({
-          assembly: child,
-          path,
-          parentId: id,
-          suppressed,
-          visible,
-          ancestors: new Set([...frame.ancestors, key]),
-        });
-      }
+      if (!resolved || child === null) continue;
+      if (frame.ancestors.has(child.key)) return yield* invalid("invalid-topology");
+      stack.push({
+        assembly: child.assembly,
+        path,
+        parentId: id,
+        suppressed,
+        visible: nodes.at(-1)!.defaultVisible,
+        ancestors: new Set([...frame.ancestors, child.key]),
+      });
     }
   }
-  if (visited.size !== occurrences.size) return yield* invalid("invalid-topology");
+  for (const occurrence of definition.rootAssembly.occurrences) {
+    const claimed =
+      visited.has(snapshotNodeId(context.rootId, occurrence.path)) ||
+      occurrence.path.some((_, i) =>
+        skippedAssemblies.has(snapshotNodeId(context.rootId, occurrence.path.slice(0, i))),
+      );
+    if (!claimed) return yield* invalid("invalid-topology");
+  }
+  if (skipped !== null && ![...parts.values()].some((part) => part.geometryRequired))
+    return yield* invalid("missing-reference", skipped);
   return yield* decodeDraft({
     schemaVersion: 1,
     ...context,

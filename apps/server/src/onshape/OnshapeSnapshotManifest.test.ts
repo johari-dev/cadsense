@@ -18,6 +18,8 @@ import {
   snapshotPartStudioGroups,
   snapshotRootId,
 } from "./OnshapeSnapshotManifest.ts";
+import { isUnresolvedCadNode } from "@cadsense/shared/cadScene";
+import deletedPart from "./testFixtures/deleted-part-assembly.json" with { type: "json" };
 
 const doc = "111111111111111111111111";
 const isCompleteManifest = Schema.is(CadSnapshotManifest);
@@ -150,19 +152,7 @@ describe("Onshape snapshot semantic normalization", () => {
         assert.isNull(placeholder.sourcePartKey);
         assert.strictEqual(placeholder.suppressed, true);
         assert.strictEqual(snapshotPartStudioGroups(draft).length, 1);
-        value.rootAssembly.instances[2] = {
-          ...value.rootAssembly.instances[2]!,
-          suppressed: false,
-        };
-        value.rootAssembly.occurrences.push({
-          path: ["suppressed"],
-          hidden: false,
-          transform: transform(0),
-        });
-        assert.strictEqual(
-          (yield* Effect.flip(parseAssemblySnapshotDraft(context, value))).reason,
-          "missing-reference",
-        );
+        assert.isFalse(isUnresolvedCadNode(placeholder));
       }),
   );
   it.effect(
@@ -345,5 +335,126 @@ describe("Onshape snapshot semantic normalization", () => {
           "invalid-response",
         );
       }),
+  );
+});
+
+describe("an assembly instance Cadsense cannot resolve", () => {
+  const broken = { id: "broken", name: "Chassis Rail Left <1>", suppressed: false };
+  const at = (path: string[]) => ({ path, hidden: false, transform: transform(0.2) });
+  /** `assembly()` with one more top-level instance, its occurrence rows, and `parts[]` as given. */
+  const withBroken = (instance: object, occurrences: ReturnType<typeof at>[]) => {
+    const value = assembly();
+    value.rootAssembly.instances.push({ ...broken, ...instance } as never);
+    value.rootAssembly.occurrences.push(...occurrences);
+    return value;
+  };
+  // One variant per way an unsuppressed instance can fail to resolve.
+  const variants = {
+    "has no occurrence row": withBroken({ ...partRef, type: "Part" }, []),
+    "has a Part source that cannot be decoded": withBroken(
+      { ...partRef, partId: "", type: "Part" },
+      [at(["broken"])],
+    ),
+    // In the same Part Studio as the resolved bolt, which must stay.
+    "names a part missing from parts[]": withBroken({ ...partRef, partId: "GONE", type: "Part" }, [
+      at(["broken"]),
+    ]),
+    "is neither a Part nor an Assembly": withBroken({ ...partRef, type: "Unknown" }, [
+      at(["broken"]),
+    ]),
+    // Onshape's fields for a broken instance are unknown, so none of them may fail the response.
+    "has source fields of the wrong shape": withBroken(
+      { ...partRef, partId: null, elementId: "", documentMicroversion: null, type: "Part" },
+      [at(["broken"])],
+    ),
+    // Its children's rows are claimed by it, not reported as rows no instance claims.
+    "is a sub-assembly with no definition": withBroken(
+      { ...subRef, elementId: "f".repeat(24), type: "Assembly" },
+      [at(["broken"]), at(["broken", "child"])],
+    ),
+  };
+  for (const [branch, definition] of Object.entries(variants))
+    it.effect(`imports without an instance that ${branch}`, () =>
+      Effect.gen(function* () {
+        const control = yield* parseAssemblySnapshotDraft(context, assembly());
+        const draft = yield* parseAssemblySnapshotDraft(context, definition);
+        const skipped = draft.nodes.filter(isUnresolvedCadNode);
+        assert.strictEqual(skipped.length, 1);
+        const node = skipped[0]!;
+        assert.strictEqual(node.instanceId, "broken");
+        assert.strictEqual(node.name, broken.name);
+        assert.strictEqual(node.kind, "unsupported");
+        assert.isFalse(node.suppressed);
+        assert.isFalse(node.defaultVisible);
+        assert.isNull(node.sourcePartKey);
+        assert.isFalse(draft.nodes.some((child) => child.parentId === node.id));
+        // Every other node and part is what the assembly gives without the broken instance.
+        assert.deepStrictEqual(
+          draft.nodes.filter((other) => other !== node),
+          control.nodes,
+        );
+        assert.deepStrictEqual(draft.parts, control.parts);
+        const enriched = yield* enrichSnapshotMetadata(draft, [
+          { source: snapshotPartStudioGroups(draft)[0]!.source, response: metadata },
+        ]);
+        const complete = yield* completeSnapshotManifest(enriched, assetsFor(enriched));
+        assert.strictEqual(complete.nodes.filter(isUnresolvedCadNode).length, 1);
+      }),
+    );
+  it.effect("imports Onshape's own response for a part deleted from its Part Studio", () =>
+    Effect.gen(function* () {
+      // The instance, its occurrence row and a `parts[]` row all stay, each with an empty part ID.
+      const draft = yield* parseAssemblySnapshotDraft(context, deletedPart);
+      assert.deepStrictEqual(
+        draft.nodes.filter(isUnresolvedCadNode).map((node) => node.name),
+        ["Part 2 <1>"],
+      );
+      assert.deepStrictEqual(
+        draft.nodes.filter((node) => node.sourcePartKey !== null).map((node) => node.name),
+        ["Part 1 <1>"],
+      );
+    }),
+  );
+  it.effect("still rejects a response that is wrong beyond one instance", () =>
+    Effect.gen(function* () {
+      const unclaimed = assembly();
+      unclaimed.rootAssembly.occurrences.push(at(["nobody"]));
+      const unclaimedError = yield* Effect.flip(parseAssemblySnapshotDraft(context, unclaimed));
+      assert.strictEqual(unclaimedError.reason, "invalid-topology");
+      assert.isUndefined(unclaimedError.instance);
+      // A row below a skipped instance is claimed only when that instance is a sub-assembly.
+      const underPart = withBroken({ ...partRef, partId: "GONE", type: "Part" }, [
+        at(["broken"]),
+        at(["broken", "child"]),
+      ]);
+      assert.strictEqual(
+        (yield* Effect.flip(parseAssemblySnapshotDraft(context, underPart))).reason,
+        "invalid-topology",
+      );
+      const duplicate = assembly();
+      duplicate.rootAssembly.instances.push({ ...duplicate.rootAssembly.instances[0]! });
+      assert.strictEqual(
+        (yield* Effect.flip(parseAssemblySnapshotDraft(context, duplicate))).reason,
+        "invalid-topology",
+      );
+      const elsewhere = assembly();
+      elsewhere.rootAssembly.documentId = linkedDoc;
+      assert.strictEqual(
+        (yield* Effect.flip(parseAssemblySnapshotDraft(context, elsewhere))).reason,
+        "missing-reference",
+      );
+    }),
+  );
+  it.effect("fails, naming an instance, when nothing left has geometry", () =>
+    Effect.gen(function* () {
+      const value = withBroken({ ...partRef, partId: "GONE", type: "Part" }, [at(["broken"])]);
+      value.rootAssembly.instances = value.rootAssembly.instances.filter(
+        (instance) => instance.id === "broken" || instance.suppressed,
+      );
+      value.rootAssembly.occurrences = [at(["broken"])];
+      const error = yield* Effect.flip(parseAssemblySnapshotDraft(context, value));
+      assert.strictEqual(error.reason, "missing-reference");
+      assert.strictEqual(error.instance, broken.name);
+    }),
   );
 });

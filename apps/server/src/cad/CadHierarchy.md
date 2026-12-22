@@ -1,6 +1,6 @@
 # CAD hierarchy
 
-`cad_hierarchy` reads one parent's direct children in the selected root, a page at a time. Each entry has the child's occurrence ID, name, kind, whether it has children, visibility, suppression, and for parts the material and `massKg` when Onshape supplied them. Omit `parentOccurrenceId` to read the top level; pass an entry's `occurrenceId` to read below it.
+`cad_hierarchy` reads one parent's direct children in the selected root, a page at a time. Each entry has the child's occurrence ID, name, kind, whether it has children, visibility, suppression, and for parts the material and `massKg` when Onshape supplied them. An instance the import could not resolve (its part was deleted from its Part Studio, for example) is a hidden `unsupported` entry with a `note` that says Cadsense could not read it from Onshape, so the agent does not report it as missing from the design. Omit `parentOccurrenceId` to read the top level; pass an entry's `occurrenceId` to read below it.
 
 ## Paging
 

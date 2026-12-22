@@ -5,6 +5,7 @@ import {
   CadHierarchyResult,
   type CadViewState,
 } from "@cadsense/contracts";
+import { isUnresolvedCadNode } from "@cadsense/shared/cadScene";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { CAD_TOOL_PAGE_BYTES, decodeCadToolInput, indexCadSnapshot } from "./CadViewState.ts";
@@ -13,6 +14,9 @@ const invalid = () => new CadViewError({ reason: "invalid-operation" });
 const encodeEntryJson = Schema.encodeSync(Schema.fromJsonString(CadHierarchyEntry));
 const encodeResultJson = Schema.encodeSync(Schema.fromJsonString(CadHierarchyResult));
 const bytes = (json: string) => new TextEncoder().encode(json).byteLength;
+/** Tells the agent a skipped instance is not a part missing from the design. */
+const UNRESOLVED_NOTE =
+  "Cadsense could not read this instance from Onshape, so it has no geometry here. Do not report it as missing from the design.";
 
 /**
  * Cursors are bound to an immutable snapshot and parent, not browser focus or mutable list offsets.
@@ -55,6 +59,7 @@ export const readCadHierarchy = Effect.fn("readCadHierarchy")(function* (
       suppressed: node.suppressed,
       ...(material === undefined ? {} : { material }),
       ...(metadata?.massKg === undefined ? {} : { massKg: metadata.massKg }),
+      ...(isUnresolvedCadNode(node) ? { note: UNRESOLVED_NOTE } : {}),
     };
   };
   const page = {

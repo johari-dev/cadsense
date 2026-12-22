@@ -330,6 +330,43 @@ it.effect("a root's synced time is when its last sync succeeded, whatever snapsh
   }).pipe(Effect.provide(testLayer)),
 );
 
+it.effect("a sync that succeeds with a warning records it, and the next clean sync clears it", () =>
+  Effect.gen(function* () {
+    const engine = yield* seed;
+    const query = yield* ProjectionSnapshotQuery;
+    const complete = (id: CadOperationId, reason?: string) => ({
+      type: "project.cad.operation.complete" as const,
+      commandId: CommandId.make(`complete-${id}`),
+      projectId,
+      operationId: id,
+      result: {
+        kind: "sync" as const,
+        snapshot: {
+          snapshotId: CadSnapshotId.make("00000000-0000-4000-8000-000000000001"),
+          microversionId: OnshapeWorkspaceId.make("c".repeat(24)),
+          createdAt: now,
+          manifestBytes: 100,
+          assetBytes: 200,
+        },
+      },
+      ...(reason === undefined ? {} : { reason }),
+    });
+    const outcomes = Effect.map(query.getCommandReadModel(), (model) => {
+      const cad = model.projects[0]?.cad;
+      return [cad?.lastOutcome, cad?.roots[0]?.lastOutcome];
+    });
+    const warning = 'Imported without "Rail <1>", which Cadsense could not resolve.';
+    yield* engine.dispatch(reserve());
+    yield* engine.dispatch(complete(operationId, warning));
+    for (const outcome of yield* outcomes) {
+      assert.strictEqual(outcome?.status, "succeeded");
+      assert.strictEqual(outcome?.reason, warning);
+    }
+    yield* engine.dispatch(reserve(nextOperationId));
+    yield* engine.dispatch(complete(nextOperationId));
+    for (const outcome of yield* outcomes) assert.strictEqual(outcome?.reason, null);
+  }).pipe(Effect.provide(testLayer)),
+);
 it.effect("working descendants block admission but monitoring-only work does not", () =>
   Effect.gen(function* () {
     const engine = yield* seed;

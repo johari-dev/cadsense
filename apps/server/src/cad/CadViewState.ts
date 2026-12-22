@@ -10,7 +10,11 @@ import {
 } from "@cadsense/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { indexCadSnapshot, revealCadOccurrences } from "@cadsense/shared/cadScene";
+import {
+  indexCadSnapshot,
+  isUnresolvedCadNode,
+  revealCadOccurrences,
+} from "@cadsense/shared/cadScene";
 import { clip } from "@cadsense/shared/String";
 import { localCadElementId } from "../localCad/LocalCadFiles.ts";
 export { indexCadSnapshot } from "@cadsense/shared/cadScene";
@@ -194,7 +198,11 @@ export const updateCadView = Effect.fn("updateCadView")(function* (
 /** Idle views adopt a newer root without retaining obsolete occurrence references or geometry pins. */
 export const rebaseCadView = (state: CadViewState, snapshot: CadSnapshotManifest): CadViewState => {
   if (state.rootId !== snapshot.rootId) return initialCadView(snapshot, state.revision);
-  const ids = new Set(snapshot.nodes.map((node) => node.id));
+  // An instance the import could not resolve keeps its ID but has no geometry, so a view must not
+  // stay isolated or framed on it.
+  const ids = new Set(
+    snapshot.nodes.filter((node) => !isUnresolvedCadNode(node)).map((node) => node.id),
+  );
   const fit = state.camera.fit;
   const framingLost = fit !== null && fit.some((id) => !ids.has(id));
   return {

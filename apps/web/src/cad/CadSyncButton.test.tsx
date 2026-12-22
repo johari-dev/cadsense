@@ -458,6 +458,30 @@ describe("CAD panel Sync button", () => {
       });
     }
   });
+  it("shows a successful sync's warning as a warning, not a failure", async () => {
+    const reason =
+      'Imported without "Rail <1>", which Cadsense could not resolve. Check it in Onshape and delete or replace it if it is broken.';
+    for (const [current, title] of [
+      [snapshot(3, "e"), "Robot synced"],
+      [snapshot(2), "Robot is already up to date"],
+    ] as const) {
+      hooks.reset();
+      toastUpdate.mockReset();
+      const before = onshapeWith(roots, catalog("Robot", "assembly"));
+      press(before, roots[0]!.rootId);
+      await settle();
+      const after = withCad(before, {
+        roots: [{ ...roots[0]!, current }, roots[1]!],
+        lastOutcome: outcome("succeeded", reason),
+      });
+      render(after, roots[0]!.rootId);
+      expect(toastUpdate).toHaveBeenCalledExactlyOnceWith("loading-toast", {
+        type: "warning",
+        title,
+        description: reason,
+      });
+    }
+  });
   it("shows the recorded reason when the sync fails, and stays quiet when it is cancelled", async () => {
     const before = onshapeWith(roots, catalog("Robot", "assembly"));
     const reason = "Could not reach Onshape. Existing downloaded CAD is unchanged.";
