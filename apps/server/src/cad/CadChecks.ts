@@ -1,6 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // Draft keys are digests computed at this trusted server boundary.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+import * as NodeWorkerThreads from "node:worker_threads";
 import {
   CAD_CHECK_NAMES,
   CadCheckDraft,
@@ -2248,9 +2252,63 @@ export interface CadCheckGeometry {
     geometryKeys: ReadonlySet<string>,
   ) => Effect.Effect<ReadonlyMap<string, CadTriangleMesh | null>, CadViewError>;
 }
+export type CadCheckRun = ReturnType<typeof runCadChecks>;
 /** Full passes kept for one activation, keyed like cursors (snapshot and selected checks), so paging
  * and repeat calls never intersect again. A pass is deterministic for its key. */
-export type CadCheckRuns = Map<string, ReturnType<typeof runCadChecks>>;
+export type CadCheckRuns = Map<string, CadCheckRun>;
+
+/** One pass for CadChecksWorker.ts: runCadChecks' inputs without the WASM kernel, which the worker
+ * loads when `meshes` is set. */
+export interface CadChecksJob {
+  readonly manifest: CadSnapshotManifest;
+  readonly bounds: ReadonlyMap<string, CadBounds | null>;
+  readonly checks: ReadonlySet<CadCheckName>;
+  readonly meshes: ReadonlyMap<string, CadTriangleMesh | null> | undefined;
+  readonly intent: CadCheckIntent;
+}
+// Node also posts on a worker's parent port (watch mode reports every require there), so the
+// result carries a type the listener filters on.
+export const CAD_CHECKS_RESULT = "cadsense-cad-checks-result";
+const isCadChecksResult = (
+  message: unknown,
+): message is { readonly type: typeof CAD_CHECKS_RESULT; readonly run: CadCheckRun } =>
+  typeof message === "object" &&
+  message !== null &&
+  "type" in message &&
+  message.type === CAD_CHECKS_RESULT;
+
+/**
+ * Runs one pass in a worker thread, so a large model's mesh booleans cannot stall the server's
+ * HTTP and WebSocket traffic. Structured cloning keeps the findings that key `placements` and
+ * `comments` the same objects. Interrupting the effect terminates the worker.
+ */
+const runCadChecksInWorker = (job: CadChecksJob) =>
+  Effect.callback<CadCheckRun>((resume) => {
+    let settled = false;
+    const settle = (result: Effect.Effect<CadCheckRun>) => {
+      if (settled) return;
+      settled = true;
+      resume(result);
+    };
+    // Bundled builds ship the worker beside the server entry (see apps/server/vite.config.ts); from
+    // source it runs as TypeScript.
+    const bundled = NodePath.join(import.meta.dirname, "cad-checks-worker.mjs");
+    const worker = new NodeWorkerThreads.Worker(
+      NodeFS.existsSync(bundled)
+        ? NodeURL.pathToFileURL(bundled)
+        : new URL("./CadChecksWorker.ts", import.meta.url),
+      { workerData: job },
+    );
+    worker.on("message", (message: unknown) => {
+      if (isCadChecksResult(message)) settle(Effect.succeed(message.run));
+    });
+    worker.once("error", (error) => settle(Effect.die(error)));
+    // Covers a worker killed by WASM running out of memory, which posts nothing.
+    worker.once("exit", (code) =>
+      settle(Effect.die(new Error(`The cad_checks worker exited with code ${code}.`))),
+    );
+    return Effect.promise(() => worker.terminate()).pipe(Effect.asVoid);
+  });
 /** Tool entry point. Cursors are bound to the snapshot and the selected checks, like cad_hierarchy. */
 export const readCadChecks = Effect.fn("readCadChecks")(function* (
   manifest: CadSnapshotManifest,
@@ -2305,14 +2363,14 @@ export const readCadChecks = Effect.fn("readCadChecks")(function* (
       selected.has("degenerate-geometry") ||
       selected.has("travel");
     const bounds = needsBounds ? yield* geometry.bounds(keys) : new Map<string, CadBounds | null>();
-    const solids =
+    const meshes =
       selected.has("mesh-interference") ||
       selected.has("drivetrain") ||
       selected.has("compression") ||
       selected.has("travel")
-        ? { meshes: yield* geometry.meshes(keys), kernel: yield* loadCadSolidKernel }
+        ? yield* geometry.meshes(keys)
         : undefined;
-    run = runCadChecks(manifest, bounds, selected, CAD_CHECK_LIMITS.pairBudget, solids, intent);
+    run = yield* runCadChecksInWorker({ manifest, bounds, checks: selected, meshes, intent });
     runs.set(prefix, run);
   }
   const { findings, summary, placements, comments } = run;

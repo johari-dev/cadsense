@@ -28,13 +28,17 @@ Bounding boxes overlap for shafts in holes, parts in pockets, and every part nea
 
 `manifold-3d` loads `manifold.wasm` from its package directory, so it is a server runtime external (`scripts/lib/server-bundle-externals.ts`) rather than bundled.
 
+## Worker thread
+
+A pass runs in a worker thread (`CadChecksWorker.ts`), started by `readCadChecks` once the bounds and triangles are read. Mesh booleans on an 807-part, 4.6M-triangle chassis take about 15 s, and on the main thread they stopped the server answering HTTP and WebSocket pings: the desktop client gave up after 10 s and showed "Failed to connect". The worker loads its own `manifold-3d` instance, so a heap the pass fills dies with the worker. Structured cloning copies the inputs and the result, and keeps the findings that key `placements` and `comments` the same objects. Interrupting the tool call (a stopped turn) terminates the worker, and a worker that exits without a result is a defect. Bundled builds ship it as `dist/cad-checks-worker.mjs` beside the server's chunks (`apps/server/vite.config.ts`); from source it runs as TypeScript.
+
 Ways this can fail, each covered by `CadChecks.test.ts`:
 
 - Two solids that intersect are missed, or their volume is wrong.
 - Solids that only touch at a face are reported.
 - Solids whose boxes overlap but whose volumes do not (a part in the gap of another) are reported. This is the noise the check exists to remove.
 - glTF node transforms or occurrence rotations are ignored, placing a solid in the wrong spot.
-- Placed copies or intersection results outlive their pair, so WASM memory grows with every pair checked. A full robot (1,208 parts, 6,389 candidate pairs, threaded screws near 250k triangles each) fills manifold's 4 GB heap partway through and the pass never returns, holding the server's event loop until clients drop their connection. Only the per-asset solids live for the whole call; each pair places, intersects, and frees its own copies.
+- Placed copies or intersection results outlive their pair, so WASM memory grows with every pair checked. A full robot (1,208 parts, 6,389 candidate pairs, threaded screws near 250k triangles each) fills manifold's 4 GB heap partway through and the pass never returns. Only the per-asset solids live for the whole call; each pair places, intersects, and frees its own copies.
 - Repeated instances of one asset collapse into one placement.
 - An open or unreadable mesh is reported as clear instead of unknown, or throws.
 - Non-triangle primitives or unsupported index types are silently misread.
@@ -110,7 +114,7 @@ Ways this can fail, each covered by `CadChecks.test.ts`:
 
 ## Budget and paging
 
-The overlap check sorts boxes by minimum X and sweeps, so a 577-part assembly evaluates a few thousand candidate pairs instead of 166k. Candidate evaluations stop at `summary.pairBudget` (250k) and `summary.budgetExhausted` tells the agent the pass was partial. Findings are deterministic for a given snapshot and check selection, so cursors are plain offsets bound to `snapshotId` and the selected checks, the same scheme as `cad_hierarchy`. The activation keeps each full pass under that same key (`CadCheckRuns` in `CadViewing.ts`), so later pages and repeat calls slice the stored findings instead of intersecting again; on a full robot one pass takes about 8 minutes. Pages default to 50 findings and cap at 100. `expectedRevision` must match the private view revision.
+The overlap check sorts boxes by minimum X and sweeps, so a 577-part assembly evaluates a few thousand candidate pairs instead of 166k. Candidate evaluations stop at `summary.pairBudget` (250k) and `summary.budgetExhausted` tells the agent the pass was partial. Findings are deterministic for a given snapshot and check selection, so cursors are plain offsets bound to `snapshotId` and the selected checks, the same scheme as `cad_hierarchy`. The activation keeps each full pass under that same key (`CadCheckRuns` in `CadViewing.ts`), so later pages and repeat calls slice the stored findings instead of intersecting again; on a full robot one pass takes about 8 minutes, in the worker thread. Pages default to 50 findings and cap at 100. `expectedRevision` must match the private view revision.
 
 Every page must come back inline. Claude saves an MCP result over its output limit to a file, and reading that file takes a shell command that waits on a permission prompt; a 100-finding `overlapping-bounds` page was 68 KB and stalled a review for 57 minutes that way. So each page states each selected check's explanation once in `explanations` instead of on every finding (that alone was 20 KB), rounds its numbers to four significant digits, and stops adding findings before its JSON passes `CAD_CHECK_LIMITS.pageBytes` (32 KiB). A capped page holds fewer findings than `limit` and its `nextCursor` continues from the first one left out.
 
