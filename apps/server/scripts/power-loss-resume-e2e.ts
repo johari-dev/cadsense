@@ -14,7 +14,11 @@
  *      server's sequence to pass the client's cursor
  *   4. resumes the client through `readThreadResumeEvents`, the function the RPC handler calls
  *
+ * It also runs ordinary writes alongside transactions that roll back, yielding after every
+ * operation. A write that got into another fiber's transaction would commit, or vanish, with it.
+ *
  * Checks:
+ *   - every ordinary write that reported success is stored
  *   - the store is back at full durability after streamed text
  *   - event sequences the client saw are not reused for different events
  *   - the client's lost cursor gets a fresh snapshot, not an empty or partial replay
@@ -38,6 +42,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
+import * as Scheduler from "effect/Scheduler";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -57,6 +62,9 @@ import { parseE2eArgs, repo, runE2e } from "./e2e-harness.ts";
 
 const { out } = parseE2eArgs("--out <dir>", {});
 const LOST_UPDATES = 20;
+const CONCURRENT_WRITES = 200;
+/** Few enough that the ordinary writer yields between getting the connection and using it. */
+const OPERATIONS_BEFORE_YIELD = 7;
 const createdAt = "2026-12-01T12:00:00.000Z";
 const threadId = ThreadId.make("power-loss-thread");
 const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
@@ -116,7 +124,33 @@ const openStore = (dbPath: string) => {
         return rows[0]?.synchronous;
       }),
     );
-  return { runtime, dispatch, stream, resume, synchronous };
+  /** Runs ordinary writes alongside transactions that roll back: how many reported success, and how many are stored. */
+  const writeBesideRollbacks = () =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const insert = (writer: string) => sql`INSERT INTO power_loss_writes VALUES (${writer})`;
+        yield* sql`CREATE TABLE power_loss_writes (writer TEXT NOT NULL)`;
+        const rollBack = sql.withTransaction(
+          insert("rolled back").pipe(
+            Effect.andThen(Effect.sleep(1)),
+            Effect.andThen(Effect.fail("undo")),
+          ),
+        );
+        yield* Effect.all(
+          [
+            Effect.repeat(Effect.ignore(rollBack), { times: CONCURRENT_WRITES }),
+            Effect.repeat(insert("ordinary"), { times: CONCURRENT_WRITES - 1 }).pipe(
+              Effect.provideService(Scheduler.MaxOpsBeforeYield, OPERATIONS_BEFORE_YIELD),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const rows = yield* sql<{ readonly writer: string }>`SELECT writer FROM power_loss_writes`;
+        return { succeeded: CONCURRENT_WRITES, stored: rows.map(({ writer }) => writer) };
+      }),
+    );
+  return { runtime, dispatch, stream, resume, synchronous, writeBesideRollbacks };
 };
 
 await runE2e(out, async (run) => {
@@ -157,6 +191,13 @@ await runE2e(out, async (run) => {
   run.check("the store is back at full durability after streamed text", synchronous === 2, {
     synchronous,
   });
+
+  const { succeeded, stored } = await before.writeBesideRollbacks();
+  run.check(
+    "every ordinary write that reported success is stored",
+    stored.length === succeeded && stored.every((writer) => writer === "ordinary"),
+    { succeeded, stored: stored.length },
+  );
 
   const after = openStore(afterPath);
   run.defer(() => after.runtime.dispose());

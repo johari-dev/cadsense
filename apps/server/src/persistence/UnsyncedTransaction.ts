@@ -14,9 +14,14 @@ import type { Connection } from "effect/unstable/sql/SqlConnection";
  * database relies on, such as a request about to be sent or a file about to be deleted.
  *
  * SQLite only changes the setting between transactions. It is set and restored while this
- * transaction holds the connection, so no other write commits under it.
+ * transaction holds the connection, so no other write commits under it. The Bun client can let a
+ * statement into another fiber's transaction (see the permit in NodeSqliteClient.ts), so on Bun
+ * this is an ordinary transaction.
  */
-export const makeWithUnsyncedTransaction = (sql: SqlClient.SqlClient) => {
+export const makeWithUnsyncedTransaction = (
+  sql: SqlClient.SqlClient,
+): SqlClient.SqlClient["withTransaction"] => {
+  if (process.versions.bun !== undefined) return sql.withTransaction;
   const run = (connection: Connection, statement: string) =>
     Effect.asVoid(connection.executeUnprepared(statement, [], undefined));
   const syncAgain = (connection: Connection) =>
@@ -29,7 +34,12 @@ export const makeWithUnsyncedTransaction = (sql: SqlClient.SqlClient) => {
     ),
     begin: (connection) =>
       Effect.andThen(run(connection, "PRAGMA synchronous = NORMAL"), run(connection, "BEGIN")),
-    commit: (connection) => Effect.ensuring(run(connection, "COMMIT"), syncAgain(connection)),
+    // A refused COMMIT leaves the transaction open, and the setting can't change inside one.
+    commit: (connection) =>
+      run(connection, "COMMIT").pipe(
+        Effect.onError(() => Effect.ignore(run(connection, "ROLLBACK"))),
+        Effect.ensuring(syncAgain(connection)),
+      ),
     rollback: (connection) => Effect.ensuring(run(connection, "ROLLBACK"), syncAgain(connection)),
     savepoint: (connection, id) => run(connection, `SAVEPOINT effect_sql_${id}`),
     rollbackSavepoint: (connection, id) =>

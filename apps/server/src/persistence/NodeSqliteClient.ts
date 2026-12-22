@@ -275,8 +275,9 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
   const semaphore = yield* Semaphore.make(1);
   const connection = yield* makeConnection;
 
-  const acquirer = semaphore.withPermits(1)(Effect.succeed(connection));
-  const transactionAcquirer = Effect.uninterruptibleMask((restore) => {
+  // Statements and transactions both hold the permit until their scope closes. A statement that
+  // gave it back before running could yield, then run inside a transaction another fiber opened.
+  const acquirer = Effect.uninterruptibleMask((restore) => {
     const fiber = Fiber.getCurrent()!;
     const scope = Context.getUnsafe(fiber.context, Scope.Scope);
     return Effect.as(
@@ -288,7 +289,6 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
   return yield* Client.make({
     acquirer,
     compiler,
-    transactionAcquirer,
     spanAttributes: [
       ...(options.spanAttributes ? Object.entries(options.spanAttributes) : []),
       [ATTR_DB_SYSTEM_NAME, "sqlite"],

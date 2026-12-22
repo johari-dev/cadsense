@@ -278,9 +278,9 @@ const THREAD_RESUME_MAX_EVENTS = 1_000;
  * read, so a busy server does not push a resume into a snapshot reset.
  *
  * Returns none when the client needs a snapshot instead: the cursor's event is
- * not in the store (a power cut took it back), or the thread has more than THREAD_RESUME_MAX_EVENTS events in
- * the range. The count reads only the index, so an oversized backlog decodes
- * nothing.
+ * not in the store (a power cut took it back, or migrate-dev-db.ts pruned it),
+ * or the thread has more than THREAD_RESUME_MAX_EVENTS events in the range.
+ * The count reads only the index, so an oversized backlog decodes nothing.
  */
 export const readThreadResumeEvents = (
   eventStore: OrchestrationEventStoreShape,
