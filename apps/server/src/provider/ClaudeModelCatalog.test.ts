@@ -5,8 +5,10 @@ import { hasValidClaudeManifestAdapters } from "./ClaudeModelManifest.ts";
 import type { ModelManifestData } from "./ModelManifest.ts";
 import {
   formatClaudeVersionUpgradeMessage,
+  markDefaultClaudeModel,
   normalizeClaudeCatalogEffort,
   resolveClaudeCatalogApiModelId,
+  resolveClaudeCatalogEffort,
   resolveClaudeModelCatalog,
   resolveClaudeModelsForVersion,
   resolveClaudeModelSlug,
@@ -69,6 +71,63 @@ describe("Claude model catalog", () => {
       formatClaudeVersionUpgradeMessage(catalog, "3.1.9"),
       "Claude Code v3.1.9 is too old for Claude Synthetic Next. Upgrade to v3.2.0 or newer to access it.",
     );
+  });
+
+  // Ways the default can go wrong: an old CLI drops the newest Sonnet and leaves no default, so the
+  // web picks the first model listed (Fable); a new Sonnet release needs a Cadsense edit; two
+  // models end up marked; a list without Sonnet loses the manifest's default; the picker and the
+  // adapter disagree on the starting effort.
+  it("defaults to the newest Sonnet the installed Claude Code can run, at Medium effort", () => {
+    const profile = {
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Reasoning",
+            type: "select" as const,
+            options: [
+              { id: "medium", label: "Medium" },
+              { id: "high", label: "High", isDefault: true },
+            ],
+          },
+        ],
+      },
+    };
+    const entry = (slug: string, minVersion?: string) => ({
+      slug,
+      name: slug,
+      status: "current" as const,
+      profile: "standard",
+      ...(minVersion ? { adapter: { claudeCode: { minVersion } } } : {}),
+    });
+    const catalog = resolveClaudeModelCatalog({
+      version: 1,
+      currentModels: {},
+      providers: {
+        claudeAgent: {
+          defaults: { chat: "claude-fable-8" },
+          profiles: { standard: profile },
+          models: [
+            entry("claude-fable-8"),
+            entry("claude-sonnet-9", "3.2.0"),
+            entry("claude-sonnet-8"),
+          ],
+        },
+      },
+    });
+    const defaultsFor = (version: string) =>
+      markDefaultClaudeModel(resolveClaudeModelsForVersion(catalog, version)).flatMap((model) =>
+        model.isDefault ? [model.slug] : [],
+      );
+    assert.deepStrictEqual(defaultsFor("3.2.0"), ["claude-sonnet-9"]);
+    assert.deepStrictEqual(defaultsFor("3.1.9"), ["claude-sonnet-8"]);
+    const withoutSonnet = resolveClaudeModelsForVersion(catalog, "3.2.0").filter(
+      (model) => !model.slug.includes("sonnet"),
+    );
+    assert.deepStrictEqual(markDefaultClaudeModel(withoutSonnet), withoutSonnet);
+    assert.strictEqual(resolveClaudeCatalogEffort(catalog, "claude-sonnet-9", null), "medium");
+    assert.strictEqual(resolveClaudeCatalogEffort(catalog, "claude-sonnet-8", null), "medium");
+    assert.strictEqual(resolveClaudeCatalogEffort(catalog, "claude-fable-8", null), "high");
   });
 
   it("resolves aliases and declarative adapter mappings", () => {

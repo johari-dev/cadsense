@@ -43,6 +43,7 @@ import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   type ClaudeModelCatalog,
   formatClaudeVersionUpgradeMessage,
+  markDefaultClaudeModel,
   resolveClaudeCatalogModel,
   resolveClaudeModelsForVersion,
 } from "../ClaudeModelCatalog.ts";
@@ -453,7 +454,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const resolvedEnvironment = environment ?? process.env;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
   const allModels = providerModelsFromSettings(
-    modelCatalog.models.map((entry) => entry.model),
+    markDefaultClaudeModel(modelCatalog.models.map((entry) => entry.model)),
     claudeSettings.customModels,
     DEFAULT_CLAUDE_MODEL_CAPABILITIES,
   );
@@ -562,7 +563,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       ? claudeGatewayProviderModels(gatewayCatalog, supportedModels, gatewayModels.models)
       : supportedModels;
   const models = providerModelsFromSettings(
-    builtInModels,
+    markDefaultClaudeModel(builtInModels),
     claudeSettings.customModels,
     DEFAULT_CLAUDE_MODEL_CAPABILITIES,
   );
@@ -670,7 +671,7 @@ export const makePendingClaudeProvider = (
     // settings does not offer Install for a CLI that is already there.
     const installed = yield* isCommandAvailable(claudeSettings.binaryPath, { env: environment });
     const models = providerModelsFromSettings(
-      modelCatalog.models.map((entry) => entry.model),
+      markDefaultClaudeModel(modelCatalog.models.map((entry) => entry.model)),
       claudeSettings.customModels,
       DEFAULT_CLAUDE_MODEL_CAPABILITIES,
     );

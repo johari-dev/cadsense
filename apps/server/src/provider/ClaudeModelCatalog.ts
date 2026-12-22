@@ -1,8 +1,6 @@
 import {
-  DEFAULT_CLAUDE_REASONING_EFFORT,
   type ModelCapabilities,
   type ModelSelection,
-  PREFERRED_DEFAULT_CLAUDE_MODELS,
   ProviderDriverKind,
   type ServerProviderModel,
 } from "@cadsense/contracts";
@@ -40,55 +38,47 @@ export interface ClaudeModelCatalog {
   readonly models: ReadonlyArray<ClaudeCatalogModel>;
 }
 
-/** `capabilities` with `DEFAULT_CLAUDE_REASONING_EFFORT` as the effort default, if the model offers it. */
-function withDefaultReasoningEffort(
-  capabilities: ModelCapabilities | null,
-): ModelCapabilities | null {
-  if (!capabilities?.optionDescriptors) return capabilities;
+// Cadsense's default Claude model is the newest Sonnet, whatever default the manifest names.
+const isSonnet = (model: ServerProviderModel) => model.slug.includes("sonnet");
+const SONNET_DEFAULT_EFFORT = "medium";
+
+/** `model` starting at Medium effort, if it offers that. */
+function withSonnetDefaultEffort(model: ServerProviderModel): ServerProviderModel {
+  if (!model.capabilities?.optionDescriptors) return model;
   return {
-    ...capabilities,
-    optionDescriptors: capabilities.optionDescriptors.map((descriptor) =>
-      descriptor.id === "effort" &&
-      descriptor.type === "select" &&
-      descriptor.options.some((option) => option.id === DEFAULT_CLAUDE_REASONING_EFFORT)
-        ? {
-            ...descriptor,
-            options: descriptor.options.map(({ isDefault: _isDefault, ...option }) =>
-              option.id === DEFAULT_CLAUDE_REASONING_EFFORT
-                ? { ...option, isDefault: true }
-                : option,
-            ),
-          }
-        : descriptor,
-    ),
+    ...model,
+    capabilities: {
+      ...model.capabilities,
+      optionDescriptors: model.capabilities.optionDescriptors.map((descriptor) =>
+        descriptor.id === "effort" &&
+        descriptor.type === "select" &&
+        descriptor.options.some((option) => option.id === SONNET_DEFAULT_EFFORT)
+          ? {
+              ...descriptor,
+              options: descriptor.options.map(({ isDefault: _isDefault, ...option }) =>
+                option.id === SONNET_DEFAULT_EFFORT ? { ...option, isDefault: true } : option,
+              ),
+            }
+          : descriptor,
+      ),
+    },
   };
 }
 
 /**
- * Cadsense owns the Claude default instead of inheriting the manifest's: the
- * first `PREFERRED_DEFAULT_CLAUDE_MODELS` slug in the catalog becomes the only
- * default and starts at Medium effort. Without one, the manifest default stands.
+ * Marks the first Sonnet as the only default. The manifest lists each family newest first, so a
+ * new Sonnet becomes the default with no edit here. Call it on the models the installed CLI or
+ * gateway can run: a default marked earlier can be filtered out, and the web then falls back to the
+ * first model listed. Without a Sonnet, the manifest's default stands.
  */
-function applyPreferredClaudeDefaultModel(
-  models: ReadonlyArray<ClaudeCatalogModel>,
-): ReadonlyArray<ClaudeCatalogModel> {
-  const preferredSlug = PREFERRED_DEFAULT_CLAUDE_MODELS.find((slug) =>
-    models.some((entry) => entry.model.slug === slug),
-  );
-  if (!preferredSlug) return models;
-  return models.map((entry) => {
-    const { isDefault: _isDefault, ...model } = entry.model;
-    return {
-      ...entry,
-      model:
-        model.slug === preferredSlug
-          ? {
-              ...model,
-              isDefault: true,
-              capabilities: withDefaultReasoningEffort(model.capabilities),
-            }
-          : model,
-    };
+export function markDefaultClaudeModel(
+  models: ReadonlyArray<ServerProviderModel>,
+): ReadonlyArray<ServerProviderModel> {
+  const newestSonnet = models.find(isSonnet);
+  if (!newestSonnet) return models;
+  return models.map((model) => {
+    const { isDefault: _isDefault, ...rest } = model;
+    return model === newestSonnet ? { ...rest, isDefault: true } : rest;
   });
 }
 
@@ -102,14 +92,14 @@ function tryResolveClaudeModelCatalog(manifest: ModelManifestData): ClaudeModelC
     const adapter = decodeClaudeModelAdapter(entry.adapter ?? {});
     if (Option.isNone(profile) || Option.isNone(adapter)) return null;
     models.push({
-      model: entry.model,
+      model: isSonnet(entry.model) ? withSonnetDefaultEffort(entry.model) : entry.model,
       runtime: profile.value.claudeCode ?? {},
       compatibility: adapter.value.claudeCode ?? {},
     });
   }
 
   return {
-    models: applyPreferredClaudeDefaultModel(models),
+    models,
   };
 }
 
