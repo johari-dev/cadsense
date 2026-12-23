@@ -275,7 +275,18 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
   const semaphore = yield* Semaphore.make(1);
   const connection = yield* makeConnection;
 
-  const acquirer = semaphore.withPermits(1)(Effect.succeed(connection));
+  // A statement outside a transaction holds the permit while it runs. Taking the permit only to
+  // get the connection would let the statement yield, then run inside a transaction another fiber
+  // opened, and commit or roll back with it.
+  const { withPermit } = semaphore;
+  const acquirer = Effect.succeed<Connection>({
+    ...connection,
+    execute: (...args) => withPermit(connection.execute(...args)),
+    executeRaw: (...args) => withPermit(connection.executeRaw(...args)),
+    executeValues: (...args) => withPermit(connection.executeValues(...args)),
+    executeValuesUnprepared: (...args) => withPermit(connection.executeValuesUnprepared(...args)),
+    executeUnprepared: (...args) => withPermit(connection.executeUnprepared(...args)),
+  });
   const transactionAcquirer = Effect.uninterruptibleMask((restore) => {
     const fiber = Fiber.getCurrent()!;
     const scope = Context.getUnsafe(fiber.context, Scope.Scope);

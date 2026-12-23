@@ -109,6 +109,7 @@ describe("OrchestrationEngine", () => {
         ),
       readAggregateRange: () => Stream.empty,
       countAggregateRange: () => Effect.succeed(0),
+      hasSequence: () => Effect.succeed(false),
       hasEventAfter: () => Effect.succeed(false),
     };
 
@@ -615,6 +616,7 @@ describe("OrchestrationEngine", () => {
       },
       readAggregateRange: () => Stream.empty,
       countAggregateRange: () => Effect.succeed(0),
+      hasSequence: () => Effect.succeed(false),
       hasEventAfter: () => Effect.succeed(false),
     };
 
@@ -843,6 +845,7 @@ describe("OrchestrationEngine", () => {
       },
       readAggregateRange: () => Stream.empty,
       countAggregateRange: () => Effect.succeed(0),
+      hasSequence: () => Effect.succeed(false),
       hasEventAfter: () => Effect.succeed(false),
     };
 
