@@ -20,7 +20,7 @@
  * Checks:
  *   - every ordinary write that reported success is stored
  *   - the database keeps answering after a query or transaction is cancelled at any point
- *   - the store is back at full durability after streamed text
+ *   - streamed text commits without waiting for the disk, and the next command waits again
  *   - event sequences the client saw are not reused for different events
  *   - the client's lost cursor gets a fresh snapshot, not an empty or partial replay
  *   - a cursor that survived still replays exactly the events after it
@@ -120,12 +120,26 @@ const openStore = (dbPath: string) => {
         return (yield* Stream.runCollect(replay.value)).map((event) => event.sequence);
       }),
     );
-  const synchronous = () =>
+  /** From now on, records the `synchronous` setting each event is saved under. */
+  const recordSync = () =>
     runtime.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const rows = yield* sql<{ readonly synchronous: number }>`PRAGMA synchronous`;
-        return rows[0]?.synchronous;
+        yield* sql`CREATE TABLE power_loss_sync (event_type TEXT, synchronous INTEGER)`;
+        yield* sql`
+          CREATE TRIGGER power_loss_sync_trigger AFTER INSERT ON orchestration_events BEGIN
+            INSERT INTO power_loss_sync SELECT NEW.event_type, synchronous FROM pragma_synchronous;
+          END`;
+      }),
+    );
+  /** The settings recorded since `recordSync`, by event type. */
+  const recordedSync = () =>
+    runtime.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql<{ readonly event_type: string; readonly synchronous: number }>`
+          SELECT DISTINCT event_type, synchronous FROM power_loss_sync ORDER BY 1, 2`;
+        return rows.map((row) => `${row.event_type}=${row.synchronous}`);
       }),
     );
   /** Runs ordinary writes alongside transactions that roll back: how many reported success, and how many are stored. */
@@ -182,7 +196,8 @@ const openStore = (dbPath: string) => {
     dispatch,
     stream,
     resume,
-    synchronous,
+    recordSync,
+    recordedSync,
     writeBesideRollbacks,
     cancelEverywhere,
   };
@@ -218,14 +233,23 @@ await runE2e(out, async (run) => {
   // What the disk holds at the power cut: the database and its WAL, as of now.
   for (const suffix of ["", "-wal"]) NodeFS.copyFileSync(beforePath + suffix, afterPath + suffix);
 
+  await before.recordSync();
   let lostCursor = survivingCursor;
   for (let index = 0; index < LOST_UPDATES; index++)
     lostCursor = await before.stream(`lost-${index}`);
-  const synchronous = await before.synchronous();
-  // 2 is FULL.
-  run.check("the store is back at full durability after streamed text", synchronous === 2, {
-    synchronous,
+  await before.dispatch({
+    type: "thread.meta.update",
+    commandId: CommandId.make("rename"),
+    threadId,
+    title: "Renamed",
   });
+  const recorded = await before.recordedSync();
+  // 1 is NORMAL, 2 is FULL.
+  run.check(
+    "streamed text skips the disk sync and the next command does not",
+    recorded.join() === "thread.message-sent=1,thread.meta-updated=2",
+    { recorded },
+  );
 
   const { succeeded, stored } = await before.writeBesideRollbacks();
   run.check(

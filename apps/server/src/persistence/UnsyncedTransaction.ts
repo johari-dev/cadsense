@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { Connection } from "effect/unstable/sql/SqlConnection";
@@ -24,8 +25,14 @@ export const makeWithUnsyncedTransaction = (
   if (process.versions.bun !== undefined) return sql.withTransaction;
   const run = (connection: Connection, statement: string) =>
     Effect.asVoid(connection.executeUnprepared(statement, [], undefined));
+  // Retries for as long as it takes: this transaction still holds the connection, so no ordinary
+  // write can run until its commit would sync again.
   const syncAgain = (connection: Connection) =>
-    Effect.orDie(run(connection, "PRAGMA synchronous = FULL"));
+    run(connection, "PRAGMA synchronous = FULL").pipe(
+      Effect.tapError((error) => Effect.logError("could not restore full database sync", error)),
+      Effect.retry(Schedule.spaced("100 millis")),
+      Effect.orDie,
+    );
   return SqlClient.makeWithTransaction({
     transactionService: sql.transactionService,
     spanAttributes: [["db.system.name", "sqlite"]],
