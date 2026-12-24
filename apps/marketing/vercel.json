@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "git": {
+    "deploymentEnabled": {
+      "**": false,
+      "main": true
+    }
+  },
+  "installCommand": "npm install -g vite-plus && vp install --filter '@cadsense/marketing...'",
+  "buildCommand": "vp run --filter @cadsense/marketing build",
+  "outputDirectory": "dist"
+}
