@@ -21,6 +21,7 @@ import {
   squashAtomCommandFailure,
 } from "@cadsense/client-runtime/state/runtime";
 import {
+  CadMouseControls,
   DEFAULT_UNIFIED_SETTINGS,
   MAX_INTERFACE_FONT_SIZE,
   MIN_INTERFACE_FONT_SIZE,
@@ -86,6 +87,20 @@ import { searchableSetting } from "./settingsSearch";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { CadStorageSection } from "../../cad/CadStorageSettings";
 
+/** The mouse controls people can pick for 3D model views, and what each one does. */
+const CAD_MOUSE_CONTROLS: Readonly<
+  Record<CadMouseControls, { readonly label: string; readonly description: string }>
+> = {
+  default: {
+    label: "Default",
+    description: "Left-drag orbits, right-drag pans. Scrolling up zooms in.",
+  },
+  solidworks: {
+    label: "SolidWorks",
+    description:
+      "Middle-drag orbits, Ctrl+middle pans, Shift+middle zooms. Scrolling down zooms in.",
+  },
+};
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 // The line under Version in the desktop app. Idle covers the short wait before the first
 // automatic check after launch.
@@ -330,6 +345,9 @@ function useSettingsRestore() {
       DEFAULT_UNIFIED_SETTINGS.showContextWindowIndicator
         ? ["Context window indicator visibility"]
         : []),
+      ...(settings.cadMouseControls !== DEFAULT_UNIFIED_SETTINGS.cadMouseControls
+        ? ["Mouse controls"]
+        : []),
       ...(settings.showOnshapeSyncApiCalls !== DEFAULT_UNIFIED_SETTINGS.showOnshapeSyncApiCalls
         ? ["Onshape API calls per sync"]
         : []),
@@ -343,6 +361,7 @@ function useSettingsRestore() {
       settings.enableUsageAnalytics,
       settings.showPermissionSettings,
       settings.showContextWindowIndicator,
+      settings.cadMouseControls,
       settings.showOnshapeSyncApiCalls,
       settings.fontFamilyCode,
       settings.fontFamilySans,
@@ -368,6 +387,7 @@ function useSettingsRestore() {
     updateSettings({
       showPermissionSettings: DEFAULT_UNIFIED_SETTINGS.showPermissionSettings,
       showContextWindowIndicator: DEFAULT_UNIFIED_SETTINGS.showContextWindowIndicator,
+      cadMouseControls: DEFAULT_UNIFIED_SETTINGS.cadMouseControls,
       showOnshapeSyncApiCalls: DEFAULT_UNIFIED_SETTINGS.showOnshapeSyncApiCalls,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
       fontFamilySans: DEFAULT_UNIFIED_SETTINGS.fontFamilySans,
@@ -418,6 +438,29 @@ export function AppearanceSettingsPanel() {
         />
       </SettingsSection>
       <SettingsSection title="CAD">
+        <SettingsRow
+          {...searchableSetting("cad-mouse-controls")}
+          description={CAD_MOUSE_CONTROLS[settings.cadMouseControls].description}
+          control={
+            <Select
+              value={settings.cadMouseControls}
+              onValueChange={(value) => {
+                if (value) updateSettings({ cadMouseControls: value });
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-40" aria-label="Mouse controls">
+                <SelectValue>{CAD_MOUSE_CONTROLS[settings.cadMouseControls].label}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {CadMouseControls.literals.map((value) => (
+                  <SelectItem hideIndicator key={value} value={value}>
+                    {CAD_MOUSE_CONTROLS[value].label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          }
+        />
         <SettingsRow
           {...searchableSetting("show-onshape-sync-api-calls")}
           description="Show the call count in each sync's progress toast."

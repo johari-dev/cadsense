@@ -86,6 +86,11 @@ export const DrawingMaxTapDepth = Schema.Number.check(
 export type DrawingMaxTapDepth = typeof DrawingMaxTapDepth.Type;
 export const DEFAULT_DRAWING_MAX_TAP_DEPTH: DrawingMaxTapDepth = 0.5;
 
+/** Which program's mouse buttons and wheel direction the 3D model views follow. */
+export const CadMouseControls = Schema.Literals(["default", "solidworks"]);
+export type CadMouseControls = typeof CadMouseControls.Type;
+export const DEFAULT_CAD_MOUSE_CONTROLS: CadMouseControls = "default";
+
 export const EnvironmentIdentificationMode = Schema.Literals(["artwork", "pill", "none"]);
 export type EnvironmentIdentificationMode = typeof EnvironmentIdentificationMode.Type;
 export const DEFAULT_ENVIRONMENT_IDENTIFICATION_MODE: EnvironmentIdentificationMode = "artwork";
@@ -136,6 +141,9 @@ export const ClientSettingsSchema = Schema.Struct({
    */
   browserAutoShowFloatingPreview: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_BROWSER_AUTO_SHOW_FLOATING_PREVIEW)),
+  ),
+  cadMouseControls: CadMouseControls.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CAD_MOUSE_CONTROLS)),
   ),
   cadSyncHint: Schema.NullOr(CadSyncHint).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   // Require holding the quit shortcut (Cmd/Ctrl+Q) before the desktop app
@@ -659,6 +667,7 @@ export const ClientSettingsPatch = Schema.Struct({
   browserDefaultZoomFactor: Schema.optionalKey(PreviewZoomFactor),
   browserDefaultAppearance: Schema.optionalKey(PreviewAppearancePreference),
   browserAutoShowFloatingPreview: Schema.optionalKey(Schema.Boolean),
+  cadMouseControls: Schema.optionalKey(CadMouseControls),
   cadSyncHint: Schema.optionalKey(Schema.NullOr(CadSyncHint)),
   confirmQuit: Schema.optionalKey(Schema.Boolean),
   confirmThreadDelete: Schema.optionalKey(Schema.Boolean),

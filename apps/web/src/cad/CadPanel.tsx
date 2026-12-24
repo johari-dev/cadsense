@@ -25,6 +25,7 @@ import {
 import { createPortal } from "react-dom";
 import { CadLoadingProgress, type CadLoadProgress } from "./CadLoadingProgress";
 import { useEnvironmentHttpBaseUrl } from "../state/environments";
+import { useClientSettings } from "../hooks/useSettings";
 import { useThreadShells } from "../state/entities";
 import { cadPanelEnvironment } from "../state/cadPanel";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -190,7 +191,8 @@ export function CadScene({
   const [dockable, setDockable] = useState(false);
   const sceneRow = useRef<HTMLDivElement>(null);
   const cardFloating = commentsCard.open && !dock;
-  const latest = useRef({ view, disabled, onChange, compact, cardFloating });
+  const mouseControls = useClientSettings((settings) => settings.cadMouseControls);
+  const latest = useRef({ view, disabled, onChange, compact, cardFloating, mouseControls });
   const [manifest, setManifest] = useState<CadSnapshotManifest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadProgress, setLoadProgress] = useState<CadLoadProgress | null>(null);
@@ -256,8 +258,11 @@ export function CadScene({
     };
   }, [picking, setPicking, renderer]);
   useLayoutEffect(() => {
-    latest.current = { view, disabled, onChange, compact, cardFloating };
-  }, [cardFloating, compact, disabled, onChange, view]);
+    latest.current = { view, disabled, onChange, compact, cardFloating, mouseControls };
+  }, [cardFloating, compact, disabled, mouseControls, onChange, view]);
+  useLayoutEffect(() => {
+    renderer.current?.setMouseControls(mouseControls);
+  }, [mouseControls, renderer]);
   useLayoutEffect(() => {
     const row = sceneRow.current;
     if (compact || !row) return;
@@ -354,6 +359,7 @@ export function CadScene({
     const { renderer: current, canvas: node, diagnostics } = attachment;
     attachmentRef.current = attachment;
     renderer.current = current;
+    current.setMouseControls(latest.current.mouseControls);
     current.setFrameInsets(frameInsets(latest.current.compact, latest.current.cardFloating), {
       reducedMotion: true,
     });

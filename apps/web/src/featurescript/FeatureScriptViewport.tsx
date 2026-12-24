@@ -6,7 +6,9 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 import { useAssetUrl } from "../assets/assetUrls";
 import { observeCadAppearance } from "../cad/CadAppearance";
+import { attachCadMouseControls } from "../cad/cadMouseControls";
 import { CAD_CAMERA_FOV } from "../cad/CadSceneModel";
+import { useClientSettings } from "../hooks/useSettings";
 import { cn } from "../lib/utils";
 import type { ModelPoint, PickHit } from "./featureScriptDialog";
 import {
@@ -122,6 +124,7 @@ export function FeatureScriptViewport(props: FeatureScriptViewportProps) {
   // effects run before this component's own.
   const [view, setView] = useState<View | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const mouseControls = useClientSettings((settings) => settings.cadMouseControls);
   const onPickRef = useRef(props.onPick);
   onPickRef.current = props.onPick;
   const pickingRef = useRef(props.picking);
@@ -176,6 +179,7 @@ export function FeatureScriptViewport(props: FeatureScriptViewportProps) {
   useEffect(() => {
     if (props.before === null) view?.setModel("before", null);
   }, [view, props.before]);
+  useEffect(() => view?.setMouseControls(mouseControls), [view, mouseControls]);
   useEffect(() => view?.show(props.show), [view, props.show]);
   useEffect(() => view?.setPicks(props.picks), [view, props.picks]);
   useEffect(() => view?.setManipulators(props.manipulators), [view, props.manipulators]);
@@ -252,6 +256,7 @@ function createView(
   camera.up.set(0, 0, 1);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = false;
+  const mouse = attachCadMouseControls(controls, canvas);
   const markers = new THREE.Group();
   markers.renderOrder = 1;
   scene.add(markers);
@@ -435,7 +440,8 @@ function createView(
   const raycaster = new THREE.Raycaster();
   let down: { x: number; y: number } | null = null;
   const onPointerDown = (event: PointerEvent) => {
-    down = { x: event.clientX, y: event.clientY };
+    // Only the left button picks; the others just move the camera.
+    down = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
   };
   const onPointerUp = (event: PointerEvent) => {
     const start = down;
@@ -764,6 +770,7 @@ function createView(
       drawPicks();
     },
     setManipulators,
+    setMouseControls: mouse.set,
     setBackground: (color: number) => {
       renderer.setClearColor(color);
       render();
@@ -786,6 +793,7 @@ function createView(
       canvas.removeEventListener("pointerup", onHandleUp);
       canvas.removeEventListener("lostpointercapture", onLostCapture);
       window.removeEventListener("keydown", onDragKey, true);
+      mouse.dispose();
       controls.dispose();
       for (const object of [models.after, models.before, markers])
         if (object) disposeObject(object);
