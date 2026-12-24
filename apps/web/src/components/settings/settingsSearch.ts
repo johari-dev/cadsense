@@ -16,6 +16,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   { id: "font-smoothing", title: "Font smoothing", tab: "appearance" },
   { id: "show-permission-settings", title: "Permission settings", tab: "appearance" },
   { id: "show-context-window-indicator", title: "Context window indicator", tab: "appearance" },
+  { id: "cad-mouse-controls", title: "Mouse controls", tab: "appearance" },
   { id: "show-onshape-sync-api-calls", title: "Onshape API calls per sync", tab: "appearance" },
   { id: "providers", title: "Providers", tab: "providers" },
   { id: "text-generation-model", title: "Thread title model", tab: "providers" },

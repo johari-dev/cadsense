@@ -17,6 +17,7 @@ const clientSettings: ClientSettings = {
   browserDefaultZoomFactor: 1.25,
   browserDefaultAppearance: "dark",
   browserAutoShowFloatingPreview: false,
+  cadMouseControls: "solidworks",
   cadSyncHint: { projectId: ProjectId.make("project-1") },
   confirmQuit: true,
   confirmThreadDelete: false,

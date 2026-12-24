@@ -177,6 +177,7 @@ const harness = (
     displayedManifest: () => (active ? manifest : null),
     setInteractive() {},
     setFrameInsets() {},
+    setMouseControls() {},
     resize() {},
     apply,
     transition,

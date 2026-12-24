@@ -16,7 +16,7 @@ import {
   cadCommentCameraUp,
   cadCommentInspectionDirections,
 } from "./CadCommentGeometry";
-import type { CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
+import type { CadMouseControls, CadSnapshotManifest, CadViewState } from "@cadsense/contracts";
 import { CAD_CAPTURE_SIZE, CadCameraPose } from "@cadsense/contracts";
 import { revealCadOccurrences } from "@cadsense/shared/cadScene";
 import * as Schema from "effect/Schema";
@@ -31,6 +31,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { prefetchCadAssets } from "./CadAssetPrefetch";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { DEFAULT_CAD_APPEARANCE, type CadAppearance } from "./CadAppearance";
+import { attachCadMouseControls } from "./cadMouseControls";
 import { prepareCadMaterials } from "./CadMaterials";
 import { creaseCadNormals } from "./CadNormals";
 import { createCadOutline, supportsCadOutline } from "./CadOutline";
@@ -186,6 +187,8 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
     controls.enableDamping = false;
     controls.autoRotate = false;
   }
+  const mouse =
+    controls && !("convertToBlob" in canvas) ? attachCadMouseControls(controls, canvas) : null;
   let model: CadSceneModel | null = null;
   let outlineSupported = false;
   const outlineBounds = new THREE.Vector3();
@@ -1625,6 +1628,8 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
         if (!reviewing && !disposed && !lost) options.onInteractionEnd?.(pose());
       });
     },
+    /** Follows the mouse controls chosen in settings, from the next gesture on. */
+    setMouseControls: (next: CadMouseControls) => mouse?.set(next),
     setInteractive: (enabled: boolean) => {
       assertAvailable();
       interactive = enabled;
@@ -1645,6 +1650,7 @@ export const createCadSceneRenderer = (options: CadSceneRendererOptions) => {
       controls?.removeEventListener("start", interactionStarted);
       controls?.removeEventListener("change", changed);
       controls?.removeEventListener("end", ended);
+      mouse?.dispose();
       controls?.dispose();
       for (const entry of cachedScenes.values()) {
         entry.model.dispose();
