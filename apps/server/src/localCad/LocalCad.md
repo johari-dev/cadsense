@@ -111,6 +111,82 @@ to WASM, LGPL-2.1, loaded unmodified from its own package) with Onshape's part t
 chord, 0.1 rad angle, meters. It runs in a worker thread so a large file does not stall the server,
 and cancelling terminates the worker.
 
+### Large STEP files
+
+occt-import-js has a hard 2 GiB heap and reads a file on one thread. A 47 MB Onshape assembly fills
+that heap and then meshes nothing: OpenCascade drops every face it cannot allocate, so the import
+saw the whole part tree with zero triangles after about 85 s, and failed as `no-geometry`.
+
+A STEP file over 8 MiB is therefore split by body (`StepShards.ts`) and tessellated in parallel:
+
+1. Solids are packed into shards of about 4 MiB by size. Each shard keeps the whole file's structure
+   (products, placements, colors, names) and the geometry of its own solids.
+2. Every other solid in a shard becomes a 1 cm marker tetrahedron. An empty solid would be simpler,
+   but occt drops empty solids and lists them after real ones, which reorders a part's meshes, and a
+   mesh index is its part ID. Surface models (`SHELL_BASED_SURFACE_MODEL`) stay real in every
+   shard: occt makes a mesh per shell of one, and sometimes per face, so no marker matches its mesh
+   count. A 2015 SolidWorks drivetrain with five of them never merged while they were split.
+3. Each shard runs in its own worker. `mergeShardModels` takes every mesh from the shard where its
+   body is real (`isStubMesh` tells a marker from a body by its edge-length ratios, which a placement
+   keeps) and checks that all shards have the same tree and mesh names, and the same geometry for
+   anything that is real in more than one.
+4. While later shards still mesh, the import builds, checks, and measures the GLB of every part that
+   is real in a finished shard (`tessellateLocalCad`'s `onShard`). The part loop reuses that GLB
+   only for the same mesh object and part name, so a file that falls back to whole builds
+   everything again.
+
+The shard count depends on the file size only, so the result is the same on every machine. These
+all log a warning and tessellate the whole file, as before the split, so a file that imported whole
+still imports:
+
+- a file the split cannot read (no length unit, mixed units, fewer than two solids, text it does not
+  expect, mostly structure);
+- a shard occt rejects, or one that fills occt's 2 GiB heap (`tessellateStepShard` checks the heap
+  size the worker reports), which would otherwise drop faces. The first failure stops the other
+  shards and any `onShard` work;
+- shards that do not merge.
+
+`LocalCadTessellation.test.ts` truncates one real shard of a padded fixture so occt rejects it, and
+checks the import still returns the whole file's model and logs which shard failed.
+
+#### Worker cap
+
+Every occt worker on the server, whether a shard, a whole file, or a part SolidWorks exported,
+takes permits from one semaphore in `LocalCadTessellation.ts` (`OCCT_WORKER_PERMITS`), so callers
+need no limit of their own. A worker takes one permit per 8 MiB it reads, at most three (its heap
+stops at 2 GiB). The server has one permit per CPU but one, between 2 and 8, and no more than half
+its memory at 1 GiB a permit: 8 on a 32-CPU, 20 GB machine, 7 on a 16 GB laptop. Before the cap,
+`LocalCadImport.ts` allowed two tessellations at once and each split file ran 8 workers, so two
+large imports ran 16.
+
+#### Measurements
+
+`scripts/local-cad-import-timing.ts` (end to end, on a fresh store, with the process's peak RSS)
+on public FRC SolidWorks exports, 32 CPUs and 20 GB, median of three runs, imports one at a time
+unless paired. Both columns store byte-identical part geometry.
+
+| Import                              | main            | split, capped   |
+| ----------------------------------- | --------------- | --------------- |
+| 7.4 MB climber (under 8 MiB, whole) | 11.9 s, 1.04 GB | 12.0 s, 1.03 GB |
+| 22 MB drivetrain, 6 shards          | 28.0 s, 1.28 GB | 14.6 s, 1.32 GB |
+| 55 MB swerve module, 14 shards      | 52.9 s, 2.30 GB | 15.1 s, 1.93 GB |
+| swerve and drivetrain at once       | 54.0 s, 2.61 GB | 19.3 s, 2.28 GB |
+| two swerve imports at once          | 51.0 s, 4.22 GB | 24.6 s, 2.24 GB |
+
+Without the cap (16 workers), the two pairs took 16.1 s at 2.49 GB and 17.5 s at 3.14 GB.
+`scripts/local-cad-shard-verify.ts` found the split result identical to one pass over the whole
+file for all three: the same tree, part count and names, every mesh byte for byte, so bounding boxes
+and triangle counts (2.45, 2.80, and 3.12 million) match exactly.
+
+The 38 MB and 47 MB Onshape exports of one robot took 99.7 s and failed after 85 s as a whole file,
+and take 28 s and 34.5 s end to end split, with 8 workers. Memory follows the shards that mesh at
+once. Each worker holds its shard's occt heap (300 to 820 MB for a 4 MiB shard of that robot) and
+the JS arrays occt returns. The 47 MB file peaks at about 5.2 GB of RSS with 8 workers, and the cap
+keeps a second import from adding 8 more. Smaller shards or fewer workers cut that to about 4 GB but
+cost 6 to 8 s, because every shard also reads the whole assembly structure (about 2.7 s for this
+robot) and real meshing time follows triangles, not bytes, so equal-size shards still finish at
+very different times.
+
 ## Failure modes
 
 | Failure                                               | Result                                                       |
@@ -121,6 +197,9 @@ and cancelling terminates the worker.
 | Extension other than STEP or IGES                     | `unsupported-file`, and the file is never listed             |
 | Corrupt file or occt parse failure                    | Sync fails; nothing is published                             |
 | File parses to no triangles (wireframe only)          | Sync fails with a no-solid-geometry reason                   |
+| STEP file over 8 MiB                                  | Split by body and tessellated in parallel shards             |
+| A shard fails (occt rejects it, or it fills the heap) | Warning names the shard; the whole file tessellates          |
+| Shards do not merge                                   | Warning logged; the whole file tessellates as before         |
 | File over 512 MiB                                     | Sync fails before reading it                                 |
 | Cancel during import                                  | Worker terminated, outcome `cancelled`, nothing published    |
 | Unchanged file synced again                           | Latest snapshot reused; occt does not run                    |
@@ -323,9 +402,14 @@ material or mass rather than failing the conversion.
   (Fusion, Inventor) are not supported. Export STEP.
 - A large assembly takes minutes the first time: the 312-component robot above exports 87 parts
   and tessellates 6.8 million triangles. Later syncs reuse every unchanged part.
-- occt runs at most two workers at once, across all imports. A worker's memory grows with its part:
-  that robot's 62 MB power distribution hub export peaks at 2.7 GB on its own, and a whole import
-  of it, holding every file and export, passes 3 GB even with one worker.
+- A STEP file over 8 MiB splits into shards. A few large parts can mesh slightly finer in a shard
+  than in the whole file, because occt's mesher reads the bounding box of everything it is given.
+  The three FRC exports in [Measurements](#measurements) matched byte for byte. A 47 MB Onshape file
+  peaks near 5 GB in total across its workers.
+- occt workers share `OCCT_WORKER_PERMITS` permits across all imports, shards, and SolidWorks
+  parts (see [Worker cap](#worker-cap)). A worker's memory grows with its
+  part: that robot's 62 MB power distribution hub export peaks at 2.7 GB on its own, and a whole
+  import of it, holding every file and export, passes 3 GB even with one worker.
 
 ## Verify
 

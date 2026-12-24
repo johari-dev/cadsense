@@ -1,8 +1,13 @@
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
 import * as NodeWorkerThreads from "node:worker_threads";
 import { clip } from "@cadsense/shared/String";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import { isStubMesh, splitStepGeometry } from "./StepShards.ts";
 
 export type Rgb = readonly [number, number, number];
 
@@ -133,7 +138,9 @@ require(workerData.entry)({ print() {}, printErr() {} })
         index,
       };
     });
-    parentPort.postMessage({ type, ok: true, root: result.root, meshes }, transfer);
+    // The heap only grows, so its size now is the read's peak.
+    const heapBytes = occt.HEAPU8.length;
+    parentPort.postMessage({ type, ok: true, root: result.root, meshes, heapBytes }, transfer);
   })
   .catch(fail);
 `;
@@ -181,14 +188,53 @@ const isModel = (value: unknown): value is LocalCadModel =>
   Array.isArray(value.meshes) &&
   value.meshes.every(isMesh);
 
+/** occt-import-js's WebAssembly heap cannot grow past this. */
+const OCCT_HEAP_MAX_BYTES = 2 * 1024 ** 3;
 /**
- * Tessellates a STEP or IGES file with OpenCascade in a worker thread, so a large file cannot stall
- * the server. Interrupting the effect terminates the worker.
+ * Memory one occt worker gets from the cap below, for every `WORKER_PERMIT_BYTES` of STEP it reads:
+ * its occt heap plus the JS copies of its meshes. The shards of a 47 MB Onshape export took 300 to
+ * 820 MB of heap each (LocalCad.md).
  */
-export const tessellateLocalCad = (bytes: Uint8Array, format: LocalCadFormat) =>
-  Effect.callback<LocalCadModel, LocalCadImportError>((resume) => {
+const WORKER_PERMIT_MEMORY = 1024 ** 3;
+const WORKER_PERMIT_BYTES = 8 * 1024 ** 2;
+/**
+ * A worker never takes more permits than this, since its heap stops at 2 GiB. A 55 MB STEP read
+ * whole peaks at 2.3 GB of RSS for the whole import, and a 62 MB one at 2.7 GB.
+ */
+const WORKER_MAX_PERMITS = 3;
+/**
+ * occt worker permits for the whole server: every import, every shard, and every part SolidWorks
+ * exports draw from it, so callers need no limit of their own. One per CPU but one, between 2 and
+ * 8, and never more than half the machine's memory at `WORKER_PERMIT_MEMORY` each, so a 16 GB
+ * laptop runs 7.
+ */
+export const OCCT_WORKER_PERMITS = Math.max(
+  1,
+  Math.min(
+    8,
+    Math.max(2, NodeOS.availableParallelism() - 1),
+    Math.floor(NodeOS.totalmem() / 2 / WORKER_PERMIT_MEMORY),
+  ),
+);
+const occtWorkers = Semaphore.makeUnsafe(OCCT_WORKER_PERMITS);
+
+/**
+ * Runs occt on `bytes` in one worker thread, so a large file cannot stall the server, once
+ * `occtWorkers` has permits for it: one per `WORKER_PERMIT_BYTES` read, up to `WORKER_MAX_PERMITS`.
+ * Interrupting the effect terminates the worker. Also returns the size occt's heap reached.
+ */
+const runOcct = (bytes: Uint8Array, format: LocalCadFormat) =>
+  Effect.callback<
+    { readonly model: LocalCadModel; readonly heapBytes: number },
+    LocalCadImportError
+  >((resume) => {
     let settled = false;
-    const settle = (result: Effect.Effect<LocalCadModel, LocalCadImportError>) => {
+    const settle = (
+      result: Effect.Effect<
+        { readonly model: LocalCadModel; readonly heapBytes: number },
+        LocalCadImportError
+      >,
+    ) => {
       if (settled) return;
       settled = true;
       resume(result);
@@ -216,7 +262,15 @@ export const tessellateLocalCad = (bytes: Uint8Array, format: LocalCadFormat) =>
       )
         return;
       if ("ok" in message && message.ok === true && isModel(message))
-        settle(Effect.succeed({ root: message.root, meshes: message.meshes }));
+        settle(
+          Effect.succeed({
+            model: { root: message.root, meshes: message.meshes },
+            heapBytes:
+              "heapBytes" in message && typeof message.heapBytes === "number"
+                ? message.heapBytes
+                : 0,
+          }),
+        );
       else
         unreadable(
           "error" in message
@@ -229,4 +283,161 @@ export const tessellateLocalCad = (bytes: Uint8Array, format: LocalCadFormat) =>
     // Covers a worker killed by WASM running out of memory, which posts nothing.
     worker.once("exit", (code) => unreadable(`The worker exited with code ${code}.`));
     return Effect.promise(() => worker.terminate()).pipe(Effect.asVoid);
+  }).pipe(
+    occtWorkers.withPermits(
+      Math.min(
+        OCCT_WORKER_PERMITS,
+        WORKER_MAX_PERMITS,
+        Math.max(1, Math.ceil(bytes.byteLength / WORKER_PERMIT_BYTES)),
+      ),
+    ),
+  );
+
+/**
+ * Tessellates a whole STEP or IGES file with OpenCascade in one worker thread. The worker's heap
+ * is capped at 2 GiB, which a STEP of about 45 MB fills, and the read is one thread, so
+ * `tessellateLocalCad` splits large STEP files instead.
+ */
+export const tessellateWholeLocalCad = (bytes: Uint8Array, format: LocalCadFormat) =>
+  runOcct(bytes, format).pipe(Effect.map(({ model }) => model));
+
+/**
+ * Tessellates one shard made by `splitStepGeometry`. Fails if occt rejects it, or if it filled
+ * occt's heap, where OpenCascade drops the faces it cannot allocate and returns what is left.
+ */
+export const tessellateStepShard = (shard: Uint8Array) =>
+  runOcct(shard, "step").pipe(
+    Effect.flatMap(({ model, heapBytes }) =>
+      heapBytes < OCCT_HEAP_MAX_BYTES
+        ? Effect.succeed(model)
+        : Effect.logWarning("Local CAD shard filled occt's heap", { heapBytes }).pipe(
+            Effect.andThen(Effect.fail(new LocalCadImportError({ reason: "unreadable" }))),
+          ),
+    ),
+  );
+
+/** STEP files below this size tessellate whole: splitting them saves less than it costs. */
+const SHARD_MIN_BYTES = 8 * 1024 ** 2;
+/** About how many bytes of a STEP file each shard reads. */
+const SHARD_TARGET_BYTES = 4 * 1024 ** 2;
+
+const sameBytes = (a: ArrayBufferView, b: ArrayBufferView) =>
+  Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(
+    Buffer.from(b.buffer, b.byteOffset, b.byteLength),
+  );
+
+/**
+ * Joins the models of a file's shards (see `splitStepGeometry`) into the model one pass over the
+ * whole file gives. Every shard has the same part tree and the same meshes in the same order, but
+ * only its own bodies are real; the others are markers. Each mesh comes from the shard where it is
+ * real. Returns null when the shards disagree about the tree or a mesh name, or when two shards
+ * both hold different geometry for one mesh, so the caller falls back to the whole file.
+ */
+export const mergeShardModels = (shards: readonly LocalCadModel[]): LocalCadModel | null => {
+  const [first] = shards;
+  if (!first) return null;
+  const tree = JSON.stringify(first.root);
+  if (
+    shards.some(
+      (shard) => shard.meshes.length !== first.meshes.length || JSON.stringify(shard.root) !== tree,
+    )
+  )
+    return null;
+  const meshes: LocalCadMesh[] = [];
+  for (let slot = 0; slot < first.meshes.length; slot += 1) {
+    const candidates = shards.map((shard) => shard.meshes[slot]!);
+    if (candidates.some((mesh) => mesh.name !== first.meshes[slot]!.name)) return null;
+    const real = candidates.find((mesh) => !isStubMesh(mesh));
+    // Geometry that is not a body, such as loose faces, is in every shard, and must be the same.
+    if (
+      candidates.some(
+        (other) =>
+          other !== real &&
+          !isStubMesh(other) &&
+          !(sameBytes(other.position, real!.position) && sameBytes(other.index, real!.index)),
+      )
+    )
+      return null;
+    // A body that no shard has real never meshed in any shard.
+    meshes.push(
+      real ?? {
+        ...first.meshes[slot]!,
+        faces: [],
+        position: new Float32Array(),
+        normal: null,
+        index: new Uint32Array(),
+      },
+    );
+  }
+  return { root: first.root, meshes };
+};
+
+/**
+ * Tessellates a STEP or IGES file. A large STEP file is split by body and tessellated in parallel
+ * workers, which is several times faster and stays under occt's 2 GiB heap. See `StepShards.ts`.
+ * A file the split cannot handle, a shard that fails (occt rejects it, or it fills occt's heap),
+ * and shards that do not merge all log why and tessellate the whole file, as before the split.
+ */
+export const tessellateLocalCad = (
+  bytes: Uint8Array,
+  format: LocalCadFormat,
+  options: {
+    /**
+     * Sees each shard's model as it finishes, while later shards still mesh, so a caller can start
+     * work on the meshes that are real in it (`isStubMesh` is false). The merged model reuses those
+     * mesh objects. Not called for a file tessellated whole, and stopped if the file falls back to
+     * whole.
+     */
+    readonly onShard?: (shard: LocalCadModel) => Effect.Effect<void>;
+    /** Tessellates shard `index`. Tests wrap `tessellateStepShard` to make one shard fail. */
+    readonly tessellateShard?: (
+      shard: Uint8Array,
+      index: number,
+    ) => Effect.Effect<LocalCadModel, LocalCadImportError>;
+  } = {},
+) => {
+  if (format !== "step" || bytes.byteLength < SHARD_MIN_BYTES)
+    return tessellateWholeLocalCad(bytes, format);
+  const { onShard = () => Effect.void, tessellateShard = tessellateStepShard } = options;
+  return Effect.suspend(() => {
+    const split = splitStepGeometry(bytes, Math.ceil(bytes.byteLength / SHARD_TARGET_BYTES));
+    if (!split) return tessellateWholeLocalCad(bytes, format);
+    const { shards } = split;
+    return Effect.gen(function* () {
+      // `onShard` runs beside the remaining shards, not in a worker slot.
+      const hooks: Fiber.Fiber<void>[] = [];
+      const models = yield* Effect.forEach(
+        shards,
+        (shard, index) =>
+          tessellateShard(shard, index).pipe(
+            Effect.tapError(() =>
+              Effect.logWarning("Local CAD shard failed; tessellating the whole file", {
+                shard: index,
+                shards: shards.length,
+                bytes: shard.byteLength,
+              }),
+            ),
+            Effect.tap((model) =>
+              Effect.forkScoped(onShard(model)).pipe(Effect.map((hook) => hooks.push(hook))),
+            ),
+          ),
+        // `occtWorkers` caps the workers across imports; this only stops one import from queuing
+        // all its shards at once.
+        { concurrency: OCCT_WORKER_PERMITS },
+      );
+      yield* Fiber.joinAll(hooks);
+      const merged = mergeShardModels(models);
+      if (!merged)
+        yield* Effect.logWarning("Local CAD shards did not merge; tessellating the whole file");
+      return merged;
+    }).pipe(
+      // Closing the scope stops the other shards and any `onShard` still running.
+      Effect.scoped,
+      // The failed shard is logged above. Its error says only "unreadable", like the whole file's.
+      Effect.catchTag("LocalCadImportError", () => Effect.succeed(null)),
+      Effect.flatMap((merged) =>
+        merged ? Effect.succeed(merged) : tessellateWholeLocalCad(bytes, format),
+      ),
+    );
   });
+};
